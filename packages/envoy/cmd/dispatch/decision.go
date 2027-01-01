@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -61,7 +61,7 @@ func newDecider(cfg decisionConfig) *core.Decider {
 		slog.Warn("dispatch: a decision endpoint is configured but no model is named, so the command bar decides nothing", "setting", "DISPATCH_DECISION_MODEL")
 		return nil
 	}
-	decider, measured := apiMoveGoing.NewDecider(agentloop.Model{
+	decider, measured := apigoing.NewDecider(agentloop.Model{
 		Endpoint: agentloop.Endpoint{
 			Kind:    agentloop.SystemOne,
 			BaseURL: cfg.Endpoint,

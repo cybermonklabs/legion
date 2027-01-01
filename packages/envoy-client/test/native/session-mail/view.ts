@@ -1,4 +1,5 @@
 import type { SessionGapId, SessionListChange } from "@legion/contracts/envoy-native";
+import { passedFor } from "./fanout-log";
 import { hasRoom, type Loss } from "./gaps";
 import { type Confirmed, RETAIN_MS, type Recovery, recoveryOf, unknownLoss } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
@@ -172,7 +173,7 @@ export function serviceView(
   const isPassedOver =
     byRow === 0n &&
     current?.list.log_id === log.id &&
-    passed >= current.log_seq &&
+    passedFor(fanout, log, session) >= current.log_seq &&
     !isSameEntry(row, current);
   const isRefused = isRenewalDue || (!isLogClosed && now - (current?.writtenAt ?? now) >= RENEW_MS);
   const isMissing =
@@ -212,11 +213,12 @@ export function serviceView(
   };
 }
 
-/** @internal How a `list` stands to the view: whether it hears `no_list`, and which gap a whole one brings. */
+/** @internal How a `list` stands to the view: whether it hears `no_list`, and which gap a whole one brings. The first list after a move
+ * brings none where it `reachesMove`: it counts from there, and the log is still the one of that time. */
 export function listBasis(
   { record, current, wanted }: ServiceView,
   { base, whole, new_session }: SessionListChange,
-  isFirst: boolean
+  reachesMove: boolean
 ) {
   const isNone =
     current === undefined ||
@@ -231,6 +233,6 @@ export function listBasis(
   return {
     isNone,
     isNew,
-    isGapDue: isNone && whole && current?.ended !== true && !isNew && !isFirst,
+    isGapDue: isNone && whole && current?.ended !== true && !isNew && !reachesMove,
   };
 }

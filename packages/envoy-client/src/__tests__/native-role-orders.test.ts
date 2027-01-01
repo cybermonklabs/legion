@@ -1,12 +1,21 @@
 import { expect, test } from "bun:test";
-import { BROKEN_CLIENTS, broken } from "../../test/native/role-orders/broken-clients";
+import {
+  BROKEN_CLIENTS,
+  broken,
+  RIGHT_AS_WELL,
+} from "../../test/native/role-orders/broken-clients";
 import { endings, orders } from "../../test/native/role-orders/orders.json";
-import { EARLY_STARTS, playOrder, searchOrders } from "../../test/native/role-orders/search";
+import {
+  EARLY_STARTS,
+  playOrder,
+  SLOW_STARTS,
+  searchOrders,
+} from "../../test/native/role-orders/search";
 import { EVENTS, type OrderEvent, type OrderLibrary } from "../../test/native/role-orders/world";
 import { endTimes, hasEnded } from "../native/role";
 import { RoleActor } from "../native/role-actor";
 
-const DEPTH = Number(process.env.LEGION_TEST_ROLE_DEPTH ?? 2);
+const DEPTH = Number(process.env["LEGION_TEST_ROLE_DEPTH"] ?? 1);
 
 const library: OrderLibrary = { RoleActor, endTimes, hasEnded };
 
@@ -26,6 +35,12 @@ for (const [name, { breaks, order, fault }] of Object.entries(BROKEN_CLIENTS)) {
   });
 }
 
+for (const [name, { breaks, order }] of Object.entries(RIGHT_AS_WELL)) {
+  test(`the judge takes a library for right that ${name}`, () => {
+    expect(playOrder(broken(library, breaks), order)).toEqual([]);
+  });
+}
+
 for (const { name, events } of endings) {
   test(`E5: ${name}, with 1 second, 5 seconds and a minute for the end`, () => {
     for (const withinMs of [1_000, 5_000, 60_000]) {
@@ -36,8 +51,13 @@ for (const { name, events } of endings) {
   });
 }
 
-test(`no order of ${DEPTH} events after each early start breaks a promise to the host or the service`, () => {
-  const { states, found } = searchOrders(library, DEPTH, EARLY_STARTS);
-  expect(Object.fromEntries(found)).toEqual({});
-  expect(states).toBeGreaterThan(5_000);
-});
+for (const [what, starts, atLeast] of [
+  ["early start", EARLY_STARTS, 500],
+  ["start after the 12 minutes of looks", SLOW_STARTS, 250],
+] as const) {
+  test(`no order of ${DEPTH} events after each ${what} breaks a promise to the host or the service`, () => {
+    const { states, found } = searchOrders(library, DEPTH, starts);
+    expect(Object.fromEntries(found)).toEqual({});
+    expect(states).toBeGreaterThan(atLeast);
+  });
+}

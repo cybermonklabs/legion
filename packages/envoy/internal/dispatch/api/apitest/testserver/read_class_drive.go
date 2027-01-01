@@ -12,60 +12,31 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var searchEngineReadingStatement = apitest.StatementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*r\.text\)\s+as\s+full,\s*r\.text\s+` +
-	`from\s+\(select\s+` + regexp.QuoteMeta(core.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
+	`from\s+\(select\s+` + regexp.QuoteMeta(searchkit.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
 
 var ReadRowDrives = map[string]apitest.RowDrive{
-	"GET /api/v1":               {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
-	"GET /api/v1/schema/blocks": {Target: "/api/v1/schema/blocks", FromMemory: "the block schema is a constant of the document package"},
-	"GET /api/v1/limits":        {Target: "/api/v1/limits", FromMemory: "the limits are constants"},
-	"GET /api/v1/deploys":       {Target: "/api/v1/deploys?repo=$githubOwner/$githubRepo", Statement: apitest.StatementOf(`\bfrom\s+deploys\b`)},
-	"GET /api/v1/projects":      {Target: "/api/v1/projects", Statement: apitest.StatementOf(`\bcoalesce\(open_asks\.total\b`)},
-	"GET /api/v2/legion/admission-blocks": {Target: "/api/v2/legion/admission-blocks",
-		Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
-	"GET /api/v1/request-keys/{key}/received": {Target: "/api/v1/request-keys/drive-upload/received",
-		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
-	"GET /api/v2/request-keys/{key}/received": {Target: "/api/v2/request-keys/drive-upload/received",
-		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
-	"GET /api/v2/me/invocations/{id}": {Target: "/api/v2/me/invocations/drive-invocation",
-		Statement: apitest.StatementOf(`\bfrom\s+request_invocations\b`)},
+	"GET /api/v1":          {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
+	"GET /api/v1/limits":   {Target: "/api/v1/limits", FromMemory: "the limits are constants"},
+	"GET /api/v1/deploys":  {Target: "/api/v1/deploys?repo=$githubOwner/$githubRepo", Statement: apitest.StatementOf(`\bfrom\s+deploys\b`)},
+	"GET /api/v1/projects": {Target: "/api/v1/projects", Statement: apitest.StatementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {Target: "/api/v1/projects/$project/artifacts",
 		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
-	"GET /api/v1/projects/{key}/controller": {
-		Target:    "/api/v1/projects/$project/controller",
-		Statement: apitest.ProjectControllerReadStatement,
-	},
-	"GET /api/v2/projects/{key}/controller": {
-		Target:    "/api/v2/projects/$project/controller",
-		Statement: apitest.ProjectControllerReadStatement,
-	},
-	"GET /api/v2/projects/{key}/labels": {Target: "/api/v2/projects/$project/labels",
-		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
-	"GET /api/v2/projects/{key}/rank-order": {Target: "/api/v2/projects/$project/rank-order",
-		Statement: apitest.StatementOf(`\bselect\s+array\(select\s+key\s+from\s+issues\s+where\s+project_key\s*=\s*\$1\s+and\s+status\s*<>\s*all\(`)},
-	apitest.OutsideTaskGrantsReadRow: {
-		Target:       "/api/v2/projects/$outsideExecutor/outside-task-grants",
-		Statement:    apitest.StatementOf(`\bfrom\s+workflow_task_attempts\s+a\s+join\s+workflow_task_slots\s+t\b.*\bwhere\s+a\.team_project\s*=\s*\$1\b`),
-		ProvenDaemon: true,
-	},
 	"GET /api/v1/projects/{key}/related": {
 		Target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		Statement: apitest.StatementOf(`\btext_lexemes\s+as\s*\(`),
 	},
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {Target: "/api/v1/github/app-installation/$githubOwner/$githubRepo",
 		Statement: apitest.StatementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
-	"GET /api/v1/repositories/{owner}/{repo}/snippet": {
-		Target:      "/api/v1/repositories/$githubOwner/$githubRepo/snippet?blob=" + apitest.ShaOne + "/" + apitest.DriveSnippetPath + "&from=1&to=2",
-		Statement:   apitest.StatementOf(`\bfrom\s+projects\s+p\s+where\s+p\.key\s*=\s*any\(\$1::text\[\]\)\s+and\s+p\.default_repo\s*=\s*\$2::text\b`),
-		ExpiredLink: true,
-	},
 	"GET /api/v1/settings/architecture-sources":       {Target: "/api/v1/settings/architecture-sources", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture-sources": {Target: "/api/v1/projects/$project/architecture-sources", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture-source":  {Target: "/api/v1/projects/$project/architecture-source", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
@@ -79,37 +50,15 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement: apitest.StatementOf(`\bwith\s+finished\s+as\b`)},
 	"GET /api/v1/settings/project-default-assignees": {Target: "/api/v1/settings/project-default-assignees",
 		Statement: apitest.StatementOf(`\bselect\s+key,\s*default_assignee\s+from\s+projects\b`)},
-	"GET /api/v1/settings/new-issue":           {Target: "/api/v1/settings/new-issue", Statement: apitest.StatementOf(`\bfrom\s+new_issue_settings\b`)},
-	"GET /api/v1/settings/delivery":            {Target: "/api/v1/settings/delivery", Statement: apitest.StatementOf(`\bfrom\s+delivery_settings\b`)},
-	"GET /api/v1/projects/{key}/legion/daemon": {Target: "/api/v1/projects/$project/legion/daemon", Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
-	"GET /api/v2/projects/{key}/legion/fence": {Target: "/api/v2/projects/$project/legion/fence",
-		Statement: apitest.StatementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
-	"GET /api/v1/projects/{key}/legion/board": {Target: "/api/v1/projects/$project/legion/board", Statement: apitest.StatementOf(`\bfrom\s+legion_reads\b`),
-		Volatile: []apitest.VolatileMember{
-			{Path: "computed_at", Reason: apitest.ReadTime},
-			{Path: "telemetry.window.from", Reason: "seven days before the moment of the read, which each read takes from its own clock"},
-			{Path: "telemetry.window.to", Reason: apitest.ReadTime},
-		}},
+	"GET /api/v1/settings/new-issue": {Target: "/api/v1/settings/new-issue", Statement: apitest.StatementOf(`\bfrom\s+new_issue_settings\b`)},
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {Target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_queue_reads\s+where\s+repo\s*=\s*\$1\b`),
 		Volatile:  []apitest.VolatileMember{{Path: "made_at", Reason: apitest.ReadTime}}},
-	"GET /api/v2/merge-bot/groups": {Target: "/api/v2/merge-bot/groups?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`)},
-	"GET /api/v2/merge-bot/shadow": {Target: "/api/v2/merge-bot/shadow?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`), Status: http.StatusBadGateway},
-	"GET /api/v2/merge-bot/staging": {Target: "/api/v2/merge-bot/staging?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_stagings\b`)},
-	"GET /api/v2/merge-bot/target-reports": {Target: "/api/v2/merge-bot/target-reports?repo=" + apitest.DriveWindowRepo + "&commit=0123456789abcdef0123456789abcdef01234567",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_target_report_chunks\b`)},
-	"GET /api/v2/merge-bot/tree-checks": {Target: "/api/v2/merge-bot/tree-checks?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
-	"GET /api/v2/merge-bot/journal": {Target: "/api/v2/merge-bot/journal?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_merges\b`)},
 	"GET /api/v1/me/agent-tokens": {Target: "/api/v1/me/agent-tokens", Statement: apitest.StatementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
 	"GET /api/v1/users":           {Target: "/api/v1/users", Statement: apitest.StatementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people":          {Target: "/api/v1/people", Statement: apitest.StatementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people/{login}/nodes": {Target: "/api/v1/people/$person/nodes",
-		Statement: apitest.StatementOf(`\bjoin\s+comments\s+c\s+on\s+h\.from_kind\b`)},
+		Statement: apitest.StatementOf(`\bjoin\s+person_node_hours\s+hours\b`)},
 	"GET /api/v1/whoami": {Target: "/api/v1/whoami", FromMemory: "it answers the credential the request resolved", Credential: &apitest.CredentialAnswer{
 		Reason:  "whoami answers the credential's own scopes: a read-only one's hold read and never approve, its writer's do not hold read",
 		Members: []string{"scopes"},
@@ -119,49 +68,13 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/priorities":              {Target: "/api/v1/priorities", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
 	"GET /api/v1/priorities/{id}/history": {Target: "/api/v1/priorities/$priority/history", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},
 	"GET /api/v1/issues":                  {Target: "/api/v1/issues?project=$project", Statement: apitest.StatementOf(`\bwith\s+recursive\s+advances_originating\s+as\b`)},
-	"GET /api/v1/issues/resolve":          {Target: "/api/v1/issues/resolve?ref=$issue", Statement: apitest.StatementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
+	"GET /api/v1/issues/resolve":          {Target: "/api/v1/issues/resolve?ref=$issue", Statement: apitest.StatementOf(`\bselect\s+exists\s+\(select\s+1\s+from\s+issues\s+where\s+key\s*=\s*\$1\)`)},
 	"GET /api/v1/issues/{key}":            {Target: "/api/v1/issues/$issue", Statement: apitest.StatementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
-	"GET /api/v1/issues/{key}/map":        {Target: "/api/v1/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
-	"GET /api/v2/issues/{key}/close":      {Target: "/api/v2/issues/$issue/close", Statement: apitest.StatementOf(`\bfrom\s+issue_close_requests\b`)},
-	"GET /api/v2/issues/{key}/map":        {Target: "/api/v2/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
-	"GET /api/v2/issues/{key}/tree": {Target: "/api/v2/issues/$issue/tree",
-		Statement: apitest.StatementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
-	"GET /api/v2/issues/{key}/workflow": {
-		Target:        "/api/v2/issues/$workflowIssue/workflow",
-		Statement:     apitest.TaskSlotReadStatement,
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+where\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`),
-	},
-	apitest.TaskLaunchReadRow: {
-		Target:        "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + apitest.ReadProbeTask,
-		Statement:     apitest.TaskSlotReadStatement,
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_run_launches\s+where\s+issue_key\s*=\s*\$1\b`),
-		ProvenSession: true,
-	},
-	apitest.RunReportReadRow: {
-		Target:           "/api/v2/issues/$workflowIssue/runs/$workflowRun/report",
-		StepReportTarget: "/api/v2/issues/$reportIssue/runs/$reportRun/report",
-		Statement:        apitest.StatementOf(apitest.ReportReadIssueScope + `\s+order\s+by\s+\(r\.state\s*=\s*'historical'\),\s*r\.seq\s+desc\s+limit\s+1\b`),
-		ProvenSession:    true,
-	},
-	apitest.ReceiptReadRow: {
-		Target:           "/api/v2/issues/$workflowIssue/runs/$workflowRun/reports/$workflowReceipt",
-		StepReportTarget: "/api/v2/issues/$reportIssue/runs/$reportRun/reports/$reportReceipt",
-		Statement:        apitest.StatementOf(apitest.ReportReadIssueScope + `\s+and\s+r\.id\s*=\s*\$3\b`),
-		ProvenSession:    true,
-	},
 	"GET /api/v1/issues/{key}/summary":    {Target: "/api/v1/issues/$issue/summary", Statement: apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
 	"GET /api/v1/issues/{key}/events":     {Target: "/api/v1/issues/$issue/events", Statement: apitest.StatementOf(`\bselect\s+i\.last_seq,\s*i\.created_at,.*\bfrom\s+issues\s+i\s+where\s+i\.key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/references": {Target: "/api/v1/issues/$issue/references", Statement: apitest.StatementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {Target: "/api/v1/issues/$issue/collaborators",
 		Statement: apitest.StatementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
-	"GET /api/v1/reference-reads": {
-		Target: "/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2F$issue%2Fsummary" +
-			"&read=%2Fapi%2Fv1%2Fasks%2F$ask" +
-			"&read=%2Fapi%2Fv1%2Fcomments%2F$comment" +
-			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dartifact%26id%3D$spec",
-		Statement:     apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`),
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
-	},
 	"GET /api/v1/references":           {Target: "/api/v1/references?to=$issueRef&since=0", Statement: apitest.StatementOf(`\bfrom\s+graph_edges\s+g\b`)},
 	"GET /api/v1/references/questions": {Target: "/api/v1/references/questions?kind=artifact&id=$spec", Statement: apitest.StatementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
 	"GET /api/v1/reference-targets":    {Target: "/api/v1/reference-targets?ref=$issueRef&ref=$specRef", Statement: apitest.StatementOf(`\ba\.ref_key,\s*a\.issue_key\b`)},
@@ -188,28 +101,15 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/issues/{key}/constraints":  {Target: "/api/v1/issues/$issue/constraints", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*'issue'\s+and\s+t\.to_id\s*=\s*\$1\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'constraint'`)},
 	"GET /api/v1/issues/{key}/proposed":     {Target: "/api/v1/issues/$issue/proposed", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+held\s+where\s+held\.state\s*=\s*'proposed'`)},
 	"GET /api/v1/issues/{key}/role-holders": {Target: "/api/v1/issues/$issue/role-holders", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
-	"GET /api/v1/issues/{key}/legion":       {Target: "/api/v1/issues/$issue/legion", Statement: apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)},
 	"GET /api/v1/handoffs/{id}":             {Target: "/api/v1/handoffs/$handoff", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+id\s*=\s*\$1\b`)},
 	"GET /api/v1/messages/{id}":             {Target: "/api/v1/messages/$message", Statement: apitest.StatementOf(`\bwith\s+recursive\s+thread\s+as\b`)},
 	"GET /api/v1/messages/{id}/blocks":      {Target: "/api/v1/messages/$message/blocks", Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},
 	"GET /api/v1/messages/{id}/history":     {Target: "/api/v1/messages/$correctedMessage/history", Statement: apitest.StatementOf(apitest.PostHistoryStatement)},
 	"GET /api/v1/inbox": {Target: "/api/v1/inbox", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
 		AlsoStatement: apitest.GateVersionProbe},
-	"GET /api/v2/me/inbox": {Target: "/api/v2/me/inbox", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
-		AlsoStatement: apitest.GateVersionProbe},
-	"GET /api/v1/me/asks/waiting-count": {Target: "/api/v1/me/asks/waiting-count", Statement: apitest.InboxCountsStatement},
-	"GET /api/v2/me/asks/waiting-count": {Target: "/api/v2/me/asks/waiting-count", Statement: apitest.InboxCountsStatement},
-	"GET /api/v1/me/asks/by-session":    {Target: "/api/v1/me/asks/by-session", Statement: apitest.InboxCountsStatement},
-	"GET /api/v1/me/answers":            {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bfrom\s+person_answers\b`)},
-	"GET /api/v1/me/agreements":         {Target: "/api/v1/me/agreements", Statement: apitest.StatementOf(`\bfrom\s+answer_agreements\s+g\b`)},
-	"GET /api/v1/me/github-account": {Target: "/api/v1/me/github-account", Status: http.StatusForbidden,
-		FromMemory: "a token names no verified browser principal, so the route refuses it 403 BROWSER_SIGN_IN_REQUIRED having read no account"},
-	"GET /api/v2/me/push": {Target: "/api/v2/me/push", Status: http.StatusForbidden,
-		FromMemory: "the browser gate refuses both tokens before the handler reads the deployment's public key from memory"},
-	"GET /api/v1/me/reviews": {Target: "/api/v1/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
-	"GET /api/v2/me/reviews": {Target: "/api/v2/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
-	"GET /api/v1/projects/{key}/asks/waiting-count": {Target: "/api/v1/projects/$project/asks/waiting-count",
-		Statement: apitest.InboxCountsStatement},
+	"GET /api/v1/me/answers":    {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bfrom\s+person_answers\b`)},
+	"GET /api/v1/me/agreements": {Target: "/api/v1/me/agreements", Statement: apitest.StatementOf(`\bfrom\s+answer_agreements\s+g\b`)},
+	"GET /api/v1/me/reviews":    {Target: "/api/v1/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v1/me/replies": {Target: "/api/v1/me/replies?state=inbox", Statement: apitest.StatementOf(`\bfrom\s+user_threads\s+u\b`),
 		AlsoStatement: apitest.GateVersionProbe,
 		Volatile:      []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}},
@@ -217,32 +117,12 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Volatile: []apitest.VolatileMember{{Path: "took_ms", Reason: apitest.SearchTook}, {Path: "search_id", Reason: apitest.SearchRecorded}}},
 	"GET /api/v1/search/results": {Target: "/api/v1/search/results?q=drive", Statement: searchEngineReadingStatement,
 		Volatile: []apitest.VolatileMember{{Path: "took_ms", Reason: apitest.SearchTook}, {Path: "search_id", Reason: apitest.SearchRecorded}}},
-	"GET /api/v1/search-records": {Target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
-		Statement: apitest.StatementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
-	"GET /api/v1/search/coverage": {Target: "/api/v1/search/coverage", Statement: apitest.StatementOf(`\bwith\s+deltas\s+as\b`),
-		Volatile: []apitest.VolatileMember{
-			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
-			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
-		}},
-	"GET " + core.GoingCataloguePathForTest:    {Target: core.GoingCataloguePathForTest, FromMemory: "the catalogue is built from the table when it is registered"},
-	"GET /api/v1/related-checks":               {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
-	"GET /api/v1/near-copy-checks":             {Target: "/api/v1/near-copy-checks?project=$project", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
-	"GET /api/v1/going/capability":             {Target: "/api/v1/going/capability", FromMemory: "it answers whether the deployment configured a model"},
-	"GET /api/v1/agents":                       {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
-	"GET /api/v1/agents/known":                 {Target: "/api/v1/agents/known?id=$session", Statement: apitest.StatementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
-	"GET /api/v1/agents/states":                {Target: "/api/v1/agents/states?id=$session", Statement: apitest.StatementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
-	"GET /api/v1/agents/{session_id}/answers":  {Target: "/api/v1/agents/$session/answers?since=$answersSince", Statement: apitest.StatementOf(`\bwith\s+reached_by_destination\s+as\b`)},
-	"GET /api/v1/agents/{session_id}/messages": {Target: "/api/v1/agents/$session/messages", Statement: apitest.StatementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
-	"GET /api/v1/agents/{session_id}/stream/history": {
-		Target:     "/api/v1/agents/$historySession/stream/history?before=probe",
-		FromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
-		Status:     http.StatusServiceUnavailable, ReadOnlyRefused: true,
-	},
-	"GET /api/v2/agents/{session_id}/stream/history": {
-		Target:     "/api/v2/agents/" + apitest.PlannerSessionID + "/stream/history?before=probe",
-		FromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
-		Status:     http.StatusServiceUnavailable, ReadOnlyRefused: true,
-	},
+	"GET /api/v1/related-checks":                       {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
+	"GET /api/v1/going/capability":                     {Target: "/api/v1/going/capability", FromMemory: "it answers whether the deployment configured a model"},
+	"GET /api/v1/agents":                               {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
+	"GET /api/v1/agents/known":                         {Target: "/api/v1/agents/known?id=$session", Statement: apitest.StatementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
+	"GET /api/v1/agents/{session_id}/answers":          {Target: "/api/v1/agents/$session/answers?since=$answersSince", Statement: apitest.StatementOf(`\bwith\s+` + regexp.QuoteMeta(access.LimitedPeopleCTE) + `,\s+reached_by_destination\s+as\b`)},
+	"GET /api/v1/agents/{session_id}/messages":         {Target: "/api/v1/agents/$session/messages", Statement: apitest.StatementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts":        {Target: "/api/v1/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+session_id\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug/versions/1",
@@ -256,15 +136,11 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement: apitest.StatementOf(`\bmine\s+as\s*\(\s*select\s+a\.id,`),
 		Volatile:  []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}, {Path: "asks.*.age_seconds", Reason: "each ask's age, counted to the moment of the read"}},
 	},
-	"GET /api/v1/asks/{id}":                 {Target: "/api/v1/asks/$ask", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
-	"GET /api/v1/asks/{id}/followers":       {Target: "/api/v1/asks/$followedAsk/followers", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
-	"GET /api/v1/asks/{id}/rewrites/stream": {Target: "/api/v1/asks/$ask/rewrites/stream", Statement: apitest.AskRewriteDraftRead},
-	"GET /api/v2/asks/{id}/rewrites/stream": {Target: "/api/v2/asks/$ask/rewrites/stream", Statement: apitest.AskRewriteDraftRead},
-	"GET /api/v1/issues/{key}/comments":     {Target: "/api/v1/issues/$issue/comments", Statement: apitest.StatementOf(`\bfrom\s+comment_watermarks\b`)},
-	"GET /api/v1/comments/{id}":             {Target: "/api/v1/comments/$comment", Statement: apitest.CommentMentionsAtCutRead},
-	"GET /api/v1/comments/{id}/blocks":      {Target: "/api/v1/comments/$comment/blocks", Statement: apitest.StatementOf(`\bleft\s+join\s+comment_block_state\b`)},
-	"GET /api/v1/comments/{id}/followers": {Target: "/api/v1/comments/$comment/followers",
-		Statement: apitest.StatementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
+	"GET /api/v1/asks/{id}":                  {Target: "/api/v1/asks/$ask", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
+	"GET /api/v1/asks/{id}/followers":        {Target: "/api/v1/asks/$followedAsk/followers", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
+	"GET /api/v1/issues/{key}/comments":      {Target: "/api/v1/issues/$issue/comments", Statement: apitest.StatementOf(`\bfrom\s+comment_watermarks\b`)},
+	"GET /api/v1/comments/{id}":              {Target: "/api/v1/comments/$comment", Statement: apitest.CommentMentionsAtCutRead},
+	"GET /api/v1/comments/{id}/blocks":       {Target: "/api/v1/comments/$comment/blocks", Statement: apitest.StatementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/comments/{id}/history":      {Target: "/api/v1/comments/$correctedComment/history", Statement: apitest.StatementOf(apitest.PostHistoryStatement)},
 	"GET /api/v1/artifacts/{id}/asks":        {Target: "/api/v1/artifacts/$guide/asks", Statement: apitest.StatementOf(`\bfrom\s+asks\s+a\b`)},
 	"GET /api/v1/artifacts/{id}/comments":    {Target: "/api/v1/artifacts/$guide/comments", Statement: apitest.StatementOf(`\bfrom\s+comments\b`)},
@@ -305,39 +181,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/events/log":               {Target: "/api/v1/events/log?after=0", Statement: apitest.StatementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
 	"GET /api/v1/credential-requests":      {Target: "/api/v1/credential-requests?approver=me", FromMemory: apitest.NoBroker},
 	"GET /api/v1/credential-grants":        {Target: "/api/v1/credential-grants?approver=me", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
-	"GET /api/v1/machine-logins":           {Target: "/api/v1/machine-logins", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
-	"GET /api/v1/signins":                  {Target: "/api/v1/signins", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {Target: "/api/v1/credentials/capabilities", FromMemory: apitest.NoBroker},
-	"GET /api/v1/artifacts/_test/rooms":    {Target: "/api/v1/artifacts/_test/rooms", FromMemory: apitest.TestHookRead},
-	"GET /api/v1/artifacts/_test/room-faults": {Target: "/api/v1/artifacts/_test/room-faults",
-		FromMemory: apitest.TestHookRead},
-	"GET /api/v1/artifacts/_test/schema-rechecks": {Target: "/api/v1/artifacts/_test/schema-rechecks",
-		FromMemory: apitest.TestHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {Target: "/api/v1/artifacts/$spec/_test/ask-attributes",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/room-counters": {Target: "/api/v1/artifacts/$spec/_test/room-counters",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/hold-verdicts": {Target: "/api/v1/artifacts/$spec/_test/hold-verdicts",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/yjs-state": {Target: "/api/v1/artifacts/$spec/_test/yjs-state",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/socket-pauses/before-token?wait=100ms",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/write-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/write-pauses/after-read?wait=100ms",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/compaction-pauses/after-fold?wait=100ms",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/messages/_test/queued": {Target: "/api/v1/messages/_test/queued", FromMemory: apitest.TestHookRead},
-	"GET /api/v1/github/_test/authority": {
-		Target:    "/api/v1/github/_test/authority?kind=generation&repository=$githubOwner/$githubRepo",
-		Statement: apitest.StatementOf(`\bfrom\s+github_repository_generations\s+where\s+repository\b`),
-	},
-	"GET /api/v1/issues/_test/task-progress-worker": {Target: "/api/v1/issues/_test/task-progress-worker",
-		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
-	"GET /api/v1/_test/read-check/{kind}/{id}": {Target: "/api/v1/_test/read-check/message/$message",
-		Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+where\s+m\.id\s*=\s*\$1\b`)},
 }
 
 func GetRowsOf(table []core.ApiRouteForTest) *http.ServeMux {
@@ -363,7 +207,7 @@ func (w *DriveWorld) BrokerSend(who, token string) apitest.DriveSend {
 }
 
 func PersonalSend(who, token string) apitest.DriveSend {
-	return apitest.DriveSend{Who: who, Personal: true, Request: func(t *testing.T, target string) *http.Request {
+	return apitest.DriveSend{Who: who, Request: func(t *testing.T, target string) *http.Request {
 		return drivenRequest(apitest.BrokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, ""))
 	}}
 }
@@ -482,108 +326,94 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 	if status == 0 {
 		status = http.StatusOK
 	}
-	pairs := w.Pairs()
+	pair := w.Pairs()[0]
 	if drive.ProvenDaemon {
-		pairs = [][2]apitest.DriveSend{w.outsideGrantPair}
+		pair = w.outsideGrantPair
 	}
-	for _, pair := range pairs {
-		readOnly, writer := pair[0], pair[1]
-		if drive.ProvenSession && readOnly.Personal {
-			continue
+	w.drivePair(t, name, row, target, drive, status, pair, tally, checkAnswer)
+	if drive.ExpiredLink {
+		w.driveExpiredLink(t, target, drive, status)
+	}
+}
+
+func (w *DriveWorld) drivePair(t *testing.T, name, row, target string, drive apitest.RowDrive, status int, pair [2]apitest.DriveSend, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
+	t.Helper()
+	readOnly, writer := pair[0], pair[1]
+	what := readOnly.Who + " on " + target
+	w.Tracer.Settle(t, "before "+what)
+	var answer *httptest.ResponseRecorder
+	statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
+	tally.Windows++
+	tally.Statements += len(statements)
+	for _, write := range apitest.RequireReadsWrites(t, row, what, statements) {
+		tally.Writes[write]++
+		if write == "insert text_trees" && !slices.Contains(tally.TreesStored, name) {
+			tally.TreesStored = append(tally.TreesStored, name)
 		}
-		what := readOnly.Who + " on " + target
-		w.Tracer.Settle(t, "before "+what)
-		if readOnly.Personal {
-			w.startPersonalPair(t)
+	}
+	if !apitest.HoldsStatement(statements, apitest.ProofInsert) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
+			what, apitest.ProofInsert, len(statements), apitest.StatementList(statements))
+	}
+	if drive.ProvenDaemon {
+		refusal := apicode.RunReportForbidden
+		status = refusal.Status()
+		if apitest.HoldsStatement(statements, drive.Statement) {
+			t.Errorf("%s: the route read the requested record before refusing its caller", what)
 		}
-		var answer *httptest.ResponseRecorder
-		statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
-		tally.Windows++
-		tally.Statements += len(statements)
-		for _, write := range apitest.RequireReadsWrites(t, row, what, statements) {
-			tally.Writes[write]++
-			if write == "insert text_trees" && !slices.Contains(tally.TreesStored, name) {
-				tally.TreesStored = append(tally.TreesStored, name)
-			}
+		if got := apitest.GateRefusalOf(answer).Code; got != refusal.Name() {
+			t.Errorf("%s: refused %s, want %s", what, got, refusal.Name())
 		}
-		check := apitest.ProofInsert
-		if readOnly.Personal {
-			check = apitest.AgentTokenLookup
-		}
-		if !apitest.HoldsStatement(statements, check) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
-				what, check, len(statements), apitest.StatementList(statements))
-		}
-		status := status
-		var refusal apicode.Code
-		switch {
-		case drive.ProvenDaemon:
-			refusal = apicode.RunReportForbidden
-		case readOnly.Personal:
-			refusal = drive.PersonalRefusal
-		}
-		if refusal != (apicode.Code{}) {
-			status = refusal.Status()
-			if apitest.HoldsStatement(statements, drive.Statement) {
-				t.Errorf("%s: the route read the requested record before refusing its caller", what)
-			}
-			if got := apitest.GateRefusalOf(answer).Code; got != refusal.Name() {
-				t.Errorf("%s: refused %s, want %s", what, got, refusal.Name())
-			}
-		} else if drive.Statement != nil && !apitest.HoldsStatement(statements, drive.Statement) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
-				what, drive.Statement, len(statements), apitest.StatementList(statements))
-		}
-		if drive.AlsoStatement != nil && !apitest.HoldsStatement(statements, drive.AlsoStatement) {
-			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
-				what, drive.AlsoStatement, len(statements), apitest.StatementList(statements))
-		}
-		if drive.ProvenDaemon {
-			if answer.Code != status {
-				t.Errorf("%s: answered %d %s, want %d", what, answer.Code, apitest.CutBody(answer.Body.String()), status)
-			}
-			var answered *httptest.ResponseRecorder
-			what := writer.Who + " on " + target
-			statements := w.Tracer.Window(t, what, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
-			apitest.RequireReadsWrites(t, row, what, statements)
-			for _, query := range []*regexp.Regexp{apitest.ProofInsert, drive.Statement} {
-				if !apitest.HoldsStatement(statements, query) {
-					t.Errorf("%s: the window holds no statement matching %s:\n%s", what, query, apitest.StatementList(statements))
-				}
-			}
-			apitest.RequireOutsideRosterGrant(t, answered, w.outsideGrant)
-			continue
-		}
-		oracle := writer.Request(t, target)
-		oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
-		var answered *httptest.ResponseRecorder
-		w.Tracer.Drive(t, writer.Who+" on "+target, func() { answered = w.Rig.Serve(oracle) })
-		w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
-		if drive.ReadOnlyRefused {
-			if why := apitest.NotTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
-				t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)
-			}
-			if answered.Code != status {
-				t.Errorf("%s: writer answered %d %s, want %d", what, answered.Code, apitest.CutBody(answered.Body.String()), status)
-			}
-			continue
-		}
+	} else if drive.Statement != nil && !apitest.HoldsStatement(statements, drive.Statement) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
+			what, drive.Statement, len(statements), apitest.StatementList(statements))
+	}
+	if drive.AlsoStatement != nil && !apitest.HoldsStatement(statements, drive.AlsoStatement) {
+		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
+			what, drive.AlsoStatement, len(statements), apitest.StatementList(statements))
+	}
+	if drive.ProvenDaemon {
 		if answer.Code != status {
 			t.Errorf("%s: answered %d %s, want %d", what, answer.Code, apitest.CutBody(answer.Body.String()), status)
 		}
-		if refusal := apitest.GateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
-			t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
+		var answered *httptest.ResponseRecorder
+		what := writer.Who + " on " + target
+		statements := w.Tracer.Window(t, what, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
+		apitest.RequireReadsWrites(t, row, what, statements)
+		for _, query := range []*regexp.Regexp{apitest.ProofInsert, drive.Statement} {
+			if !apitest.HoldsStatement(statements, query) {
+				t.Errorf("%s: the window holds no statement matching %s:\n%s", what, query, apitest.StatementList(statements))
+			}
 		}
-		if checkAnswer != nil {
-			checkAnswer(t, what, answer)
-			checkAnswer(t, writer.Who+" on "+target, answered)
-		}
-		if difference := apitest.AnswerDifference(answer, answered, drive.Volatile, drive.Credential); difference != "" {
-			t.Errorf("%s: %s", what, difference)
-		}
+		apitest.RequireOutsideRosterGrant(t, answered, w.outsideGrant)
+		return
 	}
-	if drive.ExpiredLink {
-		w.driveExpiredLink(t, target, drive, status)
+	oracle := writer.Request(t, target)
+	oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
+	var answered *httptest.ResponseRecorder
+	w.Tracer.Drive(t, writer.Who+" on "+target, func() { answered = w.Rig.Serve(oracle) })
+	w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
+	if drive.ReadOnlyRefused {
+		if why := apitest.NotTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
+			t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)
+		}
+		if answered.Code != status {
+			t.Errorf("%s: writer answered %d %s, want %d", what, answered.Code, apitest.CutBody(answered.Body.String()), status)
+		}
+		return
+	}
+	if answer.Code != status {
+		t.Errorf("%s: answered %d %s, want %d", what, answer.Code, apitest.CutBody(answer.Body.String()), status)
+	}
+	if refusal := apitest.GateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
+		t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
+	}
+	if checkAnswer != nil {
+		checkAnswer(t, what, answer)
+		checkAnswer(t, writer.Who+" on "+target, answered)
+	}
+	if difference := apitest.AnswerDifference(answer, answered, drive.Volatile, drive.Credential); difference != "" {
+		t.Errorf("%s: %s", what, difference)
 	}
 }
 

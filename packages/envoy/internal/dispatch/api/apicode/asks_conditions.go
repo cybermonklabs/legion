@@ -1,7 +1,8 @@
 package apicode
 
 var (
-	AskMissing = Condition{"ask missing"}
+	AskMissing    = shared("ask missing", AskNotFound)
+	AnswerMissing = shared("answer missing", AnswerNotFound)
 )
 
 var (
@@ -26,7 +27,8 @@ var (
 )
 
 var (
-	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
+	// QuestionSourceWithoutDocument is an ask list's source (a document, an ask, a comment or a
+	// message) whose text belongs to no document that the caller may see.
 	QuestionSourceWithoutDocument = Condition{"question source on no document"}
 )
 
@@ -67,12 +69,12 @@ var (
 	ApprovalAnsweredBefore  = Condition{"answer change of an approval"}
 	QuestionEditedSinceRead = Condition{"question edited since it was read"}
 	ApprovalDeclined        = Condition{"decline of an approval request"}
-	RevisionMissing         = Condition{"answer naming no revision"}
 	AnswerInvalid           = Condition{"answer invalid"}
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
+	FollowerSessionTooLong  = Condition{"new follower's session ID over the longest one the server stores"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 

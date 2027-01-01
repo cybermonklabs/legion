@@ -12,7 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -112,7 +113,7 @@ func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
 
-func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []core.KnownSessionForTest {
+func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []access.KnownSessionForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(ids...), nil, "alice")
 	if response.Code != http.StatusOK {
@@ -133,7 +134,7 @@ func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testi
 	got := askKnownSessions(t, handler,
 		knownNever, knownFollower, knownTitled, knownActivity, knownUntitled, knownPersonOnly,
 		knownConversation, knownDelivery, knownMention, knownFile, knownTitled, knownFollower)
-	want := []core.KnownSessionForTest{
+	want := []access.KnownSessionForTest{
 		{SessionID: knownFollower},
 		{SessionID: knownTitled, Title: new("Planner")},
 		{SessionID: knownActivity},
@@ -305,7 +306,7 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 		return token
 	}
 	personScoped := apitest.LiveNamedToken(caller.Jkt)
-	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	personScoped.ProjectScope, personScoped.Projects = cipheroauth.ProjectScopePerson, nil
 	brokerTokens := map[string]string{
 		"a broker token for a person":    broker("person", personScoped),
 		"a broker token for one project": broker("project", apitest.LiveNamedToken(caller.Jkt)),
@@ -418,7 +419,7 @@ func TestKnownSessionsLeavesOutASessionItsCallerCannotSee(t *testing.T) {
 	}
 }
 
-func knownSessionsText(sessions []core.KnownSessionForTest) string {
+func knownSessionsText(sessions []access.KnownSessionForTest) string {
 	parts := make([]string, len(sessions))
 	for index, session := range sessions {
 		title := "-"

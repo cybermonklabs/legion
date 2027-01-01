@@ -1,9 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { MyAgreementRow, MyAgreementsResponse } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { api } from "./client";
 import { MY_AGREEMENTS_PAGE, myAgreementsQuery } from "./queries";
-import type { MyAgreementRow, MyAgreementsResponse } from "./types";
 
 const restores: { mockRestore: () => void }[] = [];
 

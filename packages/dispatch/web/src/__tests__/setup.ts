@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";
@@ -16,7 +17,6 @@ import { resetTreeLineStores } from "../features/conversation-tree/tree-line-sto
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
-import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
@@ -24,6 +24,7 @@ import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { loadDialogParts } from "../features/shell/dialog-parts-store";
 import { resetQuotes } from "../features/threads/quote-reply";
+import { resetDraftStorage } from "../features/writes/draft-store";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
@@ -55,10 +56,11 @@ configure({
     }
     const left = timeLeft();
     if (left === 0) {
+      const { source } = deadlineFor(performance.now(), "setup.ts's wait guard");
       return Promise.reject(
         new Error(
-          "a wait or user action began with no time left before its row's deadline, a margin " +
-            "before the row's --timeout: refused, so the row ends here, at this line, inside its guard"
+          `a wait or user action began with no time left before its deadline, ${source}: ` +
+            "refused, so the row ends here, at this line, inside its guard"
         )
       );
     }

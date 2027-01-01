@@ -58,6 +58,10 @@ export function sessionHandoffFile(stateDirectory: string, claudePid: number): s
 
 const forkedFromFile = (handoffFile: string): string => join(dirname(handoffFile), "forked-from")
 
+export function leftSessionFile(handoffFile: string, sessionId: string): string {
+  return join(dirname(handoffFile), `${encodeURIComponent(sessionId)}.left`)
+}
+
 const ROLES_DIRECTORY = "roles"
 
 export function roleStateFile(stateDirectory: string, sessionId: string): string {

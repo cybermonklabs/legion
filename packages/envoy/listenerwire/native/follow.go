@@ -30,17 +30,20 @@ func ValidFollowedSubject(subject string) bool {
 	return true
 }
 
-// ListedTopicsSize is the bytes that topics take in a session's stored list, which
-// ListedTopicsMaxBytes bounds: each one's JSON string and one comma. A topic that moves within the
-// list, from those followed to those taken off, keeps its size.
+// ListedTopicsSize is the bytes of the JSON text of the list topics, which ListedTopicsMaxBytes bounds in
+// a session's stored list and in the record of its move.
 func ListedTopicsSize(topics []string) int {
-	size := 0
-	var text []byte
+	size := len("[")
 	for _, topic := range topics {
-		text = appendJSONString(text[:0], topic)
-		size += len(text) + 1
+		size += ListedTopicSize(topic)
 	}
-	return size
+	return max(size, len("[]"))
+}
+
+// ListedTopicSize is what topic adds to a list: its JSON string, and the comma or the bracket after it. A
+// topic that moves within the list, from those followed to those taken off, keeps its size.
+func ListedTopicSize(topic string) int {
+	return len(appendJSONString(nil, topic)) + 1
 }
 
 // FollowKind is what the native path does with a topic.
@@ -92,7 +95,7 @@ func FollowRefusal(sessionID, topic string) Refusal {
 	case under(agentTopicPrefix) && !strings.ContainsAny(agentName(topic), ".*>"):
 		return Refusal{NothingToday, SessionTopicReasonNameOfAnotherSession}
 	case under(githubRateTopicPrefix):
-		return Refusal{OnlyOldPath, SessionTopicReasonPrivateLane}
+		return Refusal{}
 	case under(agentTopicPrefix), under(roleTopicPrefix), under(legionTopicPrefix), under(envoyTopicPrefix), under(DispatchAgentPrefix), under(GithubMergeStatePrefix):
 		return Refusal{NothingToday, SessionTopicReasonPrivateLane}
 	}

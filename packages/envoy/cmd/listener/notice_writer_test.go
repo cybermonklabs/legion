@@ -61,10 +61,7 @@ func TestAnEdgeSenderGetsTheLetterOfAPublicRoleOutsideItsToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), cfg.client, role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, cfg.client, role, kept.sequence)
 	var sent contracts.Envelope
 	publish := cfg.publishDeadLetter
 	cfg.publishDeadLetter = func(ctx context.Context, subject string, notice contracts.Envelope, msgID string) error {

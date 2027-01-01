@@ -1,11 +1,10 @@
 package mergewindow_test
 
 import (
+	"fmt"
 	"math/rand"
-	"runtime"
+	randv2 "math/rand/v2"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,7 +145,8 @@ func capOutcomes(e mergewindow.Evaluation, out map[int]capOutcome) map[int]capOu
 func capEvaluate(s mergewindow.Snapshot, edges []edge, answers mergewindow.Answers) mergewindow.Evaluation {
 	clear(answers)
 	conflictFiles := []string{"s.txt"}
-	for _, q := range mergewindow.Needed(s) {
+	w := mergewindow.NewPassWindow(s)
+	for _, q := range w.Needed() {
 		verdict, files := conflicts.VerdictClean, []string{}
 		if slices.Contains(edges, edge{q.Head, q.Protected}) {
 			verdict, files = conflicts.VerdictConflict, conflictFiles
@@ -154,7 +154,8 @@ func capEvaluate(s mergewindow.Snapshot, edges []edge, answers mergewindow.Answe
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] =
 			conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
 	}
-	return mergewindow.Evaluate(s, answers)
+	e := w.Evaluate(answers)
+	return e
 }
 
 type capOracle struct {
@@ -208,7 +209,6 @@ type capTrial struct {
 	numbers       []int
 	unread        []int
 	got, possible [23]capOutcome
-	judged        chan struct{}
 }
 
 func (d *capTrial) judge(answers mergewindow.Answers, out map[int]capOutcome) {
@@ -257,21 +257,6 @@ func (c *capChoices) next() bool {
 	return false
 }
 
-func capJudge(trials []capTrial) *sync.WaitGroup {
-	var next atomic.Int64
-	judges := new(sync.WaitGroup)
-	for range runtime.GOMAXPROCS(0) {
-		judges.Go(func() {
-			answers, out := make(mergewindow.Answers), make(map[int]capOutcome)
-			for k := next.Add(1) - 1; k < int64(len(trials)); k = next.Add(1) - 1 {
-				trials[k].judge(answers, out)
-				close(trials[k].judged)
-			}
-		})
-	}
-	return judges
-}
-
 func TestQueueCapCompletionInvariant(t *testing.T) {
 	t.Parallel()
 	t.Run("stacks and holders", func(t *testing.T) {
@@ -316,14 +301,16 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 			if len(unread) == 0 || len(unread) > 4 {
 				continue
 			}
-			trials = append(trials, capTrial{iter: iter, sample: c, read: s, numbers: numbers, unread: unread, judged: make(chan struct{})})
+			trials = append(trials, capTrial{iter: iter, sample: c, read: s, numbers: numbers, unread: unread})
 		}
-		judges := capJudge(trials)
+		inParallel(len(trials), func() func(int) {
+			answers, out := make(mergewindow.Answers), make(map[int]capOutcome)
+			return func(k int) { trials[k].judge(answers, out) }
+		})
 		var oracle capOracle
 		var evaluatedWorlds int
 		for k := range trials {
 			d := &trials[k]
-			<-d.judged
 			evaluatedWorlds += 1 << len(d.unread)
 			for n, kind := range d.got {
 				if kind == 0 {
@@ -335,7 +322,6 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				oracle.check(t, d.iter, n, kind, d.possible[n], false)
 			}
 		}
-		judges.Wait()
 		oracle.report(t, true)
 		t.Logf("evaluated %d eligible partial inputs from %d draws and evaluated %d completions", len(trials), draws, evaluatedWorlds)
 	})
@@ -345,6 +331,7 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 	}{
 		{"equal ranks", 2}, {"recorded entries", 100}, {"moving heads", 200}, {"unread ranks", 150}, {"two unread ranks", 100},
 		{"impossible heads", 102}, {"rank-only candidates", 100}, {"unread queue place", 100}, {"unread stack", 100},
+		{"unread places of others", 936},
 	} {
 		scenario := cases.scenario
 		t.Run(scenario, func(t *testing.T) {
@@ -374,7 +361,7 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				if got == 0 || want == 0 {
 					t.Fatalf("UNKNOWN: %s trial %d did not compare #%d", scenario, iter, subject)
 				}
-				requireJudged := scenario == "recorded entries" || scenario == "impossible heads" || scenario == "rank-only candidates"
+				requireJudged := scenario == "recorded entries" || scenario == "impossible heads" || scenario == "rank-only candidates" || scenario == "unread places of others"
 				oracle.check(t, iter, subject, got, want, requireJudged)
 				if scenario == "unread queue place" && want&(want-1) != 0 && got != capUnread {
 					t.Fatalf("trial %d: verdict %03b must be Not judged when queue readings disagree (%03b)", iter, got, want)
@@ -396,7 +383,12 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 	low := func() bool { return c.intN(2) == 0 }
 	var rank int
 	drawRank := func() { rank = 15 + c.intN(50) }
-	known := func(n int) mergewindow.PullRequest { return pull(n, issueAt("ACME", rank)) }
+	known := func(n int) mergewindow.PullRequest {
+		if rank == 0 {
+			panic("queue cap fixture " + scenario + " builds a known pull request before it draws its rank")
+		}
+		return pull(n, issueAt("ACME", rank))
+	}
 	switch scenario {
 	case "equal ranks":
 		limit := 1 + c.intN(2)
@@ -543,6 +535,44 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 		return snapshot(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), []mergewindow.Snapshot{
 			snapshot(capReady.apply), snapshot(func(p *mergewindow.PullRequest) { p.Stack = nil }),
 		}
+	case "unread places of others":
+		limit := 1 + c.intN(3)
+		rank = 50
+		others := []int{rank - 30, rank, rank + 30}
+		var entries []mergewindow.QueueEntry
+		if low() {
+			entries = inQueue(90)
+		}
+		places := make([]int, 1+c.intN(3))
+		for k := range places {
+			places[k] = others[c.intN(3)]
+		}
+		contender := append([]int{0}, others...)[c.intN(4)]
+		snapshot := func(read bool, queuedMask int) mergewindow.Snapshot {
+			queue := slices.Clone(entries)
+			prs := []mergewindow.PullRequest{known(10)}
+			for k, place := range places {
+				p := pull(11+k, issueAt("ACME", place), capNoApproval.apply)
+				switch {
+				case read:
+					p.Unread = []string{mergewindow.UnreadQueue}
+				case queuedMask&(1<<k) != 0:
+					queued(&p)
+					queue = append(queue, mergewindow.QueueEntry{Number: p.Number, Head: p.Head, Position: len(queue) + 1})
+				}
+				prs = append(prs, p)
+			}
+			if contender != 0 {
+				prs = append(prs, pull(20, issueAt("ACME", contender)))
+			}
+			return capped(limit, queue, prs...)
+		}
+		var completions []mergewindow.Snapshot
+		readings := 1 << len(places)
+		for mask := range readings {
+			completions = append(completions, snapshot(false, mask))
+		}
+		return snapshot(true, 0), completions
 	}
 	panic("unknown queue cap fixture")
 }
@@ -598,5 +628,120 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 	t.Logf("%d heads: Evaluate used %s of CPU time on its thread (limit %s)", count, best, limit)
 	if best >= limit {
 		t.Errorf("evaluating %d heads uses %s or more of CPU time", count, limit)
+	}
+}
+
+type capPlaceTrial struct {
+	snapshot           mergewindow.Snapshot
+	edges              []edge
+	contenders, places int
+}
+
+func drawCapPlaceTrial(r *randv2.Rand, iter int) capPlaceTrial {
+	places := 2 + r.IntN(3)
+	contenders := 2 + r.IntN(3)
+	prs := make([]mergewindow.PullRequest, 0, contenders+places)
+	for k := range contenders {
+		prs = append(prs, pull(10+k, issueAt("ACME", 1+r.IntN(5))))
+	}
+	mode := iter % 4
+	for k := range places {
+		p := pull(30+k, issueAt("ACME", 1+r.IntN(5)), capNoApproval.apply)
+		p.Unread = []string{mergewindow.UnreadQueue}
+		if mode == 1 && k == 0 {
+			atHead(prs[r.IntN(contenders)].Head)(&p)
+		}
+		if mode == 2 {
+			layerOf(9, "main")(&p)
+			if k > 0 {
+				layerOf(9, prs[len(prs)-1].HeadRef)(&p)
+			}
+		}
+		if mode == 3 && k == 0 {
+			layerOf(9, "main")(&prs[0])
+			layerOf(9, prs[0].HeadRef)(&p)
+		}
+		prs = append(prs, p)
+	}
+	var edges []edge
+	for a := range prs {
+		for b := range prs {
+			if a != b && r.IntN(5) == 0 {
+				edges = append(edges, edge{prs[a].Head, prs[b].Head})
+			}
+		}
+	}
+	s := capped(1+r.IntN(4), nil, prs...)
+	if iter%5 == 0 {
+		s.Queue = inQueue(90)
+	}
+	return capPlaceTrial{snapshot: s, edges: edges, contenders: contenders, places: places}
+}
+
+func checkCapPlaceTrials(t *testing.T, trials []capPlaceTrial, first int) {
+	var oracle capOracle
+	answers := make(mergewindow.Answers)
+	got, out := make(map[int]capOutcome), make(map[int]capOutcome)
+	for k, c := range trials {
+		iter := first + k
+		s := c.snapshot
+		capOutcomes(capEvaluate(s, c.edges, answers), got)
+		possible := make([]capOutcome, 10+c.contenders)
+		for mask := range 1 << c.places {
+			v := s
+			v.PullRequests, v.Queue = slices.Clone(s.PullRequests), slices.Clone(s.Queue)
+			for bit := range c.places {
+				p := &v.PullRequests[c.contenders+bit]
+				p.Unread = nil
+				if mask&(1<<bit) != 0 {
+					p.Queued = true
+					v.Queue = append(v.Queue, mergewindow.QueueEntry{Number: p.Number, Head: p.Head, Position: len(v.Queue) + 1})
+				}
+			}
+			capOutcomes(capEvaluate(v, c.edges, answers), out)
+			for n := 10; n < 10+c.contenders; n++ {
+				if out[n] == 0 {
+					t.Fatalf("UNKNOWN: trial %d omitted #%d from a completion", iter, n)
+				}
+				possible[n] |= out[n]
+			}
+		}
+		for n := 10; n < 10+c.contenders; n++ {
+			if got[n] == 0 {
+				t.Fatalf("UNKNOWN: trial %d did not compare #%d", iter, n)
+			}
+			wrong := got[n] == capPass && possible[n] != capPass || got[n] == capWait && possible[n]&capPass != 0
+			if wrong && oracle.wrongPass+oracle.wrongWait < 3 {
+				var prs []string
+				for _, p := range s.PullRequests {
+					prs = append(prs, fmt.Sprintf("#%d %s %s<-%s %s approved=%t unread=%v", p.Number, p.Head, p.BaseRef, p.HeadRef, p.Rank.IssueKey, p.GitHubReadiness != nil && p.GitHubReadiness.Review == "APPROVED", p.Unread))
+				}
+				t.Logf("trial %d: cap %d, queue %v, conflicts %v, pull requests %q", iter, s.QueueCap, s.Queue, c.edges, prs)
+			}
+			oracle.check(t, iter, n, got[n], possible[n], false)
+		}
+	}
+	oracle.report(t, true)
+}
+
+// TestQueueCapTriesTheUnreadQueuePlacesOfOthers compares each verdict with every reading of the
+// unread queue places of pull requests with no approval, which the cap gives no place: caps of
+// one to four, two to four such places, two to four contenders at five ranks with ties, random
+// conflicts, a place at a contender's head, places stacked on each other, and a place stacked on
+// a contender. No contender may pass where a reading makes it wait, nor wait where one frees it.
+func TestQueueCapTriesTheUnreadQueuePlacesOfOthers(t *testing.T) {
+	t.Parallel()
+	r := randv2.New(randv2.NewPCG(8675309, 10216))
+	trials := make([]capPlaceTrial, 6000)
+	for k := range trials {
+		trials[k] = drawCapPlaceTrial(r, k)
+	}
+	const parts = 4
+	for part := range parts {
+		first, end := part*len(trials)/parts, (part+1)*len(trials)/parts
+		t.Run(fmt.Sprintf("trials %d to %d", first, end-1), func(t *testing.T) {
+			t.Parallel()
+			checkCapPlaceTrials(t, trials[first:end], first)
+		})
 	}
 }

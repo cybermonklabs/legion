@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -152,7 +154,7 @@ func (r *xpRig) read(hint intake.IssueHint) {
 	case <-time.After(time.Minute):
 		r.t.Fatalf("the issue worker did not finish its read of %s within a minute", hint.Issue)
 	}
-	(&gcRig{t: r.t, queue: r.queue}).settle()
+	r.settle()
 }
 
 func (r *xpRig) pass() {
@@ -245,6 +247,57 @@ func TestATodoOlderThanTheStopNoticeKeepsTheLocalRootUnderAnotherProjectHeld(t *
 	r.pass()
 	if r.slotted() {
 		t.Fatalf("%s, still held, took an admission slot after the older todo", xpRoot)
+	}
+}
+
+func TestASessionTodoCannotClearItsParkOfARootLinkedToAnotherProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		lifecycle bool
+	}{
+		{name: "older Dispatch"},
+		{name: "lifecycle snapshot", lifecycle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newXPRig(t, xpShape{})
+			ctx := t.Context()
+			session := dispatch.Actor{Kind: "session", ID: "outside-session"}
+			move := func(status string) intake.IssueHint {
+				r.board.setStatus(xpRoot, status)
+				return r.board.store(xpRoot, "issue.updated", session, map[string]any{
+					"key": xpRoot, "title": xpRoot, "status": status, "rank": "Y", "labels": []string{dispatch.LegionLabel},
+					"resolved_repo": gcRepo, "changed": []string{"status"}, "parent": xpParent,
+				})
+			}
+			park, todo := move("backlog"), move("todo")
+			snapshot, err := r.board.WorkflowSnapshot(ctx, xpRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if local := r.issue(); snapshot.Parent != nil || local.Tree != xpRoot || intake.ParentKey(local.Parent) != xpParent {
+				t.Fatalf("want a root linked to %s with no task binding, got %+v and binding %+v", xpParent, local, snapshot.Parent)
+			}
+			if tc.lifecycle {
+				actor := report.TaskLifecycleActor{Kind: session.Kind, ID: session.ID}
+				snapshot.Lifecycle = &report.TaskLifecycle{
+					Last: &report.TaskLifecycleEvent{ID: park.Event, Seq: park.Revision, Cause: "backlog", By: xpRoot, BySeq: park.Revision,
+						Actor: actor, Status: "backlog", Parent: xpParent, Labeled: true},
+					Resumed: &report.TaskLifecycleEvent{ID: todo.Event, Seq: todo.Revision, By: xpRoot, BySeq: park.Revision, ClearsSeq: park.Revision,
+						Actor: actor, Status: "todo", Parent: xpParent, Labeled: true},
+				}
+			}
+			hint := intake.IssueHint{Issue: xpRoot, Revision: todo.Revision, Reload: true}
+			if err := r.queue.reconcileSnapshot(ctx, hint, snapshot, r.queue.reconcileEventReader()); err != nil {
+				t.Fatal(err)
+			}
+			got := r.issue()
+			t.Logf("hold %q at %d, generation %d, readmitted at %d", got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq)
+			if got.StoppedBy != xpRoot || got.StopSeq != park.Revision || got.Generation != 1 || got.ReadmittedSeq != 0 {
+				t.Fatalf("the session's Todo at %d must leave the root held by its park at %d", todo.Revision, park.Revision)
+			}
+		})
 	}
 }
 

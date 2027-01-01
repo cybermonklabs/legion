@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -15,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
@@ -61,7 +64,7 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
-	if options.TaskByCommand && taskRuntimeRole(definition.Role) != claim.RoleImplementer {
+	if options.TaskByCommand && !claim.ByCommand(taskRuntimeRole(definition.Role)) {
 		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
 	}
 	var text strings.Builder
@@ -82,6 +85,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 					text.WriteString(" Set `event` to `COMMENT`.")
 				} else {
 					text.WriteString(" Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review.")
+					text.WriteString(" If this head only adds a merge of the base branch, GitHub's `reviewDecision` is already `APPROVED`, and that approval covers all of the pull request's own changes, set `event` to `COMMENT` for a correct merge or `REQUEST_CHANGES` for a faulty one. A merge whose hand-resolved conflicts only combine the two sides counts as such a merge; any other edit in it is a change to the pull request. Do not post a new `APPROVE` for such a merge.")
 				}
 				fmt.Fprintf(&text, " Check that GitHub's `base.repo.id` is `%d` and pull request `id` is `%d`.", p.RepositoryID, p.PullID)
 				text.WriteString(" Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.")
@@ -104,10 +108,16 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			if r.ID != "" && r.Run == source.ID && r.Launch != 0 {
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
 			}
+			if word := report.HandoffPhase(source.Definition.Role); word != "" && r.HandoffID != "" &&
+				r.HandoffVersion > 0 && r.Issue != "" && r.Session != "" {
+				fmt.Fprintf(&text, "Handoff %s from session %s. Read it with `dispatch handoff-read --issue %s --phase %s --version %d`.\n",
+					r.HandoffID, r.Session, r.Issue, word, r.HandoffVersion)
+			}
 			text.WriteString(r.Body)
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
+	writeTaskBriefCurrentCheckFailures(&text, snapshot, p, claim.Role(definition.Role))
 	for _, failure := range snapshot.CIFailures {
 		if failure.Fix != attempt.ID {
 			continue
@@ -123,8 +133,11 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
 	if options.TaskByCommand {
-		text.WriteString("\n\n" + taskway.ReportSection)
-		return text.String(), nil
+		work := text.String()
+		if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
+			work = supervise.MergingTaskByCommand(work, launch.Issue, options.CommentReviews)
+		}
+		return work + "\n\n" + reportedTask(snapshot, attempt, definition, p).ReportSection(), nil
 	}
 
 	at := phase.Phase("step")
@@ -149,6 +162,46 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	encoded, _ := json.Marshal(identity)
 	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
 	return text.String(), nil
+}
+
+func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, placement report.Placement, role claim.Role) {
+	if !snapshot.Open || role == claim.RoleMerger || role == claim.RoleRetro {
+		return
+	}
+	pull := taskLaunchPull(snapshot, placement.Repository, placement.PullRequest, nil, false)
+	if pull == nil || pull.State != "open" || pull.Head == "" || taskMergerRuns(snapshot, *pull) {
+		return
+	}
+	seen := make(map[string]bool)
+	for _, set := range snapshot.Checks {
+		if set.Head != pull.Head || !strings.EqualFold(set.Repository, pull.Repository) {
+			continue
+		}
+		for _, check := range set.Checks {
+			if seen[check.ID] || !workflow.CIFailed(check.State, check.Reason, check.CI) {
+				continue
+			}
+			seen[check.ID] = true
+			text.WriteString("\n\n")
+			text.WriteString(workflow.CheckFailureMessage(snapshot.Issue, pull.Repository, pull.Number, check.ID, pull.Head))
+		}
+	}
+}
+
+// reportedTask is what the end of a task's text tells its agent about the report. Dispatch takes a
+// failed task by its ID alone, which the rest of the text does not give.
+func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, p report.Placement) taskway.Task {
+	task := taskway.Task{Role: definition.Role, Type: definition.Type, Production: legacyProductionTask(definition.BlockID),
+		Revision: p.Revision, Repository: p.Repository, PullRequest: p.PullRequest}
+	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Key == attempt.TaskKey && slot.Serves != nil
+	})
+	for _, input := range attempt.Inputs {
+		if source, found := taskAttemptOf(snapshot, input.Attempt); found && input.Attests {
+			task.Judges = append(task.Judges, source.Task)
+		}
+	}
+	return task
 }
 
 func writeTaskBriefSection(text *strings.Builder, heading, body string) {
@@ -265,5 +318,5 @@ func taskBriefReportPath(issue, attempt, receipt string) string {
 }
 
 func taskUsesReviewRange(task dispatch.WorkflowTask) bool {
-	return !strings.HasPrefix(task.BlockID, "generated/production/") && report.IsReviewTaskRole(task.Role, task.Type)
+	return !legacyProductionTask(task.BlockID) && report.IsReviewTaskRole(task.Role, task.Type)
 }

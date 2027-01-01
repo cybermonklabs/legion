@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,6 +29,7 @@ import (
 // it is answered 503 with Retry-After: 1, and the session's own registration with the refused topic is
 // answered 403. Nothing of the session changes in any of them. The session's own registration without
 // that topic is stored at an edge, and is answered 503 where it would lose a private project.
+// Each refusal is counted once, by its cause. Control: answer it with no cause, and it is counted as other.
 func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T) {
 	t.Parallel()
 	both := []string{"INFRA", "PRIV"}
@@ -42,11 +44,12 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 			closed  bool
 			failing bool
 			want    int
+			cause   refusal.Cause
 		}{
-			{"its own topics", false, false, false, http.StatusForbidden},
-			{"a refused topic", true, false, false, http.StatusForbidden},
-			{"a refused topic, no store open", true, true, false, http.StatusServiceUnavailable},
-			{"a refused topic, the read fails", true, false, true, http.StatusServiceUnavailable},
+			{"its own topics", false, false, false, http.StatusForbidden, refusal.RegistrationNotProven},
+			{"a refused topic", true, false, false, http.StatusForbidden, refusal.RegistrationNotProven},
+			{"a refused topic, no store open", true, true, false, http.StatusServiceUnavailable, refusal.KnownRecordUnreadable},
+			{"a refused topic, the read fails", true, false, true, http.StatusServiceUnavailable, refusal.KnownRecordUnreadable},
 		} {
 			t.Run(listener.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -59,6 +62,7 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 					c.private.makePrivate(t, "INFRA")
 					c.private.makePrivate(t, "PRIV")
 				}
+				counted := countsRefusals(c.rig.deps)
 				reads := &knownLeaderReads{}
 				c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
 				reads.open(t, c.rig.url)
@@ -104,6 +108,7 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 				recorder := httptest.NewRecorder()
 				c.rig.handler.ServeHTTP(recorder, brokerTokenRequest(t, stranger, http.MethodPost, "/v1/interests/subscribe", "access-token-of-eve", consumerRegistration(accessSession, "epoch-1", asked...)))
 				requireStatus(t, recorder, row.want, "the other person's registration of the session")
+				counted(t, row.cause, 1)
 				if retry := recorder.Header().Get("Retry-After"); (row.want == http.StatusServiceUnavailable) != (retry == "1") {
 					t.Errorf("the answer %d has Retry-After %q, want 1 with a 503 alone", recorder.Code, retry)
 				}

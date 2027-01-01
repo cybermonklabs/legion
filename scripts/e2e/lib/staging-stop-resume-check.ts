@@ -39,7 +39,9 @@ export function requireObservation(condition: unknown, detail: string): asserts 
 }
 
 export function timestamp(value: string) {
-  const match = typeof value === "string" && /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.exec(value);
+  const match =
+    typeof value === "string" &&
+    /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.exec(value);
   return match ? Date.parse(match[1] + match[3]) + Number(match[2] ?? 0) * 1000 : NaN;
 }
 
@@ -56,8 +58,10 @@ export function isDirectUser(event: DispatchEvent, user: string) {
 export function readCommittedEvents(subject: StagingSubject, pages: DispatchEventPage[]) {
   const start = timestamp(subject.startedAt);
   const end = timestamp(subject.endedAt);
-  requireObservation(subject.store && subject.project && subject.issue && subject.user && start < end,
-    "The staging subject needs a recorded store, project, issue, user and time window");
+  requireObservation(
+    subject.store && subject.project && subject.issue && subject.user && start < end,
+    "The staging subject needs a recorded store, project, issue, user and time window"
+  );
   let sequence = subject.baselineSequence;
   requireObservation(Number.isSafeInteger(sequence) && sequence >= 0, "Missing baseline sequence");
   const ids = new Set<number>();
@@ -68,23 +72,39 @@ export function readCommittedEvents(subject: StagingSubject, pages: DispatchEven
   for (const page of pages) {
     requireObservation(page?.store === subject.store, "Event page belongs to a different store");
     const { request, response } = page;
-    requireObservation(request?.method === "GET" &&
-      request.path === `/api/v1/issues/${encodeURIComponent(subject.issue)}/events` &&
-      request.query && Object.keys(request.query).length === 2, "Capture used a different issue event route or query");
+    requireObservation(
+      request?.method === "GET" &&
+        request.path === `/api/v1/issues/${encodeURIComponent(subject.issue)}/events` &&
+        request.query &&
+        Object.keys(request.query).length === 2,
+      "Capture used a different issue event route or query"
+    );
     const { after, limit } = request.query;
-    requireObservation(more && after === sequence && Number.isSafeInteger(limit) && limit > 0 && limit <= 200,
-      "Event pages are missing, repeated or out of order");
-    requireObservation(response?.status === 200 && Array.isArray(response.body) && response.body.length <= limit,
-      "Invalid issue event response");
+    requireObservation(
+      more && after === sequence && Number.isSafeInteger(limit) && limit > 0 && limit <= 200,
+      "Event pages are missing, repeated or out of order"
+    );
+    requireObservation(
+      response?.status === 200 && Array.isArray(response.body) && response.body.length <= limit,
+      "Invalid issue event response"
+    );
     more = response.body.length === limit;
     for (const event of response.body) {
-      requireObservation(event.project === subject.project && event.issue_key === subject.issue,
-        "Original event belongs to a different project or issue");
+      requireObservation(
+        event.project === subject.project && event.issue_key === subject.issue,
+        "Original event belongs to a different project or issue"
+      );
       requireObservation(event.seq === ++sequence, "Original events are not contiguous");
-      requireObservation(Number.isSafeInteger(event.id) && event.id > 0 && !ids.has(event.id), "Original event ID is missing or repeated");
+      requireObservation(
+        Number.isSafeInteger(event.id) && event.id > 0 && !ids.has(event.id),
+        "Original event ID is missing or repeated"
+      );
       ids.add(event.id);
       const time = timestamp(event.created_at);
-      requireObservation(time >= previousTime && time <= end, "Original event is outside the current observation window");
+      requireObservation(
+        time >= previousTime && time <= end,
+        "Original event is outside the current observation window"
+      );
       previousTime = time;
       records.push(event);
     }
@@ -109,14 +129,22 @@ export function stagingMovesFromEvents(subject: StagingSubject, events: Dispatch
       requireObservation(!backlog, "Repeated Backlog transition");
       backlog = event;
     } else if (backlog && !todo) {
-      requireObservation(status === "todo", "Backlog must continue to the original Todo transition");
+      requireObservation(
+        status === "todo",
+        "Backlog must continue to the original Todo transition"
+      );
       todo = event;
     }
   }
   requireObservation(backlog && todo, "Expected two committed status events for Backlog and Todo");
-  for (const [name, event] of [["Backlog", backlog], ["Todo", todo]] as const) {
-    requireObservation(isDirectUser(event, subject.user),
-      `${name} must be the enrolled person's proven direct move without an acting session`);
+  for (const [name, event] of [
+    ["Backlog", backlog],
+    ["Todo", todo],
+  ] as const) {
+    requireObservation(
+      isDirectUser(event, subject.user),
+      `${name} must be the enrolled person's proven direct move without an acting session`
+    );
   }
   return { backlog: backlog.seq, todo: todo.seq };
 }

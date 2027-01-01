@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/followers/server.go
++++ b/packages/envoy/internal/fanout/followers/server.go
+@@ -83,7 +83,7 @@
+ 	list := s.memory.PrivateList()
+ 	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: list.doubt(s.now())}
+ 	answer := native.FanoutAnswer{V: native.FanoutQuestionVersion, Slice: uint64(slice), LogID: reading.LogID, LogSeq: reading.LogSeq}
+-	if mailrules.ClosedLane(question.Topic) {
++	if mailrules.ClosedLane(question.Topic) && slice < 0 {
+ 		return answer
+ 	}
+ 	for _, follower := range reading.Followers {

@@ -41,7 +41,7 @@ type queueingListener struct {
 	registryOnlyReads int
 }
 
-const stoppedLastSeen = 1762000000000
+const StoppedLastSeen = 1762000000000
 
 func NewQueueingListener(t *testing.T, sessions map[string]FakeSession) *queueingListener {
 	t.Helper()
@@ -72,7 +72,7 @@ func LiveRow(id string, session FakeSession) map[string]any {
 	return map[string]any{
 		"session_id": id, "title": session.Title, "machine_id": "m1", "host": "m1",
 		"capabilities": session.Capabilities, "topics": []string{}, "roles": []string{},
-		"last_seen": stoppedLastSeen, "state": envoy.StateLive,
+		"last_seen": StoppedLastSeen, "state": envoy.StateLive,
 	}
 }
 
@@ -107,7 +107,7 @@ func (l *queueingListener) writeRegistry(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"session_id": sessionID, "state": envoy.StateStopped, "last_seen": stoppedLastSeen,
+		"session_id": sessionID, "state": envoy.StateStopped, "last_seen": StoppedLastSeen,
 		"title": session.Title, "capabilities": session.Capabilities, "topics": []string{},
 	})
 }
@@ -151,7 +151,7 @@ func (l *queueingListener) writeSend(t *testing.T, w http.ResponseWriter, r *htt
 		"recipient_state": envoy.StateLive, "state": envoy.SendStateConnected,
 	}
 	if stopped {
-		answer["state"], answer["last_seen"] = envoy.SendStateStopped, stoppedLastSeen
+		answer["state"], answer["last_seen"] = envoy.SendStateStopped, StoppedLastSeen
 	}
 	if session.Stopped {
 		answer["recipient_state"] = envoy.StateGone

@@ -1,6 +1,6 @@
 {
   "type": "error",
-  "sub": "timeline-1",
-  "code": "DELIVERY_NOT_CONFIGURED",
-  "message": "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery"
+  "sub": "legion-1",
+  "code": "LEGION_NOT_CONFIGURED",
+  "message": "this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon"
 }

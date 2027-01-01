@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,26 +25,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type openAPIDocuments map[core.ApiVersionForTest]map[string]any
+type openAPIDocuments map[string]map[string]any
 
 func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
 	t.Helper()
+	files, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatalf("render the OpenAPI documents: %v", err)
+	}
+	roots := map[string]string{
+		api.OpenAPIDocumentPath:         core.VersionPrefix(core.ApiV1ForTest),
+		api.OpenAPIV2DocumentPath:       core.VersionPrefix(core.ApiV2ForTest),
+		api.OpenAPIInternalDocumentPath: core.InternalPrefix,
+	}
 	documents := openAPIDocuments{}
-	for _, version := range testserver.OpenAPIVersions {
-		node, _ := testserver.ReadOpenAPITreeOf(t, version)
-		documents[version], _ = node.(map[string]any)
+	for _, file := range files {
+		root, described := roots[file.Path]
+		if !described {
+			continue
+		}
+		var document map[string]any
+		if err := json.Unmarshal(file.Bytes, &document); err != nil {
+			t.Fatalf("read the emitted %s: %v", file.Path, err)
+		}
+		documents[root] = document
 	}
 	return documents
 }
 
 func (d openAPIDocuments) of(t *testing.T, pattern string) map[string]any {
 	t.Helper()
-	for version, document := range d {
-		if strings.HasPrefix(pattern, fmt.Sprintf("/api/v%d/", version)) {
+	for root, document := range d {
+		if strings.HasPrefix(pattern, root+"/") {
 			return document
 		}
 	}
-	t.Fatalf("no OpenAPI document is of the version of %s", pattern)
+	t.Fatalf("no OpenAPI document describes %s", pattern)
 	return nil
 }
 
@@ -284,6 +301,93 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 	}
 }
 
+func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
+	t.Parallel()
+	reason := "The **rollback** step is missing." + apitest.AgentFooter
+	quoted := "\uFEFF_a_ b" + apitest.AgentFooter
+	const item = "/11111111-1111-4111-8111-111111111111#b1"
+	paragraph := func(content string) json.RawMessage {
+		return json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` + content + `]}]}`)
+	}
+	const (
+		footer   = `{"type":"html","attrs":{"value":"\u003c!-- legion: {\"session\":\"s\",\"phase\":\"p\"} --\u003e"}}`
+		emphasis = `{"type":"text","text":"a","marks":[{"type":"emphasis","attrs":{"marker":"*"}}]},{"type":"text","text":" b "}`
+		rollback = `{"type":"text","text":"The "},{"type":"text","text":"rollback","marks":[{"type":"strong","attrs":{"marker":"*"}}]},{"type":"text","text":" step is missing. "}`
+	)
+	reasonTree, reasonBodyTree := paragraph(rollback+","+footer), paragraph(rollback)
+	replyTree := paragraph(emphasis)
+	pieceTree := paragraph(`{"type":"text","text":"` + "\uFEFF" + `_a_ b "}`)
+	quotedTree := paragraph(emphasis + "," + footer)
+	review := model.ArtifactReviewEventPayload{Reason: &reason}
+	issue := model.IssueEventPayload{Issue: model.Issue{Components: model.IssueComponents{Mode: "none", Reason: &reason}}}
+	moved := model.IssueEventPayload{Reason: &quoted}
+	for _, event := range []struct {
+		what, kind string
+		payload    any
+		want       map[string]json.RawMessage
+	}{
+		{"an approval", "artifact.approved", review, map[string]json.RawMessage{"payload.reason": reasonTree}},
+		{"a request for changes", "artifact.changes_requested", review, map[string]json.RawMessage{"payload.reason": reasonTree}},
+		{"a rename of a reviewed document", "artifact.renamed",
+			map[string]any{"artifact": model.Artifact{Approval: &model.ArtifactApproval{State: "approved", Reason: &reason}}},
+			map[string]json.RawMessage{"payload.artifact.approval.reason": reasonTree}},
+		{"a new issue", "issue.created", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
+		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
+		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
+		{"a recorded plan", model.PlanRecordedEventType,
+			model.PlanRecordedEventPayload{PlanRecord: model.PlanRecord{Tasks: []model.PlanTask{
+				{ID: "default"}, {Text: reason, RolePrompt: &reason}, {Text: quoted, RolePrompt: &reason},
+			}}},
+			map[string]json.RawMessage{
+				"payload.tasks.1.text": reasonTree, "payload.tasks.1.role_prompt": reasonTree,
+				"payload.tasks.2.text": quotedTree, "payload.tasks.2.role_prompt": reasonTree,
+			}},
+		{"a write of requirements, checks and moved posts", model.NodeChangedEventType,
+			model.NodeChangedEventPayload{Nodes: []model.ChangedNode{
+				{Kind: "requirement", Text: reason}, {Kind: "check"},
+				{Kind: "check", Text: quoted, Fields: map[string]string{"negative_control": reason}},
+				{Kind: "ask", Text: reason}, {Kind: "comment", Text: reason},
+			}},
+			map[string]json.RawMessage{
+				"payload.nodes.0.text": reasonTree, "payload.nodes.2.text": quotedTree,
+				"payload.nodes.3.text": reasonTree, "payload.nodes.4.text": reasonBodyTree,
+			}},
+		{"an issue moved with a reason", "issue.updated", moved, map[string]json.RawMessage{"payload.reason": replyTree}},
+		{"an issue closed with a reason", "issue.closed", moved, map[string]json.RawMessage{"payload.reason": replyTree}},
+		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
+		{"a reply to a whole message", "message.answered", model.MessageEventPayload{ReplyBody: quoted},
+			map[string]json.RawMessage{"payload.reply_body": replyTree}},
+		{"a reply to one block of a message", "message.answered",
+			model.MessageEventPayload{
+				Message:   model.Message{ReplyBlock: &model.ReplyBlock{Node: "message" + item, Text: quoted}},
+				ReplyBody: quoted,
+			},
+			map[string]json.RawMessage{
+				"payload.reply_body":       pieceTree,
+				"payload.reply_block.text": pieceTree,
+			}},
+		{"a reply to one block of a comment", "comment.created",
+			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "comment" + item, Text: quoted}}},
+			map[string]json.RawMessage{"payload.reply_block.text": pieceTree}},
+		{"a comment on one block of an ask", "comment.edited",
+			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "ask" + item, Text: quoted}}},
+			map[string]json.RawMessage{"payload.reply_block.text": quotedTree}},
+		{"an answer that chose labels", "ask.answered",
+			model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{
+				Answer: &model.AskAnswer{Selected: []string{"Yes, `keep it`", "", "**No**"}},
+			}}},
+			map[string]json.RawMessage{
+				"payload.answer.selected.0": paragraph(`{"type":"text","text":"Yes, "},{"type":"text","text":"keep it","marks":[{"type":"inlineCode"}]}`),
+				"payload.answer.selected.2": paragraph(`{"type":"text","text":"No","marks":[{"type":"strong","attrs":{"marker":"*"}}]}`),
+			}},
+	} {
+		trees := core.EventDisplayTreesForTest(model.Event{Type: event.kind, Payload: event.payload})
+		if !maps.EqualFunc(trees, event.want, func(got, want json.RawMessage) bool { return bytes.Equal(got, want) }) {
+			t.Errorf("%s (%s) carries the trees\n\t%s\nwant\n\t%s", event.what, event.kind, trees, event.want)
+		}
+	}
+}
+
 // A handoff's card draws each string of its body through the renderer: every top-level field
 // that holds one, and each entry of a `proof` list that is one (handoffFields). So a read of one
 // handoff with its body carries, under the header alone, the tree of each such string keyed by
@@ -435,7 +539,7 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "VARY", "Vary", "A spec")
-	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v1/projects"} {
+	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v2/projects"} {
 		response := apitest.TreesRequest(t, handler, target, false)
 		got := slices.Sorted(slices.Values(response.Header().Values("Vary")))
 		if !slices.Equal(got, []string{"Accept-Encoding", "Authorization", "Cookie", "Dispatch-Trees", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}) {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -271,13 +272,16 @@ func TestALossIsToldWhereTheSessionAnswersNewMailBeforeTheJudgementAfterItsSlowC
 	judgement := rig.holdJudgement(t)
 	rig.land(t, held)
 	testwait.Receive(t, "the judgement after the create to read the session's record", judgement.Held())
-	rig.fake.Advance(relayRestartCallBudget())
 	frame := standIn.receive(t, 1)[0]
 	if frame.seq != next {
 		t.Fatalf("UNKNOWN: the first frame is of %d, want the new message at %d", frame.seq, next)
 	}
 	requireFrameWithoutGap(t, frame)
 	awaitAcked(t, rig.consumers, rig.sessionID, next)
+	rig.fake.Advance(relayRestartCallBudget())
+	testwait.Eventually(t, "the judgement to give up its read of the session's record", func() bool {
+		return strings.Contains(rig.harness.logs.String(), "session relay could not judge the session's expired mail")
+	})
 	judgement.Release()
 	rig.requireToldOnce(t, "after the session answered new mail", back, lost)
 }
@@ -342,7 +346,7 @@ func TestALossIsToldOnceWhereTheListenerRestartsBeforeTheJudgementAfterASlowCrea
 	testwait.Returns(t, "the listener's relays to stop", func() { rig.relays.stop(testwait.Context(t)) })
 
 	started := rig.anotherListener(t)
-	started.relays.setOwned(true)
+	started.relays.setOwned(endlessTerm())
 	started.requireToldOnce(t, "by the listener that started", back, lost)
 	started.store(t, started.inbox())
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])

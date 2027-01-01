@@ -1,0 +1,14 @@
+# nats-stores-loss-without-a-time-counts-as-earlier: a loss whose time is not known counts as one before the move.
+# package: ./internal/catchup/stores/
+# must fail: TestAStoreHasAnotherNameBeforeALoss/drawn_at_an_unknown_time
+--- a/packages/envoy/internal/catchup/stores/identity.go
++++ b/packages/envoy/internal/catchup/stores/identity.go
+@@ -55,7 +55,7 @@
+ 		}
+ 		return id + "." + i.Loss.Value
+ 	}
+-	drawnByThen := !i.Drawn.IsZero() && !i.Drawn.After(at.Add(-clocksDifferBy))
++	drawnByThen := !i.Drawn.After(at.Add(-clocksDifferBy))
+ 	if drawnByThen {
+ 		return id + "." + i.Loss.Value
+ 	}

@@ -1,15 +1,14 @@
-# nats-fanout-bucket-info-dropped: FANOUT imports no STREAM.INFO of the presence and positions buckets.
+# nats-fanout-bucket-info-dropped: FANOUT imports no STREAM.INFO of any stream.
 # package: ./infra/core/
 # must fail: TestAFanoutAccountClientReadsItsBuckets
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -336,9 +336,6 @@
- 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+@@ -386,7 +386,7 @@
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
  	}
- 
--	for _, stream := range fanoutReaderStreams() {
--		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
--	}
- 	for _, reader := range in.FanoutReaders {
- 		consumer := reader.Stream + "." + reader.Durable
- 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.RESET."+consumer, Response{})
+ 	for _, entry := range natsgrant.Fanout().Publish {
+-		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") {
++		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") && !strings.HasPrefix(entry, jsAPI+"STREAM.INFO.") {
+ 			b.service(holder(stream), FanoutAccount, entry, Response{})
+ 		}
+ 	}

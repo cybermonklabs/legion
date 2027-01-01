@@ -19,10 +19,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -30,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -37,19 +44,19 @@ import (
 
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
-		"github.(*Server).githubAccount", "asks.(*Reads).beside", "core.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "core.(*Server).IssueCoverage", "issues.(*Server).IssueEventBasis",
-		"core.(*Server).readDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
-		"issues.(*Server).ReadIssueParts", "core.(*Server).readIssueKey", "core.(*Server).ReadPersonNodes", "core.readStoredEvents", "core.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
-		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "core.DocumentAtAddress", "core.LockReasoningOwners", "core.NodeOf", "core.ReadIssueWriteRows", "core.relatedMatchKeywords",
+		"access.(*Server).agentOpenAskCounts", "github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
+		"inbox.(*Server).LoadUserAgentStates", "graphkit.queryDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
+		"issues.(*Server).ReadIssueParts", "searchkit.(*Server).readIssueKey", "graph.(*Server).ReadPersonNodes", "core.readStoredEvents", "searchkit.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
+		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "graphkit.DocumentAtAddress", "issuekit.LockReasoningOwners", "graphkit.NodeOf", "issuekit.ReadIssueWriteRows", "searchkit.relatedMatchKeywords", "searchkit.queryRelatedTermCounts",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.Closure", "refs.IssueDescendants",
-		"refs.readLinkRows", "refs.ReferencedByCount",
+		"refs.readLinkRows", "refs.ReferencedByCount", "searchkit.readBM25As", "searchkit.countMatched", "searchkit.querySearchPage", "searchkit.(*Server).openPageItems",
 	},
-	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "asks.(*Reads).InRead", "issues.(*Server).commitRunReport", "core.(*PlanBackend).visibleTitles"},
-	"its answer is the same for every caller":                          {"core.(*Server).DescribeAsk", "core.(*Server).ReadLegionIssue", "core.(*Server).PrepareIssueWrite", "core.(*Server).lockUploadDestination", "core.ReadNewComment", "core.readLegionBoardSetting"},
-	"it asks who may make one change to a record":                      {"core.readIssuePriorityStanding"},
+	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "asks.(*Reads).InRead", "issues.(*Server).commitRunReport", "going.(*PlanBackend).visibleTitles"},
+	"its answer is the same for every caller":                          {"conversationkit.(*Server).DescribeAsk", "core.(*Server).ReadLegionIssue", "issuekit.(*Server).PrepareIssueWrite", "documentkit.(*Server).LockUploadDestination", "conversationkit.ReadNewComment", "core.readLegionBoardSetting", "asking.(*Asks).StartRun", "conversationkit.askServer.HoldAsk"},
+	"it asks who may make one change to a record":                      {"issuekit.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
-	"it reads the grant a run stored, not the request's credential":    {"core.(*Server).goingGrantCallerChecked"},
+	"it reads the grant a run stored, not the request's credential":    {"going.(*Server).goingGrantCallerChecked"},
 	"it is a read that requests share":                                 {"core.(*GitHubSnippetFiles).Read"},
 }
 
@@ -67,7 +74,8 @@ var whatIsNoGate = map[string][]string{
 //
 // A gate that only another route reaches, whose words are not here, or that another service answers
 // (TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime) can still be missed. TestV2RouteTour sends
-// a request to every /api/v2 route and finds the untimed gates whose statement answers only yes or no.
+// a request to every /api/v2 route but those marked OfINFRA979, and finds the untimed gates whose
+// statement answers only yes or no.
 //
 // A row fails too where its answer starts while the request's timer is open, since an answer can wait
 // for the client: the rest of a late body, or a slow reader. It is checked at the writer the route's
@@ -77,12 +85,14 @@ var whatIsNoGate = map[string][]string{
 // The test fails where no row sends a statement that holds one of the words of UnmarkedGates, since a
 // statement rewritten without them is no longer checked.
 //
-// Controls: each timer of a gate removed alone fails this test, a row of auth_series_test.go here or in
-// the routes package, or TestALateBodysQuestionIsObservedAndItsWaitIsNot in the rest package, but for the
-// two of gateCallerScopes, the one of RefuseLimitedToken and the one of PresentedCredential, which hold
-// only work in memory and what OptionalActor's own timer holds.
-// requireAgentToken, refuseLimitedToken and gateCallerScopes stopping their timers after their
-// refusals each fail the row of a request they refuse.
+// Controls: each timer of a gate removed alone fails this test, a row of auth_series_test.go,
+// auth_series_access_test.go or auth_series_stream_test.go here, one of auth_series_test.go in the
+// routes package, or TestALateBodysQuestionIsObservedAndItsWaitIsNot in the rest package, but for the
+// two of GateCallerScopes, the ones of RefuseLimitedToken, HoldJudgeToQueries and PresentedCredential,
+// which hold only work in memory and what OptionalActor's own timer holds, and the one of
+// ReadGitHubReader, whose two reads each have a timer of their own.
+// refuseLimitedToken and GateCallerScopes stopping their timers after their refusals each fail the
+// row of a request they refuse.
 func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 	t.Parallel()
 	gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
@@ -188,6 +198,15 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	asController.SaySession(controller, own.Key, apitest.BrokerTestSession)
 
 	issue := "/api/v1/issues/" + own.Issue
+	recorded := func(verdict string) string {
+		return apitest.RecordBranchResultAsPerson(t, rig.Handler, own.Issue, person, apitest.ResultBody("k2", verdict, apitest.HeadCommit, nil)).ID
+	}
+	failed, passed := recorded("fail"), recorded("pass")
+	apitest.SeedExec(t, rig.Database, "let the later result replace the earlier one", hiddenSupersession, passed, failed)
+	apitest.SeedExec(t, rig.Database, "a refused close, as an older build stored it", `
+		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision)
+		values ($1, gen_random_uuid(), 1, '{"kind":"user","id":"alice"}', 'refused', $2, $3, 1)`,
+		own.Issue, apicode.CloseDefectOpen.Name(), own.Issue+" stays open: its defects "+failed+" still need tasks.")
 	gone := apitest.UploadDocument(t, rig.Handler, issue, "gone.md", apitest.DeletedDocumentText("gone.md", "gone_ask")).Artifact
 	testserver.AwaitSettled(t, rig.Database, gone.ID)
 	apitest.MarkDeleted(t, rig.Database, gone.ID, 1)
@@ -265,22 +284,62 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	}
 	apitest.WantStatus(t, "admit it", admit(), http.StatusOK)
 	searched := apitest.SeedSearchRecords(t, rig.Database, apitest.SeededSearchRecord{CallerID: person, Kinds: []string{"document"}, Ids: []string{own.Document}})[0]
+	remover := model.Actor{Kind: "user", ID: person}
+	testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(parent), "subscription.removed", remover, model.SubscriptionRemovedEventPayload{
+		SessionID: "ses-seen", By: remover, Topics: []string{contracts.LegacyDispatchIssueSubject(parent, ">")},
+	}, time.Time{})
+	unsubscribes := byPersonal(token, http.MethodGet, "/api/v2/agents/ses-seen/unsubscribe-requests", nil)
+	passing := "yes"
+	for kind, payload := range map[string]any{
+		model.CheckStateChangedEventType: model.CheckStateChangedEventPayload{Issue: own.Issue, State: &passing, Roles: []string{"tester"}, Results: []string{own.Result}},
+		"issue.updated": model.IssueEventPayload{
+			Issue: model.Issue{Key: own.Issue, Title: "Names a question by its document alone"},
+			ReferenceChangesPayload: model.ReferenceChangesPayload{
+				ReferencesChanged: []model.ChangedReference{{Kind: "ask", ID: own.Ask, ArtifactID: &own.Document}},
+			},
+		},
+	} {
+		testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(own.Issue), kind, remover, payload, time.Time{})
+	}
+	onGitHub := func(read func(context.Context, api.GitHubReader) error) func() *httptest.ResponseRecorder {
+		return gates.Inside(rig.Served, apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(r *http.Request) error {
+			reader, err := api.ReadGitHubReader(r.Context(), api.ServerDepsForTest(rig.Served).Store, person)
+			if err != nil {
+				return err
+			}
+			return read(r.Context(), reader)
+		})
+	}
+	checksOfCommit := onGitHub(func(ctx context.Context, reader api.GitHubReader) error {
+		_, err := reader.Commit(ctx, "acme/widgets", apitest.HeadCommit)
+		return err
+	})
 	apitest.WantStatus(t, "pin an agent", asPerson(http.MethodPatch, "/api/v2/me/marks/agent/ses-seen", map[string]any{"pinned": true})(), http.StatusOK)
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{Timeout: time.Minute, Client: rerank.KeptOrder{}}
+	rerankedKeySearch := func(key string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			asked := apitest.SearchAs("/api/v1/search/results?q="+url.QueryEscape(key), person, "a-reranked-search-of-a-key")
+			asked.Header.Set(searchkit.RerankerHeader, "on")
+			return apitest.ServeSearch(rig.Handler, asked)
+		}
+	}
 	return []apitest.GateRow{
 		{What: "a person's read of an issue", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
 		{What: "a person's read of an issue's references", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
 		{What: "a person's read of an issue's events", Gate: "core.(*Server).EventSeesUnknownReplySource", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
-		{What: "a person's read of what an issue waits on", Gate: "core.askSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/legion", nil)},
-		{What: "a person's read of the Legion board", Gate: "core.AsksSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
+		{What: "which results those events may name", Gate: "core.(*Server).readableResultRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types=issue.updated", nil)},
+		{What: "which questions and documents they may cite", Gate: "core.(*Server).readableIDs", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types="+model.CheckStateChangedEventType, nil)},
+		{What: "a person's read of what an issue waits on", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/issues/"+own.Issue+"?include=legion", nil)},
+		{What: "a person's read of the Legion board", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
 		{What: "a person's read of what a Legion daemon reported", Gate: "legion.repeatedObservations", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
 			url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))+"&to="+url.QueryEscape(time.Now().Add(time.Hour).UTC().Format(time.RFC3339)), nil)},
 		{What: "a person's read of every project's admission block", Gate: "core.MissesProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/legion/admission-blocks", nil)},
 		{What: "a person's read of an ask", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask, nil)},
 		{What: "a person's list of asks without a source", Gate: "access.Resolve", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/asks", nil)},
-		{What: "a person's comment placed under an ask", Gate: "core.resolveUnder", Status: http.StatusCreated, Send: asPerson(http.MethodPost, issue+"/comments",
+		{What: "a person's comment placed under an ask", Gate: "conversationkit.resolveUnder", Status: http.StatusCreated, Send: asPerson(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "It stands under the ask.", "under": "dispatch://" + own.Issue + "/ask/" + own.Ask})},
-		{What: "a person's comment that responds to a reply", Gate: "core.resolveUnder", Status: http.StatusCreated, Send: asPerson(http.MethodPost, issue+"/comments",
+		{What: "a person's comment that responds to a reply", Gate: "conversationkit.resolveUnder", Status: http.StatusCreated, Send: asPerson(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "It answers the reply.", "responds_to": "dispatch://" + own.Issue + "/comment/" + reply})},
 		{What: "a person's requirement that an ask informed", Gate: "conversationnodes.(*batch).informedBy", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/issues/"+own.Issue+"/node-operations",
 			map[string]any{"ops": []map[string]any{{"op": "create", "kind": "requirement", "text": "A comment keeps its place.",
@@ -288,11 +347,13 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's count of what refers to an issue", Gate: "refs.ReferencedByIssueReadable", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/reference-row-count?"+apitest.ReferenceRowsQuery("dispatch://"+own.Issue, "header").Encode(), nil)},
 		{What: "a person's read of a comment's followers", Gate: "conversations.CommentProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/comments/"+own.Comment+"/followers", nil)},
-		{What: "a person's read of their mark on a document", Gate: "api.artifactProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/documents/"+own.Document+"/read", nil)},
-		{What: "a person's read of a deleted document's block", Gate: "core.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
-		{What: "a person's read of the search's coverage", Gate: "search.(*Server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v1/search/coverage", nil)},
-		{What: "a person's search of issues for one exact key", Gate: "core.(*Server).readIssueKey", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/search?kind=issue&q="+own.Issue, nil)},
-		{What: "a person's record of the search hit they opened", Gate: "refs.TargetNodes", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v1/search-records/"+searched+"/opened-hits",
+		{What: "a person's read of their mark on a document", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/me/marks/document/"+own.Document, nil)},
+		{What: "a person's read of a deleted document's block", Gate: "graphkit.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
+		{What: "a person's reranked search of a key alone", Gate: "searchkit.(*Server).ReadSearchEngineOf", Status: http.StatusOK, Send: rerankedKeySearch(own.Issue)},
+		{What: "a person's reranked search of a key whose project is hidden from them", Gate: "searchkit.SearchParameters.keysAloneReadable", Status: http.StatusOK, Send: rerankedKeySearch(hidden.Issue)},
+		{What: "a person's read of the search's coverage", Gate: "search.(*Server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v2/search-coverage", nil)},
+		{What: "a person's search of issues for one exact key", Gate: "searchkit.(*Server).readIssueKey", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/search?kind=issue&q="+own.Issue, nil)},
+		{What: "a person's record of the search hit they opened", Gate: "refs.TargetNodes", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v2/search-records/"+searched+"/opened-hits",
 			map[string]any{"kind": "document", "id": own.Document, "rank": 1})},
 		{What: "a person's read of the roster", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of the pods of a session they see and of one their pod runs", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK,
@@ -300,49 +361,61 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of that agent's state", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
-		{What: "a person's read of their marks on agents", Gate: "core.(*Server).LeaveOutUnseenReplies", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/agents/state", nil)},
+		{What: "a person's read of their mark on a thread", Gate: "inbox.(*Server).requireSeen", Status: http.StatusOK,
+			Send: asPerson(http.MethodGet, "/api/v2/me/marks/thread/"+own.Comment, nil)},
+		{What: "a person's read of their mark on a thread that is not there", Gate: "inbox.(*Server).requireSeen", Status: http.StatusNotFound,
+			Send: asPerson(http.MethodGet, "/api/v2/me/marks/thread/"+uuid.NewString(), nil)},
 		{What: "a person's read of the earlier messages of an agent", Gate: "access.(*Server).readsSessionContent", Status: http.StatusConflict,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/"+uuid.NewString()+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil)},
-		{What: "a person's marks on a document", Gate: "access.(*Server).hiddenDocuments", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
+		{What: "a person's mark on a reply of an agent", Gate: "inbox.requireOwnReplies", Status: http.StatusBadRequest,
+			Send: asPerson(http.MethodPatch, "/api/v2/me/marks/agent/ses-seen", map[string]any{"read_replies": []string{uuid.NewString()}})},
+		{What: "a person's marks on a document", Gate: "access.(*Server).unseen", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
-		{What: "a person's marks on an ask", Gate: "access.(*Server).unseenAsks", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
+		{What: "a person's marks on an ask", Gate: "access.(*Server).unseen", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "ask", "id": own.Ask, "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}})},
 		{What: "a person's first device", Gate: "platform.(*Server).postPushSubscription", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.PushTestRequest(t, rig.Handler, http.MethodPost, apitest.PushSubscriptionsPath, person, apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
 		}},
 		{What: "a person's create under a parent, behind a blocker", Gate: "core.SeenIssueKeys", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v1/issues", child("By a person"))},
-		{What: "a credential's create under a parent, behind a blocker", Gate: "core.readCreateParent", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues", child("By a credential"))},
+		{What: "a credential's create under a parent, behind a blocker", Gate: "issuekit.ReadCreateParent", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues", child("By a credential"))},
 		{What: "a credential's create in its project", Gate: "core.ProjectVisibility", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": own.Key, "title": "Alone", "force": true})},
-		{What: "a person's read of the coverage of an issue with children", Gate: "core.seenDescendants", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/issues/"+parent+"/coverage", nil)},
-		{What: "a credential's change of a blocker", Gate: "core.readDependencyKeys", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPatch, issue, map[string]any{"parent": parent})},
+		{What: "a person's read of the coverage of an issue with children", Gate: "documentkit.seenDescendants", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/issues/"+parent+"/coverage", nil)},
+		{What: "a credential's change of a blocker", Gate: "core.ReadDependencyKeys", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPatch, issue, map[string]any{"parent": parent})},
 		{What: "a credential's comment on an issue", Gate: "core.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/comments", map[string]any{"body": "Seen."})},
 		{What: "a credential's change of an issue's status", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "todo"})},
 		{What: "a credential's result of a check", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))},
 		{What: "a credential's retraction of a result", Gate: "core.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+own.Result+"/retract", map[string]any{"reason": "It read another commit."})},
+		{What: "a person's retraction of a result that explains an earlier one", Gate: "core.SeesResult", Status: http.StatusOK,
+			Send: asPerson(http.MethodPut, "/api/v2/results/"+passed+"/state", map[string]any{"state": "retracted", "reason": "It read another commit."})},
+		{What: "a person's read of a refused close that an older build stored", Gate: "core.defectsOfOlderRefusal", Status: http.StatusOK,
+			Send: asPerson(http.MethodGet, workflow+"/close", nil)},
+		{What: "a person's comment, whose answer names the events they see", Gate: "core.(*Server).seenWriteEvents", Status: http.StatusCreated,
+			Send: asPerson(http.MethodPost, issue+"/comments", map[string]any{"body": "Which events does it write?"})},
 		{What: "a credential's read of a head's checks", Gate: "delivery.(*Server).getCIVerification", Status: http.StatusNotFound, Send: by(apitest.ScopedToken, http.MethodGet, apitest.CiVerificationPath(own.Issue, apitest.CiVerificationHead()), nil)},
-		{What: "a person's stream of an ask's rewrite", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/asks/"+own.Ask+"/rewrites/stream", nil)},
-		{What: "an approve-only token's answer to an ask", Gate: "api.askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's rewrite of an ask", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusServiceUnavailable, Send: asPerson(http.MethodPut, "/api/v2/asks/"+own.Ask+"/rewrite", nil)},
+		{What: "a person's stream of an ask's rewrite at its replaced address", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/asks/"+own.Ask+"/rewrites/stream", nil)},
+		{What: "an approve-only token's answer to an ask", Gate: "requestkit.askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {
 			answer := caller.Presenting(t, http.MethodPost, "/api/v1/asks/"+own.Ask+"/answer", approver, map[string]any{"text": "This way.", "expected_edited_at": nil})
 			answer.Header.Set(contracts.IdempotencyKeyHeader, "an-approve-only-answer")
 			return rig.Serve(answer)
 		}},
 		{What: "a delegated token's reply to a comment", Gate: "conversations.CommentProject", Status: http.StatusCreated, Send: by(delegated, http.MethodPost, issue+"/comments", map[string]any{"body": "Agreed.", "reply_to": own.Comment})},
-		{What: "a controller's write of its project's assignee", Gate: "core.LockProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPut, "/api/v1/projects/"+own.Key+"/default-assignee", map[string]any{"assignee": apitest.BrokerTestPerson})},
+		{What: "a controller's write of its project's assignee", Gate: "core.LockProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPatch, "/api/v2/projects/"+own.Key, map[string]any{"default_assignee": apitest.BrokerTestPerson})},
 		{What: "a controller's create of a P0 issue", Gate: "core.projectP0ControllerMatches", Status: http.StatusCreated, Send: by(controller, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": own.Key, "title": "At once", "priority": 0, "force": true})},
 		{What: "a personal token's sign-in to the page", Gate: "core.(*Server).lookUpPersonalToken", Status: http.StatusOK, Send: inside(byToken, func(context.Context) error { return nil })},
+		{What: "a personal token's read of its person's marks on agents", Gate: "inbox.(*Server).LeaveOutUnseenAgents", Status: http.StatusOK, Send: byPersonal(token, http.MethodGet, "/api/v1/me/agents/state", nil)},
 		{What: "a read-only token's comment, which the limited-token gate refuses", Gate: "core.(*Server).lookUpPersonalToken", Status: http.StatusForbidden,
 			Send: byPersonal(readOnly, http.MethodPost, issue+"/comments", map[string]any{"body": "It only reads."})},
 		{What: "a token's marks with no scope, which the scope gate refuses", Gate: "core.(*Server).lookUpPersonalToken", Status: http.StatusForbidden,
 			Send: byPersonal(unscoped, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
 		{What: "a personal token's comment as a session it names", Gate: "access.SessionOfAnotherPerson", Status: http.StatusCreated,
 			Send: byPersonal(token, http.MethodPost, issue+"/comments", map[string]any{"body": "As a session.", "actor": apitest.NamedSession("ses-seen")})},
-		{What: "a person's check of whether they may comment on an issue", Gate: "access.issueMissingOrUnseen", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/me/capability-checks",
-			map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"body": "A comment."}})},
-		{What: "a person's change of their token's scopes", Gate: "access.(*Server).requireAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
-		{What: "a person's revocation of another person's token", Gate: "access.(*Server).requireAgentToken", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
-		{What: "a person's change of their read-only token's scopes", Gate: "access.(*Server).updateAgentTokenScopesFrom", Status: http.StatusBadRequest, Send: asPerson(http.MethodPatch, "/api/v1/me/agent-tokens/"+readOnly.ID, scopes)},
+		{What: "a person's comment on an issue", Gate: "access.issueMissingOrUnseen", Status: http.StatusCreated, Send: asPerson(http.MethodPost, issue+"/comments", map[string]any{"body": "A comment."})},
+		{What: "a person's change of their token's scopes", Gate: "access.(*Server).holdsAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
+		{What: "a person's revocation of another person's token", Gate: "access.(*Server).holdsAgentToken", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
+		{What: "a person's change of their read-only token's scopes", Gate: "access.(*Server).updateAgentTokenScopesFrom", Status: http.StatusBadRequest, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+readOnly.ID, scopes)},
 		{What: "a person's read of the session for new issues", Gate: "issues.(*Server).withholdNewIssueSession", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			if _, err := rig.Database.Pool.Exec(t.Context(), `insert into new_issue_settings (singleton, label, session, updated_by) values (true, '', 'ses-seen', '{"kind":"user","id":"alice"}')`); err != nil {
 				t.Fatalf("name a session for new issues: %v", err)
@@ -360,21 +433,42 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			rig.Handler.ServeHTTP(response, asked)
 			return response
 		}},
-		{What: "a person's read of a person's page", Gate: "core.(*Server).ReadPersonNodes", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/people/"+apitest.BrokerTestPerson+"/nodes", nil)},
+		{What: "a person's read of a person's page", Gate: "graph.(*Server).ReadPersonNodes", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/nodes?person="+apitest.BrokerTestPerson, nil)},
 		{What: "a daemon's read of a run's report", Gate: "issues.readRunReportAccess", Status: http.StatusNotFound, Send: by("daemon-"+own.Key, http.MethodGet, "/api/v2/issues/"+own.Issue+"/runs/"+uuid.NewString()+"/report", nil)},
 		{What: "a report whose key asks for its issue's project", Gate: "issues.readRunReportAccess", Status: http.StatusNotFound, Send: keyedReport},
 		{What: "a report whose key asks for the launch it reports", Gate: "issues.readReportSubmissionLaunch", Status: http.StatusNotFound, Send: keyedReport},
 		{What: "a daemon's check of a prepared pull request", Gate: "legion.(*Server).preparedPullBasis", Status: http.StatusOK, Send: asDaemon(http.MethodPost, workflow+apitest.PreparedPullRoute, apitest.PreparedPullBody(own.Issue))},
-		{What: "a session's read of an issue's workflow", Gate: "core.readWorkflowPeopleFor", Status: http.StatusOK, Send: asDaemon(http.MethodGet, workflow+"/workflow", nil)},
-		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.issueNeedTargets", Status: http.StatusBadRequest, Send: createsStaged(asPerson(http.MethodPost, issue+"/artifacts",
+		{What: "a session's read of an issue's workflow", Gate: "legionkit.readWorkflowPeopleFor", Status: http.StatusOK, Send: asDaemon(http.MethodGet, workflow+"/workflow", nil)},
+		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.ReadableIssues", Status: http.StatusBadRequest, Send: createsStaged(asPerson(http.MethodPost, issue+"/artifacts",
 			map[string]any{"name": "plan.md", "content": ":::plan_task{#after role=\"implementer\" needs=\"dispatch://" + hidden.Issue + "\"}\nUse its result.\n:::\n"}))},
 		{What: "a daemon's repeat of an admission whose receipt names events", Gate: "issues.(*Server).visibleAdmissionEventIDs", Status: http.StatusOK, Send: admit},
-		{What: "a controller's check of whether it may make an issue P0", Gate: "core.readProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPost, "/api/v2/me/capability-checks",
-			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"priority": 0, "actor": apitest.NamedSession(apitest.BrokerTestSession)}})},
 		{What: "a person's search for related work, an issue left out", Gate: "search.(*Server).requireProjectIssue", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v1/projects/"+own.Key+"/related",
 			map[string]any{"title": "The parent", "exclude_issue": own.Issue, "keywords_only": true})},
 		{What: "a person's read of the children of an issue, behind blockers", Gate: "issues.visibleTreeBlockers", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/issues/"+parent+"/tree?kind=issue", nil)},
 		{What: "a person's order of issues to deliver", Gate: "deliveryrank.loadAcross", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/delivery-rank", map[string]any{"issues": []string{own.Issue}})},
+		{What: "a credential's change of an issue's status, whose answer looks below the issue", Gate: "core.BelowHiddenIssues", Status: http.StatusOK,
+			Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "backlog"})},
+		{What: "a credential's reply under an id that no message holds", Gate: "access.ReadSightDefinition", Status: http.StatusNotFound,
+			Send: by(apitest.ScopedToken, http.MethodPost, "/api/v2/messages/"+uuid.NewString()+"/replies", map[string]any{"attempt": 1, "body": "Answered."})},
+		{What: "a personal token's read of a session's unsubscribe requests", Gate: "access.SessionOfPerson", Status: http.StatusOK, Send: unsubscribes},
+		{What: "whether that session works in a hidden project", Gate: "sessionanswers.judgeSession", Status: http.StatusOK, Send: unsubscribes},
+		{What: "which of those requests are about a hidden project", Gate: "access.unseenUnsubscribeRequests", Status: http.StatusOK, Send: unsubscribes},
+		{What: "a person's stream of an answer to a question no one asked", Gate: "going.(*Server).ReadGoingRequest", Status: http.StatusNotFound,
+			Send: asPerson(http.MethodGet, "/api/v2/going-requests/"+uuid.NewString()+"/stream", nil)},
+		{What: "a person's read of a day of the merge bot's journal", Gate: "delivery.readMergeBotStagingMembers", Status: http.StatusOK,
+			Send: asPerson(http.MethodGet, "/api/v2/merge-bot/journal?repo=acme/widgets&day=2026-12-07", nil)},
+		{What: "a person's read of a commit's checks through the GitHub proxy", Gate: "api.GitHubReader.pullRequestsAt", Status: http.StatusOK, Send: checksOfCommit},
+		{What: "the projects of that commit's repository", Gate: "api.GitHubReader.hidesRepository", Status: http.StatusOK, Send: checksOfCommit},
+		{What: "a person's read of a pull request through the GitHub proxy", Gate: "core.PullRequestSights", Status: http.StatusOK,
+			Send: onGitHub(func(ctx context.Context, reader api.GitHubReader) error {
+				_, err := reader.Number(ctx, "acme/widgets", 7)
+				return err
+			})},
+		{What: "a pull request that only its title names an issue of", Gate: "core.NamesHiddenIssue", Status: http.StatusOK,
+			Send: onGitHub(func(ctx context.Context, reader api.GitHubReader) error {
+				_, err := reader.Titled(ctx, "Open the widget ("+own.Issue+")", "")
+				return err
+			})},
 		{What: "a write on a node no issue holds", Gate: "issues.findWrittenNode", Status: http.StatusNotFound, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			caller := model.BrowserActor(person)
 			ctx = core.WithRequestViewerForTest(ctx, caller)
@@ -386,10 +480,10 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		})},
 		{What: "a person's pointer to a check from a node no issue holds", Gate: "issues.findWrittenNode", Status: http.StatusNotFound,
 			Send: asPerson(http.MethodPost, issue+apitest.NodePath("comment/"+uuid.NewString(), "pointers"), map[string]any{
-				"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": refs.BlockRef("dispatch://"+own.Issue+"/artifact/verification-md", "k1"),
+				"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": refs.BlockRef("dispatch://"+own.Issue+"/artifact/verification-md", "k1"),
 			})},
 		{What: "a definition of an ask's words", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
-			_, err := api.ServerDefineSubjectForTest(rig.Served, ctx, core.DefineInputForTest{AskID: own.Ask}, person, []string{"way"})
+			_, err := api.ServerDefineSubjectForTest(rig.Served, ctx, graphkit.DefineInputForTest{AskID: own.Ask}, person, []string{"way"})
 			return err
 		})},
 		{What: "a spec form's finding in another document", Gate: "core.specFormHeldFrom", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
@@ -437,7 +531,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 	issue := "/api/v1/issues/" + f.Issue
 	created := f.Send(t, http.MethodPost, issue+"/artifacts", map[string]string{"name": "draft.md", "content": "# Draft"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create a readable draft", created, http.StatusCreated)
-	document := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
+	document := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	send := func(method, path string, body any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder { return f.Send(t, method, path, body, apitest.AccessRestricted) }
 	}
@@ -447,7 +541,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 		}
 	}
 	timed := api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps})
-	(*api.ServerAuthSecondsForTest(timed)) = api.RegisterAuthSecondsForTest(metrics.New())
+	(*api.ServerAuthSecondsForTest(timed)) = requestkit.RegisterAuthSecondsForTest(metrics.New())
 	limited := model.Viewer{Person: apitest.AccessRestricted, Restricted: true, Sees: []string{apitest.NamedPersonProject}}
 	asked := httptest.NewRequest(http.MethodPost, "/", nil)
 	asked = asked.WithContext(core.WithHeldViewerForTest(asked.Context(), limited))
@@ -455,7 +549,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 		return gates.Inside(timed, asked, func(r *http.Request) error { return gate(r.Context()) })
 	}
 	return []apitest.GateRow{
-		{What: "their issue given to another person", Gate: "core.AllowedProjectLogin", Status: http.StatusOK, Send: send(http.MethodPatch, issue, map[string]any{"assignee": apitest.NamedPersonAuthor})},
+		{What: "their issue given to another person", Gate: "issuekit.AllowedProjectLogin", Status: http.StatusOK, Send: send(http.MethodPatch, issue, map[string]any{"assignee": apitest.NamedPersonAuthor})},
 		{What: "their mention of another person", Gate: "core.VisiblePersonMentions", Status: http.StatusCreated, Send: send(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "The notes are ready.", "mentions": []map[string]string{{"target": "person:" + apitest.NamedPersonAuthor}}})},
 		{What: "their comment, whose answer names who it reaches", Gate: "core.(*namedPeopleFilter).names", Status: http.StatusCreated, Send: send(http.MethodPost, issue+"/comments", map[string]any{"body": "Who reads this?"})},
@@ -472,7 +566,7 @@ func resultsTokenGateRows(t *testing.T, gates *testserver.GateReads) []apitest.G
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{Metrics: metrics.New(), Tracer: gates, Serve: gates.Serve})
 	token := rig.Token(nil)
 	return []apitest.GateRow{
-		{What: "a job's result for the project of its repository", Gate: "checks.(*Server).RecordSpecCheckResult", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
+		{What: "a job's result for the project of its repository", Gate: "checks.(*Server).recordSpecCheckResultAs", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
 			return rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck))
 		}},
 	}
@@ -499,7 +593,7 @@ func keptAnswerGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		t.Fatalf("the first create (replayed %t) names no near copy %s: %s", apitest.Replayed(first), fixture.Candidate.Key, first.Body.String())
 	}
 	return []apitest.GateRow{
-		{What: "a person's repeat of a create whose kept answer names a near copy", Gate: "api.readableKeptNames", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's repeat of a create whose kept answer names a near copy", Gate: "usecases.readableKeptNames", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
 			again := create()
 			if !apitest.Replayed(again) || !names(again) {
 				t.Errorf("the repeat (replayed %t) is not the kept answer that names %s: %s", apitest.Replayed(again), fixture.Candidate.Key, again.Body.String())

@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Caller: core.CallerRule{Kind: core.CallerStepWriterForAPI, Record: "a step record"}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Caller: routing.Caller{Kind: routing.CallerStepWriter, Record: "a step record"}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Write one run of one step of the issue's workflow, a bearer naming its session in actor: the Legion daemon writes it at the run's start and at its " +
 			"end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and " +
 			"every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in " +
@@ -32,12 +33,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the field, an id whose record is a run of another issue 409 STEP_OTHER_ISSUE, and a write that names no " +
 			"identity to an id no record has 404 STEP_NOT_FOUND; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).putIssueStepV2,
-		Resource: "steps", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepWriteInput{}},
+		Resource: "steps", Kind: routing.KindItem, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: stepWriteInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		IDs:         &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		IDs:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 		Refusals:    stepWriteRefusals(),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

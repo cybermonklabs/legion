@@ -135,7 +135,7 @@ def fetch_alpine_packages(rctx, release, arches, packages, registry):
         if not download.wait().success:
             failed.setdefault(arch, []).append(failure)
     if failed:
-        fail("alpine_tools: %s; %s" % (
+        fail("alpine_tools: %s. %s. Run Publish Alpine tools mirror with the commit that contains this lock." % (
             "; ".join(["for %s, %s served the bytes the lock pins" % (arch, "; ".join(errors)) for arch, errors in failed.items()]),
             "the copy was asked for with the pull token" if token else "the token request answered no token, so the copy was asked for with none",
         ))

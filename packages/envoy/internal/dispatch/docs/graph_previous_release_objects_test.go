@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
@@ -22,6 +23,7 @@ const rollSession = "ses_rolled_conversation"
 func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	appendIssueEvent(t, database)
 
@@ -74,6 +76,7 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 func TestARowThePreviousReleaseCreatesWhileItHoldsTheLeaseGetsItsNodeFromTheNextTick(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	appendIssueEvent(t, database)
 	if joined := awaitedBlockIndexTick(t, service); joined.ObjectNodes != 2 {
@@ -115,6 +118,7 @@ func TestARowThePreviousReleaseCreatesWhileItHoldsTheLeaseGetsItsNodeFromTheNext
 func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	fake := clocktest.New(time.Now())
 	service.now = fake.Now
 	appendIssueEvent(t, database)
@@ -126,7 +130,12 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 	if alone := awaitedBlockIndexTick(t, service); alone.ObjectNodes != 0 {
 		t.Fatalf("a tick within the interval wrote %d object node(s), want none", alone.ObjectNodes)
 	}
-	requireProjectComplete(t, database, missing, "within the interval of the process's last pass")
+	another := blockIndexProcess(t, database, "")
+	another.now = fake.Now
+	if started := awaitedBlockIndexTick(t, another); started.ObjectNodes != 0 {
+		t.Fatalf("the first tick of a second process of the build wrote %d object node(s) within the interval, want none: one pass serves all processes of a build", started.ObjectNodes)
+	}
+	requireProjectComplete(t, database, missing, "within the interval of the build's last pass")
 
 	fake.Advance(objectPassInterval)
 	if due := awaitedBlockIndexTick(t, service); due.AnotherBuild || due.ObjectNodes != 3 {
@@ -278,7 +287,7 @@ func refKeyOf(t *testing.T, database *store.Store, id string) string {
 
 func requireProjectComplete(t *testing.T, database *store.Store, want []string, when string) {
 	t.Helper()
-	incomplete, err := graphcensus.ProjectComplete(context.Background(), database.Pool)
+	incomplete, err := graphcensus.ProjectIncomplete(context.Background(), database.Pool, nil)
 	if err != nil {
 		t.Fatalf("take the project census %s: %v", when, err)
 	}
@@ -355,7 +364,7 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	state := lockstep.Hold{Name: ref + "'s state tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
+		FromKind: graphstore.KindArtifact, FromID: ref, Attribute: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
 		At: now, Who: alice, SourceEvent: created, Asserted: true,
 	}}); err != nil {
@@ -367,19 +376,16 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	running, stop := context.WithTimeout(ctx, 2*lockstep.Wait)
 	defer stop()
 	done := make(chan error, 1)
-	var tick BlockIndexTick
+	var tick ObjectNodesTick
 	go func() {
 		var err error
-		tick, err = service.ReconcileBlockIndex(running, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err = service.ReconcileObjectNodes(running)
 		done <- err
 	}()
 	lockstep.Follow(t, database, "the roll tick's object pass", pid, done, []*lockstep.Hold{owner, &node, &state, project})
 
-	if !tick.AnotherBuild || tick.ObjectNodes != 1 {
-		t.Errorf("the roll tick wrote %d object node(s) and found another build %t, want the document's node and another build", tick.ObjectNodes, tick.AnotherBuild)
-	}
-	if cursor := blockIndexEventCursor(t, database, ""); cursor == 0 {
-		t.Errorf("the tick's event read left no cursor: the pass was not followed after the event read's transaction")
+	if tick.ObjectNodes != 1 {
+		t.Errorf("the object pass wrote %d object node(s), want the document's node", tick.ObjectNodes)
 	}
 	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !found || held.State != graphstore.StateLive || held.Project != "CORE" || held.SourceEvent != created {

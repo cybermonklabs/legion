@@ -58,8 +58,8 @@ type HeldLeases interface {
 	All(ctx context.Context) (map[string][]byte, error)
 }
 
-// GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
-// nobody knows which roles are in it, so the rest is SideMissing too.
+// GroupRecords says who serves the roles. Without the small group's record nobody knows which roles are in it, so the
+// rest is SideMissing too.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
 }
@@ -68,7 +68,8 @@ type GroupRecords interface {
 type Side uint8
 
 const (
-	// SideMissing is a group without a record. Nobody serves it.
+	// SideMissing is a group without a record that counts, so nobody serves it: it has none, it is older than one that
+	// was read, another one contradicts it, or a later release wrote it.
 	SideMissing Side = iota
 	// SideMoving is a group that nobody serves now.
 	SideMoving
@@ -83,11 +84,14 @@ type Groups struct {
 	StoreTime   time.Time
 }
 
-// Group is the record of one group.
+// Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
+// group that does not move. Number is higher at each write of the record.
 type Group struct {
 	Side         Side
+	From         Side
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
+	Number       uint64
 }
 
 // Presence says when a process of a session was last seen. Known lists the processes that have a record, and
@@ -106,9 +110,11 @@ type Marks interface {
 	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
 }
 
-// Projects says whether a project is public. It is Unknown while Dispatch does not say.
+// Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
+// that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
+	Named(ctx context.Context) ([]string, error)
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one

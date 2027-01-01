@@ -15,8 +15,10 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart(t *testing.T) {
@@ -38,6 +40,34 @@ func TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart(t *testing.T) {
 	}
 	if other, found, err := finder.FindTaskProcess(g.ctx, spec.Claim, spec.Generation-1); err != nil || found {
 		t.Fatalf("wrong generation recovered %+v, %t, %v", other, found, err)
+	}
+}
+
+func TestOnlyTheClustersOwnAnswerSaysThatATaskHasNoSandbox(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	sandboxes := schema.GroupResource{Group: sandboxGVR.Group, Resource: sandboxGVR.Resource}
+	var answer error
+	g.dyn.PrependReactor("get", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return answer != nil, nil, answer
+	})
+	for _, tc := range []struct {
+		name          string
+		answer        error
+		found, failed bool
+	}{
+		{name: "the cluster knows it", found: true},
+		{name: "a proxy answers 404", failed: true,
+			answer: apierrors.NewGenericServerResponse(http.StatusNotFound, "get", sandboxes, loc.Sandbox.Name, "404 page not found", 0, true)},
+		{name: "the cluster does not know it", answer: apierrors.NewNotFound(sandboxes, loc.Sandbox.Name)},
+	} {
+		answer = tc.answer
+		if _, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation); found != tc.found || (err != nil) != tc.failed {
+			t.Errorf("%s: the process of a connected launcher is found %t with error %v, want %t and an error %t", tc.name, found, err, tc.found, tc.failed)
+		}
 	}
 }
 
@@ -171,4 +201,118 @@ func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		worktrees  bool
+		revision   string
+		program    string
+		shared     bool
+		obstructed bool
+	}{
+		{name: "earlier launcher with a recorded revision", revision: "0123456789012345678901234567890123456789"},
+		{name: "earlier launcher with no recorded revision"},
+		{name: "worktree launcher", worktrees: true, revision: "0123456789012345678901234567890123456789"},
+		{name: "worktree launcher with no recorded revision", worktrees: true},
+		{name: "shared legacy role", shared: true},
+		{name: "shared Claude program", shared: true, program: shimwire.AgentProgramClaudeCode},
+		{name: "assigned Claude program", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789"},
+		{name: "obstructed Claude checkout", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, func(g *rig, _ *Options) {
+				g.taskWorktrees, g.refuseTaskCheckout = tc.worktrees, tc.obstructed
+				if tc.program != "" {
+					g.agentPrograms = []string{tc.program}
+				}
+			})
+			if tc.program != "" {
+				g.r.launchers.AgentRuns = orderedTaskAgentRuns{}
+			}
+			sibling := g.spawn(workerSpec(t))
+			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			if tc.program != "" {
+				spec = testSpec(t, implementerToken, claim.RoleImplementer, testTree)
+				spec.AgentProgram, spec.Backend = tc.program, runtime.BackendClaude
+			}
+			if !tc.shared {
+				spec.TaskWorktree = &runtime.TaskWorktree{
+					Name: claim.TaskBranch(spec.Issue, "assigned"), Revision: tc.revision,
+				}
+			}
+			g.launcher(spec.Claim)
+			loc, err := g.r.Spawn(g.ctx, spec)
+			var starts []shimwire.LauncherStart
+			for _, frame := range g.sent(spec.Claim) {
+				if start, ok := frame.(shimwire.LauncherStart); ok {
+					starts = append(starts, start)
+				}
+			}
+			switch {
+			case tc.obstructed:
+				var mismatch runtime.MissingCheckout
+				if loc.Sandbox != nil || !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != tc.revision || len(starts) != 1 {
+					t.Fatalf("failed checkout = %+v, %v, %d start requests, want a typed refusal of %s", loc, err, len(starts), tc.revision)
+				}
+			case tc.worktrees || tc.shared:
+				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != sibling.Sandbox.PodUID || len(starts) != 1 {
+					t.Fatalf("start into kept pod %s = %+v, %v, %d start requests", sibling.Sandbox.PodUID, loc, err, len(starts))
+				}
+				start := starts[0]
+				dir := shimwire.EnvValue(start.Env, "LEGION_WORKSPACE")
+				if dir == "" || start.Generation != spec.Generation {
+					t.Fatalf("the start did not name its issue workspace and generation %d", spec.Generation)
+				}
+				name := shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable)
+				revision := shimwire.EnvValue(start.Env, workspace.TaskWorktreeHeadVariable)
+				wantDir := dir
+				if tc.shared {
+					if name != "" || revision != "" {
+						t.Fatalf("shared attach requested a checkout of %s at %s", name, revision)
+					}
+				} else {
+					if name != spec.TaskWorktree.Name || revision != spec.TaskWorktree.Revision ||
+						shimwire.EnvValue(start.Env, workspace.TaskDefaultBranchVariable) != "main" {
+						t.Fatalf("kept launcher got worktree %s at %s, want %+v", name, revision, spec.TaskWorktree)
+					}
+					wantDir, err = workspace.TaskDir(dir, spec.TaskWorktree.Name)
+					if err != nil || wantDir == dir {
+						t.Fatalf("derive a separate directory from %s: %s, %v", dir, wantDir, err)
+					}
+				}
+				if tc.program != "" && (start.Agent == nil || start.Agent.Program != tc.program || start.Agent.Directory != wantDir) {
+					t.Fatalf("agent order = %+v, want %s in %s", start.Agent, tc.program, wantDir)
+				}
+			default:
+				var mismatch runtime.MissingCheckout
+				hasMismatch := errors.As(err, &mismatch)
+				if loc.Sandbox != nil || len(starts) != 0 || err == nil || hasMismatch != (tc.revision != "") {
+					t.Fatalf("earlier launcher = %+v, %v, %d start requests, want a failure before sending a start and checkout mismatch only for a recorded revision",
+						loc, err, len(starts))
+				}
+				if hasMismatch && mismatch.CheckoutMismatchRevision() != tc.revision {
+					t.Fatalf("earlier launcher refused revision %q, want %q", mismatch.CheckoutMismatchRevision(), tc.revision)
+				}
+			}
+			if obs, err := g.r.Probe(g.ctx, sibling); err != nil || obs.Kind != runtime.Alive || obs.Locator != sibling {
+				t.Fatalf("the sibling's generation after the task launch = %+v, %v", obs, err)
+			}
+		})
+	}
+}
+
+type orderedTaskAgentRuns struct{ launcherconn.AgentRuns }
+
+func (orderedTaskAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
+	return nil
+}
+
+func (orderedTaskAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
+
+func (orderedTaskAgentRuns) CallLimits() shimwire.LauncherCallLimits {
+	return shimwire.LauncherCallLimits{}
 }

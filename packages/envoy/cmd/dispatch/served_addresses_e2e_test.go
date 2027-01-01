@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -101,12 +102,13 @@ type e2eRig struct {
 	issuer                string
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
+	brokerTokenGiveUp     string
 	binary                string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
 	t.Helper()
-	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t)}
+	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t), brokerTokenGiveUp: clock.DeadlineAt(testwait.GiveUpAt(t)).String()}
 	rig.pool, rig.caPEM, rig.serving = e2eCertificates(t)
 	rig.holds("served-agents", e2eBrokerToken, rig.agent)
 	rig.atServed = e2eClient{id: "dispatch-at-b", secret: e2eRandom(t), callback: e2eServed + "/auth/callback"}
@@ -180,6 +182,7 @@ func (r *e2eRig) settings(client e2eClient) map[string]string {
 		"DISPATCH_SIGNIN_GROUP":                     e2eGroup,
 		"DISPATCH_AGENT_SECRETS_URL":                r.broker.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": r.accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        r.brokerTokenGiveUp,
 	}
 }
 
@@ -723,15 +726,9 @@ func (s *e2eServer) citedFrom(t *testing.T, ref string, keys, wanted []string) m
 
 func (s *e2eServer) rebuildRefs(t *testing.T) string {
 	t.Helper()
-	var env []string
-	for _, entry := range s.process.Cmd.Env {
-		if !strings.HasPrefix(entry, "DISPATCH_LISTEN_FD=") {
-			env = append(env, entry)
-		}
-	}
-	cmd := exec.Command(s.process.Cmd.Path, "rebuild-refs")
-	cmd.Dir, cmd.Env = s.process.Cmd.Dir, env
-	output, err := cmd.CombinedOutput()
+	environment := environmentMap(s.process.Cmd.Env)
+	delete(environment, "DISPATCH_LISTEN_FD")
+	output, err := dispatchCommand(t, s.process.Cmd.Path, environment, "rebuild-refs").CombinedOutput()
 	if err != nil {
 		t.Fatalf("envoy-dispatch rebuild-refs: %v:\n%s", err, output)
 	}

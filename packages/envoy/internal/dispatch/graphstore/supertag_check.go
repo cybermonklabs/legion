@@ -27,24 +27,26 @@ func (e *SupertagNotHeldError) Unwrap() error { return ErrSupertagNotHeld }
 func queueSupertagCheck(b *store.WriteBatch, nodes []Node) {
 	supertags := make([]string, 0, 2)
 	for index := range nodes {
-		if supertag := nodes[index].Supertag; !slices.Contains(supertags, supertag) {
+		if supertag := nodes[index].Type.Supertag(); !slices.Contains(supertags, supertag) {
 			supertags = append(supertags, supertag)
 		}
 	}
 	const what = "read the types of the nodes written"
-	b.Queue(what, `
+	store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+		b.Queue(what, `
 		select named.id from unnest($1::text[]) as named(id)
 		where not exists (
 			select 1 from graph_nodes held
 			where held.kind = '`+supertagKind+`' and held.id = named.id and held.state <> '`+StateGone+`')
 		order by named.id`, supertags).Query(func(rows pgx.Rows) error {
-		missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		if len(missing) > 0 {
-			return &SupertagNotHeldError{Supertags: missing}
-		}
-		return nil
+			missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
+			if len(missing) > 0 {
+				return &SupertagNotHeldError{Supertags: missing}
+			}
+			return nil
+		})
 	})
 }

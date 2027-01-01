@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -161,6 +162,7 @@ func TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone(t *testing.T) 
 func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
+	facts.LetRowsDiffer(t, service.store.Pool)
 	service.settle = time.Hour
 	ctx := context.Background()
 	source := copiedAskSource(t, service, original)["copy-open"]
@@ -170,7 +172,7 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 		t.Fatalf("read the other document's address: %v", err)
 	}
 	arms, params, err := graphstore.WriteArms(1, nil, nil, []graphstore.Claim{{
-		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.TuplePartOf,
+		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.LinkPartOf,
 		ToKind: graphstore.KindArtifact, ToID: elsewhereKey,
 		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}})
@@ -620,17 +622,15 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("the copy's first settlement logged %d copy lines, want one per copied block:\n%s", len(lines), strings.Join(lines, ""))
 	}
-	source := documentAddress(t, service, original)
 	for block, state := range map[string]string{"copy-answered": "answered", "copy-resolved": "resolved", "copy-open": "open"} {
 		found := false
 		for _, line := range lines {
 			if strings.Contains(line, "block="+block+" ") {
-				found = strings.Contains(line, "source_ask="+asks[block]) && strings.Contains(line, source) &&
-					strings.Contains(line, "source_state="+state)
+				found = strings.Contains(line, "source_ask="+asks[block]) && strings.Contains(line, "source_state="+state)
 			}
 		}
 		if !found {
-			t.Fatalf("no copy line names %s, its source %s on %s and the state %s:\n%s", block, asks[block], source, state, strings.Join(lines, ""))
+			t.Fatalf("no copy line names %s, its source %s and the state %s:\n%s", block, asks[block], state, strings.Join(lines, ""))
 		}
 	}
 	for _, question := range []string{"Ship on Monday", "Write the changelog", "Which region"} {

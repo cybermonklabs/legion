@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { useCallback, useState } from "react";
-import { Dialog, DialogPopup, type DialogPopupProps } from "./index";
+import { Dialog, DialogPopup, type DialogPopupProps, DialogTitle } from "./index";
 
 function classesOf(props: Partial<DialogPopupProps>): string[] {
   const view = render(
@@ -26,6 +26,46 @@ test("the top placement spans the width under 1280 px and caps it above", () => 
 test("a card near the top keeps its width and its corners at every size", () => {
   const card = classesOf({ placement: "top-card", width: "sm" });
   expect(card).toEqual(expect.arrayContaining(["top-20", "max-w-sm", "rounded-lg"]));
+});
+
+test("a full sheet covers the window, leaves the room at its edges to its parts, and draws no line, corner or shadow", () => {
+  const sheet = classesOf({ placement: "full" });
+  expect(sheet).toEqual(expect.arrayContaining(["inset-0", "flex", "flex-col"]));
+  expect(
+    sheet.filter((name) => /^(?:border(?:-[lrtb])?$|rounded|shadow|max-w-|p-)/.test(name))
+  ).toEqual([]);
+  expect(classesOf({ placement: "right" })).toContain("p-4");
+});
+
+test("a narrow side sheet leaves some of the page beside it at every size", () => {
+  const sheet = classesOf({ placement: "right", width: "2xs" });
+  expect(sheet).toContain("max-w-[min(var(--spacing)*60,100%_-_var(--spacing)*8)]");
+  expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
+});
+
+test("a popup without the package's padding carries none of it", () => {
+  expect(classesOf({ padded: false })).not.toContain("p-4");
+  expect(classesOf({})).toContain("p-4");
+});
+
+test("an open dialog marks the page that it hides as behind it, and a closed one leaves no mark", () => {
+  const draw = (open: boolean) => (
+    <>
+      <main>The page</main>
+      <Dialog open={open}>
+        <DialogPopup>
+          <DialogTitle>Rename</DialogTitle>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  const { container, rerender } = render(draw(true));
+  const page = container.querySelector("main");
+  const hiddenBy = () => page?.closest('[aria-hidden="true"]')?.hasAttribute("data-behind-modal");
+  expect(hiddenBy()).toBe(true);
+  rerender(draw(false));
+  expect(hiddenBy()).toBeUndefined();
+  expect(document.querySelector("[data-behind-modal]")).toBeNull();
 });
 
 test("a dialog whose owner draws again keeps its popup's ref", () => {
@@ -81,5 +121,38 @@ test("an open dialog takes the page's scrollbar away and keeps its room, and giv
   } finally {
     view.unmount();
     Reflect.deleteProperty(root, "clientWidth");
+  }
+});
+
+test("a dialog hides an editor as a whole and changes nothing inside it, also around a live region there", () => {
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  editor.innerHTML = `<p>The plan.</p>
+    <section contenteditable="false"><p>Which engine?</p><p aria-live="polite">Saved</p></section>`;
+  const notice = document.createElement("div");
+  notice.innerHTML = `<p>Beside the notice</p><p aria-live="polite">A new version is ready</p>`;
+  document.body.append(editor, notice);
+  const before = editor.innerHTML;
+  const drawn = (open: boolean) => (
+    <Dialog open={open}>
+      <DialogPopup aria-label="Rename">
+        <button type="button">Save</button>
+      </DialogPopup>
+    </Dialog>
+  );
+  try {
+    const view = render(drawn(true));
+    expect(editor.getAttribute("aria-hidden")).toBe("true");
+    expect(editor.innerHTML).toBe(before);
+    expect([...notice.children].map((part) => part.getAttribute("aria-hidden"))).toEqual([
+      "true",
+      null,
+    ]);
+    view.rerender(drawn(false));
+    expect(editor.getAttribute("aria-hidden")).toBeNull();
+    expect(editor.innerHTML).toBe(before);
+  } finally {
+    editor.remove();
+    notice.remove();
   }
 });

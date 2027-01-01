@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -337,12 +338,6 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 	}
 }
 
-type repoRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it replaces http.DefaultTransport, which the reader's default client reads.
@@ -361,7 +356,7 @@ func TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock(t *testing.T) {
 		left        time.Duration
 	)
 	base := http.DefaultTransport
-	http.DefaultTransport = repoRoundTripper(func(req *http.Request) (*http.Response, error) {
+	http.DefaultTransport = roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host == dispatchHost {
 			mu.Lock()
 			calls++

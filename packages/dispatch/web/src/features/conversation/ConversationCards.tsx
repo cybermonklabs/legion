@@ -1,11 +1,6 @@
-import {
-  DELETED_POST_DELIVERY_ERROR,
-  sendNeverTried,
-} from "@legion/contracts/dispatch-api-constants";
-import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
-import { isMentionWords } from "@legion/contracts/dispatch-mentions";
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
@@ -20,46 +15,27 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useSending } from "../../hooks/useSending";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { surfaceMutedHoverBg } from "../../theme/classes";
-import {
-  linkText,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { linkText, surfaceMutedBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
-import type { Thread as CommentThread } from "../margin/useMarginItems";
-import {
-  AgentName,
-  type AgentPart,
-  AgentParts,
-  type AgentText,
-  useAgentText,
-} from "../refs/AgentName";
+import { type Thread as CommentThread, useMarginCommentEdit } from "../margin/useMarginItems";
+import { AgentName, type AgentPart, type AgentText, Avatar, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import {
-  linkMarkOf,
-  linkWordsAt,
-  type MarkdownRendering,
-  renderWithEngine,
-} from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { documentItemPath, nodeRouteFromHref } from "../refs/routes";
+import { postDeletion } from "../refs/post-marks";
+import { documentItemPath } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -69,48 +45,21 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { Avatar } from "./Avatar";
+import { CommentDeliveryList, targetPart, useMentionRetry } from "./CommentDeliveryList";
 import type { ReplyTarget } from "./composer-model";
+import type { Conversation, MessageConversation } from "./conversation-model";
 import {
   type CommentDeliveryAttempt,
-  type Conversation,
   commentDeliveries,
-  type MessageConversation,
-} from "./conversation-model";
-import { DeliveryRecipient } from "./DeliveryRecipient";
-import {
   deliveryMode,
-  duplicateText,
-  endedByDeleteText,
-  failedSendWords,
-  failureGuidance,
-  isSafeRetry,
-  keptForRole,
   MODE_LABELS,
-  queuedAttemptParts,
-  resendable,
-  takenLater,
-  withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
-import {
-  capabilitiesForTarget,
-  RoleTarget,
-  TargetedMessage,
-  TargetedMessageCard,
-} from "./TargetedMessageCard";
-import { useTabAgents, useUnread } from "./tab-values";
+import { RoleTarget, TargetedMessage, TargetedMessageCard } from "./TargetedMessageCard";
+import { useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
-
-function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, string>): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined
-    ? target
-    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
-}
 
 function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
   const last = deliveries.at(-1);
@@ -139,7 +88,7 @@ function useDeliveryRetry(
   });
 }
 
-const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap)";
+const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap) flex";
 
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
@@ -527,123 +476,6 @@ function commentReplyTarget(
   };
 }
 
-function storedMentionTitles(
-  parsed: MarkdownRendering["parsed"]
-): ReadonlyMap<string, string> | undefined {
-  if (parsed === undefined) return undefined;
-  const titles = new Map<string, string>();
-  let readTo = 0;
-  parsed.descendants((node, position, parent, index) => {
-    if (position < readTo || node.type.spec.code === true) return false;
-    const link = linkMarkOf(node);
-    const href = link?.attrs.href;
-    if (link === undefined || typeof href !== "string" || parent === null) return;
-    const written = linkWordsAt(parent, index, link);
-    readTo = position + written.words.length;
-    const route = nodeRouteFromHref(href);
-    if (route?.kind !== "agent-session" || !isMentionWords(written.words, written.formatting))
-      return;
-    const title = written.words.slice(MENTION_SIGN.length).trim();
-    if (title !== "" && !titles.has(route.session)) titles.set(route.session, title);
-  });
-  return titles.size === 0 ? undefined : titles;
-}
-
-function CommentDeliveryList({
-  comment,
-  deleted,
-  deliveries,
-  onRetry,
-  retrying,
-}: {
-  comment: Pick<CommentWithTrees, "body" | "body_tree">;
-  deleted: PostDeletion | null;
-  deliveries: readonly CommentDeliveryAttempt[];
-  onRetry: (delivery: CommentDeliveryAttempt, recipient: AgentPart) => void;
-  retrying: boolean;
-}): ReactNode {
-  const agents = useTabAgents();
-  const [mentionTitles, setMentionTitles] = useState<ReadonlyMap<string, string>>();
-  useLayoutEffect(
-    () =>
-      renderWithEngine(comment.body, comment.body_tree, "space", "text", ({ parsed, pending }) => {
-        setMentionTitles(pending ? undefined : storedMentionTitles(parsed));
-      }),
-    [comment.body, comment.body_tree]
-  );
-  const offered = resendable(deleted);
-  return (
-    <ul
-      aria-label="Mention deliveries"
-      className={`mt-2 space-y-1 text-xs [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
-    >
-      {deliveries.map((delivery) => {
-        const capabilities = capabilitiesForTarget(delivery.target, agents);
-        const outcome = {
-          state: delivery.state,
-          createdAt: delivery.created_at,
-          duplicate: delivery.duplicate,
-          answeredWithError: delivery.answeredWithError,
-          error: delivery.error,
-          neverTried: sendNeverTried(delivery),
-          takenLater: takenLater(delivery, deliveries),
-        };
-        const safeRetry = offered && isSafeRetry(outcome);
-        const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
-        const recipient = targetPart(delivery.target, mentionTitles);
-        const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
-        const failure =
-          delivery.error === null || ended ? undefined : failedSendWords(delivery.error, delivery);
-        return (
-          <li
-            className="flex flex-wrap items-center gap-x-2"
-            key={`${delivery.target}:${delivery.attempt}`}
-          >
-            <span>
-              <DeliveryRecipient reached={delivery.session_id} recipient={recipient} /> ·{" "}
-              {delivery.state === "queued" ? (
-                <AgentParts
-                  parts={queuedAttemptParts(
-                    recipient,
-                    keptForRole(delivery.target, delivery.session_id)
-                  )}
-                />
-              ) : delivery.duplicate === true ? (
-                duplicateText
-              ) : ended ? (
-                endedByDeleteText
-              ) : (
-                delivery.state
-              )}
-              {failure === undefined
-                ? ""
-                : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
-              {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
-            </span>
-            {!canRetry || !safeRetry ? null : (
-              <button
-                className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery, recipient))}
-                type="button"
-              >
-                {retrying ? "Retrying…" : "Retry"}
-              </button>
-            )}
-            {canRetry ? null : (
-              <span className={textMutedOnSurface}>
-                <AgentParts
-                  parts={[recipient, ` no longer supports ${MODE_LABELS[delivery.delivery]}.`]}
-                />
-              </span>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
 export type IssueDocumentAddress = Pick<
   Artifact,
   "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
@@ -708,20 +540,15 @@ export function CommentTurn({
 }): ReactNode {
   const queryClient = useQueryClient();
   const agentText = useAgentText(item);
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  const editComment = useCallback<SaveCommentEdit>(
+  const saveComment = useCallback<SaveCommentEdit>(
     async (id, save) => {
-      setSavingCommentEditId(id);
-      try {
-        const comment = await save();
-        await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
-        return comment;
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
+      const comment = await save();
+      await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
+      return comment;
     },
     [issueKey, queryClient]
   );
+  const { onEdit, savingCommentEditId } = useMarginCommentEdit(saveComment);
   const replySendKey = useMemo(
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]
@@ -729,15 +556,8 @@ export function CommentTurn({
   const { sending: replySending, sendingNow: replySendingNow } = useSending(replySendKey, {
     untilDeadline: true,
   });
-  const retryGuard = useSubmitGuard();
-  const retry = useKeyedWrite({
-    label: ({ delivery, recipient }: { delivery: CommentDeliveryAttempt; recipient: AgentPart }) =>
-      `Delivery of the comment to ${agentText.part(recipient)} again, as ${MODE_LABELS[delivery.delivery]}`,
-    onSettled: () => retryGuard.release(),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-    method: "POST",
-    write: ({ delivery }, bounds) =>
-      api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),
+  const retry = useMentionRetry(agentText, () => {
+    void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   });
   const thread: CommentThread = {
     anchor: item.root.anchor,
@@ -800,7 +620,7 @@ export function CommentTurn({
         editingCommentId={editingCommentId}
         savingCommentEditId={savingCommentEditId}
         onAction={onAction}
-        onEdit={editComment}
+        onEdit={onEdit}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
         onQuoteReply={replyDisabled ? null : quoteReply}
@@ -818,10 +638,8 @@ export function CommentTurn({
               comment={comment}
               deleted={postDeletion(comment)}
               deliveries={deliveries}
-              onRetry={(delivery, recipient) =>
-                retryGuard.guard(() => retry.mutate({ delivery, recipient }))
-              }
-              retrying={retry.isPending}
+              onRetry={retry.press}
+              retrying={retry.retrying}
             />
           );
         }}
@@ -836,17 +654,19 @@ export function CommentTurn({
           {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
-      <div className="flex justify-end gap-1">
+      <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11">
         {forceExpanded ? null : (
-          <button
-            aria-expanded={currentExpanded}
-            className={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${linkText}`}
-            disabled={currentExpanded && replySending}
-            onClick={toggleThread}
-            type="button"
-          >
-            {currentExpanded ? "Collapse thread" : "Expand thread"}
-          </button>
+          <div className="flex min-h-9 self-center md:min-h-7 any-pointer-coarse:min-h-11">
+            <Button
+              aria-expanded={currentExpanded}
+              onClick={toggleThread}
+              pending={currentExpanded && replySending}
+              variant="link"
+              wrap
+            >
+              {currentExpanded ? "Collapse thread" : "Expand thread"}
+            </Button>
+          </div>
         )}
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (

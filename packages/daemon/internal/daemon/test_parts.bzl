@@ -2,6 +2,7 @@
 
 load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 load(":merged_directories.bzl", _merged_directories = "merged_directories_rule")
@@ -15,6 +16,7 @@ TASK_LIFECYCLE_TESTS = [
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
+    "TestTheGateTakesNoOverlayFromTheHomesEnvFile",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
     "TestThePromptReferenceProbeOnTheRealOhMyPi",
     "TestTheRealPluginsOnTheRealOhMyPi",
@@ -33,10 +35,6 @@ _STEP_MODELS_CHAIN = [
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
-    "TestStepModelsStandinIdentifiesOnlyItsSystemContext",
-    "TestStepModelsStandinKeepsClaudePromptIdentity",
-    "TestStepModelsStandinKeepsSideAndPhaseGates",
-    "TestStepModelsStandinProgressesFromMainThroughChildAndBack",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 
@@ -51,6 +49,16 @@ _REAL_TASK_PROCESS = [
 _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
+
+# INFRA-9380's msgid closure proof, one part per test: each test starts a broker, a JetStream
+# server and two listener processes for each of its four cases, and the three tests
+# together outlast one small test's 60 s on a slow node. The test_suite daemon_msgid_closure_test
+# runs the three.
+_MSGID_CLOSURE = {
+    "daemon_msgid_closure_control_test": "TestMsgIDClosureControlFirstCallerWins",
+    "daemon_msgid_closure_refusal_test": "TestMsgIDClosureRefusedCallersLeaveNoFrame",
+    "daemon_msgid_closure_restart_test": "TestMsgIDClosureRestartAcksOriginalSequence",
+}
 
 _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
@@ -93,6 +101,10 @@ _ACCEPTANCE_BRIEF = [
     "TestTheAcceptanceBriefNamesBothCurrentPassReports",
 ]
 
+_RETURNED_IMPLEMENTER = [
+    "TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull",
+]
+
 _RETRO_WAIT = [
     "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
 ]
@@ -106,6 +118,10 @@ _TASK_AGENTS = [
 _ADMISSION_GRANT = [
     "TestAGrantWhoseAnswerWasLostHoldsTheLastSlotAcrossARestart",
     "TestProductionOutsideTaskUsesExecutingAdmission",
+]
+
+_POD_UPDATE_ORDERS = [
+    "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
 PART_TESTS = (
@@ -124,9 +140,12 @@ PART_TESTS = (
     + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
     + _ACCEPTANCE_BRIEF
+    + _RETURNED_IMPLEMENTER
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
+    + _POD_UPDATE_ORDERS
+    + sorted(_MSGID_CLOSURE.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -140,6 +159,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "review-pass-ci-ok",
         "review-pass-ci-ok-after-merge",
         "nested-join",
+        "pod-plan-to-close",
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     for name, rows in [
@@ -219,6 +239,28 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    for name, test in _MSGID_CLOSURE.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            env = daemon_test_env,
+            services = ["postgres"],
+            shared = True,
+            tags = ["x86_64"],
+            tools = ["jj"],
+        )
+    native.test_suite(
+        name = "daemon_msgid_closure_test",
+        tests = [":" + name for name in sorted(_MSGID_CLOSURE)],
     )
 
     go_test_part(
@@ -419,6 +461,23 @@ def daemon_test_parts(daemon_test_env):
     )
 
     go_test_part(
+        name = "daemon_returned_implementer_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RETURNED_IMPLEMENTER),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres_dispatch"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
         name = "daemon_retro_wait_test",
         size = "small",
         timeout = "short",
@@ -472,6 +531,23 @@ def daemon_test_parts(daemon_test_env):
     )
 
     go_test_part(
+        name = "daemon_pod_update_orders_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_POD_UPDATE_ORDERS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
         name = "daemon_nats_grant_servers_test",
         size = "medium",
         timeout = "moderate",
@@ -520,7 +596,7 @@ def daemon_test_parts(daemon_test_env):
             "LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)",
         } | plugin_pack_caps.env,
         services = [],
-        tags = ["go-case-cap", "x86_64"],
+        tags = ["go-case-cap", "x86_64"] + part_of("daemon_test"),
         test = "//bazel/go:wrapper.sh",
         tools = [
             "jj",
@@ -578,9 +654,6 @@ def daemon_test_parts(daemon_test_env):
             "//packages/daemon/cmd/legion",
             "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-            "//scripts:e2e/step-models-check.sh",
-            "//scripts/e2e/lib:dispatch-read.sh",
-            "//scripts/e2e/lib:step-models-check.ts",
         ],
         deadline = 120,
         env = {
@@ -595,7 +668,7 @@ def daemon_test_parts(daemon_test_env):
             "nats_jetstream",
             "postgres",
         ],
-        tags = ["go-case-cap", "x86_64"],
+        tags = ["go-case-cap", "x86_64"] + part_of("daemon_test"),
         test = "step-models-chain-run.sh",
         tools = [
             "bun",

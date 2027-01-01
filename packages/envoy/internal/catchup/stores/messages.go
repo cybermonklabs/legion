@@ -31,7 +31,8 @@ type ListWrite struct {
 	WriteError error
 }
 
-// ReadLog reads only seq from the log. A missing or substituted number proves no deletion.
+// ReadLog reads only seq from the log. A missing or substituted number proves no deletion. A message with a broken
+// header comes together with bus.ErrBrokenHeader.
 func (s *Store) ReadLog(ctx context.Context, seq uint64) (bus.ExactReading, error) {
 	return s.readExact(ctx, bus.Stream, seq)
 }
@@ -122,7 +123,7 @@ func (s *Store) WriteList(ctx context.Context, publishTimeout time.Duration, ses
 	if err != nil {
 		return ListWrite{}, err
 	}
-	seq, writeErr := s.publish(publishing, func() (uint64, error) {
+	seq, writeErr := s.publish(publishing, bus.Stream, func(conn *nats.Conn) (uint64, error) {
 		current, err := s.settledInfo(publishing, bus.Stream)
 		if err != nil {
 			return 0, err
@@ -133,7 +134,7 @@ func (s *Store) WriteList(ctx context.Context, publishTimeout time.Duration, ses
 		if current.State.LastSeq < info.State.LastSeq {
 			return 0, bus.ErrStreamWentBack
 		}
-		return kvpublish.UpdateHeaders(publishing, s.conn, subject, body, header, after)
+		return kvpublish.UpdateHeaders(publishing, conn, bus.Stream, subject, body, header, after)
 	})
 	cancel()
 	if errors.Is(writeErr, ErrRecoveryNotSettled) {

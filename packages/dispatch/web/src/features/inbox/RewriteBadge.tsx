@@ -1,7 +1,6 @@
+import type { TextRewrite } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
-
-import type { TextRewrite } from "../../api/types";
 import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PanelPopover } from "../../components/PanelPopover";
@@ -265,6 +264,7 @@ export function RewriteBadgeSizes({
       </span>
       {[FAILED, REWRITTEN, ORIGINAL].map((words) => (
         <span className={box} key={words}>
+          {/* biome-ignore lint/plugin/native-control: an invisible copy of the badge's button, drawn only to measure its width; nobody can press it */}
           <button className={HIT} disabled tabIndex={-1} type="button">
             <StripMeasure className={PILL} text={words} />
           </button>

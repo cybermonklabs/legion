@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -189,6 +188,7 @@ type mergeBotRuntime struct {
 	ready                                                            chan struct{}
 	commands                                                         []map[string]any
 	assertions                                                       []runtimeAssertion
+	stagingArtifactRead                                              bool
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -358,6 +358,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.runs[run.ID] = run
 	}
 	h.database = storetest.Open(t)
+	requireProductionPools(t, serverPoolBudget(t, h.database.Pool.Config().ConnString()),
+		"this test's GitHub holds each merge queue read until the delivery intake binds, and at a scaled budget the merge "+
+			"window's passes that wait for that read and the two intake take-overs fill the lease pool")
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +493,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.binary = cmdtest.BuildCommand(t, command)
 	}
 	dispatchSlots.reserve(t, 1)
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, time.Second.Microseconds()); err != nil {
+	claimedAgo := time.Second
+	if mode == mergebot.ModeStage || mode == mergebot.ModeLand {
+		claimedAgo = -time.Hour
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()-$2::bigint*interval '1 microsecond') on conflict(repo,kind) do update set claimed_at=excluded.claimed_at`, runtimeRepo, claimedAgo.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
@@ -528,6 +535,26 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	})
 	close(h.ready)
 	return h
+}
+
+func (h *mergeBotRuntime) releaseStaging(name string, ready func(mergebot.Group) bool) mergebot.Group {
+	h.t.Helper()
+	st := mergebotstore.New(h.database.Pool)
+	var group mergebot.Group
+	testwait.Until(h.t, name, func() (withOutput[string], bool) {
+		g, found, err := st.LastGroup(h.t.Context(), runtimeRepo)
+		group = g
+		return readWith(fmt.Sprintf("found=%t err=%v group %+v", found, err, g), h.process.Output), err == nil && found && ready(g)
+	})
+	if _, err := h.database.Pool.Exec(h.t.Context(), `update merge_bot_marks set claimed_at=now()-$2::bigint*interval '1 microsecond' where repo=$1 and kind='staging'`, runtimeRepo, time.Second.Microseconds()); err != nil {
+		h.t.Fatal(err)
+	}
+	return group
+}
+
+func (h *mergeBotRuntime) releaseWholeGroup() {
+	h.t.Helper()
+	h.releaseStaging("the bot's group to hold every visible pull request", func(g mergebot.Group) bool { return len(g.Members) == h.visible })
 }
 
 func (h *mergeBotRuntime) pullFile(number int) string {
@@ -627,7 +654,7 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 }
 
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "10s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_BROKER_SERVICE_ACCOUNT": h.broker.Account,
@@ -713,13 +740,13 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	h.t.Helper()
 	var claim time.Time
-	if err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim); err != nil {
+	if err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, runtimeRepo).Scan(&claim); err != nil {
 		h.t.Fatal(err)
 	}
 	for range n {
 		after := claim
 		testwait.Until(h.t, "the next staging decision opportunity", func() (withOutput[string], bool) {
-			err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim)
+			err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, runtimeRepo).Scan(&claim)
 			return readWith(fmt.Sprintf("claim=%v after=%v err=%v", claim, after, err), h.process.Output), err == nil && claim.After(after)
 		})
 	}
@@ -814,17 +841,22 @@ func (h *mergeBotRuntime) stagings() []mergebot.Staging {
 	return rows
 }
 func (h *mergeBotRuntime) awaitStaging(name string, ready func(mergebot.Staging) bool) mergebot.Staging {
+	h.t.Helper()
+	h.releaseWholeGroup()
 	var got mergebot.Staging
+	partial := false
 	testwait.Until(h.t, name, func() (withOutput[string], bool) {
 		rows := h.stagings()
-		for _, s := range rows {
-			if len(s.Members) == h.visible {
-				got = s
-				return readWith(fmt.Sprintf("%+v", s), h.process.Output), ready(s)
-			}
+		if len(rows) == 0 {
+			return readWith("stagings []", h.process.Output), false
 		}
-		return readWith(fmt.Sprintf("stagings %+v", rows), h.process.Output), false
+		got = rows[0]
+		partial = len(got.Members) != h.visible
+		return readWith(fmt.Sprintf("%+v", got), h.process.Output), partial || ready(got)
 	})
+	if partial {
+		h.t.Fatalf("%s: the first staging holds %d of the %d visible pull requests: %+v", name, len(got.Members), h.visible, got)
+	}
 	return got
 }
 func (h *mergeBotRuntime) assert(name, check string, controls []string, ok bool, observed any) {
@@ -845,13 +877,7 @@ func (h *mergeBotRuntime) expect(name, check string, controls []string, ok bool,
 func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) {
 	h.t.Helper()
 	out, err := command.CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		code = exit.ExitCode()
-	} else if err != nil {
-		h.t.Fatal(err)
-	}
+	code := exitCode(h.t, command, err, string(out))
 	h.commands = append(h.commands, map[string]any{"name": name, "argv": command.Args, "exit": code, "output": string(out)})
 	return code, string(out)
 }
@@ -960,11 +986,11 @@ func (h *mergeBotRuntime) nextRecord() {
 	}
 	defer func() { _ = row.Rollback(ctx) }()
 	var held bool
-	if err := row.QueryRow(ctx, `select true from merge_bot_judgements where repo = $1 for update`, runtimeRepo).Scan(&held); err != nil {
+	if err := row.QueryRow(ctx, `select true from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, runtimeRepo).Scan(&held); err != nil {
 		t.Fatalf("hold the bot's judgement row: %v", err)
 	}
 	h.wakeWindow()
-	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_judgements where repo = $1 for update`)
+	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`)
 	groups, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold of the table of groups: %v", err)
@@ -981,7 +1007,7 @@ func (h *mergeBotRuntime) nextRecord() {
 		h.alive()
 		var err error
 		if queued, err = storetest.QueuedBehind(reading, groups, record); err == nil && !queued {
-			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_judgements'))`, record).Scan(&open)
+			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_marks'))`, record).Scan(&open)
 		}
 		return readWith(fmt.Sprintf("record %d: queued %t, in its transaction %t, error %v", record, queued, open, err), h.process.Output), err == nil && (queued || !open)
 	})

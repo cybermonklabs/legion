@@ -51,7 +51,6 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -60,6 +59,7 @@ go_test(
     srcs = [
         "acceptance_gap_regression_test.go",
         "build_journal_test.go",
+        "delivery_relationships_test.go",
         "group_at_test.go",
         "group_database_time_test.go",
         "group_judgement_order_test.go",
@@ -72,6 +72,7 @@ go_test(
         "lock_waits_internal_test.go",
         "named_test.go",
         "outcome_claims_test.go",
+        "project_owner_window_test.go",
         "queue_entry_start_test.go",
         "queue_reads_after_test.go",
         "run_causes_test.go",
@@ -87,8 +88,10 @@ go_test(
         "staging_half_paging_test.go",
         "staging_half_retirement_race_test.go",
         "staging_halves_test.go",
+        "staging_landed_index_test.go",
         "staging_members_test.go",
         "staging_ordinal_width_test.go",
+        "staging_prefix_relationships_test.go",
         "staging_stall_fence_test.go",
         "staging_test.go",
         "staging_told_index_test.go",
@@ -118,6 +121,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

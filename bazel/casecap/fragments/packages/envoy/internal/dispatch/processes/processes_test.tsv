@@ -2,6 +2,7 @@
 ["TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive"]	300
 ["TestALiveRowsHeartbeatChecksNoPeer"]	300
 ["TestAProcessRecordsThatItReadsDeltaRows"]	300
+["TestAProcessRegistersThisBuildsLegionStateIntake"]	300
 ["TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys"]	300
 ["TestARefreshAndALapsedHeartbeatAtOnceBothFinish"]	300
 ["TestARefreshWritesTheSchemaNumbersTheProcessServesNow"]	300
@@ -12,13 +13,11 @@
 ["TestDeregisterDeletesTheRow"]	300
 ["TestDeregisterJoinsAHeartbeatCancelledBeforeRollback"]	300
 ["TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned"]	300
-["TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned"]	300
-["TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]	300
+["TestExcerptRegistrationLiveAndFleetRead"]	300
 ["TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive"]	300
-["TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]	300
+["TestKeywordRegistrationLiveAndFleetRead"]	300
 ["TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock"]	300
 ["TestLiveGoingRunShapeSerializesWithRegistration"]	300
-["TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild"]	300
 ["TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows"]	300
 ["TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes"]	300
 ["TestRegisterRecordsTheProcessAsLive"]	300

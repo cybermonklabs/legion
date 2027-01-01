@@ -1,5 +1,6 @@
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
+import { AnchoringHold } from "../../lib/native-anchoring";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,
@@ -161,6 +162,35 @@ export function moveTheBox(scroller: HTMLElement | null, moved: number, across =
   thePageLeftIt(scroller);
 }
 
+interface Placed {
+  readonly count: number;
+  readonly element: WeakRef<HTMLElement>;
+  readonly scroller: HTMLElement | null;
+}
+
+let placedLast: Placed | undefined;
+
+function moveToShow(element: HTMLElement, scroller: HTMLElement | null, moved: number): void {
+  if (moved === 0) return;
+  moveTheBox(scroller, moved);
+  placedLast = { count: pageScrollsRecorded, element: new WeakRef(element), scroller };
+}
+
+export function moveTheScrollToShow(element: HTMLElement, moved: number): void {
+  moveToShow(element, whatScrolls(element), moved);
+}
+
+export function thePageShowedPartOf(
+  row: HTMLElement,
+  scroller: HTMLElement | null,
+  mark: number
+): boolean {
+  if (placedLast === undefined || placedLast.count <= mark || placedLast.scroller !== scroller) {
+    return false;
+  }
+  return row.contains(placedLast.element.deref() ?? null);
+}
+
 export function moveTheScroll(within: HTMLElement, moved: number): void {
   moveTheBox(whatScrolls(within), moved);
 }
@@ -176,6 +206,49 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
     scroller.scrollTo({ top });
   }
   thePageLeftIt(scroller);
+}
+
+export function watchSizesAround(
+  element: HTMLElement,
+  box: HTMLElement | null,
+  resized: () => void
+): () => void {
+  if (typeof ResizeObserver === "undefined") return () => undefined;
+  const sizes = new ResizeObserver(resized);
+  for (let part = element.parentElement; part !== null && part !== box; part = part.parentElement) {
+    sizes.observe(part);
+  }
+  return () => sizes.disconnect();
+}
+
+interface HeldTop {
+  readonly box?: HTMLElement | null;
+  readonly stays: () => boolean;
+  readonly top?: number;
+}
+
+export function holdWhereItStands(
+  element: HTMLElement,
+  hold: AbortController,
+  { box, stays, top = element.getBoundingClientRect().top }: HeldTop
+): () => void {
+  let stood = top;
+  const scroller = () => (box === undefined ? whatScrolls(element) : box);
+  const put = () => moveTheBox(scroller(), element.getBoundingClientRect().top - stood);
+  const anchoring = new AnchoringHold();
+  anchoring.hold(scroller() ?? document.documentElement);
+  put();
+  const unwatch = watchSizesAround(element, scroller(), () => {
+    if (stays()) put();
+    else hold.abort();
+  });
+  hold.signal.addEventListener("abort", () => {
+    unwatch();
+    anchoring.release();
+  });
+  return () => {
+    if (!hold.signal.aborted && stays()) stood = element.getBoundingClientRect().top;
+  };
 }
 
 function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
@@ -250,6 +323,14 @@ function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
   return boxes;
 }
 
+export function placingRoom(element: HTMLElement): Pick<DOMRect, "bottom" | "top"> {
+  const ports = boxesThatScroll(element).map(placingPort);
+  return {
+    bottom: Math.min(window.innerHeight, ...ports.map((port) => port.bottom)),
+    top: Math.max(0, ...ports.map((port) => port.top)),
+  };
+}
+
 export function placeInView(
   element: HTMLElement,
   options?: { readonly block?: ScrollLogicalPosition }
@@ -259,7 +340,7 @@ export function placeInView(
   }
   const block = options?.block ?? "start";
   for (const scroller of boxesThatScroll(element)) {
-    moveTheBox(scroller, howFarIntoView(element, scroller, block));
+    moveToShow(element, scroller, howFarIntoView(element, scroller, block));
   }
 }
 

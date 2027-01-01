@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -134,6 +135,15 @@ func requireEditLineFields(t *testing.T, line string, want map[string]string) {
 	}
 }
 
+func requireEditedLine(t *testing.T, line string, handler http.Handler, artifactID string, operations, status int, want map[string]string) {
+	t.Helper()
+	want["edit_operations"] = strconv.Itoa(operations)
+	if operations != 0 && status == http.StatusOK {
+		want["edit_document_bytes"] = strconv.Itoa(len(testserver.DocumentMarkdown(t, handler, artifactID)))
+	}
+	requireEditLineFields(t, line, want)
+}
+
 func storedHistoryBytesOf(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select update from doc_updates where artifact_id = $1`, artifactID)
@@ -180,15 +190,16 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 	replaceSecond := map[string]any{"ops": changeSecond("")}
 
 	for _, test := range []struct {
-		name        string
-		project     string
-		body        map[string]any
-		open        bool
-		otherWrites string
-		clientLeft  bool
-		limit       time.Duration
-		status      int
-		want        map[string]string
+		name          string
+		project       string
+		body          map[string]any
+		open          bool
+		otherWrites   string
+		clientLeft    bool
+		cancelRefused bool
+		limit         time.Duration
+		status        int
+		want          map[string]string
 	}{
 		{
 			name: "a document that is not open", project: "SHUT", body: replaceSecond, status: http.StatusOK,
@@ -219,6 +230,11 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
 		},
 		{
+			name: "ended by its client while the database takes no cancel, so the lock never answers", project: "GONE", body: replaceSecond,
+			clientLeft: true, cancelRefused: true, status: http.StatusInternalServerError,
+			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
+		},
+		{
 			name: "ended by its own time limit before it had the lock", project: "LATE", body: replaceSecond, limit: 2 * time.Second, status: http.StatusTooManyRequests,
 			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
 		},
@@ -244,7 +260,16 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			if err := store.LockOwner(t.Context(), hold, store.IssueOwner(key)); err != nil {
 				t.Fatalf("take the issue's lock for the other writer: %v", err)
 			}
-			editHandler, pid := testserver.OneConnectionHandler(t, deps)
+			config := deps.Store.Pool.Config()
+			dial := config.ConnConfig.DialFunc
+			var refuseDials atomic.Bool
+			config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if refuseDials.Load() {
+					return nil, errors.New("the database takes no new connection")
+				}
+				return dial(ctx, network, address)
+			}
+			_, editHandler, pid := testserver.OneConnectionServerOn(t, deps, config)
 			ctx, closeRequest := context.WithCancel(store.WithTurnWait(store.WithBeforeCommit(t.Context(), func(context.Context, pgx.Tx) error {
 				requests.Advance(commit)
 				return nil
@@ -267,6 +292,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 				}
 			}
 			if test.clientLeft {
+				refuseDials.Store(test.cancelRefused)
 				closeRequest()
 			} else if test.limit == 0 {
 				if err := hold.Commit(t.Context()); err != nil {
@@ -276,7 +302,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			if response := apitest.AwaitResponse(t, answered); response.Code != test.status {
 				t.Fatalf("edit = %d, want %d: %s", response.Code, test.status, response.Body.String())
 			}
-			requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), test.want)
+			requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, test.status, test.want)
 		})
 	}
 }
@@ -350,8 +376,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops: noOperations,
 		},
 		{
-			name: "a row deleted with a precondition, which is looked up and then deleted in the copy loaded before the lock", project: "ROWS", conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "40", "edit_load_ms": "240"},
+			name: "a row deleted with a precondition, which is looked up and deleted in the copy loaded before the lock", project: "ROWS", conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "220"},
 			ops:  deleteRow(1),
 		},
 		{
@@ -360,8 +386,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  noOperations,
 		},
 		{
-			name: "a row deleted with a precondition from a document that is open", project: "LIVE", open: true, conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "30"},
+			name: "a row deleted with a precondition from a document that is open, in the copy made before the lock", project: "LIVE", open: true, conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "0"},
 			ops:  deleteRow(1),
 		},
 		{
@@ -370,13 +396,13 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  noOperations,
 		},
 		{
-			name: "a row deleted with a precondition from an open document that lacks a stored update, which is loaded whole to change it", project: "LACKS", open: true, behind: true, conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "200", "edit_load_ms": "200"},
+			name: "a row deleted with a precondition from an open document that lacks a stored update, which it takes before the lock", project: "LACKS", open: true, behind: true, conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "0", "edit_load_ms": "0"},
 			ops:  deleteRow(1),
 		},
 		{
 			name: "a page opens during the load before the lock, so the edit changes the open document", project: "FIRST", conditional: true, opensDuringLoad: true,
-			want: map[string]string{"edit_lock_held_ms": "30", "edit_load_ms": "200"},
+			want: map[string]string{"edit_lock_held_ms": "30", "edit_load_ms": "200", "edit_again_under_lock": "opened_document"},
 			ops:  deleteRow(1),
 		},
 		{
@@ -386,17 +412,17 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 		},
 		{
 			name: "a history that is replaced between the load and the lock, so the document is loaded again under it", project: "AGAIN", replaced: true,
-			want: map[string]string{"edit_lock_held_ms": "220", "edit_load_ms": "420"},
+			want: map[string]string{"edit_lock_held_ms": "220", "edit_load_ms": "420", "edit_again_under_lock": "replaced_history"},
 			ops:  changeSecond,
 		},
 		{
 			name: "a page opens while the document is loaded again under the lock", project: "COPY", replaced: true, opensDuringLoad: true,
-			want: map[string]string{"edit_lock_held_ms": "250", "edit_load_ms": "450"},
+			want: map[string]string{"edit_lock_held_ms": "250", "edit_load_ms": "450", "edit_again_under_lock": "replaced_history"},
 			ops:  changeSecond,
 		},
 		{
-			name: "a history that no edit can own as it is stored, so it is loaded again and decoded under the lock", project: "FOLD", folds: true,
-			want: map[string]string{"edit_lock_held_ms": "230", "edit_load_ms": "430"},
+			name: "a history that no edit can own as it is stored, so it is loaded again and folded before the lock", project: "FOLD", folds: true,
+			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "420"},
 			ops:  changeSecond,
 		},
 		{
@@ -505,7 +531,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			if response.Code != status {
 				t.Fatalf("edit = %d, want %d: %s", response.Code, status, response.Body.String())
 			}
-			requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), test.want)
+			requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, len(test.ops("")), status, test.want)
 		})
 	}
 }
@@ -552,7 +578,7 @@ func TestAnEditsRequestLineCountsItsWaitForASilentServer(t *testing.T) {
 	if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK {
 		t.Fatalf("edit beside a silent server = %d: %s", response.Code, response.Body.String())
 	}
-	requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), map[string]string{
+	requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, http.StatusOK, map[string]string{
 		"edit_queue_wait_ms": "0", "edit_lock_wait_ms": "0", "edit_lock_held_ms": "300", "edit_load_ms": "0", "edit_servers_wait_ms": "300",
 		"edit_document_open": "false", "edit_history_bytes": historyBytes,
 	})
@@ -644,7 +670,7 @@ func TestAnEditsRequestLineShowsItsWaitForTheWriteBeforeIt(t *testing.T) {
 			if response := apitest.AwaitResponse(t, answered); response.Code != test.status {
 				t.Fatalf("edit = %d, want %d: %s", response.Code, test.status, response.Body.String())
 			}
-			requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), test.want)
+			requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, test.status, test.want)
 		})
 	}
 }
@@ -692,7 +718,7 @@ func TestAnEditGoesOnWithoutAHistorySizeThatTakesTooLong(t *testing.T) {
 	if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK {
 		t.Fatalf("edit = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
 	}
-	requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), map[string]string{
+	requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, http.StatusOK, map[string]string{
 		"edit_queue_wait_ms": "0", "edit_lock_wait_ms": "0", "edit_lock_held_ms": "0", "edit_document_open": "true",
 	})
 }
