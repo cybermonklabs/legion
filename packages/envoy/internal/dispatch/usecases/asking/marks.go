@@ -52,10 +52,11 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 }
 
 // Agreement is what a person's mark on an answer came to. Changed is false where the mark was so
-// already, and where an agent would take off or replace the mark that the person made.
+// already, and where Kept says that an agent would take off or replace the mark that the person made.
 type Agreement struct {
 	Agreed  bool
 	Changed bool
+	Kept    bool
 	At      *time.Time
 	Token   *model.MyAgreementToken
 }
@@ -122,13 +123,14 @@ func agree(ctx context.Context, tx store.Tx, mark asks.Agreement, agreed bool, w
 			return Agreement{}, err
 		}
 		agreement.At, agreement.Token, agreement.Changed = &stored.At, stored.Token(), stored.Changed
+		agreement.Kept = !stored.Changed && agreement.Token == nil && (mark.TokenID != nil || mark.Session != nil)
 		return agreement, nil
 	}
 	var err error
 	if agreement.At, agreement.Changed, err = asks.WithdrawAgreement(ctx, tx, mark); err != nil {
 		return Agreement{}, err
 	}
-	agreement.Agreed = agreement.At != nil
+	agreement.Agreed, agreement.Kept = agreement.At != nil, agreement.At != nil
 	return agreement, nil
 }
 

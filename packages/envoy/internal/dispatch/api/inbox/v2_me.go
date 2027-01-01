@@ -990,7 +990,7 @@ func (s *Server) planAnswerMark(w http.ResponseWriter, r *http.Request, actor mo
 			return 0, nil, err
 		case agreement.Changed:
 			return 1, nil, nil
-		case agreement.Agreed && !*input.Agreed:
+		case agreement.Kept:
 			dismissals.kept = append(dismissals.kept, keptAgreementV2{Kind: write.kind, ID: write.id})
 		}
 		return 0, nil, nil

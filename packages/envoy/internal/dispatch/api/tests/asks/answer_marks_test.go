@@ -241,8 +241,10 @@ func TestAnAgentNeitherReplacesNorTakesOffThePersonsAgreementThroughTheMarks(t *
 			t.Fatalf("after %s the mark = %+v, want the person's own, %+v", after, mark, own)
 		}
 	}
-	agent.write(t, "the agent agrees over the person", 0, nil, on)
+	agent.write(t, "the agent agrees over the person, beside a pin", 1, []string{"answer " + name},
+		on, map[string]any{"kind": "issue", "id": issue.Key, "pinned": false})
 	requireOwn("the agent's agreement")
+	alice.write(t, "the person agrees again", 0, nil, on)
 	agent.write(t, "the agent takes off the person's mark, beside a pin", 1, []string{"answer " + name},
 		off, map[string]any{"kind": "issue", "id": issue.Key, "pinned": true})
 	requireOwn("the agent's withdrawal")
