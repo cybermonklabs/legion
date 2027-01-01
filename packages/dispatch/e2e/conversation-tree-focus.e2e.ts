@@ -6,12 +6,20 @@
  *  and Conversation shown again after another tab has the focus on a tree row in the window, where
  *  the page stands as before */
 
-import { answerAsk, baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import {
+  answerAsk,
+  baseUrl,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  patchIssue,
+  userHeaders,
+} from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
-import { detailsClose, openDetails } from "./issue-page";
-import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { expectView, viewTab } from "./issue-views";
+import { onBody } from "./keyboard-issue";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -152,11 +160,15 @@ test("tree-focus-held-chord: a held Conversation chord yields after the reader m
     "aria-selected",
     "true"
   );
-  await openDetails(page);
-  const parent = detailsRow(page, "Parent").getByRole("link", { exact: true, name: parentKey });
+  const details = await openIssueDetails(page);
+  const parent = issueDetailsRow(page, "parent").getByRole("link", {
+    exact: true,
+    name: parentKey,
+  });
   await expect(parent).toBeVisible();
-  await detailsClose(page).focus();
-  await expect(detailsClose(page)).toBeFocused();
+  const opener = issueDetailsButton(page);
+  await opener.focus();
+  await expect(opener).toBeFocused();
   await nextFrames(page);
   await holdFrames(page);
   try {
@@ -169,7 +181,15 @@ test("tree-focus-held-chord: a held Conversation chord yields after the reader m
     await parent.focus();
     await expect(parent).toBeFocused();
     await page.keyboard.press("Shift");
-    await liveUpdateTakesTheParentLink(page, key, parentKey);
+    const cleared = await patchIssue(key, { parent: null }, { login: "bob" });
+    expect(cleared.parent, "another person did not clear the parent").toBeNull();
+    await expect(parent, "a cleared parent still draws the parent's link").toHaveCount(0);
+    await expect(details, "the live update closed the header's Details").toBeVisible();
+    await expect
+      .poll(() => onBody(page), {
+        message: "the parent's link went and the focus stayed off the body",
+      })
+      .toBe(true);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
     await releaseFrames(page);
@@ -256,6 +276,8 @@ test("tree-focus-shown-again: after t s then t c, and after a press on Spec then
   await nextFrames(page);
   const read = await placeOf(had);
 
+  await had.evaluate((element) => element.blur());
+  await expect(page.locator("body")).toBeFocused();
   await page.keyboard.press("t");
   await page.keyboard.press("s");
   await expectView(page, "Spec");
@@ -282,6 +304,8 @@ test("tree-focus-shown-again: after t s then t c, and after a press on Spec then
   expect(await wholeInWindow(had), "the reader's row is still in the window").toBe(false);
   const offsets = await scrollOffsets(page);
   const before = await offsets();
+  await had.evaluate((element) => element.blur());
+  await expect(page.locator("body")).toBeFocused();
   await page.keyboard.press("t");
   await page.keyboard.press("s");
   await expectView(page, "Spec");
