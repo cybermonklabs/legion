@@ -485,8 +485,10 @@ scenario_pids+=($!)
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
 send omp "$(jq -cn --arg s "$omp_session" '{op: "start", session: $s}')"
 
-claude_config=$work/claude-config
-claude_state=$work/claude-state
+# The mod socket must fit below one of these private directories.
+claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
+claude_config=$claude_tmp/config
+claude_state=$claude_tmp/state
 mkdir -p "$claude_config" "$claude_state"
 told claude
 dialled claude
@@ -494,7 +496,6 @@ jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" -
   '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
     dispatch: {enabled: false}}' >"$claude_config/envoy.json"
 printf '%s\n' "${broker_env[@]}" "${dial_env[@]}" >"$work/claude.env"
-claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
