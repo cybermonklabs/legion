@@ -340,7 +340,7 @@ restart_reading() {
 # shellcheck disable=SC2016
 state='
   def state($work; $agents; $pod): agent($agents; "implementer") as $agent |
-    {pod: $pod.uid, process: $agent.pid, launch: $agent.launch, task: task($work; "implementer"; null), conversation: $agent.conversation};'
+    {pod: $pod.uid, process: $agent.pids, launch: $agent.generation, task: task($work; "implementer"; null), conversation: $agent.conversation};'
 
 # shellcheck disable=SC2016
 restart_judge='
@@ -421,7 +421,7 @@ self_test_readings() {
   local down_at=1020 up_at=1200 heard_at='' met='' new='A turn of yours was cancelled, because one call in it did not end: the tool call `Read x` (Read)'
   printf '{"tool_call_limit_seconds":120,"wait_call_limit_seconds":480,"model_call_limit_seconds":240}' >"$work/setting.json"
   printf '{"attempts":[{"id":"T","definition":{"role":"implementer"},"launches":[{}],"report":null}]}' >"$work/work.json"
-  printf '[{"role":"architect","conversation":"A"},{"role":"implementer","conversation":"C","pid":7,"launch":1}]' >"$work/agents.json"
+  printf '[{"role":"architect","conversation":"A"},{"role":"implementer","conversation":"C","pids":[7],"generation":1}]' >"$work/agents.json"
   printf '{"task":"T","conversation":"C"}' >"$work/before.json"
   printf '{"uid":"P"}' >"$work/pod.json"
   jq -cn '[{at: 900, to: "A", text: "the plan"}, {at: 1205, to: "notifications.role.legion-x-x-1-architect", text: "cancelled, because a call of its tool Read"},
@@ -436,13 +436,13 @@ self_test_readings() {
   hung_reading slow-model implementer X-1 "$work" >"$work/run.json" && judge_hung slow-model "$work/run.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"}, {at: 1051, kind: "result", id: "1", name: "Bash", text: "[Request interrupted by user for tool use]"},
     {at: 1100, kind: "message", text: "A turn of yours was interrupted\n- `: agent-restart-call; for`"}, {at: 1101, kind: "call", id: "3", name: "Bash", text: "dispatch task start"}, {at: 1102, kind: "message", text: "later"}]' >"$work/conversation.json"
-  printf '{"pod":"O","process":5,"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
+  printf '{"pod":"O","process":[5],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   up_at='' down_at=1050
   restart_reading "$work" >"$work/run.json" && judge_restart pod-ends "$work/run.json"
   jq -r 'select((.prompts | length) != 1) | "the prompts of pod-ends are \(.prompts)"' "$work/run.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"}, {at: 1242, kind: "result", id: "1", name: "Bash", text: ([range(1001; 1241)] | map(tostring) | join("\n"))},
     {at: 1250, kind: "call", id: "3", name: "Bash", text: ": agent-restart-call; for"}, {at: 1492, kind: "result", id: "3", name: "Bash", text: "1251\n1252\n"}]' >"$work/conversation.json"
-  printf '{"pod":"P","process":7,"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
+  printf '{"pod":"P","process":[7],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   down_at=1150 up_at=1300 heard_at=1250 met=2
   restart_reading "$work" >"$work/run.json" && judge_restart daemon-cut "$work/run.json"
 }
@@ -633,7 +633,7 @@ frozen() {
   fault read >"$dir/run.json" || unknown "nobody can read the run"
 }
 
-staging() { env "$AGENT_STAGING" "$1" "$issue" "${@:2}"; }
+staging() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$AGENT_STAGING" "$1" "$issue" "${@:2}"; }
 
 # take READING... writes each reading to DIR/READING.json. A pod that just started cannot be read yet.
 take() {
@@ -726,7 +726,7 @@ restarts_daemon() {
   down_at=$(date +%s)
   case $what in
     daemon-stops) daemon stop ;;
-    daemon-cut) fault_on daemon refuse --from pod ;;
+    daemon-cut) fault_on daemon refuse ;;
     daemon-rollout) daemon restart & ;;
   esac
   [ "$what" != daemon-rollout ] || down=yes

@@ -47,6 +47,7 @@ The case does not show the other groups of the check `c-daemon-restart`: a daemo
 `hung-call` and `daemon-restart` need `--program claude-code`, because only its conversation can be read.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops` and `daemon-rollout` end the daemon of the whole project, so run them alone.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these two cases, one run a line, and `alone` in front of those three.
 When the script ends early, it starts the daemon again and ends the fault.
 
 For the other two cases, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
