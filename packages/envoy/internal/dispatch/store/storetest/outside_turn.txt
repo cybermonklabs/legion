@@ -76,12 +76,10 @@ internal/dispatch/delivery.applyWindowSourceTx
 internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.writeWindowFacts
-internal/dispatch/docs.(*DecisionStep).catchUpAsk
-internal/dispatch/docs.(*DecisionStep).restoreIssueAttempt
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
 internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).beginIndexTransaction
-internal/dispatch/docs.(*Service).indexOwedDocumentAttempt
+internal/dispatch/docs.(*Service).commitBlockBatch
 internal/dispatch/docs.(*Service).lockWindowOwner
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
