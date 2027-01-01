@@ -208,14 +208,23 @@ func TestWhileTheReadsOfTheRecordsHangForAMinuteOnlyAStoreThatAnswersKeepsARoleG
 				}, func(admin *natsgo.Conn) { rolestoretest.Serve(t, admin, onListener(sidesSmall), onService()) })
 				began := time.Now()
 				clk := clocktest.New(began)
+				step := func() {
+					rig.timePasses(clk)
+					clk.AwaitArmed(t, "the listener to note each look that has ended, and to wait again", len(roleKeys))
+				}
 				storesAreNamed := func(when string) {
 					t.Helper()
-					for _, bucket := range groupStores {
+					named := func(bucket string) bool {
 						said := map[bool]string{true: "unread", false: "good"}[slices.Contains(row.buckets, bucket)]
-						if !rig.storeSays(bus.RoleGroupSmall, bucket, said) || !rig.storeSays(bus.RoleGroupRest, bucket, said) {
-							t.Errorf("%s the metrics do not say that %s is %q for both groups:\n%s", when, bucket, said, strings.Join(metricSamples(rig.metrics(), "envoy_listener_role_group_store{"), "\n"))
-						}
+						return rig.storeSays(bus.RoleGroupSmall, bucket, said) && rig.storeSays(bus.RoleGroupRest, bucket, said)
 					}
+					for range 8 {
+						if named(groupStores[0]) && named(groupStores[1]) {
+							return
+						}
+						step()
+					}
+					t.Errorf("%s the metrics do not say for both groups that %v give no answer, and no other store:\n%s", when, row.buckets, strings.Join(metricSamples(rig.metrics(), "envoy_listener_role_group_store{"), "\n"))
 				}
 				start := func() { rig.followSidesOn(t, clk) }
 				hang(atStart)
@@ -235,7 +244,7 @@ func TestWhileTheReadsOfTheRecordsHangForAMinuteOnlyAStoreThatAnswersKeepsARoleG
 				before, lookup := written(), func() *httptest.ResponseRecorder {
 					return rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, "")
 				}
-				for since := clk.Now(); clk.Now().Sub(since) < time.Minute; rig.timePasses(clk) {
+				for since := clk.Now(); clk.Now().Sub(since) < time.Minute; step() {
 					when := fmt.Sprintf("a lookup %s after the clock began", clk.Now().Sub(began))
 					if len(row.buckets) == 1 || !atStart && clk.Now().Sub(began) < roleKeyServes {
 						requireStatus(t, lookup(), http.StatusOK, when)
@@ -245,12 +254,10 @@ func TestWhileTheReadsOfTheRecordsHangForAMinuteOnlyAStoreThatAnswersKeepsARoleG
 				}
 				storesAreNamed("after the minute")
 				if len(row.buckets) == 1 {
-					rig.whileTimePasses(clk, func() {
-						requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, id.New()), http.StatusOK, "a send after the minute")
-						if again := rig.takes(t, token, sidesHolder, sidesRole); again != epoch {
-							t.Errorf("a claim after the minute got epoch %d, want %d", again, epoch)
-						}
-					})
+					requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, id.New()), http.StatusOK, "a send after the minute")
+					if again := rig.takes(t, token, sidesHolder, sidesRole); again != epoch {
+						t.Errorf("a claim after the minute got epoch %d, want %d", again, epoch)
+					}
 					if tried := rig.triedAgain(); len(tried) != 0 {
 						t.Errorf("calls heard \"try again\": %v", tried)
 					}

@@ -2821,7 +2821,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each claim goes under the holder that the listener has just read, with that holder's epoch, or as a soft one where the answer names nobody.
   So a claim that is long on its way takes the role from nobody who came later.
   A hard claim takes the role also from a live holder whom its caller may not see: the answers say nothing of such a holder, so the claim goes once more then, with no epoch, and that one late claim can take the role from a later holder.
-  A release of several roles asks for every one of them before it changes anything, so one that hears "try again" has left all of them as they were.
+  A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
+  An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.
   A presence record is written before the claim, since the service takes a holder without one for gone.
 
 - "Try again" is said in the form that the released clients take for "nothing was stored": for a send `503` with an error that opens with `contracts.MessageNotSentPrefix`, for a claim `503` with `role_claim_not_written`.
@@ -2853,8 +2854,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   A leader can also name an older record of a group than the newest, or none.
   So each process remembers the record with the highest number that it has read of each group, from either store and over all its connections (`rolestore.Seen`, `roles.GroupMemory`), and follows no lower one: a group with two sides would have two holders of a role.
-  For the same reason it follows neither of two different records that it has read under one number, at once or one after the other, until it reads a higher number.
-  A new process has nothing to compare, and follows what the leader names; one that starts while one of the two stores is silent cannot know that the other record there contradicts.
+  For the same reason a process that has read both of two different records under one number, at once or one after the other, follows neither until it reads a higher number.
+  A new process has nothing to compare, and follows what the leader names.
+  One that starts while one of the two stores is silent cannot know of another record under the same number there.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
@@ -2865,7 +2867,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While nobody can say which projects are private, an event whose text depends on that waits in the mailbox for a later read, and is never cut for good.
 
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
-  So the leases, the links and the groups keep three values of a key, and nobody judges by a spoiled one: a read of a lease or a link at the leader first writes the last good value again, and a read of a group's record takes the last good one and writes nothing; the mailboxes' stream refuses a second message on a subject.
+  So the leases, the links and the groups keep three values of a key, and nobody judges by a spoiled one: a read of a lease or a link at the leader first writes the last good value again, and a read of a group's record takes the last good one and writes nothing, so that three spoiled values in a row lose that record in its store; the mailboxes' stream refuses a second message on a subject.
   Such an answer can copy a whole record that somebody wrote elsewhere, with headers of the hub that nats.go does not always show, or with no header at all.
   So a stored message is judged by its raw header (`bus.WrittenByClient`): a put counts only if it names the revision that it replaces, and a message in a mailbox only if a client surely wrote it.
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.

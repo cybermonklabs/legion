@@ -2032,7 +2032,10 @@ go_test_part(
     ],
     data = [":client_transport_bundle"],
     deadline = 60,
-    env = dict(_LISTENER_TEST_ENV, ENVOY_CLIENT_TRANSPORT = "$(rlocationpath :client_transport_bundle)"),
+    env = dict(
+        _LISTENER_TEST_ENV,
+        ENVOY_CLIENT_TRANSPORT = "$(rlocationpath :client_transport_bundle)",
+    ),
     services = [],
     shared = True,
     tools = ["bun"],

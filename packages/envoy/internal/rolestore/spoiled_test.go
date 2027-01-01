@@ -275,7 +275,6 @@ func (r *rig) stored(t *testing.T, stream string) map[string]uint64 {
 }
 
 func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
-	const unreadable = "envoy_role_service_unreadable_records_total"
 	spoiled := func(t *testing.T) { r.spoil(t, leasesStream, role, "an error") }
 	for name, over := range map[string][]func(t *testing.T){
 		"three spoiled values": {spoiled, spoiled, spoiled},
@@ -301,7 +300,7 @@ func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 			if after := r.last(t, leasesStream); after != last {
 				t.Errorf("the claim wrote: the stream went from %d to %d", last, after)
 			}
-			if text := string(registry.Text(unreadable)); strings.Contains(text, unreadable+" 0\n") {
+			if text := string(registry.Text(unreadableRecords)); strings.Contains(text, unreadableRecords+" 0\n") {
 				t.Errorf("the signal says %q, want that it counted", text)
 			}
 		})

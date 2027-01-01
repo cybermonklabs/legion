@@ -1125,7 +1125,6 @@ func main() {
 	} else {
 		sides.registerSeries(met)
 	}
-	}
 	var webhookRepeats *webhook.RepeatGuard
 	if intakeCfg.enabled() {
 		webhookRepeats = openIntakeRepeatGuard(starting, client, cfg.NATSReplicas, logger.Slog())

@@ -2438,7 +2438,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			if err == nil && tries.replaced != "" {
 				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
 			}
-			}
 			if away, ok := awayOf(err); ok {
 				writeRoleAway(w, away, roleActClaim)
 				return

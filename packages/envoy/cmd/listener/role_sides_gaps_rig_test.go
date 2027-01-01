@@ -66,11 +66,12 @@ func silent(t *testing.T, url string, buckets []string) (through string, hang fu
 	}
 }
 
-// timePasses moves clk to the next moment that the listener waits for. Before that a store that answers has the time of
-// fifty round trips on the listener's connection, which grows with the load of the machine as no pause would.
+// timePasses moves clk to the next moment that the listener waits for. A look asks a store that answers a few questions,
+// one after the other, and before the clock moves the hub answers twenty of the same kind on the same connection. So the
+// time for an answer grows with the load of the machine, as no pause would.
 func (r *sidesRig) timePasses(clk *clocktest.Fake) {
-	for range 50 {
-		_ = r.harness.client.Connection().Flush()
+	for range 20 {
+		_, _ = r.harness.client.JS().StreamInfo("KV_" + bus.RoleClaimBucket)
 	}
 	clk.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) == 0 {

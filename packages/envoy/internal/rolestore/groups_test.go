@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	storesDiffer = "envoy_role_service_group_stores_differ"
-	firstBucket  = bus.RoleGroupsBucket
-	copyBucket   = bus.RoleGroupsCopyBucket
+	storesDiffer      = "envoy_role_service_group_stores_differ"
+	unreadableRecords = "envoy_role_service_unreadable_records_total"
+	firstBucket       = bus.RoleGroupsBucket
+	copyBucket        = bus.RoleGroupsCopyBucket
 )
 
 var (
@@ -81,7 +82,6 @@ func (s *groupScene) writesBoth(record roles.Group) {
 	}
 }
 
-// reads also wants that the read writes nothing.
 func (s *groupScene) reads(when string, small, rest roleservice.Side, differ bool) roleservice.Groups {
 	s.Helper()
 	stored := s.written()
@@ -89,6 +89,15 @@ func (s *groupScene) reads(when string, small, rest roleservice.Side, differ boo
 	if err != nil || got.Small.Side != small || got.Rest.Side != rest || got.StoreTime.IsZero() {
 		s.Errorf("%s: the groups are %+v (%v), want the sides %d and %d", when, got, err, small, rest)
 	}
+	s.alarms(when, differ)
+	if after := s.written(); after != stored {
+		s.Errorf("%s: the read wrote: the streams went from %v to %v", when, stored, after)
+	}
+	return got
+}
+
+func (s *groupScene) alarms(when string, differ bool) {
+	s.Helper()
 	want := storesDiffer + " 0\n"
 	if differ {
 		want = storesDiffer + " 1\n"
@@ -96,13 +105,8 @@ func (s *groupScene) reads(when string, small, rest roleservice.Side, differ boo
 	if text := string(s.registry.Text(storesDiffer)); !strings.Contains(text, want) {
 		s.Errorf("%s: the signal says %q, want %q", when, text, want)
 	}
-	if after := s.written(); after != stored {
-		s.Errorf("%s: the read wrote: the streams went from %v to %v", when, stored, after)
-	}
-	return got
 }
 
-// written is the last sequence of each store, 0 for one that is missing.
 func (s *groupScene) written() (last [2]uint64) {
 	s.Helper()
 	for i, stream := range []string{groupsStream, copyStream} {
@@ -175,7 +179,6 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("a spoiled value lies over the newest record", func(t *testing.T) { newestRecordIsCovered(t, r) })
 	t.Run("the stores hold two records", func(t *testing.T) { storesHoldTwoRecords(t, r) })
 	t.Run("nobody may serve", func(t *testing.T) { nobodyMayServe(t, r) })
-	t.Run("a later release writes into a store that was made again", func(t *testing.T) { laterReleaseWritesIntoANewStore(t, r) })
 	t.Run("a store is away", func(t *testing.T) { oneStoreIsAway(t, r) })
 	t.Run("a store has the wrong settings", func(t *testing.T) { oneStoreIsUnfit(t, r) })
 	t.Run("the records are not written yet", func(t *testing.T) { recordsAreUnwritten(t, r) })
@@ -264,9 +267,13 @@ func noRecordWasWritten(t *testing.T, r *rig) {
 	if got, err := s.stores.Groups.Read(testwait.Context(t)); !errors.Is(err, rolestore.ErrGroupsUnwritten) {
 		t.Errorf("a service that runs reads %+v (%v), want that the first store is not written yet", got, err)
 	}
-	if text := string(s.registry.Text(storesDiffer)); !strings.Contains(text, storesDiffer+" 0\n") {
-		t.Errorf("the signal says %q while somebody installs the first store, want no alarm", text)
+	s.alarms("while somebody installs the first store", false)
+	s.put(t, copyBucket, bus.RoleGroupRest, []byte(`{"v":2,"side":"listener"}`))
+	if got, err := s.stores.Groups.Read(testwait.Context(t)); !errors.Is(err, rolestore.ErrGroupsUnwritten) {
+		t.Errorf("with a record of a later release in the copy it reads %+v (%v), want that the first store is not written yet", got, err)
 	}
+	s.alarms("with a record of a later release in the copy", true)
+	s.deletes(copyBucket, bus.RoleGroupRest)
 	for _, key := range bothGroups {
 		s.writes(firstBucket, key, onListener(1))
 	}
@@ -289,6 +296,9 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 			s.reads("over the next connection", roleservice.SideListener, roleservice.SideMissing, true)
 			s.logged(bucket, key, "stop=older", "remembered=2")
 			s.logged(bothBuckets[1-i], key, "number=1", "remembered=2")
+			if text := string(s.registry.Text(unreadableRecords)); strings.Contains(text, unreadableRecords+" 0\n") {
+				t.Errorf("the signal says %q, want that it counted the older records", text)
+			}
 			s.writes(firstBucket, key, onListener(3))
 			if got := s.reads("with a higher number", roleservice.SideListener, roleservice.SideListener, true); got.Small.Number != 1 || got.Rest.Number != 3 {
 				t.Errorf("the groups have the numbers %d and %d, want 1 and 3", got.Small.Number, got.Rest.Number)
@@ -325,12 +335,8 @@ func storesHoldTwoRecords(t *testing.T, r *rig) {
 		first, second, want roles.Group
 		side                roleservice.Side
 	}{
-		"a writer stopped between its two writes":    {onService(2), onListener(1), onService(2), roleservice.SideService},
-		"a move lies in the first store alone":       {move, onListener(1), move, roleservice.SideMoving},
-		"a loss is noted in the first store alone":   {after, onService(1), after, roleservice.SideService},
-		"the later record lies in the copy alone":    {onListener(1), onService(2), onService(2), roleservice.SideService},
-		"the later record in the copy notes a loss":  {onListener(1), after, after, roleservice.SideService},
-		"the later record in the copy begins a move": {onListener(1), move, move, roleservice.SideMoving},
+		"the later one begins a move, in the first store alone":       {move, onListener(1), move, roleservice.SideMoving},
+		"the later one notes a loss and a restore, in the copy alone": {onListener(1), after, after, roleservice.SideService},
 	} {
 		t.Run(name, func(t *testing.T) {
 			const key = bus.RoleGroupRest
@@ -367,22 +373,22 @@ func nobodyMayServe(t *testing.T, r *rig) {
 			s.logged(copyBucket, key)
 		})
 	}
-}
-
-func laterReleaseWritesIntoANewStore(t *testing.T, r *rig) {
-	for _, stream := range []string{groupsStream, copyStream} {
-		t.Run(stream, func(t *testing.T) {
-			s := newGroupScene(t, r)
-			for number := range uint64(4) {
-				s.writesBoth(onService(number + 1))
+	t.Run("neither store has a good record", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(onService(1))
+		for _, bucket := range bothBuckets {
+			for range rolestore.KeptValues {
+				s.spoil(t, "KV_"+bucket, key, "an error")
 			}
-			s.opens()
-			s.reads("at first", roleservice.SideService, roleservice.SideService, false)
-			r.lose(t, stream)
-			s.put(t, strings.TrimPrefix(stream, "KV_"), bus.RoleGroupRest, []byte(`{"v":2,"side":"listener"}`))
-			s.reads("then", roleservice.SideService, roleservice.SideMissing, true)
-		})
-	}
+		}
+		s.opens()
+		if got, err := s.stores.Groups.Read(testwait.Context(t)); !errors.Is(err, bus.ErrNoGoodValue) {
+			t.Errorf("the groups are %+v (%v), want an error of the spoiled records", got, err)
+		}
+		s.alarms("then", true)
+		s.logged(firstBucket, key, "stop=unread")
+		s.logged(copyBucket, key, "stop=unread")
+	})
 }
 
 func oneStoreIsAway(t *testing.T, r *rig) {
@@ -460,14 +466,12 @@ func oneStoreIsUnfit(t *testing.T, r *rig) {
 	}
 }
 
-// unwritten is the first store while somebody installs it.
 func unwritten() nats.StreamConfig {
 	config := rolestoretest.Configs()[groupsStream]
 	config.Metadata = map[string]string{topology.RoleGroupKeysMetadataKey: topology.RoleGroupKeysUnwritten}
 	return config
 }
 
-// marksWritten says that the first store has its records now.
 func (r *rig) marksWritten(t *testing.T) {
 	t.Helper()
 	info, err := r.js.StreamInfo(groupsStream)

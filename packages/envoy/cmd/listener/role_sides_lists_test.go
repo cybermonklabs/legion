@@ -133,6 +133,25 @@ func TestTheListOfASessionsRolesHoldsTheRolesOfBothSides(t *testing.T) {
 	require("right after a claim on the listener's own side", both...)
 }
 
+func TestARunningSessionWithoutAnEntryIsListedWithItsRolesOfBothSides(t *testing.T) {
+	t.Parallel()
+	rig := newSidesRig(t, onListener(sidesSmall), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	both := []string{sidesRole, sidesSmall}
+	for _, role := range both {
+		rig.takes(t, token, sidesHolder, role)
+	}
+	startSessionStandIn(t, rig.url, sidesHolder, answerDone)
+	deleteSessionEntry(t, rig.privateRig, sidesHolder)
+	row := listed(t, rig.call(t, http.MethodGet, token, "/v1/sessions?include=unresponsive&ids="+sidesHolder, ""))[sidesHolder]
+	if !row.FromRecord {
+		t.Fatalf("UNKNOWN: the list answers %+v, want the session by its record", row)
+	}
+	if got := slices.Sorted(slices.Values(row.Roles)); !slices.Equal(got, both) {
+		t.Errorf("the list names %v, want the roles of both sides", got)
+	}
+}
+
 func TestTheListOfRolesAsksTheServiceNothingWhileTheListenerServesEveryRole(t *testing.T) {
 	t.Parallel()
 	rig := newSidesRig(t, onListener(sidesSmall), onListener())

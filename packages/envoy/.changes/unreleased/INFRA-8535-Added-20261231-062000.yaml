@@ -8,8 +8,8 @@ body: |-
   nobody serves a group.
 
   Make the bucket `envoy_role_groups_copy` before you run this release, with the settings of
-  `envoy_role_groups`. Write no record into it, and move no group yet: no program fills it, so it serves nobody,
-  and the gauge stays 1.
+  `envoy_role_groups`. Write no record into it: no program fills it yet, so the gauge stays 1, and the loss of
+  `envoy_role_groups` still stops every role. Move no group before a release fills it.
 
   Each record of a group has a `number` now, the present time in seconds since 1970, or one more than the last
   number if that is higher. It alone says which of two records is the newer one. A record without a number

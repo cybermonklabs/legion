@@ -174,7 +174,9 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 			}
 		}
 		s.connects()
-		s.stops("with older records alone", roles.StopOlder, 2)
+		s.stops("with one older record in both", roles.StopOlder, 2)
+		older := told{said: roles.GroupOlder, why: roles.ErrOlderGroup}
+		s.tells("with one older record in both", false, older, older)
 		s.conn = nil
 		s.findsNothing("without a connection", nil)
 		without := told{said: roles.GroupUnread, why: nats.ErrInvalidConnection}
@@ -230,15 +232,6 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 			s.put(t, copyBucket, key, []byte(`{"v":2,"side":"listener"}`))
 		}
 		s.stops("with a record of a later release", roles.StopNewer, 2)
-	})
-
-	t.Run("with one record in both that is older than one that was read", func(t *testing.T) {
-		s := newReaderScene(t, r, onService(8))
-		s.finds("at first", onService(8))
-		s.writesBoth(onListener(7))
-		s.stops("with the lower number", roles.StopOlder, 8)
-		older := told{said: roles.GroupOlder, why: roles.ErrOlderGroup}
-		s.tells("with the lower number", false, older, older)
 	})
 
 	t.Run("with two records under one number, one after the other", func(t *testing.T) {
@@ -416,6 +409,41 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		for _, stream := range []string{groupsStream, copyStream} {
 			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
 		}
+	})
+
+	t.Run("with an answer that is late, since another call has read a newer record", func(t *testing.T) {
+		s := newReaderScene(t, r, onListener(7))
+		direct := s.conn
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+groupsStream)
+		s.connectsAs(r.reader, relay.URL())
+		conns := make(chan *nats.Conn, 1)
+		reader := rolestore.NewGroupReader(func() *nats.Conn { return <-conns })
+		reads := func(conn *nats.Conn) (rolestore.GroupRead, error) {
+			conns <- conn
+			return reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest)
+		}
+		if got, err := reads(s.conn); err != nil || !got.Equal(onListener(7)) {
+			t.Fatalf("with the stores open the reader finds %+v (%v)", got, err)
+		}
+		relay.Arm(1000)
+		late := make(chan func(), 1)
+		go func() {
+			got, err := reads(s.conn)
+			late <- func() {
+				if err != nil || !got.Equal(onService(8)) || !got.Whole {
+					t.Errorf("the late call finds %+v (%v), want %+v and nothing that differs", got, err, onService(8))
+				}
+			}
+		}()
+		testwait.Until(t, "the late call to have its records", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
+		for _, bucket := range bothBuckets {
+			s.writes(bucket, bus.RoleGroupRest, onService(8))
+		}
+		if got, err := reads(direct); err != nil || !got.Equal(onService(8)) {
+			t.Errorf("the other call finds %+v (%v), want %+v", got, err, onService(8))
+		}
+		relay.Arm(0)
+		testwait.Receive(t, "the end of the late call", late)()
 	})
 
 	for name, keeps := range map[string]int64{"": rolestore.KeptValues, ", and whose settings are wrong too": 1} {
