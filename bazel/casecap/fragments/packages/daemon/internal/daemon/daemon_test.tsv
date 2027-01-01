@@ -258,6 +258,7 @@
 ["TestAPhaseEndedMessageReachesTheClaimItNames"]	120
 ["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]	120
+["TestAPhaseMoveOfAReadmittedChildLeavesItsArchitectsHeldLaunchHeld"]	120
 ["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]	120
 ["TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns"]	120
 ["TestAPlanRecordIsWrittenUnderItsIssueAndItsID"]	120
@@ -933,7 +934,6 @@
 ["TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt"]	120
 ["TestTheRepositoryCacheReachesTheSandboxRuntime"]	120
 ["TestTheResumesPassIsAFactOfItsOwnAppliedOnce"]	120
-["TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing"]	120
 ["TestTheRootArchitectsStartIsQueuedOncePerTree"]	120
 ["TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold"]	120
 ["TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames"]	120
