@@ -186,8 +186,6 @@ var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
-var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
-
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
@@ -218,8 +216,6 @@ var SearchBM25ConditionWordsQueryForTest = searchBM25ConditionWordsQuery
 
 const SearchBM25CountIndexForTest = searchBM25CountIndex
 
-var SearchBM25CountSQLForTest = searchBM25CountSQL
-
 func SearchBM25DepthsCandidatesForTest(v *searchBM25Depths) *int { return &v.candidates }
 
 func SearchBM25DepthsCutoffForTest(v *searchBM25Depths) *int { return &v.cutoff }
@@ -243,12 +239,6 @@ const SearchBM25NewestIndexForTest = searchBM25NewestIndex
 var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
 
 var SearchBM25OwnerFilterOfForTest = searchBM25OwnerFilterOf
-
-func SearchBM25ParamsCountForTest(v *searchBM25Params) int { return v.count }
-
-var SearchBM25ParamsForForTest = searchBM25ParamsFor
-
-type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
@@ -592,8 +582,6 @@ const SearchWindowCandidatesForTest = searchWindowCandidates
 
 func SearchWindowLimitForTest() *string { return &searchWindowLimit }
 
-const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
-
 var WindowItemUUIDForTest = windowItemUUID
 
 const (
@@ -675,8 +663,6 @@ func PageItemsAsksForTest(results []displaymodel.SearchResult) []string {
 func RelatedMatchesIdsForTest(v *RelatedMatches) *[]string { return &v.ids }
 
 func RelatedMatchesKindsForTest(v *RelatedMatches) *[]string { return &v.kinds }
-
-func RelatedMatchesRanksForTest(v *RelatedMatches) *[]float64 { return &v.ranks }
 
 func RelatedRecordReasonForTest(v *RelatedRecord) *string { return &v.Reason }
 
