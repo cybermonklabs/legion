@@ -511,13 +511,13 @@
       "effect": "adds"
     },
     {
-      "name": "task_return_basis",
-      "sha256": "9410b40cde992d873e01274a6eb1984adb6df77e4d688a9ef9cbce6abf6a4b2f",
+      "name": "pause_task_starts",
+      "sha256": "02d1dfd1d4b7e755e9b478a1f8f5bfb9aa3f9609bf44a50b44811f7363120105",
       "effect": "adds"
     },
     {
-      "name": "pause_task_starts",
-      "sha256": "02d1dfd1d4b7e755e9b478a1f8f5bfb9aa3f9609bf44a50b44811f7363120105",
+      "name": "task_return_basis",
+      "sha256": "9410b40cde992d873e01274a6eb1984adb6df77e4d688a9ef9cbce6abf6a4b2f",
       "effect": "adds"
     }
   ],
