@@ -308,6 +308,7 @@ function useDocumentAtBlock({
           bringMarkIntoView(drawn, markId, column);
         }
         recordSectionPlacement(column, before);
+        if (openAt === "start") hold.release();
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
