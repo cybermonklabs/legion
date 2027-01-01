@@ -68,6 +68,7 @@ export interface HandedTurn extends StoppedFrame {
 }
 
 interface UnwrittenTurn extends HandedTurn {
+  claim: TurnClaim;
   handedAt: number | undefined;
   typeAgain: (() => Promise<unknown>) | undefined;
   stop: StopState;
@@ -230,6 +231,46 @@ export class UnwrittenFrames {
       handedAt: turn.via === "text" ? this.#moments : undefined,
       typeAgain: undefined,
       stop: undefined,
+    });
+  }
+
+  adopt(identity: HandledIdentity, claim: TurnClaim, tag: string): string | undefined {
+    const isWaiting = (frame: UnwrittenCard | UnwrittenTurn): boolean =>
+      frame.stop === undefined && joins(frame.identity, identity);
+    for (const [messageID, turn] of this.#turns) {
+      if (!isWaiting(turn)) continue;
+      turn.claim = claim;
+      return messageID;
+    }
+    const card = this.#cards.find((waiting) => isWaiting(waiting) && !waiting.isStopped);
+    if (card === undefined) return undefined;
+    const adopted = {
+      ...card,
+      claim,
+      tag: card.tag ?? card.hostTag ?? tag,
+      turn: undefined,
+      isPersons: false,
+    };
+    this.#cards = this.#cards.map((waiting) => (waiting === card ? adopted : waiting));
+    return adopted.tag;
+  }
+
+  takeCommands(
+    sessionID: string
+  ): readonly { readonly delivery: DispatchDelivery; readonly end: Promise<HandledOutcome> }[] {
+    return [...this.#turns.values()].flatMap((turn) => {
+      if (turn.sessionID !== sessionID || turn.isCommand !== true || turn.stop !== undefined)
+        return [];
+      const end = Promise.withResolvers<HandledOutcome>();
+      turn.claim = {
+        async settle(outcome) {
+          end.resolve(outcome);
+          return true;
+        },
+        release: () => end.reject(new Error("Oh My Pi gave the command back unwritten")),
+        reopen: () => undefined,
+      };
+      return [{ delivery: turn.delivery, end: end.promise }];
     });
   }
 

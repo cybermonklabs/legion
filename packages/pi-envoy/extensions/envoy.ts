@@ -41,6 +41,7 @@ import {
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
+  topicForms,
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -487,6 +488,7 @@ import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inboun
 import {
   type ControllerWord,
   createMailHarness,
+  type MailHarnessHost,
   type PreparedContent,
   type TypedInputEnd,
 } from "../src/mail-harness";
@@ -1537,6 +1539,7 @@ export default async function envoyExtension(
       ...envoyClientPart,
       ...inboundDialPart,
       ...unwrittenFramesPart,
+      ...personTurnsPart,
       ...deliveryPart,
       ...agentStreamPart,
       ...registrationPart,
@@ -2843,11 +2846,18 @@ function installPersonTurns(
     });
     typedCommands.set(key, outcome);
     const forget = (): void => {
-      typedCommands.delete(key);
+      if (typedCommands.get(key) === outcome) typedCommands.delete(key);
     };
     outcome.then(() => {
       if (relayOpen(owner)) forget();
     }, forget);
+  };
+  const keepTypedCommands = (owner: Relay): void => {
+    const { sessionID } = owner;
+    for (const { delivery, end } of unwritten.takeCommands(sessionID)) {
+      const { id, attempt } = delivery;
+      rememberTyped(owner, { session_id: sessionID, message_id: id, attempt }, end);
+    }
   };
   const stillHandling = (address: CommandAddress): Promise<HandledOutcome> | undefined => {
     const key = answerKey(address);
@@ -3556,6 +3566,7 @@ function installPersonTurns(
     answers,
     answerKey,
     answerOnce,
+    keepTypedCommands,
     stillHandling,
     refuseCommand,
     sendCommandOutcome,
@@ -5541,10 +5552,11 @@ function installDelivery(
   ): Promise<{ readonly answer: UnfollowAnswer; readonly error?: unknown }> => {
     if (active === undefined) return { answer: "unanswered" };
     const observed = shortRegistryKeysFor(id);
+    const isNative = nativeOf(vars)?.sessionID === id;
     try {
       const release = sessionRegistry().unsubscribe({
         sessionID: id,
-        topics,
+        topics: isNative ? [...new Set(topics.flatMap(topicForms))] : topics,
         exactTopics: true,
         shortRegistryKeys: observed,
         exactShortKeys,
@@ -8686,8 +8698,12 @@ function installRegistration(
       ),
       ...directSubagents.keys(),
     ];
-    const answer = await registrationState.registering({ sessionID: registeringFor, topics }, () =>
-      registry.follow(topics)
+    const answer = await registrationState.registering(
+      { sessionID: registeringFor, topics },
+      async () => {
+        await ledgerFollowedChanged();
+        return await registry.follow(topics);
+      }
     );
     if (sent.counts()) inboundOutage.accepted();
     settlePendingFollows(visit, topics);
@@ -9010,6 +9026,17 @@ function installMailHarness(
       return mail?.sessionID === session && later.sessionOpen(session) ? mail : undefined;
     };
     const dispatch = (timeoutMs: number) => timedDispatchClient(timeoutMs, () => session);
+    const readWhole: MailHarnessHost["readWhole"] = async ({ rendered, subject }, whole) => {
+      const { envelope } = rendered;
+      if (envelope === undefined) return rendered;
+      const again = (body: WholeBody): RenderInboundResult =>
+        renderInbound(JSON.stringify(envelope), session, subject, body, {
+          skipNothing: isController(),
+          namesRoleProject: true,
+        });
+      const known = whole === undefined ? rendered : again(whole);
+      return await renderWithWholeBody(known, session, dispatch, again);
+    };
     return createMailHarness({
       sessionId: session,
       records,
@@ -9046,18 +9073,9 @@ function installMailHarness(
           rendered,
           warn: warnNotTaken,
         }),
-      async prepareCard({ rendered: initial, subject }, whole) {
-        const { envelope } = initial;
-        const again = (body: WholeBody): RenderInboundResult =>
-          renderInbound(JSON.stringify(envelope), session, subject, body, {
-            skipNothing: isController(),
-            namesRoleProject: true,
-          });
-        const known = whole === undefined || envelope === undefined ? initial : again(whole);
-        const rendered =
-          envelope === undefined
-            ? known
-            : await renderWithWholeBody(known, session, dispatch, again);
+      readWhole,
+      async prepareCard(message, whole) {
+        const rendered = await readWhole(message, whole);
         const { content, shown } = await cardPictures({ rendered, session });
         for (const arming of askArmingFor({
           isHumanDispatchCard,
@@ -9148,6 +9166,7 @@ function installSessionWays(
     EnvoyClientPart &
     InboundDialPart &
     UnwrittenFramesPart &
+    Pick<PersonTurnsPart, "keepTypedCommands"> &
     DeliveryPart &
     AgentStreamPart &
     RegistrationPart &
@@ -9173,6 +9192,7 @@ function installSessionWays(
     subagentTargets,
     refusedFollows,
     ledgerFollowedChanged,
+    keepTypedCommands,
     closeRelay,
     enterAgentStream,
     takeNativeOrders,
@@ -9357,7 +9377,7 @@ function installSessionWays(
   const openWay = (
     context: SessionContext,
     sessionID: string,
-    { records, startsFirst }: OpenedRecords,
+    { records, view, startsFirst }: OpenedRecords,
     { removalRequestsAndReports, ...path }: NativeBuild,
     servers: PathServers
   ): SessionWay => {
@@ -9369,6 +9389,7 @@ function installSessionWays(
       sessionId: sessionID,
       process: registrationState.clientInstanceID,
       records,
+      openedView: view,
       capabilities: {
         durableRecords: true,
         confirmsDurableWrites: records.tellsSaves,
@@ -9428,7 +9449,10 @@ function installSessionWays(
       },
       relayEnds: async () => {
         if (vars.way !== way || vars.shuttingDown) return;
-        if (vars.relay !== undefined) vars.relay.isMoved = true;
+        if (vars.relay !== undefined) {
+          vars.relay.isMoved = true;
+          keepTypedCommands(vars.relay);
+        }
         endRelay();
       },
     });
@@ -9453,7 +9477,8 @@ function installSessionWays(
     vars.way = undefined;
     vars.nativeMail = undefined;
     const isLeft = way.sessionID !== host;
-    if (isLeft && way.isReplaced && way.hasLeft) {
+    if (isLeft && way.isReplaced) {
+      way.keepView();
       way.records.close();
       if (replaced !== undefined) closeTransport(replaced);
       replaced = way.transport;
