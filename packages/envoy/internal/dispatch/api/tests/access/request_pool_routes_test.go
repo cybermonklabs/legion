@@ -29,7 +29,8 @@ type askedOfStore struct {
 // TestARouteOnTheRequestPoolAsksAsItsCaller serves one address twice, with OnRequestPool and without, and its handler asks the
 // store of its request who it works as. With the field, the database has the request role and everything of the caller: the
 // projects that they see, the person, the session, and the one project that their token writes to. A private project's own
-// daemon sees that project there although its person doesn't. Without the field, the handler gets the tables' owner.
+// daemon sees that project there although its person doesn't, and a token that names no project sees no private one although
+// its person does. Without the field, the handler gets the tables' owner.
 func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	const ownDaemon, ownScope = "the private project's own daemon", "a token under its person's own scope"
@@ -77,7 +78,7 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 	}{
 		{"a member's token for the public project", apitest.ScopedToken, apitest.BrokerTestProject, false},
 		{"a member's token for the private project", apitest.NamingToken, apitest.PrivateTestProject, true},
-		{ownScope, ownScope, "", true},
+		{ownScope, ownScope, "", false},
 		{ownDaemon, ownDaemon, apitest.PrivateTestProject, true},
 	} {
 		request := func() *http.Request {
