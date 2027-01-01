@@ -1696,8 +1696,7 @@ type BlockIDBackfill struct {
 
 func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	rows, err := s.store.Pool.Query(ctx, `select a.id::text from artifacts a where a.kind = 'doc'
-		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`)
+	rows, err := s.store.Pool.Query(ctx, `select a.id::text `+liveDocuments+` order by a.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}

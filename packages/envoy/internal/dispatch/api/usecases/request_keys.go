@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -305,20 +304,13 @@ func (s *Server) ClaimRequestKey(
 			continue
 		}
 		lost = held
-		var tag pgconn.CommandTag
-		if route.Resumes {
-			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-				  and (recovery is null or not coalesce((recovery->>'`+apiissues.PointFinished+`')::boolean, false))
-			`, login, claim.Key, held.Attempt, held.CreatedAt)
-		} else {
-			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-				  and status is null and (recovery is null or recovery ? '`+core.PointOutside+`') and committed_at is null
-			`, login, claim.Key, held.Attempt, held.CreatedAt)
-		}
+		tag, err := pool.Exec(ctx, `
+			update request_keys set attempt = attempt + 1, leased_at = now()
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+			  and ($5::boolean or committed_at is null)
+			  and (recovery is null or case when $5::boolean then not coalesce((recovery->>'`+apiissues.PointFinished+`')::boolean, false)
+			    else recovery ? '`+core.PointOutside+`' end)
+		`, login, claim.Key, held.Attempt, held.CreatedAt, route.Resumes)
 		if err != nil {
 			s.RefuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
 			held.NoteChargedSession(r.Context())
