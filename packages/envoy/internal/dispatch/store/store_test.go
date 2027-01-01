@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -1784,6 +1785,8 @@ func seedGraphAt0007(t *testing.T, store *Store) string {
 func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	ctx, reportReplay := profileStoreReplay(ctx, t)
+	defer reportReplay()
 	store := openMigratedTestStore(t, 13)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core'), ('OPS', 'Operations');
@@ -1894,6 +1897,8 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	ctx, reportReplay := profileStoreReplay(ctx, t)
+	defer reportReplay()
 	store := openMigratedTestStore(t, 7)
 	commentID := seedGraphAt0007(t, store)
 	const malformed = "CORE-2/diagram-png``"
@@ -2860,4 +2865,15 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	}
 	_, err = s.applyPending(ctx, migrations, pgmigrate.Through(version))
 	return err
+}
+
+func profileStoreReplay(ctx context.Context, t *testing.T) (context.Context, func()) {
+	t.Helper()
+	profile := make(map[string]storeReplayTiming)
+	return context.WithValue(ctx, storeReplayProbeKey{}, profile), func() {
+		for _, phase := range slices.Sorted(maps.Keys(profile)) {
+			value := profile[phase]
+			t.Logf("STORE_REPLAY phase=%s count=%d seconds=%.9f", phase, value.count, value.elapsed.Seconds())
+		}
+	}
 }

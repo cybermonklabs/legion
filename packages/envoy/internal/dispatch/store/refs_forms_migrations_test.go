@@ -17,6 +17,8 @@ const (
 func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	ctx, reportReplay := profileStoreReplay(ctx, t)
+	defer reportReplay()
 	store := openMigratedTestStore(t, beforeRefsForms)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)

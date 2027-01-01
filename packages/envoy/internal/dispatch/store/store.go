@@ -419,6 +419,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // the versions this call recorded, in the order it recorded them, also when it fails part way: a
 // version another runner recorded first is not among them.
 func (s *Store) MigrateLoaded(ctx context.Context, load func() ([]pgmigrate.Migration, error), selected func(version int) bool) ([]int, error) {
+	defer measureStoreReplay(ctx, "migrate-loaded")()
 	migrations, err := s.loadSet(load)
 	if err != nil {
 		return nil, err
@@ -545,9 +546,11 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
+	finishGrantRunnerTables := measureStoreReplay(ctx, "grant-runner-tables")
 	if err := s.grantRunnerTables(ctx, run); err != nil {
 		return applied, err
 	}
+	finishGrantRunnerTables()
 	return applied, s.finishRequestRoles(ctx, run)
 }
 
@@ -690,6 +693,7 @@ func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string) error {
 }
 
 func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration) (map[int]bool, error) {
+	defer measureStoreReplay(ctx, "prepare-version-table")()
 	widen := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > math.MaxInt32 })
 	applied := map[int]bool{}
 	var fixes []pgmigrate.Fix
@@ -759,16 +763,23 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 }
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
+	defer measureStoreReplay(ctx, "transaction-or-nontransaction-step")()
 	if migration.NonTransactional {
+		defer measureStoreReplay(ctx, "nontransactional-step")()
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
 	var fixes []pgmigrate.Fix
 	var ran bool
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		defer measureStoreReplay(ctx, "transaction-body")()
+		finishPinSettings := measureStoreReplay(ctx, "pin-settings")
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		finishPinSettings()
+		finishCheckLedger := measureStoreReplay(ctx, "check-ledger")
 		applied, recorded, err := pgmigrate.RecheckRecordedSince(ctx, tx, versionTable, migrations, migration, step.judgedTable())
+		finishCheckLedger()
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -795,19 +806,23 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
 			}
 		}
+		finishAssignXid := measureStoreReplay(ctx, "assign-xid")
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
+		finishAssignXid()
 		if migration.Name == documentBlockPositionMigration {
 			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
 				return executeError{err}
 			}
 		}
+		finishExecuteSql := measureStoreReplay(ctx, "execute-sql")
 		if err := quietly(ctx, tx, migration.Version, func() error {
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
 		}); err != nil {
 			return executeError{err}
 		}
+		finishExecuteSql()
 		if equalRoles && changesRights.MatchString(migration.SQL) {
 			if err := equalRequestRoles(ctx, tx); err != nil {
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
@@ -816,6 +831,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return err
 			}
 		}
+		defer measureStoreReplay(ctx, "record-ledger")()
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})
 	if err != nil {
@@ -867,4 +883,25 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return nil
 	})
 	return ran, err
+}
+
+type storeReplayProbeKey struct{}
+
+type storeReplayTiming struct {
+	count   int
+	elapsed time.Duration
+}
+
+func measureStoreReplay(ctx context.Context, phase string) func() {
+	profile, _ := ctx.Value(storeReplayProbeKey{}).(map[string]storeReplayTiming)
+	if profile == nil {
+		return func() {}
+	}
+	started := time.Now()
+	return func() {
+		value := profile[phase]
+		value.count++
+		value.elapsed += time.Since(started)
+		profile[phase] = value
+	}
 }

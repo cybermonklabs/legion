@@ -188,6 +188,8 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	ctx, reportReplay := profileStoreReplay(ctx, t)
+	defer reportReplay()
 	store := openMigratedTestStore(t, beforeNodeFacts)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core'), ('OPS', 'Operations');
