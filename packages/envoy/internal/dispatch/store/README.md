@@ -148,7 +148,7 @@ At or below `store.LargeTableBytes`, 64 MiB, it builds the index in the step and
 Above it, it records the version without building and logs `dispatch: recorded an index build on a large table as owed; the background job builds it`, with the table's size (`table_bytes`) and the bound (`limit_bytes`), and the background job builds the index once the process serves, unless the release retires the index ([Background index builds](background-index-builds.md)).
 So in the release that declares a marked index, unique or not, no other migration and no statement with a time limit may need that index for its speed: the migrations run before the job builds the index, so such a migration can fail at each try, and the release with it.
 A background statement that is tried again, and whose delay gives no wrong answer, may need the index, as the write of a repository's default branch does ([`delivery/repository_branches.go`](../delivery/repository_branches.go)).
-Put no marked build on a table that a release's own pass vacuums, as `store.FillPersonAnswers` vacuums `person_answers`, while that pass stands: the vacuum waits for the build, and nothing makes the build give way to it.
+Put no marked build on a table that a release's own pass vacuums while that pass stands: the vacuum waits for the build, and nothing makes the build give way to it.
 A store opened with `store.WithIndexBuildBudget` gives the small builds of one run one budget, which each build's whole statement spends, its waits and its work alike.
 The server's start and `envoy-dispatch migrate` open theirs with it (`storeOpenOptions` in `cmd/dispatch/startup_database.go`), and so do the operator's commands that migrate (`openMigratedWithoutBlockSchema` in `cmd/dispatch/subcommands.go`), each with `store.SmallIndexBuildBudget`, 30 s.
 Before the runner sets the session up for a small build, the step bounds each of the build's lock waits by what is left of the budget.
@@ -1301,7 +1301,8 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 
 4. Run `update meaning_vectors_fill set paused = false;`, because no migration lifts the pause of step 2.
 
-5. Wait until the query in step 3 of dropping a graph names every graph of each partition again.
+5. Wait until `select indexrelid::regclass from pg_index where indrelid = 'public.<partition>'::regclass and indisvalid;` names every graph of each partition again.
+   Without `indisvalid` the query also names a graph whose build still runs.
    Then wait until a later log line `dispatch: meaning vector prewarm session read` says `graphs_left` 0: that number counts the graphs that are built and not yet warm, and leaves a missing graph out.
 
 6. Turn the arms on again, where step 1 turned them off.

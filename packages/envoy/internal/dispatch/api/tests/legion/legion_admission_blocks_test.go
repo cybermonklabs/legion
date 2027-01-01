@@ -71,8 +71,8 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 			t.Fatalf("rank from newest block: %s", response.Body.String())
 		}
 	}
-	apitest.AssertRankRouteRefusal(t, rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
-	apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+	apitest.RequireRefused(t, rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
+	apitest.RequireRefused(t, rig.Serve(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
 }
 
 // TestLegionAdmissionBlocksFilterProjectsAndIssueReferences gives two projects' daemons the same admission, with a P0 issue of each

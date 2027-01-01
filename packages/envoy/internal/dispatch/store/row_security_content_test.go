@@ -696,7 +696,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		}
 	}
 	infrastructure := map[string]bool{}
-	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon meaning_vectors_residency_epochs search_text_versions_fill search_upkeep_switched search_upkeep_window_slots server_process_fence_protocols server_process_keyword_spec_vectors server_process_search_upkeep server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
+	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_delivery_rollout event_horizon meaning_vectors_residency_epochs search_text_versions_fill search_upkeep_switched search_upkeep_window_slots server_process_fence_protocols server_process_keyword_spec_vectors server_process_search_upkeep server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
 		required[name], infrastructure[name] = true, true
 	}
 	return required, infrastructure
@@ -775,6 +775,9 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 var viewProofs = map[string]string{
 	"document_block_history":        "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"document_block_text_store":     "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
+	"event_delivery":                "TestTheDeliveryViewsReadTheEventLogByItsRule",
+	"event_delivery_outstanding":    "TestTheDeliveryViewsReadTheEventLogByItsRule",
+	"event_delivery_published":      "TestTheDeliveryViewsReadTheEventLogByItsRule",
 	"workflow_task_issue_lifecycle": "TestATasksStatusEventsAreReadByTheRuleOfTheirEvents",
 }
 
