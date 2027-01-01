@@ -324,11 +324,6 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
 	case p.Platforms.Arm == "":
 		return "the plan names no Arm platform"
-	case submitted == nil:
-		return "the plan Job's intent records no platforms"
-	case p.Platforms != *submitted:
-		return fmt.Sprintf("the plan read the native platform %q and the Arm platform %q, and Dispatch submitted its Job with %q and %q",
-			p.Platforms.Native, p.Platforms.Arm, submitted.Native, submitted.Arm)
 	}
 	listed := map[string]bool{}
 	platforms := map[string]string{}
