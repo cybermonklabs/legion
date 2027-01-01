@@ -1536,10 +1536,11 @@ func (r *stepModelsLive) driveChain() {
 	r.driveTurns()
 	r.checkLocalEnds()
 	r.awaitStopRecorded()
-	r.stopLeftNoLaunch()
+	retired := time.Now()
 	for _, issue := range r.issues {
-		r.readSteps(issue)
+		r.readSteps(issue, func() { r.stopsLeftNoLaunch(retired, false) })
 	}
+	r.stopLeftNoLaunch(retired)
 	r.chained = true
 }
 
@@ -2114,21 +2115,25 @@ func (s stepModelsTaskLaunches) keys() []stepModelsLaunchKey {
 
 const stepModelsLaunchWindow = 2*stepModelsProbeInterval + 2*launchBackoffFirst
 
-func (r *stepModelsLive) stopLeftNoLaunch() {
+func (r *stepModelsLive) stopLeftNoLaunch(retired time.Time) {
 	r.t.Helper()
-	began := time.Now()
-	until := began.Add(stepModelsLaunchWindow)
+	until := retired.Add(stepModelsLaunchWindow)
 	for {
 		last := !time.Now().Before(until)
-		for _, stop := range r.stops {
-			var snapshot stepModelsTaskLaunches
-			r.workflowOf(stop.issue, &snapshot)
-			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(began).Round(time.Second)), last)
-		}
+		r.stopsLeftNoLaunch(retired, last)
 		if last {
 			return
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(min(200*time.Millisecond, time.Until(until)))
+	}
+}
+
+func (r *stepModelsLive) stopsLeftNoLaunch(retired time.Time, note bool) {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		var snapshot stepModelsTaskLaunches
+		r.workflowOf(stop.issue, &snapshot)
+		r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(retired).Round(time.Second)), note)
 	}
 }
 
@@ -2175,10 +2180,11 @@ func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (step
 
 const stepModelsRead = 10 * time.Second
 
-func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
+func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
 	read := func() bool {
+		before()
 		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
 		defer cancel()
 		shell := r.personsShell()
