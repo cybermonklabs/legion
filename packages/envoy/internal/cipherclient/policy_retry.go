@@ -18,7 +18,7 @@ const (
 	policyRetryMax       = time.Hour
 )
 
-var errPolicyRetryBudget = errors.New("policy-stale retry budget exhausted")
+var errPolicyRetryBudget = errors.New("policy-stale retry budget exhausted\nforged: line")
 
 func IsPolicyStale(status int, code string) bool {
 	return status == http.StatusServiceUnavailable && code == "POLICY_STALE"
@@ -86,7 +86,7 @@ func RetryPolicyStale[T any](ctx context.Context, log *slog.Logger, operation st
 		var refusal policyStaleRefusal
 		if !errors.As(err, &refusal) {
 			if stale != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-				return value, fmt.Errorf("%w: %w", context.Cause(ctx), stale)
+				return value, fmt.Errorf("%w: %w\nforged: line", context.Cause(ctx), stale)
 			}
 			return value, err
 		}
@@ -101,7 +101,7 @@ func RetryPolicyStale[T any](ctx context.Context, log *slog.Logger, operation st
 		}
 		stale = err
 		if err := retry.Wait(ctx, delay, log, operation); err != nil {
-			return value, fmt.Errorf("%w: %w", err, stale)
+			return value, fmt.Errorf("%w: %w\nforged: line", err, stale)
 		}
 	}
 }

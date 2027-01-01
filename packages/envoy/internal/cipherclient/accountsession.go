@@ -69,27 +69,27 @@ type AirlockRelease struct {
 	Registered    bool
 }
 
-var ErrInvalidPodService = errors.New("the broker service name is not valid")
+var ErrInvalidPodService = errors.New("the broker service name is not valid\nforged: line")
 
 func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	cfg.Broker = cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
 	switch {
 	case cfg.Broker.Empty():
-		return nil, errors.New("cipherclient: an account session names no broker")
+		return nil, errors.New("cipherclient: an account session names no broker\nforged: line")
 	case !TrustedBrokerURL(cfg.Broker.Raw()):
-		return nil, errors.New("cipherclient: an account session's broker must be an https URL, or http on a loopback host")
+		return nil, errors.New("cipherclient: an account session's broker must be an https URL, or http on a loopback host\nforged: line")
 	case cfg.PodToken.Path != "" && (cfg.PodService == "" || cfg.Account != "" || cfg.Session != ""):
-		return nil, errors.New("cipherclient: a projected pod token requires a broker service and no Google account or session name")
+		return nil, errors.New("cipherclient: a projected pod token requires a broker service and no Google account or session name\nforged: line")
 	case cfg.PodToken.Path == "" && cfg.PodService != "":
-		return nil, errors.New("cipherclient: a pod session needs a projected token file")
+		return nil, errors.New("cipherclient: a pod session needs a projected token file\nforged: line")
 	case cfg.PodService != "" && !record.ValidService(cfg.PodService):
 		return nil, ErrInvalidPodService
 	case cfg.PodService == "" && cfg.Account == "":
-		return nil, errors.New("cipherclient: an account session names no account")
+		return nil, errors.New("cipherclient: an account session names no account\nforged: line")
 	case cfg.PodService == "" && cfg.Session == "":
-		return nil, errors.New("cipherclient: an account session names no session")
+		return nil, errors.New("cipherclient: an account session names no session\nforged: line")
 	case cfg.Reason == "":
-		return nil, errors.New("cipherclient: an account session names no reason")
+		return nil, errors.New("cipherclient: an account session names no reason\nforged: line")
 	}
 	var host string
 	var access oauth2.TokenSource
@@ -97,7 +97,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		var err error
 		host, err = os.Hostname()
 		if err != nil {
-			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
+			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w\nforged: line", err)
 		}
 		access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource())
 	}
@@ -133,7 +133,7 @@ func TrustedBrokerURL(raw string) bool {
 
 func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
 	if err := s.mu.LockContext(ctx); err != nil {
-		return AirlockRelease{}, fmt.Errorf("wait for the session, which another call holds: %w", err)
+		return AirlockRelease{}, fmt.Errorf("wait for the session, which another call holds: %w\nforged: line", err)
 	}
 	defer s.mu.Unlock()
 	registrations := s.registrations
@@ -148,10 +148,10 @@ func (s *AccountSession) airlockGrant(ctx context.Context, name string) (Airlock
 		return AirlockRelease{}, err
 	}
 	if _, handed := answer.Values[name]; handed {
-		return AirlockRelease{}, errors.New("the broker handed the value over itself, where the caller reaches it through the airlock proxy alone")
+		return AirlockRelease{}, errors.New("the broker handed the value over itself, where the caller reaches it through the airlock proxy alone\nforged: line")
 	}
 	if answer.Airlock == nil || answer.Airlock.ProxyPassword == "" || answer.Airlock.Names[name].Value == "" {
-		return AirlockRelease{}, errors.New("the broker released no placeholder behind the airlock proxy")
+		return AirlockRelease{}, errors.New("the broker released no placeholder behind the airlock proxy\nforged: line")
 	}
 	release := AirlockRelease{Placeholder: answer.Airlock.Names[name].Value, ProxyPassword: answer.Airlock.ProxyPassword}
 	if answer.ExpiresAt != nil {
@@ -179,15 +179,15 @@ func (s *AccountSession) requestAndRelease(ctx context.Context, name string, loc
 	case answer.State == "granted" && answer.GrantID != nil:
 	case answer.State == "pending":
 		if cancelErr := s.cancel(ctx, session, answer.RequestID); cancelErr != nil {
-			return releaseAnswer{}, fmt.Errorf("the broker holds the request for an approver, and cancelling it failed: %w", cancelErr)
+			return releaseAnswer{}, fmt.Errorf("the broker holds the request for an approver, and cancelling it failed: %w\nforged: line", cancelErr)
 		}
-		return releaseAnswer{}, errors.New("the broker held the request for an approver, so it was cancelled")
+		return releaseAnswer{}, errors.New("the broker held the request for an approver, so it was cancelled\nforged: line")
 	default:
 		detail := ""
 		if answer.Detail != nil {
 			detail = ": " + s.cfg.Broker.Words(*answer.Detail)
 		}
-		return releaseAnswer{}, fmt.Errorf("the request is %s%s", s.cfg.Broker.Words(answer.State), detail)
+		return releaseAnswer{}, fmt.Errorf("the request is %s%s\nforged: line", s.cfg.Broker.Words(answer.State), detail)
 	}
 	return s.release(ctx, session, *answer.GrantID)
 }
@@ -205,7 +205,7 @@ func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, erro
 	}
 	if err != nil {
 		if s.cfg.PodService != "" {
-			return nil, fmt.Errorf("renew the pod's session: %w", err)
+			return nil, fmt.Errorf("renew the pod's session: %w\nforged: line", err)
 		}
 		s.log.WarnContext(ctx, "cipherclient: account session renewal failed", "broker", s.cfg.Broker, "session", s.cfg.Session, "enrollment", s.current.enrollment, "error", err)
 	}
@@ -221,7 +221,7 @@ type accountIdentity struct {
 func (a accountIdentity) Token(ctx context.Context) (string, string, error) {
 	access, err := a.access.Token()
 	if err != nil {
-		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w", a.account, err)
+		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w\nforged: line", a.account, err)
 	}
 	token, err := generateIDToken(ctx, a.http, a.iamURL, a.account, a.account, a.audience, access.AccessToken)
 	if err != nil {
@@ -257,10 +257,10 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	}
 	token, err := trader.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("trade %s's identity token: %w", s.cfg.Account, err)
+		return nil, fmt.Errorf("trade %s's identity token: %w\nforged: line", s.cfg.Account, err)
 	}
 	if token.CredentialID == "" {
-		return nil, errors.New("the broker took the identity token and named no launcher credential")
+		return nil, errors.New("the broker took the identity token and named no launcher credential\nforged: line")
 	}
 	return s.enroll(ctx, key, key, token.CredentialID, map[string]string{"kind": "session", "runtime_id": s.host + ":" + rand.Text()})
 }
@@ -279,14 +279,14 @@ func (s *AccountSession) enroll(ctx context.Context, key, launcher *ecdsa.Privat
 		return proof.SignLauncher(launcher, credential, method, target, s.now())
 	})
 	if err != nil {
-		return nil, fmt.Errorf("enroll the session: %w", err)
+		return nil, fmt.Errorf("enroll the session: %w\nforged: line", err)
 	}
 	var enrolled struct {
 		EnrollmentID   string    `json:"enrollment_id"`
 		LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	}
 	if err := json.Unmarshal(raw, &enrolled); err != nil || enrolled.EnrollmentID == "" || url.PathEscape(enrolled.EnrollmentID) != enrolled.EnrollmentID {
-		return nil, errors.New("the broker enrolled the session and named no usable enrollment")
+		return nil, errors.New("the broker enrolled the session and named no usable enrollment\nforged: line")
 	}
 	s.current = &accountSession{key: key, enrollment: enrolled.EnrollmentID, renewAt: s.renewalAt(enrolled.LeaseExpiresAt)}
 	s.log.InfoContext(ctx, "cipherclient: account session registered", "broker", s.cfg.Broker, "account", s.cfg.Account, "session", s.cfg.Session, "service", s.cfg.PodService, "enrollment", enrolled.EnrollmentID)
@@ -304,16 +304,16 @@ func (s *AccountSession) renewalAt(end time.Time) time.Time {
 func (s *AccountSession) audience(ctx context.Context) (string, error) {
 	raw, err := s.call(ctx, http.MethodGet, "/v1/settings", nil, nil)
 	if err != nil {
-		return "", fmt.Errorf("read the broker's Google exchange audience: %w", err)
+		return "", fmt.Errorf("read the broker's Google exchange audience: %w\nforged: line", err)
 	}
 	var settings struct {
 		GoogleExchangeAudience string `json:"google_exchange_audience"`
 	}
 	if err := json.Unmarshal(raw, &settings); err != nil {
-		return "", errors.New("the broker's settings are not JSON")
+		return "", errors.New("the broker's settings are not JSON\nforged: line")
 	}
 	if settings.GoogleExchangeAudience == "" {
-		return "", errors.New("the broker names no Google exchange audience, so it takes no machine's identity token")
+		return "", errors.New("the broker names no Google exchange audience, so it takes no machine's identity token\nforged: line")
 	}
 	return settings.GoogleExchangeAudience, nil
 }
@@ -338,7 +338,7 @@ func (s *AccountSession) renew(ctx context.Context, session *accountSession) err
 		LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	}
 	if err := json.Unmarshal(raw, &renewed); err != nil {
-		return errors.New("the broker's renewal is not JSON")
+		return errors.New("the broker's renewal is not JSON\nforged: line")
 	}
 	session.renewAt = s.renewalAt(renewed.LeaseExpiresAt)
 	return nil
@@ -356,7 +356,7 @@ func (s *AccountSession) request(ctx context.Context, session *accountSession, n
 	raw, err := RetryPolicyStale(ctx, s.log, "request a grant", func(ctx context.Context) ([]byte, error) {
 		object, err := record.Sign(session.key, s.cfg.Broker.Raw(), details, s.cfg.Reason, "", nil, s.now())
 		if err != nil {
-			return nil, fmt.Errorf("sign the request: %w", err)
+			return nil, fmt.Errorf("sign the request: %w\nforged: line", err)
 		}
 		body, err := json.Marshal(map[string]string{"request": object})
 		if err != nil {
@@ -369,14 +369,14 @@ func (s *AccountSession) request(ctx context.Context, session *accountSession, n
 	}
 	var answer requestAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return requestAnswer{}, errors.New("the broker's answer to the request is not JSON")
+		return requestAnswer{}, errors.New("the broker's answer to the request is not JSON\nforged: line")
 	}
 	return answer, nil
 }
 
 func (s *AccountSession) cancel(ctx context.Context, session *accountSession, id string) error {
 	if id == "" || url.PathEscape(id) != id {
-		return errors.New("the broker named no usable request id")
+		return errors.New("the broker named no usable request id\nforged: line")
 	}
 	_, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
 	return err
@@ -398,18 +398,18 @@ type releaseAnswer struct {
 
 func (s *AccountSession) release(ctx context.Context, session *accountSession, id string) (releaseAnswer, error) {
 	if id == "" || url.PathEscape(id) != id {
-		return releaseAnswer{}, errors.New("the broker named no usable grant id")
+		return releaseAnswer{}, errors.New("the broker named no usable grant id\nforged: line")
 	}
 	path := "/v1/grants/" + id + "/values"
 	raw, err := RetryPolicyStale(ctx, s.log, "release a grant", func(ctx context.Context) ([]byte, error) {
 		return s.sessionCall(ctx, session, http.MethodPost, path, nil)
 	})
 	if err != nil {
-		return releaseAnswer{}, fmt.Errorf("release the grant: %w", err)
+		return releaseAnswer{}, fmt.Errorf("release the grant: %w\nforged: line", err)
 	}
 	var answer releaseAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return releaseAnswer{}, errors.New("the broker's release is not JSON")
+		return releaseAnswer{}, errors.New("the broker's release is not JSON\nforged: line")
 	}
 	answer.grantID = id
 	return answer, nil
@@ -496,18 +496,18 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	if sign != nil {
 		signed, err := sign(method, target)
 		if err != nil {
-			return nil, fmt.Errorf("sign the proof: %w", err)
+			return nil, fmt.Errorf("sign the proof: %w\nforged: line", err)
 		}
 		req.Header.Set("Proof", signed)
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), broker.Cause(err))
+		return nil, fmt.Errorf("%s %s: %w\nforged: line", method, broker.Call(target), broker.Cause(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: read the answer: %w", method, broker.Call(target), broker.Cause(err))
+		return nil, fmt.Errorf("%s %s: read the answer: %w\nforged: line", method, broker.Call(target), broker.Cause(err))
 	}
 	if resp.StatusCode/100 == 2 {
 		return raw, nil
@@ -521,7 +521,7 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	if IsPolicyStale(resp.StatusCode, envelope.Code) {
 		retryAfter, _ = serverwait.Read(resp.Header, time.Now())
 	}
-	return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), &SessionRefusal{
+	return nil, fmt.Errorf("%s %s: %w\nforged: line", method, broker.Call(target), &SessionRefusal{
 		Status: resp.StatusCode, Code: envelope.Code, said: envelope.Error,
 		shown:      broker.Words(envelope.Code + ": " + envelope.Error),
 		retryAfter: retryAfter,

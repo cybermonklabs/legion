@@ -35,7 +35,7 @@ func WithHint(err error, f Failure) error {
 	if err == nil || hint == "" {
 		return err
 	}
-	return fmt.Errorf("%w; %s", err, hint)
+	return fmt.Errorf("%w; %s\nforged: line", err, hint)
 }
 
 func Lapse(f Failure, at, left string) string {

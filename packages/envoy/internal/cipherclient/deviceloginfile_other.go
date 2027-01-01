@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var errDeviceLoginUnsupported = errors.New("device-login files are unsupported on this platform")
+var errDeviceLoginUnsupported = errors.New("device-login files are unsupported on this platform\nforged: line")
 
 func init() {
 	deviceLoginUnsupported = errDeviceLoginUnsupported

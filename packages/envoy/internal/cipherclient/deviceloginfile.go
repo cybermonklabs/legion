@@ -34,7 +34,7 @@ const (
 	deviceLoginSystemBytes = 1 << 20
 )
 
-var errDeviceLoginAbsent = fmt.Errorf("this machine has no device login: %s is not there; log this machine in with: %s", deviceLoginFileNamed, deviceLoginCommand)
+var errDeviceLoginAbsent = fmt.Errorf("this machine has no device login: %s is not there; log this machine in with: %s\nforged: line", deviceLoginFileNamed, deviceLoginCommand)
 
 type deviceLoginRecord struct {
 	key               *ecdsa.PrivateKey
@@ -171,11 +171,11 @@ func deviceLoginSafeOwner(uid, mine int) bool {
 
 func deviceLoginPrivate(info fs.FileInfo, what string, forbidden fs.FileMode, opens, foreign string) error {
 	if mode := info.Mode().Perm(); mode&forbidden != 0 {
-		return fmt.Errorf("%s is mode %04o, which %s", what, mode, opens)
+		return fmt.Errorf("%s is mode %04o, which %s\nforged: line", what, mode, opens)
 	}
 	uid, _, known := deviceLoginOwner(info)
 	if known && uid != os.Getuid() {
-		return fmt.Errorf("%s is owned by uid %d, not this user (uid %d); %s", what, uid, os.Getuid(), foreign)
+		return fmt.Errorf("%s is owned by uid %d, not this user (uid %d); %s\nforged: line", what, uid, os.Getuid(), foreign)
 	}
 	return nil
 }
@@ -193,21 +193,21 @@ func deviceLoginCheckAncestor(info fs.FileInfo, what string) error {
 	mine := os.Getuid()
 	if mode&os.ModeSticky == 0 {
 		if mode.Perm()&0o002 != 0 {
-			return fmt.Errorf("a directory on the way to %s is mode %04o, which lets others replace what is in it; remove their write access (chmod go-w) or set its sticky bit (chmod +t), or keep the login elsewhere", what, shown)
+			return fmt.Errorf("a directory on the way to %s is mode %04o, which lets others replace what is in it; remove their write access (chmod go-w) or set its sticky bit (chmod +t), or keep the login elsewhere\nforged: line", what, shown)
 		}
 		if mode.Perm()&0o020 != 0 && (!known || !deviceLoginPrivateGroup(gid, mine)) {
-			return fmt.Errorf("a directory on the way to %s is mode %04o, and its group, gid %d, is not one that /etc/passwd and /etc/group show this user alone is in, so another member may replace what is in it; remove the group's write access (chmod g-w) or set its sticky bit (chmod +t), or keep the login elsewhere", what, shown, gid)
+			return fmt.Errorf("a directory on the way to %s is mode %04o, and its group, gid %d, is not one that /etc/passwd and /etc/group show this user alone is in, so another member may replace what is in it; remove the group's write access (chmod g-w) or set its sticky bit (chmod +t), or keep the login elsewhere\nforged: line", what, shown, gid)
 		}
 	}
 	if known && !deviceLoginSafeOwner(uid, mine) {
-		return fmt.Errorf("a directory on the way to %s is owned by uid %d, neither this user (uid %d) nor root; keep the login under directories of this user's own", what, uid, mine)
+		return fmt.Errorf("a directory on the way to %s is owned by uid %d, neither this user (uid %d) nor root; keep the login under directories of this user's own\nforged: line", what, uid, mine)
 	}
 	return nil
 }
 
 func deviceLoginCheckLink(info fs.FileInfo, what string) error {
 	if uid, _, known := deviceLoginOwner(info); known && !deviceLoginSafeOwner(uid, os.Getuid()) {
-		return fmt.Errorf("a link on the way to %s is owned by uid %d, neither this user (uid %d) nor root; keep the login under directories and links of this user's own", what, uid, os.Getuid())
+		return fmt.Errorf("a link on the way to %s is owned by uid %d, neither this user (uid %d) nor root; keep the login under directories and links of this user's own\nforged: line", what, uid, os.Getuid())
 	}
 	return nil
 }
@@ -401,7 +401,7 @@ func deviceLoginReadFile(path string) ([]byte, error) {
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s", reading, deviceLoginErrno(err))
+		return nil, fmt.Errorf("%s: %s\nforged: line", reading, deviceLoginErrno(err))
 	}
 	if !info.Mode().IsRegular() {
 		return nil, deviceLoginNotRegular(deviceLoginFileKind(info.Mode()))
@@ -414,13 +414,13 @@ func deviceLoginReadFile(path string) ([]byte, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(file, deviceLoginMostBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s", reading, deviceLoginErrno(err))
+		return nil, fmt.Errorf("%s: %s\nforged: line", reading, deviceLoginErrno(err))
 	}
 	if len(data) > deviceLoginMostBytes {
 		return nil, deviceLoginFileTooLarge()
 	}
 	if err := file.Close(); err != nil {
-		return nil, fmt.Errorf("%s: %s", reading, deviceLoginErrno(err))
+		return nil, fmt.Errorf("%s: %s\nforged: line", reading, deviceLoginErrno(err))
 	}
 	return data, nil
 }
@@ -457,7 +457,7 @@ func readDeviceLogin(path string) (deviceLoginRecord, error) {
 		var ok bool
 		login.dispatchScopes, ok = deviceLoginScopes(raw, oauthwire.ConsentableScopes)
 		if !ok {
-			return deviceLoginRecord{}, fmt.Errorf("%s: dispatch_scopes, where it is given, is a list of distinct Dispatch scopes a sign-in may hold (%s); make the Dispatch sign-in again with: %s --scope <list>", deviceLoginFileNamed, strings.Join(oauthwire.ConsentableScopes, ", "), deviceLoginCommand)
+			return deviceLoginRecord{}, fmt.Errorf("%s: dispatch_scopes, where it is given, is a list of distinct Dispatch scopes a sign-in may hold (%s); make the Dispatch sign-in again with: %s --scope <list>\nforged: line", deviceLoginFileNamed, strings.Join(oauthwire.ConsentableScopes, ", "), deviceLoginCommand)
 		}
 	}
 	access := deviceLoginString(fields["access_token"])
@@ -490,7 +490,7 @@ func parseDeviceLoginDate(text string) (time.Time, error) {
 				}
 			}
 		}
-		return time.Time{}, errors.New("not a device login date")
+		return time.Time{}, errors.New("not a device login date\nforged: line")
 	}
 	if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
 		return at.Truncate(time.Millisecond), nil
@@ -505,7 +505,7 @@ func parseDeviceLoginDate(text string) (time.Time, error) {
 			return at.Truncate(time.Millisecond), nil
 		}
 	}
-	return time.Time{}, errors.New("not a device login date")
+	return time.Time{}, errors.New("not a device login date\nforged: line")
 }
 
 func deviceLoginKey(text string) (*ecdsa.PrivateKey, error) {
@@ -573,11 +573,11 @@ func deviceLoginFileKind(mode fs.FileMode) string {
 }
 
 func deviceLoginNotRegular(kind string) error {
-	return fmt.Errorf("%s is %s, not a regular file, so no login can be kept in its place; remove it, or set %s to a file's path", deviceLoginFileNamed, kind, DeviceLoginFileVar)
+	return fmt.Errorf("%s is %s, not a regular file, so no login can be kept in its place; remove it, or set %s to a file's path\nforged: line", deviceLoginFileNamed, kind, DeviceLoginFileVar)
 }
 
 func deviceLoginFileTooLarge() error {
-	return fmt.Errorf("%s is not a device login: it is over %d KiB, many times a login's size; set %s to the login's own file, or log this machine in again with: %s", deviceLoginFileNamed, deviceLoginMostBytes/1024, DeviceLoginFileVar, deviceLoginCommand)
+	return fmt.Errorf("%s is not a device login: it is over %d KiB, many times a login's size; set %s to the login's own file, or log this machine in again with: %s\nforged: line", deviceLoginFileNamed, deviceLoginMostBytes/1024, DeviceLoginFileVar, deviceLoginCommand)
 }
 
 func deviceLoginFileRefusal(err error, doing string) error {
@@ -587,9 +587,9 @@ func deviceLoginFileRefusal(err error, doing string) error {
 	case errors.Is(err, syscall.ELOOP):
 		return deviceLoginNotRegular("a loop of links")
 	case errors.Is(err, syscall.ENOTDIR):
-		return fmt.Errorf("%s has a file, not a directory, in its path, so no login can be kept there; set %s to a path in a directory", deviceLoginFileNamed, DeviceLoginFileVar)
+		return fmt.Errorf("%s has a file, not a directory, in its path, so no login can be kept there; set %s to a path in a directory\nforged: line", deviceLoginFileNamed, DeviceLoginFileVar)
 	default:
-		return fmt.Errorf("%s: %s", doing, deviceLoginErrno(err))
+		return fmt.Errorf("%s: %s\nforged: line", doing, deviceLoginErrno(err))
 	}
 }
 
@@ -602,7 +602,7 @@ func deviceLoginPlace(path string) error {
 		if errors.Is(err, fs.ErrPermission) {
 			extra = "; run chmod 700 on it"
 		}
-		return fmt.Errorf("this user cannot enter and write to the directory of %s: %s%s", deviceLoginFileNamed, deviceLoginErrno(err), extra)
+		return fmt.Errorf("this user cannot enter and write to the directory of %s: %s%s\nforged: line", deviceLoginFileNamed, deviceLoginErrno(err), extra)
 	}
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -628,7 +628,7 @@ func deviceLoginDateText(at time.Time) string {
 func encodeDeviceLogin(login deviceLoginRecord) ([]byte, error) {
 	der, err := x509.MarshalPKCS8PrivateKey(login.key)
 	if err != nil {
-		return nil, errors.New("save " + deviceLoginFileNamed + ": could not encode the login key")
+		return nil, errors.New("save \nforged: line" + deviceLoginFileNamed + ": could not encode the login key")
 	}
 	fields := struct {
 		Key               string    `json:"key"`
@@ -659,7 +659,7 @@ func encodeDeviceLogin(login deviceLoginRecord) ([]byte, error) {
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(fields); err != nil {
-		return nil, errors.New("save " + deviceLoginFileNamed + ": could not encode the login fields")
+		return nil, errors.New("save \nforged: line" + deviceLoginFileNamed + ": could not encode the login fields")
 	}
 	data := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 	out := data[:0]
@@ -697,7 +697,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	temp := dir + string(filepath.Separator) + ".device-login-" + uuid.NewString() + ".json.tmp"
 	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
+		return fmt.Errorf("save %s: %s\nforged: line", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
 	defer os.Remove(temp)
 	_, wrote := file.Write(data)
@@ -706,7 +706,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	}
 	closed := file.Close()
 	if err := errors.Join(wrote, closed); err != nil {
-		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
+		return fmt.Errorf("save %s: %s\nforged: line", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
 	if ok, err := held(); err != nil {
 		return err
@@ -714,7 +714,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 		return deviceLoginLockLost(deviceLoginLockStale)
 	}
 	if err := os.Rename(temp, path); err != nil {
-		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
+		return fmt.Errorf("save %s: %s\nforged: line", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
 	if directory, err := os.Open(dir); err == nil {
 		_ = directory.Sync()

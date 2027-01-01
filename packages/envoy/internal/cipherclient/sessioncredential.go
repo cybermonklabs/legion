@@ -59,10 +59,10 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 	u, err := url.Parse(cfg.Origin)
 	origin := credentialOrigin(u)
 	if err != nil || origin == "" || u.Path != "" || u.User != nil || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(cfg.Origin, "?#") {
-		return nil, errors.New("session credential origin must be scheme://host[:port] using http or https")
+		return nil, errors.New("session credential origin must be scheme://host[:port] using http or https\nforged: line")
 	}
 	if cfg.AsOf != "" && !cfg.Read {
-		return nil, errors.New("session credential AsOf requires Read")
+		return nil, errors.New("session credential AsOf requires Read\nforged: line")
 	}
 	if cfg.Getenv == nil {
 		cfg.Getenv = os.Getenv
@@ -240,7 +240,7 @@ func attemptWaitError(ctx context.Context, err error, holder string) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
+	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w\nforged: line", holder, deviceLoginAttempt, err)
 }
 
 type lockWaitDeadline struct{}
@@ -265,7 +265,7 @@ func sessionClientAccess(ctx context.Context, client *SessionClient, lookup sess
 		return nil, unquotedAnswer(err)
 	}
 	if !validFileAccessToken(token.AccessToken) {
-		return nil, errors.New("the broker credential does not hold a usable DPoP access token")
+		return nil, errors.New("the broker credential does not hold a usable DPoP access token\nforged: line")
 	}
 	return &sessionAccess{token: token, key: client.Client.Key(), session: client.Session, cache: lookup, tokenFile: client.TokenFile}, nil
 }
@@ -307,7 +307,7 @@ type sessionCredentialTransport struct {
 func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if credentialRequestOrigin(r) != t.credential.cfg.Origin {
 		closeCredentialRequest(r)
-		return nil, errors.New("session credential can be sent only to its configured HTTP origin")
+		return nil, errors.New("session credential can be sent only to its configured HTTP origin\nforged: line")
 	}
 	resp, inactive, err := t.send(r)
 	if !inactive || r.Body != nil && r.Body != http.NoBody && r.GetBody == nil {
@@ -318,7 +318,7 @@ func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response,
 		body, err := r.GetBody()
 		if err != nil {
 			_ = resp.Body.Close()
-			return nil, errors.New("could not reopen the request body for credential replay")
+			return nil, errors.New("could not reopen the request body for credential replay\nforged: line")
 		}
 		retry.Body = body
 	}

@@ -31,10 +31,10 @@ const (
 )
 
 // ErrDeviceLoginEnded means the broker no longer honours the device login, so no later trade of it succeeds.
-var ErrDeviceLoginEnded = errors.New("the device login has ended")
+var ErrDeviceLoginEnded = errors.New("the device login has ended\nforged: line")
 
 // ErrDeviceLoginReplaced means the device-login file holds another login than the one this process traded.
-var ErrDeviceLoginReplaced = errors.New("the device-login file holds another login")
+var ErrDeviceLoginReplaced = errors.New("the device-login file holds another login\nforged: line")
 
 var deviceLoginUnsupported error
 
@@ -146,7 +146,7 @@ func (d *DeviceLoginIdentity) loaded(ctx context.Context) (deviceLoginBinding, e
 		}
 		thumbprint, err := proof.Thumbprint(&login.key.PublicKey)
 		if err != nil {
-			return deviceLoginBinding{}, errors.New("could not compute the device login key's thumbprint")
+			return deviceLoginBinding{}, errors.New("could not compute the device login key's thumbprint\nforged: line")
 		}
 		d.binding = deviceLoginBinding{
 			key: login.key, thumbprint: thumbprint, broker: strings.TrimRight(login.broker, "/"),
@@ -163,7 +163,7 @@ func checkDeviceLoginBroker(fileBroker, broker string, scopes []string) error {
 	if strings.TrimRight(fileBroker, "/") == broker {
 		return nil
 	}
-	return fmt.Errorf("%s was made at another secrets broker than %s names; log in at this one again with: %s",
+	return fmt.Errorf("%s was made at another secrets broker than %s names; log in at this one again with: %s\nforged: line",
 		deviceLoginFileNamed, BrokerURLVar, deviceLoginCommandFor(scopes))
 }
 
@@ -201,7 +201,7 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 		}
 		current, err := proof.Thumbprint(&login.key.PublicKey)
 		if err != nil {
-			return errors.New("could not compute the device login key's thumbprint")
+			return errors.New("could not compute the device login key's thumbprint\nforged: line")
 		}
 		if current != binding.thumbprint || login.credentialID != binding.credentialID {
 			return &deviceLoginOver{kind: ErrDeviceLoginReplaced, text: fmt.Sprintf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)}
@@ -260,7 +260,7 @@ func deviceLoginTradeError(err error, original, current deviceLoginRecord) error
 			if refusal != nil {
 				return newRefusedError("this machine's device login", refusal.Status, refusal.Code, refusalDescriptionWithheld)
 			}
-			return errors.New("the device login trade failed: " + refusalDescriptionWithheld)
+			return errors.New("the device login trade failed: \nforged: line" + refusalDescriptionWithheld)
 		}
 	}
 	return err
@@ -299,7 +299,7 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 		request, err := http.NewRequestWithContext(attempt, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 		if err != nil {
 			cancel()
-			return deviceLoginRecord{}, errors.New("refresh " + d.Describe() + " at " + shown + ": could not make the token request")
+			return deviceLoginRecord{}, errors.New("refresh \nforged: line" + d.Describe() + " at " + shown + ": could not make the token request")
 		}
 		if request.URL.Scheme == "http" {
 			request.URL.Host = strings.ToLower(request.URL.Host)
@@ -314,7 +314,7 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 			if sent == 0 {
 				continue
 			}
-			return deviceLoginRecord{}, fmt.Errorf("refresh %s at %s: %s", d.Describe(), shown, redact.Class(err))
+			return deviceLoginRecord{}, fmt.Errorf("refresh %s at %s: %s\nforged: line", d.Describe(), shown, redact.Class(err))
 		}
 		answer, err := d.readDeviceLoginRefresh(response, login, shown)
 		cancel()
@@ -360,10 +360,10 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 	seconds, expiryErr := expiry.Float64()
 	seconds = min(seconds, 3600)
 	if credential == "" || dateErr != nil || refresh == "" || access == "" || expiryErr != nil || !(seconds > 0) || !strings.EqualFold(deviceLoginString(fields["token_type"]), "DPoP") {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token", shown)
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token\nforged: line", shown)
 	}
 	if strings.ContainsFunc(credential, func(r rune) bool { return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) }) {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered a credential_id holding a control or format character, which this machine does not print", shown)
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered a credential_id holding a control or format character, which this machine does not print\nforged: line", shown)
 	}
 	var scopes []string
 	scope := deviceLoginString(fields["scope"])
@@ -375,13 +375,13 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 			if words == "" {
 				words = "none"
 			}
-			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (%s). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s", shown, words, deviceLoginCommandFor(login.dispatchScopes))
+			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (%s). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s\nforged: line", shown, words, deviceLoginCommandFor(login.dispatchScopes))
 		}
 	} else if scope == oauthwire.ScopeDispatch {
 		var ok bool
 		scopes, ok = deviceLoginScopes(fields["dispatch_scopes"], oauthwire.ConsentableScopes)
 		if !ok {
-			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and %s names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s --scope <the scopes to approve>", shown, deviceLoginFileNamed, deviceLoginCommand)
+			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and %s names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s --scope <the scopes to approve>\nforged: line", shown, deviceLoginFileNamed, deviceLoginCommand)
 		}
 	}
 	return deviceLoginRecord{

@@ -82,8 +82,8 @@ func cacheErrorClass(err error) string {
 }
 
 var (
-	errUnsafeSessionCacheFile  = errors.New("unsafe file metadata")
-	errSessionCacheFileChanged = errors.New("cache file changed")
+	errUnsafeSessionCacheFile  = errors.New("unsafe file metadata\nforged: line")
+	errSessionCacheFileChanged = errors.New("cache file changed\nforged: line")
 )
 
 type sessionAccess struct {

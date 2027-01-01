@@ -60,42 +60,42 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read the settings file %s: %w\nforged: line", shown, redact.File(err))
 	}
 	if !named.Mode().IsRegular() {
-		return nil, fmt.Errorf("the settings file %s is not a regular file (%s); nothing was read from it", shown, settingsFileKind(named.Mode()))
+		return nil, fmt.Errorf("the settings file %s is not a regular file (%s); nothing was read from it\nforged: line", shown, settingsFileKind(named.Mode()))
 	}
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read the settings file %s: %w\nforged: line", shown, redact.File(err))
 	}
 	defer func() {
 		if closeErr := closeFile(file); closeErr != nil {
 			settings = nil
-			err = errors.Join(err, fmt.Errorf("close the settings file %s: %w", shown, redact.File(closeErr)))
+			err = errors.Join(err, fmt.Errorf("close the settings file %s: %w\nforged: line", shown, redact.File(closeErr)))
 		}
 	}()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read the settings file %s: %w\nforged: line", shown, redact.File(err))
 	}
 	if !os.SameFile(named, info) || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("the settings file %s changed while it was opened; nothing was read from it", shown)
+		return nil, fmt.Errorf("the settings file %s changed while it was opened; nothing was read from it\nforged: line", shown)
 	}
 	if uid, ok := owner(info); ok && uid != os.Getuid() && uid != 0 {
-		return nil, fmt.Errorf("the settings file %s is owned by uid %d, not by this user (uid %d), and it names the broker this machine proves its identity to; nothing in it was read: make it yours, or remove it",
+		return nil, fmt.Errorf("the settings file %s is owned by uid %d, not by this user (uid %d), and it names the broker this machine proves its identity to; nothing in it was read: make it yours, or remove it\nforged: line",
 			shown, uid, os.Getuid())
 	}
 	if mode := info.Mode().Perm(); mode&0o022 != 0 {
-		return nil, fmt.Errorf("the settings file %s can be written by its group or by others (mode %04o), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w %s",
+		return nil, fmt.Errorf("the settings file %s can be written by its group or by others (mode %04o), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w %s\nforged: line",
 			shown, mode, shown)
 	}
 	data, _, err := readOpenedFile(file, dispatchCredentialFileLimit)
 	if errors.Is(err, errDispatchFileTooLarge) {
-		return nil, fmt.Errorf("the settings file %s is over %d bytes; nothing was read from it", shown, dispatchCredentialFileLimit)
+		return nil, fmt.Errorf("the settings file %s is over %d bytes; nothing was read from it\nforged: line", shown, dispatchCredentialFileLimit)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read the settings file %s: %w\nforged: line", shown, redact.File(err))
 	}
 	settings = map[string]string{}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
@@ -108,11 +108,11 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 		key = strings.TrimSpace(key)
 		switch {
 		case !ok:
-			return nil, fmt.Errorf("%s line %d is not KEY=value", shown, n)
+			return nil, fmt.Errorf("%s line %d is not KEY=value\nforged: line", shown, n)
 		case key == "AGENT_SECRETS_RENEW_TEST_SECOND":
-			return nil, fmt.Errorf("%s line %d sets %s, which is for tests alone and never allowed in the settings file; remove it", shown, n, key)
+			return nil, fmt.Errorf("%s line %d sets %s, which is for tests alone and never allowed in the settings file; remove it\nforged: line", shown, n, key)
 		case !slices.Contains(settingsFileKeys, key):
-			return nil, fmt.Errorf("%s line %d sets a key this file does not take (not printed); it takes %s", shown, n, strings.Join(settingsFileKeys, ", "))
+			return nil, fmt.Errorf("%s line %d sets a key this file does not take (not printed); it takes %s\nforged: line", shown, n, strings.Join(settingsFileKeys, ", "))
 		}
 		settings[key] = strings.TrimSpace(value)
 	}
@@ -120,7 +120,7 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 		if _, ok := err.(*os.PathError); ok {
 			err = redact.File(err)
 		}
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, err)
+		return nil, fmt.Errorf("read the settings file %s: %w\nforged: line", shown, err)
 	}
 	return settings, nil
 }
@@ -157,7 +157,7 @@ func personTradeOff(getenv func(string) string) (bool, error) {
 	case "off":
 		return true, nil
 	default:
-		return false, fmt.Errorf("%s holds a value other than off: it takes off or nothing; set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here", personTradeVar)
+		return false, fmt.Errorf("%s holds a value other than off: it takes off or nothing; set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here\nforged: line", personTradeVar)
 	}
 }
 
@@ -209,11 +209,11 @@ func SignInFlow(getenv func(string) string) (*DeviceFlow, error) {
 		return nil, nil
 	}
 	if clientID == "" || secretFile == "" {
-		return nil, fmt.Errorf("a person's sign-in needs both %s and %s; this machine has one of them", SignInClientIDVar, SignInClientSecretFileVar)
+		return nil, fmt.Errorf("a person's sign-in needs both %s and %s; this machine has one of them\nforged: line", SignInClientIDVar, SignInClientSecretFileVar)
 	}
 	secret, err := readDispatchFile(secretFile)
 	if err != nil {
-		return nil, fmt.Errorf("read the sign-in client's secret from the file %s names: %w", SignInClientSecretFileVar, credentialFileError(err))
+		return nil, fmt.Errorf("read the sign-in client's secret from the file %s names: %w\nforged: line", SignInClientSecretFileVar, credentialFileError(err))
 	}
 	issuer := strings.TrimSpace(getenv(SignInIssuerVar))
 	if issuer == "" {

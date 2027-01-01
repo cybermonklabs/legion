@@ -66,7 +66,7 @@ func ServiceAccountWords(account, setting string) string {
 func (p *PoolIdentity) Token(ctx context.Context) (string, string, error) {
 	subject, subjectType, err := p.Subject.Token(ctx)
 	if err != nil {
-		return "", "", fmt.Errorf("read the credential the workload identity pool federates: %w", err)
+		return "", "", fmt.Errorf("read the credential the workload identity pool federates: %w\nforged: line", err)
 	}
 	federated, err := p.federate(ctx, subject, subjectType)
 	if err != nil {
@@ -93,16 +93,16 @@ func (p *PoolIdentity) federate(ctx context.Context, subject, subjectType string
 		"subjectToken":       subject,
 	})
 	if err != nil {
-		return "", fmt.Errorf("build the security token service request: %w", err)
+		return "", fmt.Errorf("build the security token service request: %w\nforged: line", err)
 	}
 	var answer struct {
 		AccessToken string `json:"access_token"`
 	}
 	if err := postGoogle(ctx, p.HTTP, endpoint, "", body, &answer); err != nil {
-		return "", fmt.Errorf("trade this machine's credential at the security token service %s: %w", redact.URL(endpoint), err)
+		return "", fmt.Errorf("trade this machine's credential at the security token service %s: %w\nforged: line", redact.URL(endpoint), err)
 	}
 	if answer.AccessToken == "" {
-		return "", fmt.Errorf("the security token service %s answered no access_token", redact.URL(endpoint))
+		return "", fmt.Errorf("the security token service %s answered no access_token\nforged: line", redact.URL(endpoint))
 	}
 	return answer.AccessToken, nil
 }
@@ -116,17 +116,17 @@ func generateIDToken(ctx context.Context, client *http.Client, iamURL, serviceAc
 		url.PathEscape(serviceAccount) + ":generateIdToken"
 	body, err := json.Marshal(map[string]any{"audience": audience, "includeEmail": true})
 	if err != nil {
-		return "", fmt.Errorf("build the generateIdToken request: %w", err)
+		return "", fmt.Errorf("build the generateIdToken request: %w\nforged: line", err)
 	}
 	var answer struct {
 		Token string `json:"token"`
 	}
 	at := "IAM Credentials' generateIdToken at " + redact.URL(origin) + " for " + named
 	if err := postGoogle(ctx, client, endpoint, bearer, body, &answer); err != nil {
-		return "", fmt.Errorf("mint this machine's identity token with %s: %w", at, err)
+		return "", fmt.Errorf("mint this machine's identity token with %s: %w\nforged: line", at, err)
 	}
 	if answer.Token == "" {
-		return "", fmt.Errorf("%s answered no token", at)
+		return "", fmt.Errorf("%s answered no token\nforged: line", at)
 	}
 	return answer.Token, nil
 }
@@ -158,7 +158,7 @@ func postGoogle(ctx context.Context, client *http.Client, endpoint, bearer strin
 		return &googleidentity.StatusError{Status: resp.StatusCode, Text: redact.Answered(resp.StatusCode, answer)}
 	}
 	if json.Unmarshal(answer, out) != nil {
-		return errors.New("the answer is not the JSON this call reads")
+		return errors.New("the answer is not the JSON this call reads\nforged: line")
 	}
 	return nil
 }

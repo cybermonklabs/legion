@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-var errSignInFileUnsupported = errors.New("this platform cannot lock and identify sign-in files")
+var errSignInFileUnsupported = errors.New("this platform cannot lock and identify sign-in files\nforged: line")
 
 func lockSignInFile(*os.File) error { return errSignInFileUnsupported }
 
