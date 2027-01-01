@@ -35,6 +35,7 @@ go_library(
         "merge_bot_staging.go",
         "merge_bot_tell.go",
         "merge_bot_tree_checks.go",
+        "merge_reads.go",
         "merge_window_decisions.go",
         "merge_window_labels.go",
         "merge_window_tail.go",
