@@ -4,7 +4,8 @@ The documents part of the program's read of the words, for each recorded search 
   A  today's: the word index is asked for the query itself, phrases and all
   B  #17925's: the word index is asked for the words alone, by a CASE that PostgreSQL works out while it plans
   C  B with the CASE in a sub-select, so that the planner sees no value
-  P  (with places=<table>) the words' places from a table of their own, read for the words of the search alone
+  D  B, with a condition that is never false but has a price, so that the planner does not read the whole table
+  W, K  (with places=yes) the words' places from z_places.words or z_places.parts, read for the words of the search alone; Y is W with the first place of each word alone, a control
   O  C, where each document's words are unpacked once, for the phrase test and the rank together
 Three passes, each printed when it ends: how many documents each search finds and the way that each form takes to them; the rows of
 C and their order beside today's; and for the searches with the most documents the time and blocks of each form with all in memory
@@ -30,6 +31,8 @@ ASKED = '     and v.search @@ q.tsq and '; RANK = 'ts_rank_cd(v.search, q.tsq, 3
 if one.count(ASKED) != 1 or docs.count(RANK) != 2: stop('the documents part is not the one this script knows')
 phrase = f"     and (case when {WORDS} = q.tsq then true when a.project_key = $2 then v.search @@ q.tsq else false end)\n     and "
 FORM = {'A': one + two, 'B': one.replace(ASKED, f"     and v.search @@ {WORDS}\n" + phrase) + two, 'C': one.replace(ASKED, f"     and v.search @@ (select {WORDS} from q)\n" + phrase) + two}
+FORM['D'] = FORM['B'].replace(f'v.search @@ {WORDS}\n', f"v.search @@ {WORDS}\n     and case when v.number < 0 then to_tsvector('english', v.number::text) is not null else true end\n", 1); SHOWN = opt.get('lists', 'ABCO')
+if FORM['D'] == FORM['B'] or 'A' not in SHOWN or 'C' not in SHOWN: stop('form D was not made, or A and C are not shown')
 JOINED = 'join projects p on p.key = a.project_key, q'; part = FORM['C'][:-len(two)]
 if part.count(JOINED) != 1 or part.count(RANK) != 1 or part.count('v.search @@ q.tsq else false') != 1: stop('the join of the documents part is not the one this script knows')
 FORM['O'] = part.replace(JOINED, "join projects p on p.key = a.project_key cross join lateral (select v.search || ''::tsvector as search where a.project_key = p.key and v.created_at <= '@CUT@'::timestamptz offset 0) once, q").replace(RANK, RANK.replace('v.search', 'once.search')).replace('v.search @@ q.tsq else false', 'once.search @@ q.tsq else false') + two
@@ -47,7 +50,7 @@ if PLACES:
         if re.search(r'\b[av]\.', t): stop('the form with places still names the documents')
         return t + two
     OF_WORDS = f"select w.no, string_agg({WORD('w.word')} || case when w.places = '' then '' else ':' || @P@ end, ' ')::tsvector as search from z_places.words w where w.word = any({ASK}) group by w.no offset 0"
-    FORM['W'] = places(OF_WORDS.replace('@P@', 'w.places')); FORM['Y'] = places(OF_WORDS.replace('@P@', "translate(w.places, 'ABC', '')"))
+    FORM['W'] = places(OF_WORDS.replace('@P@', 'w.places')); FORM['Y'] = places(OF_WORDS.replace('@P@', "split_part(w.places, ',', 1)"))
     FORM['K'] = places(f"select w.no, case when count(*) = 1 then (array_agg(w.search))[1] else string_agg(w.search::text, ' ')::tsvector end as search from z_places.parts w where w.part = any(array(select distinct (hashtext(x) & 127)::smallint from unnest({ASK}) x)) and w.search @@ (select string_agg({WORD('x')}, ' | ')::tsquery from unnest({ASK}) x) group by w.no offset 0")
 BROKEN = FORM['C'].replace('then v.search @@ q.tsq else false end)', 'then true else false end)', 1)
 if BROKEN == FORM['C']: stop('the control breaks nothing')
@@ -87,19 +90,20 @@ if LISTS:
         project, a = args(r)
         size = psql(BEGIN + f"set local enable_seqscan = off;\nprepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\nselect count(*), coalesce(sum(size), 0), count(*) filter (where mine), coalesce(sum(size) filter (where mine), 0), (select q.tsq::text ~ '<[0-9]*-?>' from q), (select q.tsq::text ~ '!' from q), (select numnode(q.tsq) from q), (select querytree(q.tsq) = 'T' from q) from (select pg_column_size(v.search) as size, ($2 = '' or a.project_key = $2) and v.created_at <= '{r['as_of']}'::timestamptz as mine from {TABLE} v join public.artifacts a on a.id = v.artifact_id, q where querytree(q.tsq) <> 'T' and v.search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery offset 0) d;\nexecute z_d({a});\nrollback;\n").strip('\n').split('\t')
         m = dict(n=r['n'], mode=r['mode'], one=bool(project), found=int(size[0]), bytes=int(size[1]), mine=int(size[2]), mine_bytes=int(size[3]), phrase=size[4] == 't', minus=size[5] == 't', nodes=int(size[6] or 0), forms={})
-        for f in 'ABCO' + MORE: w = way(planned(f, r, '')); m['forms'][f] = dict(way=w[0], estimate=w[1], cost=w[2])
+        for f in SHOWN + MORE: w = way(planned(f, r, '')); m['forms'][f] = dict(way=w[0], estimate=w[1], cost=w[2])
         r['T'] = size[7] == 't'; made.append(m); byn[r['n']] = r
-    SHAPE = {f: collections.Counter(m['forms'][f]['way'] for m in made) for f in 'ABCO' + MORE}; KIND = lambda ms: f"{len(ms)} (one project {sum(m['one'] for m in ms)}, with a phrase {sum(m['phrase'] for m in ms)}, by meaning {sum(m['mode'] == 'meaning' for m in ms)})"
+    SHAPE = {f: collections.Counter(m['forms'][f]['way'] for m in made) for f in SHOWN + MORE}; KIND = lambda ms: f"{len(ms)} (one project {sum(m['one'] for m in ms)}, with a phrase {sum(m['phrase'] for m in ms)}, by meaning {sum(m['mode'] == 'meaning' for m in ms)})"
     print('SEARCHES THAT MAY FIND DOCUMENTS', KIND(made))
-    for f in 'ABCO' + MORE: print('WAY', f, dict(SHAPE[f]), '| through the whole table:', KIND([m for m in made if m['forms'][f]['way'] == 'whole table']))
+    for f in SHOWN + MORE: print('WAY', f, dict(SHAPE[f]), '| through the whole table:', KIND([m for m in made if m['forms'][f]['way'] == 'whole table']))
     v = sorted(m['mine'] for m in made); b = sorted(m['mine_bytes'] for m in made); at = lambda v, p: v[min(len(v) - 1, int(len(v) * p))]
     print('FOUND DOCUMENTS of the project and the time: middle', at(v, .5), 'p75', at(v, .75), 'p95', at(v, .95), 'most', v[-1], '| MB: middle', round(at(b, .5) / 1e6), 'p75', round(at(b, .75) / 1e6), 'p95', round(at(b, .95) / 1e6), 'most', round(b[-1] / 1e6)); passed('ways')
     for m in made:
-        r = byn[m['n']]; got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f"execute z_d({args(r)[1]});\nrollback;\n", may=True) for f in ('ACOX' if m['phrase'] and m['one'] else 'ACO') + MORE}
-        m['rows'] = None if got['A'] is None else got['A'].count('\n'); m['same'] = None if None in (got['A'], got['C']) else got['A'] == got['C']; m['same_once'] = None if None in (got['A'], got['O']) else got['A'] == got['O']; m['same_places'] = {f: None if None in (got['A'], got.get(f)) else got['A'] == got[f] for f in MORE}; m['control'] = got.get('X') and got['X'] != got['A']
+        r = byn[m['n']]; got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f"execute z_d({args(r)[1]});\nrollback;\n", may=True) for f in ''.join(x for x in SHOWN if x != 'B') + ('X' if m['phrase'] and m['one'] else '') + MORE}
+        m['rows'] = None if got['A'] is None else got['A'].count('\n'); m['same'] = None if None in (got['A'], got['C']) else got['A'] == got['C']; m['same_once'] = None if None in (got['A'], got.get('O')) else got['A'] == got['O']; m['same_d'] = None if None in (got['A'], got.get('D')) else got['A'] == got['D']; m['same_places'] = {f: None if None in (got['A'], got.get(f)) else got['A'] == got[f] for f in MORE}; m['control'] = got.get('X') and got['X'] != got['A']
         if m['same'] is False: bad += 1; print('DIFFERS FROM TODAY', m['n'], m['rows'], 'rows today,', got['C'].count('\n'), 'with C')
     if any(m['same_once'] is False for m in made): bad += 1; print('O DIFFERS FROM TODAY in', sum(m['same_once'] is False for m in made))
     print('O GIVES THE SAME ROWS IN THE SAME ORDER', sum(bool(m['same_once']) for m in made), 'of', len(made))
+    if 'D' in SHOWN: wrong = [m['n'] for m in made if m['same_d'] is False]; bad += bool(wrong); print('D GIVES THE SAME ROWS IN THE SAME ORDER', sum(bool(m['same_d']) for m in made), 'of', len(made), '| differs in', wrong[:20])
     if PLACES:
         for f in MORE: wrong = [m['n'] for m in made if m['same_places'][f] is False]; bad += bool(wrong); print(f, 'GIVES THE SAME ROWS, RANKS AND ORDER AS TODAY', sum(bool(m['same_places'][f]) for m in made), 'of', len(made), '| with a row', sum(bool(m['same_places'][f] and m['rows']) for m in made), '| asked in the old way, since no word must be there:', sum(bool(byn[m['n']].get('T')) for m in made), '| differs in', wrong[:20], '| not compared', sum(m['same_places'][f] is None for m in made))
     yes = [m for m in made if m['same']]; print('C GIVES THE SAME ROWS IN THE SAME ORDER', len(yes), 'of', len(made), '| of them with a row', KIND([m for m in yes if m['rows']]), '| rows compared', sum(m['rows'] for m in yes), '| not compared, over the limit:', sum(m['same'] is None for m in made))
@@ -117,8 +121,8 @@ if LISTS:
         for m in big:
             F = m['forms']; print(m['n'], '|', 'one' if m['one'] else 'every', '|', 'yes' if m['phrase'] else 'no', '|', 'yes' if m['minus'] else 'no', '|', m['found'], '|', round(m['bytes'] / 1e6), '|', m['mine'], '|', round(m['mine_bytes'] / 1e6), '|', m['rows'], '|', ' | '.join(f"{ms(F[f]['ms'])}, {F[f]['way']}" for f in 'ABC'), '|', ms(F['A without rank']['ms']), '|', ms(F['C without rank']['ms']), '|', ' | '.join(str(F[f]['blocks']) for f in 'ABC'), '|', F['C']['disk'])
     if PLACES:
-        print('search | documents of the project and the time | MB today | rows | A ms | W ms | K ms | blocks A | W | K')
-        for m in big: F = m['forms']; print(m['n'], '|', m['mine'], '|', round(m['mine_bytes'] / 1e6), '|', m['rows'], '|', ' | '.join(ms(F[f].get('ms')) for f in 'AWK'), '|', ' | '.join(str(F[f].get('blocks')) for f in 'AWK'))
+        print('search | documents of the project and the time | MB today | rows | ms: ' + ' | '.join(opt.get('forms', 'AWK')) + ' | blocks, the same order | way of C | way of D')
+        for m in big: F = m['forms']; print(m['n'], '|', m['mine'], '|', round(m['mine_bytes'] / 1e6), '|', m['rows'], '|', ' | '.join(ms(F[f].get('ms')) for f in opt.get('forms', 'AWK')), '|', ' | '.join(str(F[f].get('blocks')) for f in opt.get('forms', 'AWK')), '|', F['C']['way'], '|', F.get('D', {}).get('way'))
     passed('times')
 if PLACES and 'made' not in opt.get('skip', '').split(','):
     last = max(r['as_of'] for r in want); most = psql("select project_key from public.artifacts where kind = 'doc' and project_key is not null group by 1 order by count(*) desc limit 1").strip()
@@ -126,19 +130,20 @@ if PLACES and 'made' not in opt.get('skip', '').split(','):
     common = lines("select w from (select unnest(most_common_elems::text::text[]) w, unnest(most_common_elem_freqs[:array_length(most_common_elems::text::text[], 1)]) f from pg_stats where schemaname = 'public' and tablename = 'document_search' and attname = 'search') x where w ~ '^[a-z]{3,}$' order by f desc limit 60")
     some = f"(select artifact_id, search from {TABLE} order by md5(artifact_id::text) limit {n8 * 4})"
     rare = lines(f"select w from {some} d cross join lateral (select lexeme w from unnest(d.search) where lexeme ~ '^[a-z]{{3,}}$' order by md5(lexeme) limit 1) x")
-    near = lines(f"select w from {some} d cross join lateral (select a.lexeme || ' ' || b.lexeme w from unnest(d.search) a, unnest(a.positions) p, unnest(d.search) b where p + 1 = any(b.positions) and a.lexeme ~ '^[a-z]{{3,}}$' and b.lexeme ~ '^[a-z]{{3,}}$' order by md5(a.lexeme || b.lexeme) limit 1) x")
+    pairs = lambda gap: lines(f"select w from {some} d cross join lateral (select a.lexeme || ' ' || b.lexeme w from unnest(d.search) a, unnest(a.positions) p, unnest(d.search) b where p + {gap} = any(b.positions) and a.lexeme ~ '^[a-z]{{3,}}$' and b.lexeme ~ '^[a-z]{{3,}}$' order by md5(a.lexeme || b.lexeme) limit 1) x"); near, apart = pairs(1), pairs(2)
     keys = lines(f"select issue_key from public.artifacts where kind = 'doc' and issue_key is not null group by 1 order by md5(issue_key) limit {n8}")
     names = [' '.join(re.findall(r'[A-Za-z]{3,}', x)[:2]) for x in lines(f"select name from public.artifacts where kind = 'doc' order by md5(name) limit {n8 * 3}")]; names = [x for x in dict.fromkeys(names) if ' ' in x][:n8]
     dice = random.Random(77); ask = collections.defaultdict(list)
     for i in range(n8):
-        a, b = dice.sample(common, 2); c = rare[i % len(rare)]; d = near[i % len(near)]; x, y = d.split(' ')
+        a, b = dice.sample(common, 2); c = rare[i % len(rare)]; d = near[i % len(near)]; x, y = d.split(' '); x2, y2 = apart[i % len(apart)].split(' ')
         ask['two words'] += [f'{a} {b}', f'{a} {c}']; ask['phrase that occurs'] += [f'"{d}"', f'"{d}" {a}']; ask['phrase of common words'] += [f'"{a} {b}"']; ask['word left out'] += [f'{a} -{b}', f'{x} -{y}']
-        ask['phrase left out'] += [f'{x} -"{d}"', f'{a} {b} -"{d}"']; ask['either word'] += [f'{x} or {c}', f'"{d}" or {c}']; ask['phrase with a small word between'] += [f'"{x} the {y}"']
+        ask['phrase left out'] += [f'{x} -"{d}"', f'{a} {b} -"{d}"']; ask['either word'] += [f'{x} or {c}', f'"{d}" or {c}']; ask['phrase with a small word between'] += [f'"{x2} the {y2}"']
         if i < len(keys): ask['key'] += [keys[i], f'"{keys[i]}"', f'{keys[i]} {a}', f'{a} -{keys[i]}']
         if i < len(names): ask['words of a name'] += [names[i], f'"{names[i]}"', f'{names[i]} {a}']
     ask['only words left out'] += [f'-{common[0]}', f'{rare[0]} or -{common[0]}']
+    if 'asks' in opt: ask.update(json.load(open(opt['asks'])))
     barred = json.loads(viewer); barred['sees'] = [k for k in barred['sees'] if k != most]; barred = json.dumps(barred)
-    print('MADE SEARCHES: every project, one project, and every project for a reader who may not see the project with the most documents; each line: kind | asked | with a row | rows | W as today | K as today | W without weights gives another answer')
+    print('MADE SEARCHES: every project, one project, and every project for a reader who may not see the project with the most documents; each line: kind | asked | with a row | rows | W as today | K as today | W with the first place of each word alone gives another answer')
     total = collections.Counter()
     for kind, texts in ask.items():
         n = collections.Counter()
@@ -153,7 +158,7 @@ if PLACES and 'made' not in opt.get('skip', '').split(','):
         total += n; bad += n['W'] != n['asked'] or n['K'] != n['asked']
         print('MADE', kind, '|', n['asked'], '|', n['with a row'], '|', n['rows'], '|', n['W'], '|', n['K'], '|', n['Y'], '| over the limit', n['left out, over the limit'], flush=True)
     print('MADE, all |', total['asked'], '|', total['with a row'], '|', total['rows'], '|', total['W'], '|', total['K'], '|', total['Y'], '| for the barred reader with a row', total['barred']); passed('made searches')
-    if not total['Y'] or not total['barred']: stop('the made searches show no weight or no barred reader')
+    if not total['Y'] or not total['barred']: stop('the control was not seen, or no barred reader')
 HELPED = 'set local max_parallel_workers_per_gather = 4;\nset local parallel_setup_cost = 0;\nset local parallel_tuple_cost = 0;\nset local min_parallel_table_scan_size = 0;\nset local min_parallel_index_scan_size = 0;\n'
 def numbers(f, r):
     extra, f = (HELPED, f.removesuffix(', helped')) if f.endswith(', helped') else ('', f)

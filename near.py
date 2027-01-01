@@ -1316,6 +1316,8 @@ COPY = r'''-- The nearest texts of one kind, compared on the half-precision vect
 -- A text takes the vector of its copy only where the copy stands in the partition of the text's own project label, has
 -- the searched model, and its owner waits for no repair. Every other text is compared by its vector of embeddings. So a
 -- missing copy, a copy left in an old project, a second copy and a deleted message's missing copy change no answer.
+-- The coalesce makes PostgreSQL work out the distance where it reads the row: without it the join would carry the vector,
+-- and a hash of the copies would hold all of them in shared memory.
 create schema if not exists z_near;
 
 create or replace function z_near.copy_first(p_kind text, p_model text, p_by timestamptz, p_project text, p_query public.vector, p_first bigint)
@@ -1337,7 +1339,7 @@ begin
       from (select x.id, x.covers,
                    case when v.distance < 'NaN' then v.distance else (x.embedding <=> p_query) + 0 end as distance
               from public.embeddings x
-              left join (select c.project_key, c.id, c.item_vector <=> v_query as distance
+              left join (select c.project_key, c.id, coalesce(c.item_vector <=> v_query, 'NaN') as distance
                            from public.meaning_vectors c
                           where c.kind = p_kind and c.model = p_model and (p_project is null or c.project_key = p_project)
                             and split_part(c.id, '#', 1) <> all (v_queued)) v
