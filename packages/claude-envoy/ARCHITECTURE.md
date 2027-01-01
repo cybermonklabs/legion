@@ -178,6 +178,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A late message comes again as a card; one that a Stop ended does not.
   Another agent's card asks nothing, so it is written again after a Stop.
 
+- A new server does not know the writes of the server before it, so it refuses each, and it sends their messages again.
+  The mod answers such a copy at once and never lets it wait for the older write's question: a wait there holds up the session's other mail, and a write that Claude Code never answers would hold the message for good.
+  The write that hears the refusal acts on the copy instead: a line asks again and keeps its words, and a person's message enters the running turn, or goes back to Envoy where no turn runs.
+  `tests/mod-writer-server-orders.test.ts` plays each order of four events after such a change of servers.
+
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
   On Codex the saves have 1.5 s (`savesAtStopMs`), because Codex kills a server only 2 s after its SIGTERM; a delivery that is still under way has the shorter limit there too, since it can wait for Dispatch or for a run.

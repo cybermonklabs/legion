@@ -90,6 +90,11 @@ interface WriteName {
   token?: string
 }
 
+interface NamedMessage {
+  readonly message: ModUnreadMessage
+  readonly name?: WriteName
+}
+
 interface EnteredPrompt {
   readonly name: WriteName
   readonly message: ModUnreadMessage
@@ -220,6 +225,10 @@ export interface MessageWriter {
   readonly claimRow: (content: readonly ModContentBlock[]) => RowClaim | undefined
   readonly rowStored: (claim: RowClaim, uuid: string) => void
   readonly rowRefused: (claim: RowClaim, refusal: RowRefusal) => void
+  readonly attributeLine: (
+    claim: RowClaim,
+    row: ModRowAttribution,
+  ) => Promise<ModRowAttributionAnswer>
   readonly isNeeded: (claim: RowClaim) => boolean
   readonly appends: (content: readonly ModContentBlock[]) => boolean
   readonly claimForeignRow: (content: readonly ModContentBlock[]) => boolean
@@ -676,6 +685,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return run
   }
 
+  const isSentAgain = (name: WriteName | undefined, asked: string | undefined): boolean =>
+    name?.token !== asked
+
+  const attributeLine: MessageWriter["attributeLine"] = async (claim, row) => {
+    const answer = await options.attribute(row)
+    const token = claim.name?.token
+    const isOver = answer.saved || answer.ended === true || answer.stopped === true
+    if (isOver || token === undefined || !isSentAgain(claim.name, row.token)) return answer
+    return await attributeLine(claim, { ...row, token })
+  }
+
   const rowText = ({ text }: PersonMessage): string =>
     claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION) ? personRow(text) : text
 
@@ -797,6 +817,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return standing
   }
 
+  const goesAnew = (engine: WriterHost, row: NamedMessage): boolean => {
+    const { message, name } = row
+    if (message.kind !== "person") return false
+    if (entersTurn()) enterTurn(engine, message, name)
+    else if (isIdleByItself()) giveBack([row])
+    else return false
+    return true
+  }
+
   let entering: string | undefined
   const writeHeld = async (engine: WriterHost): Promise<void> => {
     if (noting !== undefined) await noting.promise
@@ -834,10 +863,18 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         report(stored, stamp)
       }
       entering = key
-      const result = await writeAttributed(row.name, isOver, write).catch(() => undefined)
+      for (;;) {
+        const asked = row.name?.token
+        const result = await writeAttributed(row.name, isOver, write).catch(() => undefined)
+        if (result === undefined || isOver()) break
+        if (noting !== undefined) await noting.promise
+        const isAskedAnew = result !== ENDED && isSentAgain(row.name, asked)
+        if (isAskedAnew && (isOver() || !goesAnew(engine, row))) continue
+        if (isAskedAnew || result === ENDED) watched.delete(key)
+        break
+      }
       entering = undefined
       if (session !== sessionsEnded) return
-      if (result === ENDED) watched.delete(key)
     }
   }
 
@@ -864,18 +901,25 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return
     }
     prompt.keeping = true
+    const asked = prompt.name?.token
+    let isAskedAnew = false
     try {
       const result = await writeRow(engine, prompt.message, [], prompt.name, { dropped: prompt })
       if (result.deny !== undefined && result !== ENDED) {
-        if (isIdleByItself() && turnPrompts.delete(prompt)) giveBack([prompt])
-        return
+        if (noting !== undefined) await noting.promise
+        if (!turnPrompts.has(prompt)) return
+        isAskedAnew = isSentAgain(prompt.name, asked)
+        const mayGo = isAskedAnew || isIdleByItself()
+        if (mayGo && goesAnew(engine, prompt)) turnPrompts.delete(prompt)
+      } else {
+        turnPrompts.delete(prompt)
+        if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
       }
-      turnPrompts.delete(prompt)
-      if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
     } catch {
     } finally {
       prompt.keeping = false
     }
+    if (isAskedAnew) await keepDropped(engine, prompt)
   }
 
   const keepUnlessStopped = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
@@ -1456,6 +1500,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (name !== undefined) enteredPrompts.delete(name.key)
       settle?.(refusal)
     },
+    attributeLine,
     isNeeded: ({ quoted }) =>
       quoted === undefined || rowsOf(quoted).some(({ quote }) => quote !== "stands"),
     appends: (content) => [...appendedRows].some(({ text }) => text === contentText(content)),
