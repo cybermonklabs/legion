@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
@@ -126,7 +128,7 @@ func (s *Server) StandingDecisionsDocument(ctx context.Context, key string) (*st
 }
 
 func (s *Server) IssueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
-	artifact, err := s.LoadArtifactRow(ctx, s.Deps.Store.Pool, s.Deps.Store.Pool.QueryRow(ctx, `
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRow(ctx, s.Deps.Store.Pool, s.Deps.Store.Pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))
@@ -167,13 +169,13 @@ func (s *Server) specOpenQuestions(
 }
 
 func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, error) {
-	documents, err := s.LoadDocumentReferences(ctx, s.Deps.Store.Pool, core.ArtifactTarget{IssueKey: &key})
+	documents, err := documentkit.Of(s.Server).LoadDocumentReferences(ctx, s.Deps.Store.Pool, core.ArtifactTarget{IssueKey: &key})
 	if err != nil {
 		return model.Artifact{}, displaymodel.Decision{}, err
 	}
 	var deleted *model.Artifact
 	for index, document := range documents {
-		decision, err := s.KeptDecision(ctx, who, document, blockID)
+		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, who, document, blockID)
 		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}

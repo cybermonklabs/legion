@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -375,7 +376,7 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("read the read mark: status=%d body=%s", first.Code, first.Body.String())
 	}
-	if read := apitest.DecodeBody[core.MarkV2ForTest](t, first); read.ReadVersion != nil || read.ReadAt != nil {
+	if read := apitest.DecodeBody[inbox.MarkV2ForTest](t, first); read.ReadVersion != nil || read.ReadAt != nil {
 		t.Fatalf("before any read the mark = %#v, want a null version", read)
 	}
 
@@ -383,15 +384,15 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	if stored.Code != http.StatusOK {
 		t.Fatalf("record the read mark: status=%d body=%s", stored.Code, stored.Body.String())
 	}
-	if read := apitest.DecodeBody[core.MarkV2ForTest](t, stored); read.ReadVersion == nil || *read.ReadVersion != 1 {
+	if read := apitest.DecodeBody[inbox.MarkV2ForTest](t, stored); read.ReadVersion == nil || *read.ReadVersion != 1 {
 		t.Fatalf("the recorded mark = %#v, want version 1", read)
 	}
-	again := apitest.DecodeBody[core.MarkV2ForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	again := apitest.DecodeBody[inbox.MarkV2ForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
 	if again.ReadVersion == nil || *again.ReadVersion != 1 || again.ReadAt == nil {
 		t.Fatalf("the stored mark = %#v, want version 1 with its time", again)
 	}
 	others := apitest.WantStatus(t, "read another person's mark", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
-	if bob := apitest.DecodeBody[core.MarkV2ForTest](t, others); bob.ReadVersion != nil {
+	if bob := apitest.DecodeBody[inbox.MarkV2ForTest](t, others); bob.ReadVersion != nil {
 		t.Fatalf("another person's mark = %#v, want null: the mark is one person's", bob)
 	}
 

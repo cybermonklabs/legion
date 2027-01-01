@@ -70,7 +70,7 @@ The work directory, under `TMPDIR`, holds the binaries and each part's exports a
 **Negative control.**
 Each control applies one throwaway change to the checkout and runs the same command:
 
-- the version read stores this build's rendering of a version when it differs from the stored bytes (`api/artifacts.go`): `reads` fails at `stored bytes of … unchanged by the reads`
+- the version read stores this build's rendering of a version when it differs from the stored bytes (`api/core/requestkit/artifacts.go`): `reads` fails at `stored bytes of … unchanged by the reads`
 
 - `pmdoc`'s `markdownOffsets.inMarkdown` and `offsetsBack` in `display_places.go` drop the mark without moving the offsets past it: `reads` fails at a range or snippet assertion
 
