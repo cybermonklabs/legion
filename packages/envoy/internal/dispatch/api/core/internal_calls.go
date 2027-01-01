@@ -31,6 +31,7 @@ const (
 	SecretsBroker        Program = "the secrets broker"
 	SearchMeasure        Program = "scripts/search-measure"
 	CoverageProbe        Program = "the probe of the search index"
+	MergeBotCheck        Program = "merge-bot-check"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the

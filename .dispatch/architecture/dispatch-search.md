@@ -47,6 +47,7 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_search_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_search_state.go
   - packages/envoy/internal/dispatch/api/core/server_search_testhooks.go
+  - packages/envoy/internal/dispatch/api/core/server_meaning_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_search.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_search.go
   - packages/envoy/internal/dispatch/api/apitest/module_search.go

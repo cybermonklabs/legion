@@ -45,12 +45,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
+			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +
 			"This route reads GitHub but creates no branch, starts no CI run, and enqueues or merges no pull request.",
 		Handler: (&Server{Server: s}).getMergeBotShadow,
 		Query:   mergeBotDayQuery{},
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
-		Refusals: append(slices.Clone(mergeBotDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
+		Refusals: append(slices.Clone(mergeBotGroupDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
 			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound}),
 	}
 })

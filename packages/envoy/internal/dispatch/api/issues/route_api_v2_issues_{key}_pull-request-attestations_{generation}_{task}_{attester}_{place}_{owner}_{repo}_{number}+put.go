@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record"}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
-		Sight:    routing.SightPath,
+		Sight:    routing.SightPath, FullMembersOnly: true,
 		Description: "Write the attestation of {task} by step {place} of {attester} in {generation}, under the " +
 			"attested task's own pull request {owner}/{repo} #{number}. Dispatch stores the repository in lowercase. " +
 			"read_head is the head of that pull request the step attested. Dispatch does not require a stored pull " +
