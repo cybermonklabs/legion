@@ -18,13 +18,8 @@ import {
   rowDomId,
   SELECTED_FILL,
 } from "./TreeRow";
-import {
-  holdsNoWords,
-  kindsTyped,
-  type Line,
-  type LineKind,
-  saysNeedsFailsWhen,
-} from "./tree-lines";
+import { kindsTyped } from "./tree-line-kinds";
+import { holdsNoWords, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");

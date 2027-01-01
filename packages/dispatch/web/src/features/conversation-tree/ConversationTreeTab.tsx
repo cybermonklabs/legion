@@ -59,6 +59,7 @@ import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
 import { withoutRows } from "./tree-cut";
+import { kindsReachable } from "./tree-line-kinds";
 import {
   drawnItems,
   editedRow,
@@ -66,7 +67,6 @@ import {
   holdsNoWords,
   isAtRest,
   isLineKey,
-  kindsReachable,
   kindsUnder,
   type Line,
   type LineKind,

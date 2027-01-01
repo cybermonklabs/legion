@@ -5,17 +5,8 @@ import type { AssembledTree } from "./assemble";
 import { ROW_ATTRIBUTE } from "./row-name";
 import type { BulletAct } from "./TreeBulletMenu";
 import type { LineHands } from "./TreeLine";
-import {
-  type DrawnItem,
-  holdsNoWords,
-  kindsReachable,
-  kindsTyped,
-  type Line,
-  type LineKind,
-  placeOfKind,
-  readKindTag,
-  storedRowId,
-} from "./tree-lines";
+import { kindsReachable, kindsTyped, placeOfKind, readKindTag } from "./tree-line-kinds";
+import { type DrawnItem, holdsNoWords, type Line, type LineKind, storedRowId } from "./tree-lines";
 import { moveItems } from "./tree-move-items";
 import type { MoveWay } from "./tree-move-places";
 import type { FieldThroughMove } from "./useFieldThroughMove";
