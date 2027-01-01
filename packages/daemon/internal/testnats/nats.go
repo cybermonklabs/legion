@@ -463,7 +463,29 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 	if err != nil {
 		t.Fatalf("connect to the NATS server at %s: %v", url, err)
 	}
-	t.Cleanup(conn.Close)
+
+	if probeListingCleanup(t) {
+		cid, err := conn.GetClientID()
+		if err != nil {
+			t.Fatalf("NATS listing cleanup probe cannot identify its client: %v", err)
+		}
+		t.Cleanup(func() {
+			wait := testwait.Context(t)
+			cutoff, _ := wait.Deadline()
+			switch *listingCleanupProbe {
+			case "after-cutoff", "leave-open":
+				<-wait.Done()
+			}
+			started := time.Now()
+			if *listingCleanupProbe != "leave-open" {
+				conn.Close()
+			}
+			t.Logf("NATS listing client cid=%d action=%s started=%s finished=%s cutoff=%s locally_closed=%t", cid, *listingCleanupProbe,
+				started.Format(time.RFC3339Nano), time.Now().Format(time.RFC3339Nano), cutoff.Format(time.RFC3339Nano), conn.IsClosed())
+		})
+	} else {
+		t.Cleanup(conn.Close)
+	}
 	if s := heldBy(t); s != nil && s.url == url {
 		fixtureOpened(s, conn)
 	}

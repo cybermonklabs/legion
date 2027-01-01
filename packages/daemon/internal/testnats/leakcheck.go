@@ -1,6 +1,7 @@
 package testnats
 
 import (
+	"flag"
 	"slices"
 	"sync"
 	"testing"
@@ -14,6 +15,23 @@ import (
 const leakPoll = 50 * time.Millisecond
 
 var leakMu sync.Mutex
+
+var listingCleanupProbe = flag.String("testnats.listing_probe", "", "log the listing fixture's connection cleanup")
+
+func probeListingCleanup(t testing.TB) bool {
+	if t.Name() != "TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass/a_title-only_listing_of_a_child_in_its_live_tree_applies_on_the_admission_path" {
+		return false
+	}
+	switch *listingCleanupProbe {
+	case "":
+		return false
+	case "observe", "after-cutoff", "leave-open":
+		return true
+	default:
+		t.Fatalf("unknown listing cleanup probe mode %q", *listingCleanupProbe)
+		return false
+	}
+}
 
 func fixtureOpenedNone(s *server) {
 	leakMu.Lock()
@@ -50,7 +68,13 @@ func armLeakCheck(t testing.TB, s *server) {
 }
 
 func leakCheck(t testing.TB, s *server, armed map[uint64]bool) {
-	read := func() ([]Connection, error) { return readConnections(s) }
+	read := func() ([]Connection, error) {
+		connections, err := readConnections(s)
+		if probeListingCleanup(t) {
+			t.Logf("NATS listing server snapshot at=%s armed=%v connections=%v err=%v", time.Now().Format(time.RFC3339Nano), armed, connections, err)
+		}
+		return connections, err
+	}
 	left, err := settled(t, read, armed)
 	if err != nil {
 		t.Errorf("read the NATS server's connections at the end of %s: %v", t.Name(), err)
