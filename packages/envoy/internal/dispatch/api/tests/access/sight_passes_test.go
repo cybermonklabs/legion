@@ -34,6 +34,10 @@ type sightDecision struct{ lets, link string }
 
 const sightItemKind, sightOpenKind, sightCountedKind = "item", "open", "counted"
 
+// sightPriorityKind is what a strategic priority shows, and sightPriorityWord the word planted in the
+// title of one that an agent at work in HIDDEN wrote.
+const sightPriorityKind, sightPriorityWord = "priority", "planted127priority"
+
 var sightTellingKinds = []string{sightOpenKind, sightCountedKind}
 
 var sightDecisions = map[string]sightDecision{
@@ -55,6 +59,8 @@ var sightDecisions = map[string]sightDecision{
 		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000"},
 	"repository": {"what a repository did: repository, program, commit and link of a deploy, and number, commit, batch, place, state and source of a pull request in the merge window",
 		"dispatch://INFRA-7181/comment/bcc79ec8-158a-4612-9720-64601e844b45"},
+	sightPriorityKind: {"the words of a strategic priority, which belongs to the whole deployment: whoever writes one, a hidden agent too, publishes it to every full member",
+		"dispatch://INFRA-10021/comment/948601e6-f31a-49a6-8646-7324367a3553"},
 }
 
 func (d sightDecided) String() string { return d.kind + "\t" + d.route + "\t" + d.field }
