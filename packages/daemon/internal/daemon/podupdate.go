@@ -541,7 +541,7 @@ type podReplacement struct {
 }
 
 func (s *supervision) replacePodForRound(ctx context.Context, replace podReplacement) {
-	issue, round, pod := replace.issue, replace.round, replace.pod
+	issue, round, pod, reasons := replace.issue, replace.round, replace.pod, replace.reasons
 	at := s.plan.clock.Now()
 	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
@@ -578,6 +578,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	case waitsForPodInFlight:
 		s.log.Info("supervise: the claims of this issue run in two pods now the sweep has reached this update round's replacement; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod)
+		s.tellLateRound(ctx, issue, live, round, pod, reasons, fixedReason(boundPastReason+"The claims of the issue record two pods. A replacement is in flight, and the round waits for it."), clock)
 		return
 	case replacementReady:
 	default:
