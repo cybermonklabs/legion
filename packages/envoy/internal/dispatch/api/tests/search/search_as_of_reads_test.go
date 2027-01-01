@@ -21,15 +21,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -399,8 +396,8 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 
 type wordsAhead struct {
 	*apitest.StatementCounter
-	by    time.Duration
-	ahead atomic.Int64
+	clockAhead
+	by time.Duration
 }
 
 func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -424,7 +421,7 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 			t.Parallel()
 			ahead := &wordsAhead{StatementCounter: &apitest.StatementCounter{}}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: ahead,
-				Clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
+				Clock:    ahead.clock(),
 				Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}, Err: c.failure}})
 			bound, keywordBound := searchkit.Of(served.Server).SearchBoundsAtACut()
 			ahead.by = bound / 2
