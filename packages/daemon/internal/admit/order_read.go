@@ -62,7 +62,7 @@ func runsAgain(ctx context.Context) bool {
 }
 
 func (a *Admission) orderFollowsSlot(ctx context.Context, issue string, slots []record.Slot) (bool, error) {
-	if a.orderRead == nil {
+	if a.orderRead != nil || a.orderRead == nil {
 		return true, nil
 	}
 	read, mayRead := ctx.Value(orderReadKey{}).(*orderUnread)
