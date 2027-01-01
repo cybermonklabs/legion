@@ -588,14 +588,14 @@ The lease imports nothing of the hand-over: `step` tells it in `Beside` whether 
 An event only changes what is known, and calls go out at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
-`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every order of two events after each of 70 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
+`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every event after each of 70 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
 The first file has the 23 early starts and the 13 after the 12 minutes of looks, and the second has the 14 later ones and the 20 with a late answer or an old lease.
 Their judge goes by the calls, the answers, the host's words, the clock and that service.
 Of the state of the library it sees one thing: whether the mail of the role goes on (`mail.held` and `isStaying`), which has to be so where the host last heard `held`.
 Clients that break one rule each (`broken-clients.ts` beside it) show that the judge finds what it is for.
 Where the rules leave a choice, as with 5 or 10 seconds for a claim without an answer, a client that chooses otherwise than the library shows that the judge takes both.
 They end the program with the same `endTimes` and `hasEnded` as `NativeMail`.
-`LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
+`LEGION_TEST_ROLE_DEPTH=2` plays every order of two events after each start, which takes about a minute, and `3` those of three, which take minutes.
 After each event the judge asks what the host has been promised (`checks.ts` beside it): a claim for each role that it wants, a `read` after each loss, the name of a new holder, and one word where a role stands still.
 At the end of each order it compares the role service with the host: a session holds a role only where its host last heard `held`, and where another session keeps the role or another process of this session has it, a host that asked for it last heard `lost` or `pending`.
 `native-role-steady.test.ts` counts calls instead (`steady.ts` beside the judge): it holds one kind of answer to each call for ten minutes, or two kinds of one call in turn, and no kind of call may go on faster than its longest pause.
@@ -1017,6 +1017,7 @@ Each has one beginning and one end, and none is worked out from another: one rec
 | --- | --- | --- |
 | A sign-in as at a start | A start, `replaces_wanted`, each `no_list`, and another log, whether the heartbeat, a live copy or a `changed` names it | `stored` to a call with `start` |
 | A list under the program's own rights | New rights, or a list from elsewhere that stands under other rights | `stored` to a call that went out for this debt; where only a list from elsewhere began it, also a `changed` whose list stands under the program's own rights |
+| A list under a token from after the save of a removal word (`fresh`) | The sign-in for the saved words stands, or a start finds open words in the record | `stored` to a call that went out for this debt |
 | The whole list: the remembered one, the host's, or an empty one | `no_list` | The next list that is taken in |
 | One question about another list number that a heartbeat names | The first such number, also with `replaces_wanted`, whose sign-in asks it; a later number takes its place and keeps its moment | The answer to a call that went out after that heartbeat, a list that has reached the newest number or belongs to another log, any list where the heartbeat named no number, or `no_list` |
 | The question to the host for its topics, with the list that waits for its answer | `no_list` to a call without a `base`, or one that names another stay than the list that the host has saved or has just given; or a `changed` that may lack a topic which only the host knows, unless the host gave the list that was just sent, in the stay of that `changed` | The host's answer, or the end of the mark where only the mark asked for it |
@@ -1301,7 +1302,8 @@ Nor does a saved word of the service while a newer one about its topic waits for
 A program that stops states its rights no more, and the end of a session names its list without a new token.
 
 A project that the session has lost is heard of in three ways: by the service's own word (`project_removed`), by a sign-in whose rights lack a project of the last rights, and by the `lacks` of a list (`lost-projects.ts`).
-From then on the library drops what it holds of the project and gives nothing of it, and the host puts off each copy that it has not shown (`project-gone`).
+The `lacks` only records a loss of the past, and the mail of a project that the rights name goes on.
+After a word or such a sign-in the library drops what it holds of the project and gives nothing of it, and the host puts off each copy that it has not shown (`project-gone`).
 A word acts from its copy alone only above the first list stored under the present rights, since an older one can speak of a right that has come back since.
 It acts also where the copy itself is dropped, because 16 messages are open or a page waits for its turn.
 A word in a page that counts for nothing acts for the moment only: the first page brings it again, and one that does not come again counts once that page is read to its end.
@@ -1317,7 +1319,8 @@ Mail given again leaves in the same way, also where a page brings it while its p
 Once the words are settled, a page from the confirmed place brings what the present rights still name, and the receipt goes on from there (`readLeftOut`).
 
 Without a `projectRecord` from the host nothing tells a start which projects the session had.
-Then a word and a sign-in take the project away all the same, for as long as the program runs, and its return comes as `mail-may-be-missing`, without times.
+Then a word and a sign-in take the project away all the same, for as long as the program runs.
+A loss that a word told of comes back as `project-back` with its times, and one that only a sign-in showed as `mail-may-be-missing`, without them.
 Nothing is saved there, so the word is confirmed at once.
 
 The service refuses a token while another connection of the session holds another list of projects.
