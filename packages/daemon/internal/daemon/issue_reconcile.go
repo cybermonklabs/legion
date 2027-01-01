@@ -262,7 +262,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 	}
 	if w.taskIssues != nil {
-		if err := w.reconcileTaskAdmission(ctx, issues, false); err != nil {
+		if err := w.reconcileReadTaskAdmission(ctx, issues, reads, false, owe); err != nil {
 			w.log.Warn("could not reconcile current admission work", "cause", cause, "error", err)
 			return failed()
 		}
