@@ -287,10 +287,11 @@ test("tree-focus-shown-again: after t s then t c, and after a press on Spec then
   await expect(had, "t s then t c left the focus off the row the reader had").toBeFocused();
   expect(await placeOf(had), "the row moved when Conversation came back").toBe(read);
 
-  await viewTab(page, "Spec").click();
-  await expectView(page, "Spec");
-  await viewTab(page, "Conversation").click();
-  await expectView(page, "Conversation");
+  for (const view of ["Spec", "Conversation"] as const) {
+    await viewTab(page, view).evaluate((tab) => tab.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await expectView(page, view);
+  }
   await expect(
     had,
     "a press on Conversation left the focus off the row the reader had"
