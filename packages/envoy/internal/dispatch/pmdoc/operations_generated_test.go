@@ -210,13 +210,11 @@ func stepsRead(finder *QuoteFinder, quote string, inOneTextblock func(Range) boo
 	steps := map[string][]any{}
 	for _, of := range []struct {
 		kind, quote string
-		kept        matchFilter
+		kept        *matchFilter
 	}{
 		{"quote", quote, nil},
 		{"heading", strings.TrimPrefix(quote, "# "), wholeHeadings},
-		{"item", item.Text, func(doc *Node, _ flattenedText, matches []quoteMatch) []quoteMatch {
-			return listItemMatches(doc, matches, item)
-		}},
+		{"item", item.Text, item.filter()},
 	} {
 		for index, read := range quoteCascade {
 			step, ok := read(of.quote)
@@ -224,9 +222,16 @@ func stepsRead(finder *QuoteFinder, quote string, inOneTextblock func(Range) boo
 				continue
 			}
 			name := fmt.Sprintf("step %d of a %s", index, of.kind)
-			steps[name] = nil
-			for _, match := range finder.stepMatches(step, of.kept) {
-				steps[name] = append(steps[name], match.Range, match.textFrom, match.textTo, finder.spelling(match), inOneTextblock(match.Range))
+			all, _ := finder.stepMatches(step, of.kept)
+			matches := slices.DeleteFunc(slices.Clone(all), func(match quoteMatch) bool { return !inOneTextblock(match.Range) })
+			across := len(matches) == 0 && len(all) > 0
+			if across {
+				matches = all
+			}
+			steps[name] = []any{across}
+			for _, match := range matches {
+				from, to := finder.unitsOf(match)
+				steps[name] = append(steps[name], match.Range, from, to, finder.spelling(match))
 			}
 		}
 	}

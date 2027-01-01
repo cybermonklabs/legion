@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,6 +46,50 @@ func TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence(t *testing.T) {
 	}
 	if got, want := blockIDs(tree), []string{"same", "b-000001", "other"}; !equalStrings(got, want) {
 		t.Fatalf("block ids = %q, want %q", got, want)
+	}
+}
+
+func TestWithBlockIDsGivesTheIDsOfEnsureBlockIDsAndSharesTheRest(t *testing.T) {
+	random := rand.New(rand.NewPCG(7430, 3))
+	shared, stamped := 0, 0
+	for index, tree := range joinedCorpora(t, MintBlockID) {
+		held := blockIDs(tree)
+		Walk(tree, func(node *Node) bool {
+			switch {
+			case node.Type == "doc" || isInlineNodeType(node.Type) || random.IntN(20) > 0:
+			case random.IntN(2) == 0:
+				node.Attrs = node.Attrs.withoutID()
+			default:
+				node.Attrs = node.Attrs.withID(held[random.IntN(len(held))])
+			}
+			return true
+		})
+		before, want := tree.Clone(), tree.Clone()
+		installCounterBlockIDs(t)
+		EnsureBlockIDs(want)
+		installCounterBlockIDs(t)
+
+		got := WithBlockIDs(tree)
+
+		if !got.EqualWithBlockIDs(want) {
+			t.Fatalf("corpus %d: the ids are %q, want %q", index, blockIDs(got), blockIDs(want))
+		}
+		if !tree.EqualWithBlockIDs(before) {
+			t.Fatalf("corpus %d: the ids are written into the tree itself", index)
+		}
+		for at, block := range before.Children {
+			switch {
+			case !want.Children[at].EqualWithBlockIDs(block):
+				stamped++
+			case got.Children[at] != tree.Children[at]:
+				t.Errorf("corpus %d: block %d keeps its ids and is a copy", index, at)
+			default:
+				shared++
+			}
+		}
+	}
+	if stamped < 100 || shared < 100 {
+		t.Errorf("%d blocks are stamped and %d shared, want 100 of each", stamped, shared)
 	}
 }
 
