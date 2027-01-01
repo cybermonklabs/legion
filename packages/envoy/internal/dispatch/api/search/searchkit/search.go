@@ -2383,6 +2383,7 @@ func (s *Server) startQueryEmbedding(ctx context.Context, parameters SearchParam
 	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
 	started := time.Now()
 	embedding.running.Go(func() {
+		defer s.Hooks.AfterQueryEmbedding()
 		defer close(embedding.done)
 		defer func() { embedding.panicked = recover() }()
 		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, parameters.Text)
@@ -2460,8 +2461,8 @@ func (e *QueryEmbedding) finish() {
 	e.cancel()
 	<-e.done
 	e.record()
-	if e.reason != "" && (ended || e.search.Err() != nil) {
-		e.trace.noteUncollectedEmbedding(e.us, e.reason)
+	if ended || e.search.Err() != nil {
+		e.trace.noteUncollectedEmbedding(e.reason)
 	}
 }
 
