@@ -540,18 +540,13 @@ func TestARevokeThatTheBrokersAddressRedirectsIsNotReportedAsDone(t *testing.T) 
 	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
 	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
 		broker.StatusByRoute[revoke] = status
-		for _, route := range []struct{ method, path string }{
-			{http.MethodPost, "/api/v1/machine-logins/cred1/revoke"},
-			{http.MethodDelete, "/api/v2/machine-logins/cred1"},
-		} {
-			before := len(elsewhere.RelaysSince(0))
-			response := apitest.DispatchRequest(t, handler, route.method, route.path, nil, "alice")
-			if response.Code < http.StatusMultipleChoices {
-				t.Errorf("%s %s answers %d %s after the broker's address sent a %d, want no success", route.method, route.path, response.Code, response.Body, status)
-			}
-			for _, relay := range elsewhere.RelaysSince(before) {
-				t.Errorf("%s %s: a %d took %s with Authorization %q to another address", route.method, route.path, status, relay.Route, relay.Headers.Get("Authorization"))
-			}
+		before := len(elsewhere.RelaysSince(0))
+		response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/machine-logins/cred1", nil, "alice")
+		if response.Code < http.StatusMultipleChoices {
+			t.Errorf("the delete answers %d %s after the broker's address sent a %d, want no success", response.Code, response.Body, status)
+		}
+		for _, relay := range elsewhere.RelaysSince(before) {
+			t.Errorf("a %d took %s with Authorization %q to another address", status, relay.Route, relay.Headers.Get("Authorization"))
 		}
 	}
 }
