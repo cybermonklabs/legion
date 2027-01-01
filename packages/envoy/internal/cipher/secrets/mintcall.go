@@ -15,10 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/sjawhar/envoy/internal/cipher/transportclass"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/tlsalert"
 )
 
 const mintResponseLimit = 1 << 20
@@ -121,25 +120,16 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	return watchedMintCall(mint, client, request, what, who, want, limit, resendLost, answered, nil)
 }
 
-// watchedMintCall is mintCall that also hands refused each attempt's answer that is not the one it
-// wants, with its status, its headers, the bytes of its body it read, and whether those are the
-// whole body: one cut off or past limit is handed too.
 func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool,
-	answered func([]byte, error), refused func(status int, header http.Header, body []byte, whole bool)) ([]byte, error) {
+	answered func([]byte, error), observe func(*http.Response, []byte, bool)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
+	unanswered := false
 	for attempt := 1; ; attempt++ {
-		body, header, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
-		if refused != nil {
-			if status := (*mintStatusError)(nil); errors.As(err, &status) {
-				refused(status.code, header, body, true)
-			} else if code := answeredStatus(err); code != 0 {
-				refused(code, header, body, false)
-			}
-		}
+		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil, observe)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -150,8 +140,9 @@ func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request
 		}
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
+		unanswered = unanswered || served && (transport.status == 0 || transport.status == want)
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
-			return body, &attemptsError{err: err, attempts: attempt}
+			return body, &attemptsError{err: err, attempts: attempt, unanswered: unanswered}
 		}
 	}
 }
@@ -165,7 +156,7 @@ func (arm WaitArm) within(ctx context.Context, bound time.Duration) (context.Con
 	return arm(ctx, bound)
 }
 
-func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64, arm WaitArm) ([]byte, http.Header, error) {
+func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64, arm WaitArm, observe func(*http.Response, []byte, bool)) ([]byte, http.Header, error) {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if arm != nil {
@@ -194,6 +185,9 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if observe != nil {
+		observe(response, body, err == nil && int64(len(body)) <= limit)
+	}
 	if err != nil {
 		return body, response.Header, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
 	}
@@ -279,26 +273,7 @@ func beforeConnection(err error) bool {
 	return false
 }
 
+// TransportFailure is the class of err, a failed request or read under ctx (transportclass.Of).
 func TransportFailure(ctx context.Context, err error) string {
-	var dns *net.DNSError
-	var op *net.OpError
-	var certificate *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	switch {
-	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
-		return "was cancelled before it answered"
-	case nettimeout.InChain(err):
-		return "did not answer in time"
-	case errors.As(err, &dns):
-		return "could not be resolved"
-	case errors.As(err, &certificate) || errors.As(err, &record):
-		return "failed its TLS handshake"
-	case tlsalert.In(err):
-		return "answered, but the TLS exchange failed"
-	case errors.As(err, &op):
-		return "could not be reached"
-	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
-		return "ended its answer early"
-	}
-	return "gave no usable HTTP answer"
+	return transportclass.Of(ctx, err)
 }

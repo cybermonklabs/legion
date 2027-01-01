@@ -1,0 +1,53 @@
+kind: Added
+body: |-
+  A clustered NATS hub can take sign-in answers only from auth services of a set level or
+  above (`loginLevel` of `gcp:ClusteredNatsHub`). The auth service finds the hub's level by
+  itself, writes the highest level that it offers into each user that it signs, and shows
+  its level in `broker_nats_callout_login_level` and a refusal in
+  `broker_nats_callout_login_refused`. A new broker pod that the hub refuses is not ready
+  (`503 LOGIN_LEVEL_REFUSED`), so the rollout stops there. The Envoy image says which
+  levels it can answer in its label `org.cybermonklabs.envoy.login-levels`. Without
+  `loginLevel` only the denies below change a hub's file.
+
+  Never unset `loginLevel` once it was set: a hub with no level takes answers from every auth
+  service again, and the component cannot refuse that. On a hub that holds the stream
+  ENVOY_NOTIFICATIONS, level 1 cannot be taken back. On a hub above level 0, an auth service
+  from a release before that label turns ready and answers nobody, so do not restore one there.
+
+  A pod that the hub refuses, or that still waits for its first answer, does not make a newer
+  policy generation current, so the older pods go on granting. Until its generation is current,
+  such a pod gives no answer on its API port, its health check included. The two metrics and the
+  log show why.
+
+  The auth service refuses to start when its list of projects makes a sign-in answer longer
+  than 838,860 bytes, 80% of the longest that the hub takes, and names the size.
+
+  The auth service drops a sign-in request that is larger than 32 KiB, and counts it in
+  `broker_nats_callout_dropped_total` under `too_large`.
+
+  `envoy-infra barrier-read` and the deny digest read a hub's `auth.conf` only in the form
+  that a hub renders, and refuse a file that was edited into another form.
+
+  A broker with no newer policy generation answers its health check at once, also while its
+  first try of the hub waits.
+  Before, a hub that took the connection and said nothing held the start of the broker for
+  5 seconds for each address.
+
+  The listener, Dispatch and shared host users that the auth service signs in, or that a hub
+  builds from `natsgrant`, can no longer publish `notifications.envoy.list.>`, a session's
+  list of topics and rights, which only catch-up's store writes. Of those, the users that
+  subscribe a plain `notifications.>` no longer receive it. A user whose `permissions` a
+  deployment writes by hand keeps both until the deployment changes that set.
+
+  The protected-consumer denies also cover `legion-go-<project>-kept`, the durable from which
+  the Legion daemon of this release reads its kept notices.
+
+  These denies change the file of a hub that builds a listener, Dispatch or shared host user
+  from `natsgrant`. So a move of that hub to this release restarts a clustered hub's pods once,
+  one after another, or replaces a VM hub's VM once, with NATS down until the new VM starts.
+
+  Ten families of `natsgrant.ProtectedFamilies` name other writers. `kind:role-service` and
+  `kind:owner` are gone, and `kind:role-storage` is new, so change a check that matches those names.
+time: 2026-12-28T08:00:00Z
+custom:
+  Issue: INFRA-9582

@@ -59,7 +59,7 @@ test("each new frame is the words of the render it arrives in, before any effect
       seen.push(reveal.markdown);
       return reveal;
     },
-    { initialProps: { frame: "Ship", holds: true, settled: undefined } }
+    { initialProps: { frame: "Ship", holds: true, settled: undefined } as Press }
   );
   const firstOf = (press: Press): string | undefined => {
     const before = seen.length;
@@ -82,7 +82,7 @@ test("a question that holds nothing draws no words in the render its stream ends
       seen.push(reveal.markdown);
       return reveal;
     },
-    { initialProps: { frame: "Ship the rele", holds: false, settled: undefined } }
+    { initialProps: { frame: "Ship the rele", holds: false, settled: undefined } as Press }
   );
   const before = seen.length;
   hook.rerender({ frame: undefined, holds: false, settled: "Ship the release" });

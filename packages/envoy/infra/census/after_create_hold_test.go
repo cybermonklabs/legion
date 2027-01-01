@@ -29,7 +29,7 @@ func TestHoldCallerClaimsAgainWhenAnotherRunAppearsAfterItsCreate(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			run := scheduledRun(other, "other-uid", tc.jobHold)
 			lists, terminating := 0, 0
 			var created []time.Time
@@ -103,7 +103,7 @@ func TestHoldCallerAfterItsCreateKeepsHistoryAndDeletesEveryOtherRun(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			w.fixture.AddJob(scheduledRun("nats-census-0", "history", "foreign"), batchv1.JobComplete, w.deps.clock.Now().Add(-time.Hour))
 			others := []batchv1.Job{scheduledRun("nats-census-1", "active-1", "foreign"), scheduledRun("nats-census-2", "active-2", "")}[:tc.others]
 			lists := 0

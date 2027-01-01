@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,6 +122,55 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 	}
 	if bytes.Contains(encoded, []byte("layout")) {
 		t.Fatalf("place with no layout = %s, want no layout key", encoded)
+	}
+}
+
+func TestTheConsumersCreationTimeSurvivesTheBucketAndIsAbsentWhereUnknown(t *testing.T) {
+	t.Parallel()
+	const sessionID, field = "ses_consumer_created", "consumer_created_at"
+	created := time.Date(2026, 12, 29, 4, 5, 6, 123456789, time.UTC)
+	named := SessionEntry{SessionID: sessionID, MachineID: "example-listener", UpdatedAt: created.UnixMilli(), Projects: []string{}, ConsumerStart: 3, ConsumerCreatedAt: created}
+	stored, err := encodeSessionEntry(named)
+	if err != nil {
+		t.Fatalf("encode the entry: %v", err)
+	}
+	if read, err := DecodeEntry(sessionID, stored); err != nil || !read.ConsumerCreatedAt.Equal(created) {
+		t.Fatalf("DecodeEntry(%s) = %+v, %v; want the consumer created at %v", stored, read, err, created)
+	}
+
+	unknown := named
+	unknown.ConsumerCreatedAt = time.Time{}
+	without, err := encodeSessionEntry(unknown)
+	if err != nil {
+		t.Fatalf("encode the entry with no creation time: %v", err)
+	}
+	if bytes.Contains(without, []byte(field)) {
+		t.Fatalf("an entry with no creation time encodes as %s, want no %s key", without, field)
+	}
+	if read, err := DecodeEntry(sessionID, without); err != nil || !read.ConsumerCreatedAt.IsZero() {
+		t.Fatalf("DecodeEntry(%s) = %+v, %v; want no creation time", without, read, err)
+	}
+
+	type earlierEntry struct {
+		SessionID     string   `json:"session_id"`
+		MachineID     string   `json:"machine_id"`
+		Title         string   `json:"title"`
+		UpdatedAt     int64    `json:"updated_at"`
+		ConsumerStart uint64   `json:"consumer_start"`
+		Projects      []string `json:"projects"`
+	}
+	var earlier earlierEntry
+	kept, err := store.DecodeKeeping(stored, &earlier, store.JSONKeys(reflect.TypeFor[earlierEntry]()))
+	if err != nil || earlier.SessionID != sessionID || earlier.ConsumerStart != named.ConsumerStart {
+		t.Fatalf("an earlier release reads %s as %+v, %v; want its record", stored, earlier, err)
+	}
+	earlier.Title = "an earlier release's heartbeat"
+	rewritten, err := store.EncodeKeeping(earlier, kept)
+	if err != nil {
+		t.Fatalf("an earlier release writes the entry back: %v", err)
+	}
+	if back, err := DecodeEntry(sessionID, rewritten); err != nil || back.Title != earlier.Title || !back.ConsumerCreatedAt.Equal(created) {
+		t.Fatalf("the earlier release's write %s reads as %+v, %v; want its title and the consumer created at %v", rewritten, back, err, created)
 	}
 }
 
@@ -583,7 +634,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
 	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
-		_, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+		_, err := reg.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
@@ -845,3 +896,23 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 }
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
+
+func TestASessionsConsumerHoldsEachStoredMessageFromItsRecordedStartOn(t *testing.T) {
+	t.Parallel()
+	const start = 7
+	entry, item := SessionEntry{Delivery: DeliveryConsumer, ConsumerStart: start}, contracts.Envelope{Topic: "notifications.team.held-from.mention"}
+	for _, row := range []struct {
+		name string
+		seq  uint64
+		want error
+	}{
+		{"the message before the start", start - 1, ErrBeforeConsumerStart},
+		{"the message at the start", start, nil},
+		{"the message after the start", start + 1, nil},
+		{"a copy that names no stored message", 0, nil},
+	} {
+		if got := Resolve(item, "ses_held_from", &entry, row.seq, true); !errors.Is(got, row.want) {
+			t.Errorf("%s: at %d, with a consumer from %d, resolves to %v, want %v", row.name, row.seq, start, got, row.want)
+		}
+	}
+}

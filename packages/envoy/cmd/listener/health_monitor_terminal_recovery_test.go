@@ -16,10 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -28,29 +27,42 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 	t.Parallel()
 	for _, row := range []struct {
 		name         string
+		machineID    string
 		faultReturns bool
 	}{
-		{name: "three more ticks with only the bucket missing keep the listener running"},
-		{name: "three failed rebuilds right after the repair end the listener on the third", faultReturns: true},
+		{name: "three more ticks with only the bucket missing keep the listener running", machineID: "recovery-missing-bucket-stays"},
+		{name: "three failed rebuilds right after the repair end the listener on the third", machineID: "recovery-missing-bucket-returns", faultReturns: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const consumer = "listener-recovery-missing-bucket"
-			client := setupTestNATS(t)
-			handler := func(msg *natsgo.Msg) { _ = msg.Ack() }
-			bindBoundDurable(t, client, consumer, handler)
-			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
-			if err != nil {
-				t.Fatalf("open interest registry: %v", err)
-			}
-			t.Cleanup(registry.StopWatch)
-			waitForRegistry(t, registry)
-			if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
+			seed, public := testnats.User(t)
+			allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: []string{">"}},
+				Subscribe: testnats.GrantRules{Allow: []string{">"}},
+			}}
+			server := testnats.StartGranted(t, allowed)
+			handle := func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }
+			rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, row.machineID, "pod-a", handle, testReceiveTiming(), productionLeaseConfig())
+			rig.lease.now = clocktest.New(time.Now()).Now
+			rig.lease.Start(context.Background(), nil)
+			rig.receiver.Start(nil)
+			rig.awaitState(t, receiveActive, 10*time.Second)
+
+			missing := &missingBuckets{}
+			deps := openHealthzDeps(t, rig.client, rig.receiver)
+			deps.caches = listenerCaches(deps.registry, deps.sessions, nil, missing)
+			if err := rig.client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 				t.Fatalf("delete the role bucket: %v", err)
 			}
 
-			missing := &missingBuckets{}
-			caches := listenerCaches(registry, nil, nil, missing)[:2]
+			refusing := allowed
+			refusing.Grant.Publish.Deny = []string{
+				"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + rig.consumer,
+				"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + rig.consumer + ".>",
+				"$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + "." + rig.consumer,
+			}
+
+			copied := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket}
 			var logs logtest.Buffer
 			logger := logging.NewWithWriter("test", &logs)
 			var lastProbe, lastRebuild atomic.Pointer[error]
@@ -58,24 +70,20 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 			var terminated atomic.Bool
 			clk := clocktest.New(time.Now())
 			ctx, cancel := context.WithCancel(context.Background())
-			probeDurable := func() error { return durableProbe(ctx, client, consumer) }
+			probeDurable := func() error { return rig.receiver.probe(ctx) }
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				runSelfHealthMonitor(ctx, clk, logger,
 					func() error {
-						checkCopiedBuckets(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
-						err := checkSelfHealth(caches, nil, probeDurable, nil)
-						if err == nil {
-							err = missing.err()
-						}
+						err := probeSelfHealth(ctx, logger, rig.client.JS(), copied, nil, missing, deps.caches, nil, probeDurable)
 						lastProbe.Store(&err)
 						return err
 					},
-					func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
-					client.Connected,
+					func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, deps.caches) },
+					rig.client.Connected,
 					func() error {
-						err := rebuildListenerDependencies(ctx, client, caches, probeDurable, consumer, handler, nil, nil)
+						err := rebuildListenerDependencies(ctx, rig.client, deps.caches, probeDurable, rig.receiver.resubscribe)
 						lastRebuild.Store(&err)
 						rebuilds.Add(1)
 						return err
@@ -113,8 +121,8 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 				if got := rebuilds.Load(); got != rebuild {
 					t.Fatalf("rebuilds = %d, want %d; the monitor logged:\n%s", got, rebuild, logs.String())
 				}
-				if rebuildErr, probeErr := *lastRebuild.Load(), *lastProbe.Load(); rebuildErr == nil || !errors.Is(probeErr, errDurableUnbound) {
-					t.Fatalf("rebuild %d answered %v over a probe that answered %v, want a failed rebuild of a durable another listener holds", rebuild, rebuildErr, probeErr)
+				if rebuildErr, probeErr := *lastRebuild.Load(), *lastProbe.Load(); (!errors.Is(rebuildErr, bus.ErrPublishDenied) && !errors.Is(rebuildErr, natsgo.ErrPermissionViolation)) || !errors.Is(probeErr, natsgo.ErrConsumerNotFound) {
+					t.Fatalf("rebuild %d answered %v over a probe that answered %v, want a refused durable create over a missing durable", rebuild, rebuildErr, probeErr)
 				}
 			}
 			requireRepairedButForTheBucket := func() {
@@ -127,23 +135,21 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 					t.Fatalf("rebuild 3 answered %v and the last probe %v, want a repair that leaves bucketsMissingError naming [%s]", rebuildErr, probeErr, bus.RoleClaimBucket)
 				}
 			}
-			failTwoRebuilds := func(first int32) *bus.Client {
+			failTwoRebuilds := func(first int32) {
 				t.Helper()
-				if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(testwait.Context(t))); err != nil {
+				server.Regrant(t, refusing)
+				if err := rig.client.JS().DeleteConsumer(bus.Stream, rig.consumer, natsgo.Context(testwait.Context(t))); err != nil {
 					t.Fatalf("delete the durable: %v", err)
 				}
-				holder, _ := durableHeldElsewhere(t, client.Connection().ConnectedUrl(), consumer)
 				for rebuild := first; rebuild < first+2; rebuild++ {
 					tick()
 					requireFailedRebuild(rebuild)
 					requireRunning()
 				}
-				return holder
 			}
 
-			holder := failTwoRebuilds(1)
-			bustest.Close(t, holder)
-			awaitPushBound(t, client, consumer, false, "the server to release the other listener's binding")
+			failTwoRebuilds(1)
+			server.Regrant(t, allowed)
 			tick()
 			requireRepairedButForTheBucket()
 			requireRunning()
@@ -154,7 +160,7 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 				t.Fatalf("the monitor logged a recovery while the role bucket was missing:\n%s", recovered)
 			}
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, consumer: consumer, caches: caches})
+			state.Store(deps)
 			recorder := httptest.NewRecorder()
 			healthzHandler(&state, missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			var health listenerwire.Health

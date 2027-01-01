@@ -1,6 +1,6 @@
 # Rollback files
 
-Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
+Each store migration carries its own way back, the last paragraph of its file's header.
 
 ## What a new migration adds
 

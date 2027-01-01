@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
@@ -22,6 +24,7 @@ func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
 		AgentSecretsURL:       fixture.Broker.URL,
 		AgentSecretsTokenFile: writeFile(t, "dispatch-account-token", fixture.Broker.UIToken),
 	}
+	giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	verifier, err := brokerTokenVerifier(boot, storetest.Open(t), origin)
 	if err != nil {
 		t.Fatalf("build the shipped broker token verifier: %v", err)

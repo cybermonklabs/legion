@@ -1,10 +1,12 @@
 package githubapp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -22,6 +24,7 @@ type pollRequest struct {
 	query       string
 	ifNoneMatch string
 	sent        bool
+	body        string
 }
 
 type pollGitHub struct {
@@ -35,6 +38,8 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 	fake := &pollGitHub{answer: answer}
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		values, sent := r.Header["If-None-Match"]
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, pollRequest{
 			method:      r.Method,
@@ -42,6 +47,7 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 			query:       r.URL.RawQuery,
 			ifNoneMatch: strings.Join(values, ","),
 			sent:        sent,
+			body:        string(body),
 		})
 		fake.mu.Unlock()
 		fake.answer(w, r)
@@ -222,10 +228,10 @@ func TestHeadWorkflowRunsReadsTheHeadsRuns(t *testing.T) {
 		_, _ = fmt.Fprint(w, checkObjects("workflow_runs", []map[string]any{
 			{"id": 48668131083, "name": "Pull request", "check_suite_id": 131569176232, "event": "pull_request", "status": "completed",
 				"conclusion": "success", "head_sha": "c0ffee", "path": ".github/workflows/pull-request.yaml", "run_attempt": 1,
-				"run_number": 562, "run_started_at": "2026-12-11T05:00:00Z", "workflow_id": 159038},
+				"run_number": 562, "run_started_at": "2026-12-11T05:00:00Z", "updated_at": "2026-12-11T05:20:00Z", "workflow_id": 159038},
 			{"id": 48668178799, "name": "Run required jobs", "check_suite_id": 131569297724, "event": "workflow_dispatch", "status": "in_progress",
 				"conclusion": nil, "head_sha": "c0ffee", "path": ".github/workflows/run-required-jobs.yaml", "run_attempt": 2,
-				"run_number": 77, "run_started_at": "2026-12-11T06:30:00Z", "workflow_id": 159040},
+				"run_number": 77, "run_started_at": "2026-12-11T06:30:00Z", "updated_at": "2026-12-11T06:31:00Z", "workflow_id": 159040},
 		}))
 	})
 
@@ -238,8 +244,8 @@ func TestHeadWorkflowRunsReadsTheHeadsRuns(t *testing.T) {
 		t.Fatalf("HeadWorkflowRuns request = %+v, want GET of the repository's runs at head c0ffee, 100 a page, page 1 and no ETag", sent)
 	}
 	want := []HeadWorkflowRun{
-		{ID: 48668131083, CheckSuiteID: 131569176232, Event: "pull_request", Path: ".github/workflows/pull-request.yaml", RunAttempt: 1, RunStartedAt: "2026-12-11T05:00:00Z"},
-		{ID: 48668178799, CheckSuiteID: 131569297724, Event: "workflow_dispatch", Path: ".github/workflows/run-required-jobs.yaml", RunAttempt: 2, RunStartedAt: "2026-12-11T06:30:00Z"},
+		{ID: 48668131083, CheckSuiteID: 131569176232, Event: "pull_request", Name: "Pull request", Path: ".github/workflows/pull-request.yaml", RunAttempt: 1, RunStartedAt: "2026-12-11T05:00:00Z", Status: "completed", UpdatedAt: "2026-12-11T05:20:00Z"},
+		{ID: 48668178799, CheckSuiteID: 131569297724, Event: "workflow_dispatch", Name: "Run required jobs", Path: ".github/workflows/run-required-jobs.yaml", RunAttempt: 2, RunStartedAt: "2026-12-11T06:30:00Z", Status: "in_progress", UpdatedAt: "2026-12-11T06:31:00Z"},
 	}
 	if !slices.Equal(runs, want) {
 		t.Fatalf("HeadWorkflowRuns = %+v, want %+v", runs, want)

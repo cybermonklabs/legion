@@ -1,0 +1,6 @@
+--- a/packages/envoy/cmd/listener/send_role.go
++++ b/packages/envoy/cmd/listener/send_role.go
+@@ -146,3 +146,2 @@
+ 			roleToken: item.Role, stampSender: true,
+-			checkFinishedBody: d.stampedTooLarge,
+ 			optedOut:          optedOutOfHandoff(request.MessageBody), msgID: keyed,

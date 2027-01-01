@@ -29,6 +29,7 @@ import {
   LauncherWaitAnsweredSchema,
   type LauncherWaitSaved,
 } from "@legion/contracts/launcher";
+import { cutText } from "@legion/contracts/text-cut";
 
 export type {
   AcpContentBlock,
@@ -138,7 +139,7 @@ export class LauncherSocket {
     try {
       parsed = JSON.parse(text) as LauncherWireLine;
     } catch {
-      throw new Error(`launcher sent invalid JSON: ${text.slice(0, 200)}`);
+      throw new Error(`launcher sent invalid JSON: ${cutText(text, 200)}`);
     }
     const { id } = parsed;
     if (typeof id !== "string") throw new Error("launcher answer has no id");
@@ -156,7 +157,7 @@ export class LauncherSocket {
 
   send(request: Record<string, unknown>): Promise<LauncherWireLine> {
     if (this.ended) return Promise.reject(new Error("launcher socket is closed"));
-    const id = request.id as string;
+    const id = request["id"] as string;
     const { promise, resolve, reject } = Promise.withResolvers<LauncherWireLine>();
     this.pending.set(id, { id, resolve, reject });
     this.writeRequest(request);
@@ -180,7 +181,7 @@ export class LauncherSocket {
     update: (line: LauncherWireLine) => void
   ): () => void {
     if (this.ended) throw new Error("launcher socket is closed");
-    const id = request.id as string;
+    const id = request["id"] as string;
     const reject = (error: Error): void => {
       update({ id, state: "error", error: error.message });
     };
@@ -672,12 +673,12 @@ export function requestStartTask(socket: LauncherSocket): Promise<StartTaskAnswe
         };
       }
       if (s === "wait") {
-        return { state: "wait", reason: line.reason as string };
+        return { state: "wait", reason: line["reason"] as string };
       }
       if (s === "none") {
         return { state: "none" };
       }
-      throw new Error(`start-task refused: ${s}${line.code ? ` (${line.code})` : ""}`);
+      throw new Error(`start-task refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
     });
 }
 
@@ -701,7 +702,7 @@ export function requestDeclareWait(
       if (s === "saved") {
         return { state: "saved" };
       }
-      throw new Error(`declare-wait refused: ${s}${line.code ? ` (${line.code})` : ""}`);
+      throw new Error(`declare-wait refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
     });
 }
 
@@ -740,8 +741,8 @@ export interface LauncherClient {
 
 export function createLauncherClient(options: LauncherClientOptions): LauncherClient {
   const socket = new LauncherSocket(options.socketPath, {
-    onError: options.onError,
-    onDisconnected: options.onDisconnected,
+    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    ...(options.onDisconnected !== undefined ? { onDisconnected: options.onDisconnected } : {}),
   });
   const watchers = new Set<ConversationWatcher>();
   let abortHandler: (() => void) | undefined;
@@ -787,7 +788,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
         conversation,
         messageId,
         blocks,
-        existing,
+        ...(existing !== undefined ? { existing } : {}),
         onConfirmed(turn, proof) {
           resolve({ outcome: "confirmed", turn, proof });
         },
@@ -805,7 +806,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
         onAborted() {
           reject(new Error("launcher delivery aborted"));
         },
-        signal: options.signal,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       void delivery.request();
       return promise;
@@ -818,10 +819,10 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
       if (destroyed) throw new Error("launcher client destroyed");
       const w = new ConversationWatcher({
         socket,
-        after,
+        ...(after !== undefined ? { after } : {}),
         onState,
         onError: options.onError ?? (() => {}),
-        signal: options.signal,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       const protoStop = w.stop.bind(w);
       w.stop = () => {

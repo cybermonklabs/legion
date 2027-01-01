@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  After an upgrade, the boot no longer hands back a refused start of an issue the upgrade staged for
+  the native import. It also no longer stops a task of such an issue whose model the deployment
+  stopped listing. The legacy join recovery is removed: the upgrade gives every issue with a join
+  wait an import row, so the recovery had no work of its own. As before, no fact ends the legacy
+  join wait of a staged issue or starts its carried step; now no code starts that step at all.
+time: 2026-12-31T07:47:41Z
+custom:
+    Issue: INFRA-9179

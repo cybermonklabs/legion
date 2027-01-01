@@ -87,7 +87,7 @@ func preparedCopyOffer(branch, name string) string {
 }
 
 func workingCopyCommand(branch string) string {
-	return "`legion working-copy --branch " + shellprefix.Word(branch)
+	return "`" + shellprefix.LegionProgram + " working-copy --branch " + shellprefix.Word(branch)
 }
 
 type copyOfferKind uint8
@@ -113,6 +113,7 @@ func pastCopyOffer(text, name string) (string, copyOfferKind) {
 		return rest, readInputsOffer
 	}
 	command := workingCopyCommand(claim.IssueBranch(name))
+	line = strings.Replace(line, "`legion ", "`"+shellprefix.LegionProgram+" ", 1)
 	switch {
 	case strings.HasPrefix(line, "Run "+command+" --from ") && strings.Contains(line, branchPrepareDescription):
 		return rest, branchPrepareOffer

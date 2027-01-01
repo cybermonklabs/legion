@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -47,11 +50,12 @@ func stagePublisherHold(t *testing.T, database *store.Store, holder uuid.UUID) {
 // standbyWaits counts waits reached after the LISTEN catch-up wake has drained. Read it
 // before moving a lapse timer: an earlier wait can be canceled and its timer re-armed
 // relative to the new fake time instead of firing at the deadline the test read.
-func standbyWaits(o *Outbox) func() int64 {
+func standbyWaits(t *testing.T, o *Outbox) func() int64 {
+	t.Helper()
 	var mu sync.Mutex
 	var listening bool
 	var waits atomic.Int64
-	o.afterListening = func() {
+	setAfterListening(t, o, func() {
 		mu.Lock()
 		defer mu.Unlock()
 		if !listening {
@@ -60,14 +64,14 @@ func standbyWaits(o *Outbox) func() int64 {
 			// this callback. Ensure it enters another wait after listening is recorded.
 			o.signalStandby()
 		}
-	}
-	o.afterStandbyWait = func() {
+	})
+	setBeforeStandbyWait(t, o, func() {
 		mu.Lock()
 		defer mu.Unlock()
 		if listening && len(o.standbyWake) == 0 {
 			waits.Add(1)
 		}
-	}
+	})
 	return waits.Load
 }
 
@@ -244,6 +248,28 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts en
 	return s.Sender.Request(subject, item, opts)
 }
 
+// A batch's outcome says how many of its envelopes went to NATS: a batch the stream refuses sends
+// none, and the outbox then sends them one at a time. An outcome answered as the call returns is
+// counted and passed on as such, since the outbox reads that stop at once; a later one is counted
+// before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	sends := s.Sender.PublishBatchAsync(ctx, items)
+	count := func(answered envoybustest.BatchOutcome) {
+		for _, item := range storedEnvelopes(items[:min(answered.Sent, len(items))]) {
+			s.counter.add(item)
+		}
+	}
+	select {
+	case answered := <-sends.Outcome:
+		count(answered)
+		counted := make(chan envoybustest.BatchOutcome, 1)
+		counted <- answered
+		return envoybustest.BatchSends{Answers: sends.Answers, Outcome: counted}
+	default:
+		return relayBatch(sends, count)
+	}
+}
+
 // startProcess runs an outbox on database's own outbox pool, publishing through a client of its own
 // connected to url, until the test ends or stop is called.
 func startProcess(t *testing.T, name string, database *store.Store, url string, counter *sendCounter) *process {
@@ -315,7 +341,7 @@ func writeMessage(t *testing.T, p *process, body string) model.Event {
 	t.Helper()
 	event := appendEvent(t, p.store, p.broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body}},
 	})
 	p.broker.Publish(event)
 	return event
@@ -337,7 +363,7 @@ func waitForPublished(t *testing.T, database *store.Store, counter *sendCounter,
 // entered with the LISTEN connection already up: every catch-up scan - the hold's take and that
 // connection's - has run, and only a new event or a timer can wake the outbox again. Call it before
 // Run starts, so nothing races the hooks. A wait is a rest only while the outbox's NATS connection
-// is up (afterServeWait), so a test whose publisher reads disconnected cannot use it.
+// is up (beforeServeWait), so a test whose publisher reads disconnected cannot use it.
 //
 // restingAt is the claims the outbox had made when the holder last entered its wait with nothing
 // pending and the LISTEN connection already up, and -1 until it enters one. A wait entered with a
@@ -354,12 +380,12 @@ func waitForPublished(t *testing.T, database *store.Store, counter *sendCounter,
 // land after the reading. Under one lock a wait that runs before the connection is reported is
 // refused by the flag, and one that runs while that wake is still queued is refused by the queue.
 // A wait after the wake's own scan finds the queue empty and records a rest.
-func restReading(t *testing.T, outbox *Outbox) func(what string) {
+func restReading(t testing.TB, outbox *Outbox) func(what string) {
 	var restMu sync.Mutex
 	listening := false
 	var restingAt atomic.Int64
 	restingAt.Store(-1)
-	outbox.afterListening = func() {
+	setAfterListening(t, outbox, func() {
 		restMu.Lock()
 		defer restMu.Unlock()
 		listening = true
@@ -367,19 +393,82 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 		// OnConnected signals before it reports, so the holder may have taken that connection's
 		// own wake, scanned and parked again while the flag was still false.
 		outbox.signal()
-	}
-	outbox.afterServeWait = func() {
+	})
+	setBeforeServeWait(t, outbox, func() {
 		restMu.Lock()
 		defer restMu.Unlock()
 		if listening && len(outbox.wake) == 0 {
 			restingAt.Store(outbox.claims.Load())
 		}
-	}
+	})
 	return func(what string) {
 		t.Helper()
 		// restingAt is read first, so the claims it is compared with are never older than it: an
 		// equal pair is a wait no scan has followed, never a scan this read straddled.
 		waitFor(t, what, func() bool { return restingAt.Load() == outbox.claims.Load() })
+	}
+}
+
+func requireNoScanWhileIdle(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Bubble(t, func(t testing.TB) {
+		outbox := New(Deps{
+			Store: storetest.SecondProcess(t, database), Publisher: &replacedConnection{replaced: make(chan struct{})}, Broker: events.NewBroker(), Listen: dialSilentListen,
+		})
+		atRest := restReading(t, outbox)
+		t.Cleanup(runOn(t, outbox))
+		waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
+		atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
+		idleFrom := outbox.claims.Load()
+		testwait.Idle(t, 2*time.Minute, "every periodic timer of the outbox, its hold, its pool and its LISTEN connection; the connection of its client never changes")
+		if claims := outbox.claims.Load() - idleFrom; claims != 0 {
+			t.Fatalf("an idle outbox ran %d claims in two minutes, want 0", claims)
+		}
+		outbox.signal()
+		waitFor(t, "a wake to claim", func() bool { return outbox.claims.Load() != idleFrom })
+	})
+}
+
+func dialSilentListen(ctx context.Context) (*pgx.Conn, error) {
+	config, err := pgx.ParseConfig("host=127.0.0.1 user=outbox database=dispatch sslmode=disable")
+	if err != nil {
+		return nil, err
+	}
+	config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go serveSilentListen(server)
+		return client, nil
+	}
+	return pgx.ConnectConfig(ctx, config)
+}
+
+func serveSilentListen(conn net.Conn) {
+	defer conn.Close()
+	backend := pgproto3.NewBackend(conn, conn)
+	if _, err := backend.ReceiveStartupMessage(); err != nil {
+		return
+	}
+	backend.Send(&pgproto3.AuthenticationOk{})
+	for {
+		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		if err := backend.Flush(); err != nil {
+			return
+		}
+		message, err := backend.Receive()
+		if err != nil {
+			return
+		}
+		query, ok := message.(*pgproto3.Query)
+		if !ok {
+			return
+		}
+		listens := strings.Count(query.String, "listen ")
+		for range listens {
+			backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("LISTEN")})
+		}
+		if listens == 0 {
+			backend.Send(&pgproto3.EmptyQueryResponse{})
+		}
 	}
 }
 
@@ -394,6 +483,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	database := storetest.Open(t)
 	other := storetest.SecondProcess(t, database)
 	seedIssue(t, database, "T-1", nil)
+	requireNoScanWhileIdle(t, database)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
@@ -411,11 +501,11 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	}
 	var armedMu sync.Mutex
 	var armed []armedWait
-	outbox.afterRetryArmed = func(wait time.Duration) {
+	setAfterRetryArmed(t, outbox, func(wait time.Duration) {
 		armedMu.Lock()
 		defer armedMu.Unlock()
 		armed = append(armed, armedWait{wait: wait, claims: outbox.claims.Load()})
-	}
+	})
 	// armedWaits copies what has been armed so far, so nothing reads the slice unlocked.
 	armedWaits := func() []armedWait {
 		armedMu.Lock()
@@ -431,10 +521,6 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	// that they are over rather than allowing them a span of time.
 	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 	idleFrom := outbox.claims.Load()
-	testwait.Span(t, 12*time.Second, "a periodic scan could use a wall-clock timer that no outbox state exposes; there is no later action whose effect proves it did not run")
-	if claims := outbox.claims.Load() - idleFrom; claims != 0 {
-		t.Fatalf("an idle outbox ran %d claims in 12 s, want 0", claims)
-	}
 	if armed := timers.Armed(); len(armed) != 0 {
 		t.Fatalf("the idle outbox armed timers for %v, want none", armed)
 	}
@@ -442,10 +528,8 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	// Committed on another process's pool, and published to no broker this outbox hears.
 	fresh := appendEvent(t, other, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"}},
 	})
-	// The 12 s window above showed this outbox scans on nothing periodic, so a claim at all after
-	// this commit is the notification's.
 	waitFor(t, "the event another process committed claimed", func() bool {
 		return outbox.claims.Load() != idleFrom
 	})
@@ -525,7 +609,7 @@ func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duratio
 	defer tx.Rollback(ctx)
 	event, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "backed-off", IssueKey: new("T-1"), Body: "backed off"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "backed-off", IssueKey: new("T-1"), Body: "backed off"}},
 	})
 	if err != nil {
 		t.Fatalf("append event: %v", err)
@@ -572,7 +656,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 			deps.Store = tracedStore(t, deps.Store, tracer)
 		}, func(o *Outbox) {
 			o.holdClock, o.clock = fake, fake
-			rests = standbyWaits(o)
+			rests = standbyWaits(t, o)
 		}, envoybustest.WithWindowClock(fake))
 		return p, rests
 	}
@@ -643,7 +727,7 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	var waits func() int64
 	standby := startProcessWith(t, "second", storetest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
 		o.clock = timers
-		waits = standbyWaits(o)
+		waits = standbyWaits(t, o)
 	})
 	waitFor(t, "the standby resting after the LISTEN catch-up", func() bool { return waits() > 0 })
 	// The lapse timer is pending before release; the release wake stops it, not a clock move.
@@ -782,21 +866,25 @@ func (c *probeClock) flushingSince(at time.Time) bool {
 	return c.startedAt.Equal(at) && c.waits >= 2
 }
 
-func (c *probeClock) setOutbox(o *Outbox) {
+func (c *probeClock) setOutbox(t *testing.T, o *Outbox) {
+	t.Helper()
 	o.clock = c.fake
-	o.afterStandbyWait = func() {
+	setBeforeStandbyWait(t, o, func() {
 		// Keep the retry armed even if a queued release notification would cancel it.
 		if retry := c.retry.Load(); retry != nil && c.fake.Now().Equal(retry.at) {
 			<-retry.checked
 		}
-	}
+	})
 }
 
 // setOutboxWithHoldClock keeps probe waits on the fake but compares window deadlines on the
 // outbox's hold clock. startProcessWith calls it before starting the outbox.
-func (c *probeClock) setOutboxWithHoldClock(o *Outbox) {
-	c.holder.Store(o)
-	c.setOutbox(o)
+func (c *probeClock) setOutboxWithHoldClock(t *testing.T) func(o *Outbox) {
+	return func(o *Outbox) {
+		t.Helper()
+		c.holder.Store(o)
+		c.setOutbox(t, o)
+	}
 }
 
 // requireNoTakeBackWhileSilent follows the standby's failed probe after working stops. Until
@@ -855,7 +943,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	var waits func() int64
 	working := startProcessWith(t, "working", storetest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
 		o.clock = clocktest.New(time.Time{})
-		waits = standbyWaits(o)
+		waits = standbyWaits(t, o)
 	})
 	waitFor(t, "the working standby waiting for the release", func() bool { return waits() > 0 })
 
@@ -895,7 +983,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	fake := clocktest.New(time.Time{})
 	ack := clocktest.New(time.Time{})
 	probes := &probeClock{Clock: fake, fake: fake}
-	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock,
+	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock(t),
 		envoybustest.WithWindowClock(probes), envoybustest.WithPublishAcknowledgementClock(ack))
 	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
 	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
@@ -923,6 +1011,65 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	requireNoTakeBackWhileSilent(t, recorder, silent, working, probes)
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	envoybustest.SetStreamAllowsBatches(t, conn, true)
+	proxy := testnats.StartProxy(t, url)
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	seedSecondIssue(t, database, "T-2")
+	counter := &sendCounter{}
+	fake := clocktest.New(time.Time{})
+	ack := clocktest.New(time.Time{})
+	probes := &probeClock{Clock: fake, fake: fake}
+	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock(t),
+		envoybustest.WithWindowClock(probes), envoybustest.WithPublishAcknowledgementClock(ack))
+	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
+	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
+
+	openBatch := func(issue string) (written []model.Event, waitEnd time.Time) {
+		t.Helper()
+		held := proxy.Withhold(contracts.LegacyDispatchIssueSubject(issue, "message.created"), "")
+		t.Cleanup(held.Drop)
+		written = make([]model.Event, 2)
+		for i := range written {
+			written[i] = model.Event{
+				IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-message-%d", issue, i), IssueKey: &issue, Body: "in a batch"}},
+			}
+		}
+		written = appendEvents(t, working.store, working.broker, written...)
+		testwait.Receive(t, "the first message of "+issue+"'s batch held", held.Held())
+		waitEnd = ack.Now().Add(windowAckWait)
+		ack.AwaitArmedAt(t, "the wait for the first answer of "+issue+"'s batch", waitEnd)
+		return written, waitEnd
+	}
+	first, firstEnd := openBatch("T-1")
+	ack.Advance(time.Second)
+	second, _ := openBatch("T-2")
+	proxy.Freeze()
+	t.Cleanup(proxy.Restore)
+	ack.Set(firstEnd)
+	probeEnd := fake.Now().Add(probeTimeout)
+	fake.AwaitArmedAt(t, "the silent holder's probe after its first batch went unanswered", probeEnd)
+	fake.Set(probeEnd)
+	waitFor(t, "the working process publishing the events of both batches", func() bool {
+		for _, event := range append(slices.Clone(first), second...) {
+			if publishedAt(t, database, event.ID) == nil {
+				return false
+			}
+		}
+		return working.outbox.Publishing()
+	})
+	requireReleasedForNATSLost(t, recorder, silent)
+}
+
 // A killed holder cannot notify the standby. The standby must arm its own timer
 // to the lapse it reads and try again when that timer fires.
 func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *testing.T) {
@@ -940,7 +1087,7 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	})
 	timers := clocktest.New(time.Time{})
 	outbox.clock = timers
-	waits := standbyWaits(outbox)
+	waits := standbyWaits(t, outbox)
 	stop := runOn(t, outbox)
 	defer stop()
 	deadline := timers.Now().Add(stagedAhead)
@@ -972,6 +1119,51 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	}
 }
 
+func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + $3::interval)
+	`, publisherHold, uuid.New(), stagedAhead); err != nil {
+		t.Fatalf("give the publisher hold to another process, so that nothing takes the outbox's wakes: %v", err)
+	}
+	log, ranks := make(chan struct{}, 1), make(chan struct{}, 1)
+	broker := events.NewBroker()
+	outbox := New(Deps{
+		Store: database, Publisher: &recordingPublisher{}, Broker: broker, Listen: database.Pool.Listener, Events: log,
+		RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wake:
+					ranks <- struct{}{}
+				}
+			}
+		},
+	})
+	t.Cleanup(runOn(t, outbox))
+	testwait.Receive(t, "the outbox's LISTEN", ranks)
+	testwait.Receive(t, "the catch-up wake after it", outbox.wake)
+
+	writeMessage(t, &process{store: database, broker: broker}, "one commit")
+	for _, channel := range []string{events.EventsChannel, "dispatch_rank_orders"} {
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, channel); err != nil {
+			t.Fatalf("notify %s: %v", channel, err)
+		}
+	}
+	testwait.Receive(t, "a notification sent after the event's", ranks)
+	select {
+	case <-outbox.wake:
+		t.Fatal("the commit's own notification or broadcast woke the outbox, which the process's read of the log wakes too")
+	default:
+	}
+	log <- struct{}{}
+	testwait.Receive(t, "the outbox's one wake for the commit", outbox.wake)
+}
+
 // A standby waits for the hold to be released or to lapse, or for its NATS connection
 // to change. With those wakes excluded, 100 commits must cause no take or expiry read.
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
@@ -1001,7 +1193,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 		Listen:    database.Pool.Listener,
 	})
 	standby.clock = clocktest.New(time.Time{})
-	waits := standbyWaits(standby)
+	waits := standbyWaits(t, standby)
 	t.Cleanup(runOn(t, standby))
 	waitFor(t, "the standby waiting with no LISTEN catch-up wake pending", func() bool { return waits() > 0 })
 	takes, reads := len(tracer.matching("insert into duty_holds")), len(tracer.matching("from duty_holds where name"))
@@ -1023,6 +1215,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 // fenceAfterFirstSend is a publisher hold whose deadline passes as the batch's first envelope is
 // sent, as a process that froze mid-batch past its deadline finds when it resumes.
 type fenceAfterFirstSend struct {
+	unfenced
 	recordingPublisher
 	passed atomic.Bool
 }
@@ -1056,11 +1249,13 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 	for index := range 3 {
 		appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "fenced"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "fenced"}},
 		})
 	}
 	publisher := &fenceAfterFirstSend{}
-	batch, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher}, publisher, uuid.New())
+	holder := uuid.New()
+	holdRow(t, database, holder)
+	batch, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher}, publisher, holder)
 	if err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
@@ -1099,6 +1294,45 @@ func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) envoybustest
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
+// confirmedAsRead is a publisher whose connection is confirmed just after the outbox's first read
+// found it unconnected. No further change follows, so only a channel taken before that read closes.
+type confirmedAsRead struct {
+	recordingPublisher
+	mu        sync.Mutex
+	connected bool
+	changed   chan struct{}
+}
+
+func (p *confirmedAsRead) Connected() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was := p.connected
+	if !was {
+		p.connected = true
+		close(p.changed)
+		p.changed = make(chan struct{})
+	}
+	return was
+}
+
+func (p *confirmedAsRead) ConnectionChanged() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.changed
+}
+
+func TestAStandbyWhoseConnectionIsConfirmedAsItReadsItTakesTheHold(t *testing.T) {
+	t.Parallel()
+	outbox := New(Deps{Store: storetest.Open(t), Publisher: &confirmedAsRead{changed: make(chan struct{})}})
+	held := make(chan *duty.Hold, 1)
+	go func() { held <- outbox.standby(t.Context()) }()
+	hold := testwait.Receive(t, "the standby to take the hold of its confirmed connection", held)
+	if hold == nil {
+		t.Fatal("the standby ended with no hold")
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+}
+
 // A holder whose client reads connected again when natsLossGrace runs out serves on, though no
 // connection event came: it reads the client's status as the grace ends, keeps the hold and scans,
 // rather than giving the hold up for a loss that is over.
@@ -1111,7 +1345,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	timers := clocktest.New(epoch)
 	outbox.clock = timers
 	waiting := make(chan struct{}, 1)
-	outbox.afterServeWait = notify(waiting)
+	setBeforeServeWait(t, outbox, notify(waiting))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	hold, _ := outbox.tryHold(ctx)
@@ -1156,6 +1390,88 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	}
 }
 
+// connectsTooLate is a publisher whose first send has no connection for as long as it waits: until
+// the deadline its window had as the wait began. As a window then does, it answers ErrUnavailable
+// where a renewal has moved that deadline on, and ErrWindowDeadline where none has. The probe and
+// each later send are answered, and the connection reports no change.
+type connectsTooLate struct {
+	recordingPublisher
+	holdClock clock.Clock
+	waited    atomic.Bool
+	began     chan time.Time
+	waitEnds  chan struct{}
+}
+
+func (p *connectsTooLate) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return connectsTooLateWindow{connectsTooLate: p, deadline: deadline}
+}
+
+type connectsTooLateWindow struct {
+	*connectsTooLate
+	deadline func() time.Time
+}
+
+func (w connectsTooLateWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	if !w.waited.CompareAndSwap(false, true) {
+		return w.recordingPublisher.PublishAsync(item)
+	}
+	w.began <- w.deadline()
+	answer := make(chan error, 1)
+	go func() {
+		<-w.waitEnds
+		cause := envoybustest.ErrUnavailable
+		if !w.holdClock.Now().Before(w.deadline()) {
+			cause = envoybustest.ErrWindowDeadline
+		}
+		answer <- fmt.Errorf("%w: %w", envoybustest.ErrUnsent, cause)
+	}()
+	return answer
+}
+
+// TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake renews the hold while a send
+// waits for its connection, up to the deadline that the send began to wait under. The connection
+// answers the batch's probe and never changes, so nothing wakes the holder for the event the batch
+// released: only a timer of the holder's own can send it.
+func TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake(t *testing.T) {
+	t.Parallel()
+	epoch := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	timers, holdClock := clocktest.New(epoch), clocktest.New(epoch)
+	database, move := databaseMoment(t, messageToSend(t), holdClock)
+	publisher := &connectsTooLate{holdClock: holdClock, began: make(chan time.Time, 1), waitEnds: make(chan struct{})}
+	endWait := sync.OnceFunc(func() { close(publisher.waitEnds) })
+	defer endWait()
+	outbox := New(Deps{Store: database, Publisher: publisher})
+	outbox.clock, outbox.holdClock = timers, holdClock
+	waiting := make(chan struct{}, 1)
+	setBeforeServeWait(t, outbox, notify(waiting))
+	hold := takeHold(t, outbox)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan holdEnd, 1)
+	go func() { ended <- outbox.serve(ctx, hold, nil) }()
+
+	oldDeadline := testwait.Receive(t, "the send to wait for its connection", publisher.began)
+	for holdClock.Now().Before(oldDeadline) {
+		advanceRenewal(t, holdClock, move, hold, func() {})
+	}
+	endWait()
+
+	testwait.Receive(t, "the holder to wait after the scan that released the event", waiting)
+	retryAt := epoch.Add(retry.BaseDelay)
+	if armed := timers.Armed(); len(armed) != 1 || !armed[0].Equal(retryAt) {
+		t.Fatalf("the holder waits with timers armed for %v and no wake due, want one for %s", armed, retryAt)
+	}
+	if left := unpublishedCount(t, database); left != 1 {
+		t.Fatalf("%d events are unpublished before the retry, want the one released", left)
+	}
+	timers.Set(retryAt)
+	waitFor(t, "the released event published at the retry", func() bool { return unpublishedCount(t, database) == 0 })
+	cancel()
+	if end := testwait.Receive(t, "serve to end once ctx ended", ended); end != stopping {
+		t.Fatalf("serve ended %s once ctx ended, want %s", end, stopping)
+	}
+}
+
 // A record that finds the publisher hold another's ends the holder as one that lost the hold,
 // with the hold's loss deadline still ahead. The holder stops that hold's renewal there and then:
 // its Lost is closed, it sends no renewal across the first tick that follows, and the other's row
@@ -1185,7 +1501,8 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: client})
+	other := uuid.New()
+	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: takenOverPublisher{client, sync.OnceFunc(func() { holdRow(t, database, other) })}})
 	outbox.holdClock = renewals
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
@@ -1193,11 +1510,9 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	deadline := hold.Deadline()
-	other := uuid.New()
-	holdRow(t, database, other)
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"}},
 	})
 
 	began := renewals.Now()
@@ -1366,8 +1681,11 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	if hold == nil {
 		t.Fatal("the outbox did not take the publisher hold")
 	}
+	rested := make(chan struct{}, 1)
+	setBeforeServeWait(t, outbox, notify(rested))
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- outbox.publish(ctx, hold) }()
+	testwait.Receive(t, "the turn's first scan at rest", rested)
 
 	// The row goes, so the next renewal affects no row and the hold is lost there and then.
 	if _, err := database.Pool.Exec(ctx, `delete from duty_holds where name = $1`, publisherHold); err != nil {
@@ -1396,4 +1714,98 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 		t.Errorf("the lost hold's deadline is %s and the line dates the stop at %s through %s, want all at the first renewal %s",
 			deadline, stopped, stoppedBy, firstTick)
 	}
+}
+
+type changesAtTheRead struct {
+	Publisher
+	next    chan struct{}
+	between func()
+}
+
+func (p *changesAtTheRead) ConnectionChanged() <-chan struct{} {
+	p.between()
+	return p.next
+}
+
+// TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder has the reply path confirmed
+// between the watcher's take of a change and its next wait, once a scan spent the wake it had. The
+// holder must still get a wake for it: the events that the scan's batches released have no retry of
+// their own.
+func TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder(t *testing.T) {
+	t.Parallel()
+	wake, taken := make(chan struct{}, 1), make(chan struct{})
+	publisher := &changesAtTheRead{next: make(chan struct{}), between: func() {
+		select {
+		case <-wake:
+		default:
+		}
+		close(taken)
+	}}
+	watcher := &Outbox{deps: Deps{Publisher: publisher}, wake: wake}
+	changed := make(chan struct{})
+	close(changed)
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	var watching sync.WaitGroup
+	watching.Go(func() { watcher.wakeOnConnectionChange(ctx, changed) })
+	defer watching.Wait()
+	defer stop()
+
+	testwait.Receive(t, "the watcher to take its next channel", taken)
+	testwait.Receive(t, "a wake for the change that came while the watcher took its next channel", wake)
+}
+
+// lateWatcher is a publisher that is never connected and changes once, when first closes. A
+// goroutine that Outbox.Run starts gets no channel before that change, as one that the scheduler
+// starts late.
+type lateWatcher struct {
+	Publisher
+	first, next chan struct{}
+}
+
+func (*lateWatcher) Connected() bool { return false }
+
+func (p *lateWatcher) ConnectionChanged() <-chan struct{} {
+	if onRunsGoroutine() && !connectionReplaced(p.first) {
+		return p.first
+	}
+	<-p.first
+	return p.next
+}
+
+// onRunsGoroutine reports whether it is called on the goroutine that runs Outbox.Run, not on one
+// that Run started, whose stack begins at a function literal of Run.
+func onRunsGoroutine() bool {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*Outbox).Run") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox changes the connection once Run has
+// started and before the watcher's goroutine can ask for a channel. The change must still wake the
+// outbox, so Run takes the watcher's first channel itself.
+func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T) {
+	t.Parallel()
+	publisher := &lateWatcher{first: make(chan struct{}), next: make(chan struct{})}
+	change := sync.OnceFunc(func() { close(publisher.first) })
+	outbox := New(Deps{Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	waiting := make(chan struct{}, 1)
+	setBeforeStandbyWait(t, outbox, notify(waiting))
+	stop := runOn(t, outbox)
+	defer stop()
+	defer change()
+
+	testwait.Receive(t, "the unconnected standby to wait", waiting)
+	change()
+	testwait.Receive(t, "a wake for the change that came before the watcher's first wait", outbox.wake)
 }

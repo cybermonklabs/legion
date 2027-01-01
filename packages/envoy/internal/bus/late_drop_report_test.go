@@ -1,7 +1,12 @@
+//go:build testhooks
+
 package bus
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,7 +69,7 @@ func reconnectHoldingTheDropReport(t *testing.T, conn *nats.Conn, before func())
 
 type lateTake struct {
 	name string
-	take func(client *Client, ids chan<- uint64) (outcome func() lateOutcome)
+	take func(t *testing.T, client *Client, ids chan<- uint64) (outcome func() lateOutcome)
 }
 
 type lateOutcome struct {
@@ -81,7 +86,7 @@ func lifeOutcome(life <-chan struct{}) lateOutcome {
 }
 
 var lateTakes = []lateTake{
-	{"a request's watch (watchConnection)", func(client *Client, ids chan<- uint64) func() lateOutcome {
+	{"a request's watch (watchConnection)", func(_ *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
 		ids <- goroutinetest.ID()
 		watch := client.watchConnection()
 		return func() lateOutcome {
@@ -89,7 +94,7 @@ var lateTakes = []lateTake{
 			return lateOutcome{fmt.Sprintf("the watch reads lost %v, lostRequest %v", lost, lostRequest), !lost && !lostRequest, lost && lostRequest}
 		}
 	}},
-	{"the watch of a request on a connection no client owns (watchUnowned)", func(client *Client, ids chan<- uint64) func() lateOutcome {
+	{"the watch of a request on a connection no client owns (watchUnowned)", func(_ *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
 		ids <- goroutinetest.ID()
 		watch := watchUnowned(client.Connection())
 		return func() lateOutcome {
@@ -97,7 +102,23 @@ var lateTakes = []lateTake{
 			return lateOutcome{fmt.Sprintf("the watch reads lost %v", lost), !lost, lost}
 		}
 	}},
-	{"a window's pin (pinFirst)", func(client *Client, ids chan<- uint64) func() lateOutcome {
+	{"the context of a request on a connection no client owns (EndsWithConnection)", func(t *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
+		taker, conn := goroutinetest.ID(), client.Connection()
+		ids <- taker
+		ctx, stop := EndsWithConnection(t.Context(), conn)
+		t.Cleanup(stop)
+		return func() lateOutcome {
+			taken(t, lifeOf(conn))
+			return testwait.Until(t, "the context to end, or its watcher to wait on a life that has not ended", func() (lateOutcome, bool) {
+				if ctx.Err() != nil {
+					cause := context.Cause(ctx)
+					return lateOutcome{fmt.Sprintf("the context ended with the cause %v", cause), false, errors.Is(cause, ErrRequestLostWithConnection)}, true
+				}
+				return lateOutcome{what: "the context has not ended", kept: true}, contextWatcherWaits(taker)
+			})
+		}
+	}},
+	{"a window's pin (pinFirst)", func(_ *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
 		w := client.WindowUntil(nil).(*window)
 		read := func() {
 			select {
@@ -116,12 +137,12 @@ var lateTakes = []lateTake{
 			return lateOutcome{fmt.Sprintf("the window's life is current %v", current), current, !current}
 		}
 	}},
-	{"the life a watched call takes before its send (followedLife)", func(client *Client, ids chan<- uint64) func() lateOutcome {
+	{"the life a watched call takes before its send (followedLife)", func(_ *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
 		ids <- goroutinetest.ID()
 		life := followedLife(client.Connection())
 		return func() lateOutcome { return lifeOutcome(life) }
 	}},
-	{"CurrentLife", func(client *Client, ids chan<- uint64) func() lateOutcome {
+	{"CurrentLife", func(_ *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
 		ids <- goroutinetest.ID()
 		life := CurrentLife(client.Connection())
 		return func() lateOutcome { return lifeOutcome(life) }
@@ -147,7 +168,7 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
 			client, old, letGo := lateDropReport(t, nil)
 			ids := make(chan uint64, 1)
 			taken := make(chan func() lateOutcome, 1)
-			go func() { taken <- row.take(client, ids) }()
+			go func() { taken <- row.take(t, client, ids) }()
 			id := testwait.Receive(t, "the id of the goroutine taking the life", ids)
 			var outcome func() lateOutcome
 			testwait.Until(t, "the life to be taken, or its taker to wait for the drain", func() (string, bool) {
@@ -175,16 +196,31 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
 
 func waitsForTheDrain(id uint64) bool {
 	trace, live := goroutinetest.Trace(id)
-	if !live {
-		return false
-	}
+	return live && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+}
+
+func batchWaitsForTheDrain(asker uint64) bool {
+	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.(*window).PublishBatchAsync in goroutine %d\n", asker)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.Contains(trace, started) && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+	})
+}
+
+func contextWatcherWaits(taker uint64) bool {
+	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.connWatch.bound in goroutine %d\n", taker)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.Contains(trace, started) && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.connWatch.bound.func1(")
+	})
+}
+
+func blockedIn(trace, frame string) bool {
 	lines := strings.SplitN(trace, "\n", 3)
 	if len(lines) < 2 {
 		return false
 	}
-	header, frame := lines[0], lines[1]
+	header := lines[0]
 	blocked := strings.Contains(header, "[select") || strings.Contains(header, "[chan receive")
-	return blocked && strings.HasPrefix(frame, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+	return blocked && strings.HasPrefix(lines[1], frame)
 }
 
 // Control: a life taken before the drop is ended at the drop's report, however late the drain
@@ -196,7 +232,7 @@ func TestALifeTakenBeforeADropIsEndedByTheDropsLateReport(t *testing.T) {
 			t.Parallel()
 			var outcome func() lateOutcome
 			_, old, letGo := lateDropReport(t, func(client *Client) {
-				outcome = row.take(client, make(chan uint64, 1))
+				outcome = row.take(t, client, make(chan uint64, 1))
 			})
 			letGo()
 			testwait.Receive(t, "the drain to end the life the drop cut", old)

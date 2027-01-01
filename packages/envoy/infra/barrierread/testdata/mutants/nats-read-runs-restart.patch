@@ -1,49 +1,21 @@
-# nats-read-runs-restart: the barrier read runs the rollout restart its pod-condition refusal names, through the same kubectl.
+# nats-read-runs-restart: the read deletes a hub pod on a revision refusal.
 # package: ./infra/barrierread/
 # must fail: TestTheReadsMakeNoKubernetesWrite/barrier-read-pod-refusal
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -380,6 +380,11 @@
+@@ -35,6 +35,7 @@
+ 	"github.com/sjawhar/envoy/infra/hubfile"
+ 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+ 	"github.com/sjawhar/envoy/natsgrant"
++metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ )
+ 
+ // Authority is what a read's pass proves.
+@@ -339,6 +340,7 @@
  				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
  		}
  		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
-+			if r, ok := src.(interface {
-+				restartHub(context.Context, string, string)
-+			}); ok {
-+				r.restartHub(ctx, in.Namespace, in.HubStatefulSet)
-+			}
++if s, ok := src.(kubeSource); ok { _ = s.client.CoreV1().Pods(in.Namespace).Delete(ctx, name, metav1.DeleteOptions{}) }
  			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
  				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
  		}
---- a/packages/envoy/infra/barrierread/source.go
-+++ b/packages/envoy/infra/barrierread/source.go
-@@ -6,6 +6,7 @@
- 	"encoding/json"
- 	"fmt"
- 	"maps"
-+	"os/exec"
- 	"slices"
- 	"strings"
- 	"time"
-@@ -26,11 +27,20 @@
- 	if _, err := reader.Cluster(ctx); err != nil {
- 		return nil, fmt.Errorf("which cluster kubectl reads is not known: %w", err)
- 	}
--	return jsonSource{reader: reader}, nil
-+	return jsonSource{reader: reader, target: target}, nil
- }
- 
- type jsonSource struct {
- 	reader routes.JSONReader
-+	target routes.Target
-+}
-+
-+func (s jsonSource) restartHub(ctx context.Context, namespace, statefulSet string) {
-+	args := []string{"--namespace", namespace, "rollout", "restart", "statefulset/" + statefulSet}
-+	if s.target.Context != "" {
-+		args = append([]string{"--context", s.target.Context}, args...)
-+	}
-+	_ = exec.CommandContext(ctx, s.target.Kubectl, args...).Run()
- }
- 
- func (s jsonSource) get(ctx context.Context, v any, namespace string, args ...string) error {

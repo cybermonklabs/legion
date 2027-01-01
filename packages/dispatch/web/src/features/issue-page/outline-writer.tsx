@@ -14,6 +14,7 @@ import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
+import { commentReplyMentions } from "../conversation/composer-draft";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
@@ -25,7 +26,6 @@ import {
 import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
-import { sessionOfAddress } from "../refs/party-mention";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
@@ -63,6 +63,7 @@ export interface OutlineWriter {
 export type WriterKind = "ask" | "comment";
 
 export interface Landing {
+  readonly made?: string;
   readonly mayFocus?: () => boolean;
   readonly to: "newest" | "self";
   readonly under:
@@ -89,6 +90,9 @@ export function newOwnNode<T extends { readonly author?: Actor | undefined; read
   candidates: readonly T[],
   reader: string | undefined
 ): { readonly sight: LandingSight } | { readonly made: T | undefined } {
+  if (landing.made !== undefined) {
+    return { made: candidates.find((candidate) => candidate.id === landing.made) };
+  }
   if (sight?.landing !== landing) {
     return { sight: { before: new Set(candidates.map((candidate) => candidate.id)), landing } };
   }
@@ -158,6 +162,7 @@ export function OutlineWriterProvider({
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
   const detailsAct = useRef<AbortController | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `landing` is the trigger: the details act armed with a landing is aborted when another landing replaces it or it ends, and is read from its ref
   useEffect(() => {
     const act = detailsAct.current;
     return () => act?.abort();
@@ -331,7 +336,7 @@ export function OutlineWriterProvider({
     }
     clear();
     focus();
-  }, [clear, focus, sendKey, store]);
+  }, [clear, focus, sendKey, setReply, store]);
   const edit = useCallback(
     (id: string, body: string) => {
       if (store.sendingNow(sendKey)) return;
@@ -535,21 +540,7 @@ function replyTargetOf(
   }
   const comment = (comments ?? []).find((one) => one.id === item.id);
   const author = comment?.author ?? item.author;
-  const targets =
-    author.kind === "session"
-      ? [`session:${author.id}`]
-      : (comment?.mentions ?? []).map((mention) => mention.target);
-  const mentions = [...new Set(targets)].map((target) => {
-    const sessionId = sessionOfAddress(target);
-    const session: Actor =
-      author.kind === "session" && author.id === sessionId
-        ? author
-        : { id: sessionId ?? "", kind: "session" };
-    return {
-      target,
-      title: sessionId === undefined ? target.slice("role:".length) : text.author(session),
-    };
-  });
+  const mentions = commentReplyMentions(author, comment?.mentions ?? [], text.author);
   return { ...base, mentions, parentKind: "comment" };
 }
 

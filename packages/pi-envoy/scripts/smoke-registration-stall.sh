@@ -172,21 +172,18 @@ cleanup() {
   [[ -z "$scratch" ]] || rm -rf "$scratch"
   return "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/smoke-registration-stall-${arm}.XXXXXX")"
 readonly fixture_log="${scratch}/fixture.log"
 readonly pane_log="${scratch}/pane.log"
 readonly sessions_json="${scratch}/sessions.json"
-readonly header_file="${scratch}/auth-header"
 : >"$fixture_log"
-auth_header=()
+auth_header=""
 if [[ -n "$token_file" ]]; then
-  (
-    umask 077
-    printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" >"$header_file"
-  )
-  auth_header=(-H "@${header_file}")
+  auth_header="Authorization: Bearer $(cat "$token_file")"
 fi
 
 nats_address=""
@@ -235,16 +232,16 @@ readonly plugin
 http_code=""
 list_sessions() {
   listener_gets=$((listener_gets + 1))
-  http_code="$(curl -sS -o "$sessions_json" -w '%{http_code}' \
+  http_code="$(printf '%s' "$auth_header" | curl -sS -o "$sessions_json" -w '%{http_code}' \
     --connect-timeout "$curl_connect_timeout" --max-time "$curl_max_time" \
-    "${auth_header[@]}" "${envoy_url}/v1/sessions" 2>/dev/null)" || http_code="000"
+    -H @- "${envoy_url}/v1/sessions" 2>/dev/null)" || http_code="000"
 }
 
 delete_session() {
   listener_deletes=$((listener_deletes + 1))
-  http_code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+  http_code="$(printf '%s' "$auth_header" | curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
     --connect-timeout "$curl_connect_timeout" --max-time "$curl_max_time" \
-    "${auth_header[@]}" "${envoy_url}/v1/sessions/$1" 2>/dev/null)" || http_code="000"
+    -H @- "${envoy_url}/v1/sessions/$1" 2>/dev/null)" || http_code="000"
 }
 
 row_json=""
@@ -312,7 +309,7 @@ start_pane() {
   fi
   [[ -z "$heartbeat_ms" ]] || pane_env+=("ENVOY_HEARTBEAT_MS=${heartbeat_ms}")
   env "${pane_unset[@]}" "${pane_env[@]}" "$omp_bin" --mode rpc --no-ui \
-    --cwd "$scratch" --session-dir "$scratch" --no-skills --no-rules --no-extensions --no-tools \
+    --cwd "$scratch" --session-dir "$scratch" --no-skills --no-rules --no-extensions --tools= \
     -e "${script_dir}/stall-fixture.ts" -e "$plugin" \
     <"$fifo" >"$pane_log" 2>&1 &
   pane_pid=$!

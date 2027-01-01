@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "threadpage",
+    srcs = [
+        "log.go",
+        "threadpage.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/threadpage",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

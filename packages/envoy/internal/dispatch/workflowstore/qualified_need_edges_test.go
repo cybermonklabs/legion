@@ -91,10 +91,11 @@ func TestQualifiedNeedEdgesReadTheNewestPlansNeedsIntoOtherIssues(t *testing.T) 
 	if err != nil || plan == nil {
 		t.Fatalf("newest plan of LEG-1 = %+v, %v", plan, err)
 	}
-	inputs, err := NewDependencyGraph(pool).prerequisites(t.Context(), taskMilestone("LEG-1", *plan.TaskByKey("b-work"), TaskResult))
-	if err != nil {
+	graph := NewDependencyGraph(pool, nil)
+	if err := graph.load(t.Context(), []string{"LEG-1"}); err != nil {
 		t.Fatal(err)
 	}
+	inputs := graph.prerequisites(taskMilestone("LEG-1", *plan.TaskByKey("b-work"), TaskResult))
 	if !slices.Contains(inputs, issueMilestone("LEG-3", IssueDelivery)) ||
 		slices.ContainsFunc(inputs, func(node DependencyNode) bool { return node.Issue == "LEG-4" }) {
 		t.Fatalf("the wait graph's inputs of LEG-1 b-work = %+v, want LEG-3's delivery and nothing of LEG-4", inputs)

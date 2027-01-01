@@ -26,13 +26,13 @@ func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Promp
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	st := openClaimsStore(t, pool)
 	onTheClaimsStore(sup, st, keep)
-	life, err := st.OpenTreeLifecycle(ctx, "legion", issue.Tree, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, "legion", issue.Tree, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: life.Epoch, State: supervise.StateQueued})
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("keep=%t: create the implementer claim: %v", keep, err)
 	}
@@ -131,12 +131,16 @@ func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	r := newLookRetirement(t)
 	st := openClaimsStore(t, r.pool)
 	onTheClaimsStore(r.sup, st, keep)
-	life, err := st.OpenTreeLifecycle(r.ctx, "legion", r.root.Tree, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(r.ctx, "legion", r.root.Tree, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
+	closed := time.Now()
+	r.putCheck(func(c *record.ProductionCheck) {
+		c.LookOpen, c.ClosedAt, c.Outcome = false, &closed, record.CheckRecorded
+	})
 	putOverClaim(t, st, r.pool, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
-		Role: claim.RoleTester, TreeEpoch: life.Epoch, Generation: 1, Session: "ses_tester",
+		Role: claim.RoleTester, Generation: 1, Session: "ses_tester",
 		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}})
 	loadOverMachine(t, r.sup, r.token)
 	requireOverMachines(t, r.sup, keep)

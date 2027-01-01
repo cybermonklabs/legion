@@ -20,6 +20,7 @@ import {
   envoyImportPrefix,
   physicalFile,
 } from "./dispatch-blocks-environment";
+import { SPLIT_API_PACKAGES } from "./dispatch-blocks-glue";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
@@ -113,7 +114,7 @@ for (const pair of served) {
   if (repository) {
     const builds = repositoryBuilds(out);
     planParser(module, REPOSITORY_BUILD, builds.parser);
-    planAskOracle(module, builds.askOracleNodes, "nodes");
+    planAskOracle(module, builds.askOracleNodes, "ownType");
     continue;
   }
   const builds = servedBuilds(out, commit);
@@ -124,7 +125,8 @@ for (const pair of served) {
   const keptModule = path.join(builds.checkout, path.relative(sourceRoot, moduleFile));
   mkdirSync(path.dirname(keptModule), { recursive: true });
   copyFileSync(moduleFile, keptModule);
-  for (const relative of READ_PACKAGES) {
+  const split = SPLIT_API_PACKAGES.filter((name) => existsSync(path.join(module, name)));
+  for (const relative of [...READ_PACKAGES, ...split]) {
     mkdirSync(path.join(kept, relative), { recursive: true });
     for (const name of readdirSync(path.join(module, relative))) {
       if (!name.endsWith(".go") || name.endsWith("_test.go")) continue;

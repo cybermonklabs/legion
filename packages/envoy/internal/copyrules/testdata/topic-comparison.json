@@ -1,0 +1,300 @@
+[
+  {
+    "name": "role_current",
+    "subject": "notifications.role.INFRA.legion-infra-reviewer",
+    "topic": "notifications.role.INFRA.legion-infra-reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.legion-infra-reviewer"
+  },
+  {
+    "name": "role_old_topic",
+    "subject": "notifications.role.INFRA.legion-infra-reviewer",
+    "topic": "notifications.role.legion-infra-reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.legion-infra-reviewer"
+  },
+  {
+    "name": "role_old_subject",
+    "subject": "notifications.role.legion-infra-reviewer",
+    "topic": "notifications.role.INFRA.legion-infra-reviewer",
+    "refusal": "",
+    "stored_role": "legion-infra-reviewer"
+  },
+  {
+    "name": "role_no_project",
+    "subject": "notifications.role._.reviewer",
+    "topic": "notifications.role.reviewer",
+    "refusal": "",
+    "stored_role": "_.reviewer"
+  },
+  {
+    "name": "free_role_project_is_not_old_claim",
+    "subject": "notifications.role.INFRA.reviewer",
+    "topic": "notifications.role.reviewer",
+    "refusal": "forged_topic",
+    "stored_role": "INFRA.reviewer"
+  },
+  {
+    "name": "project_Q_under_P",
+    "subject": "notifications.role.PRIV.legion-infra-reviewer",
+    "topic": "notifications.role.INFRA.legion-infra-reviewer",
+    "refusal": "forged_topic",
+    "stored_role": "PRIV.legion-infra-reviewer"
+  },
+  {
+    "name": "invalid_claim_even_when_equal",
+    "subject": "notifications.role.PRIV.legion-infra-reviewer",
+    "topic": "notifications.role.PRIV.legion-infra-reviewer",
+    "refusal": "forged_topic",
+    "stored_role": "PRIV.legion-infra-reviewer"
+  },
+  {
+    "name": "different_roles",
+    "subject": "notifications.role.INFRA.reviewer",
+    "topic": "notifications.role.INFRA.architect",
+    "refusal": "forged_topic",
+    "stored_role": "INFRA.reviewer"
+  },
+  {
+    "name": "role_mark_on_role_subject",
+    "subject": "notifications.role.INFRA.reviewer",
+    "topic": "notifications.role.INFRA.reviewer",
+    "mark": "INFRA.reviewer",
+    "refusal": "forged_topic",
+    "stored_role": "INFRA.reviewer"
+  },
+  {
+    "name": "agent_old_topic",
+    "subject": "notifications.agent.INFRA.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_no_project_old_topic",
+    "subject": "notifications.agent._.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_exact",
+    "subject": "notifications.agent.INFRA.ses_a",
+    "topic": "notifications.agent.INFRA.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_different_project",
+    "subject": "notifications.agent.INFRA.ses_a",
+    "topic": "notifications.agent.PRIV.ses_a",
+    "refusal": "forged_topic",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_different_session",
+    "subject": "notifications.agent.INFRA.ses_a",
+    "topic": "notifications.agent.ses_b",
+    "refusal": "forged_topic",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_cannot_name_role",
+    "subject": "notifications.agent.INFRA.ses_a",
+    "topic": "notifications.role.INFRA.reviewer",
+    "refusal": "forged_topic",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_mark_four_token",
+    "subject": "notifications.agent.INFRA.ses_a",
+    "topic": "notifications.agent.INFRA.ses_a",
+    "mark": "INFRA.reviewer",
+    "refusal": "forged_topic",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_mark_four_token_old_topic",
+    "subject": "notifications.agent._.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "mark": "reviewer",
+    "refusal": "forged_topic",
+    "stored_role": ""
+  },
+  {
+    "name": "agent_mark_three_token",
+    "subject": "notifications.agent.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "mark": "INFRA.reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.reviewer",
+    "marked": true
+  },
+  {
+    "name": "team_exact",
+    "subject": "notifications.team.program.alerts",
+    "topic": "notifications.team.program.alerts",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "team_other_topic",
+    "subject": "notifications.team.program.alerts",
+    "topic": "notifications.role.INFRA.reviewer",
+    "refusal": "forged_topic",
+    "stored_role": ""
+  },
+  {
+    "name": "team_mark",
+    "subject": "notifications.team.program.alerts",
+    "topic": "notifications.team.program.alerts",
+    "mark": "INFRA.reviewer",
+    "refusal": "forged_topic",
+    "stored_role": ""
+  },
+  {
+    "name": "office_program_exact",
+    "subject": "notifications.ghostwispr.office.meeting",
+    "topic": "notifications.ghostwispr.office.meeting",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "office_publisher_other_topic",
+    "subject": "notifications.ghostwispr.office.meeting",
+    "topic": "notifications.team.program.alerts",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "whatsapp_program_exact",
+    "subject": "notifications.whatsapp.chat.message",
+    "topic": "notifications.whatsapp.chat.message",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "whatsapp_publisher_other_topic",
+    "subject": "notifications.whatsapp.chat.message",
+    "topic": "notifications.team.program.alerts",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "legacy_agent_forward",
+    "subject": "notifications.agent.ses_a",
+    "topic": "notifications.role.INFRA.reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.reviewer"
+  },
+  {
+    "name": "legacy_agent_forward_topic_over_mark",
+    "subject": "notifications.agent.ses_a",
+    "topic": "notifications.role.INFRA.reviewer",
+    "mark": "INFRA.architect",
+    "refusal": "",
+    "stored_role": "INFRA.reviewer"
+  },
+  {
+    "name": "dispatch_form",
+    "subject": "notifications.dispatch.agent.INFRA.ses_a",
+    "topic": "notifications.agent.INFRA.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "dispatch_form_role_forward",
+    "subject": "notifications.dispatch.agent.INFRA.ses_a",
+    "topic": "notifications.role.INFRA.reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.reviewer"
+  },
+  {
+    "name": "dispatch_form_mark",
+    "subject": "notifications.dispatch.agent.INFRA.ses_a",
+    "topic": "notifications.agent.INFRA.ses_a",
+    "mark": "INFRA.reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.reviewer",
+    "marked": true
+  },
+  {
+    "name": "merge_state_form",
+    "subject": "notifications.github._._.merge_state.ses_a.acme.repo.7",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "broker_form",
+    "subject": "notifications.envoy.brokerwake.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "notice_form",
+    "subject": "notifications.envoy.notice._.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "kept_forward",
+    "subject": "notifications.envoy.kept.role.reviewer",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "takeover",
+    "subject": "notifications.envoy.takeover.INFRA.role.ses_a.1",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "resume",
+    "subject": "notifications.envoy.resume.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "dispatch_publisher",
+    "subject": "notifications.dispatch.issue.INFRA.INFRA-1.created",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "github_publisher",
+    "subject": "notifications.github.acme.repo.pr",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "slack_publisher",
+    "subject": "notifications.slack.G01234.message",
+    "topic": "notifications.agent.ses_a",
+    "refusal": "",
+    "stored_role": ""
+  },
+  {
+    "name": "legacy_agent_forward_role_alias",
+    "subject": "notifications.agent.ses_a",
+    "topic": "notifications.role.INFRA.legion-infra-reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.legion-infra-reviewer"
+  },
+  {
+    "name": "agent_mark_role_alias",
+    "subject": "notifications.agent.ses_a",
+    "topic": "notifications.agent.ses_a",
+    "mark": "INFRA.legion-infra-reviewer",
+    "refusal": "",
+    "stored_role": "INFRA.legion-infra-reviewer",
+    "marked": true
+  }
+]

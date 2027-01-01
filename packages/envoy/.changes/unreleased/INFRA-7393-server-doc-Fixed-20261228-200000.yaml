@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The comments of `internal/dispatch/accesslog` that held text moved out of the server README are
+  deleted.
+time: 2026-12-28T20:00:00Z
+custom:
+    Issue: INFRA-7393

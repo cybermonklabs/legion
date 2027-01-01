@@ -1,0 +1,218 @@
+package rolelease_test
+
+import (
+	"errors"
+	"reflect"
+	"regexp"
+	"testing"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+const (
+	nonce  = "0123456789abcdef0123456789abcdef"
+	event  = "fedcba9876543210fedcba9876543210"
+	origin = "envoy.roles.v1.send.session.s9.c9"
+)
+
+var (
+	fromSession  = rolelease.Sender{Kind: rolelease.CallerSession, Principal: "ann", Session: "s9"}
+	fromDispatch = rolelease.Sender{Kind: rolelease.CallerDispatch, Principal: "dispatch"}
+	fromDaemon   = rolelease.Sender{Kind: rolelease.CallerDaemon, Principal: "legion-daemon:ACME", Session: "legion-daemon:ACME"}
+	fromOperator = rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam"}
+	fromUnnamed  = rolelease.Sender{Kind: rolelease.CallerUnnamed}
+)
+
+func answers(known map[string]rolelease.Answer) rolelease.Public {
+	return func(project string) rolelease.Answer { return known[project] }
+}
+
+func message(from rolelease.Sender, projects ...string) rolelease.Message {
+	return rolelease.Message{
+		To: architect, Public: answers(nil), From: from, ID: "m1", Origin: origin, Mentions: rolelease.Mentions{Projects: projects, Placed: true},
+		NoticeID: nonce, NoticeEventID: event, DaemonLane: "notifications.legion.ACME.reports",
+	}
+}
+
+func copyOf(t *testing.T, m rolelease.Message) rolelease.CopyRecord {
+	t.Helper()
+	c, err := rolelease.NewCopy(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestACopyIDNamesOneMessageOfOneCaller(t *testing.T) {
+	id := rolelease.CopyID(fromSession, "m1", architect)
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(id) || id != rolelease.CopyID(fromSession, "m1", architect) {
+		t.Fatalf("the id is %q", id)
+	}
+	ids := map[string]string{id: "the message"}
+	for what, other := range map[string]string{
+		"another message":                rolelease.CopyID(fromSession, "m2", architect),
+		"another role":                   rolelease.CopyID(fromSession, "m1", rolelease.Role{Project: "ACME", Name: "reviewer"}),
+		"the role's name elsewhere":      rolelease.CopyID(fromSession, "m1", rolelease.Role{Project: "CORE", Name: "reviewer"}),
+		"another session":                rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerSession, Principal: "ann", Session: "s8"}, "m1", architect),
+		"another principal":              rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerSession, Principal: "bob", Session: "s9"}, "m1", architect),
+		"another kind of caller":         rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "ann", Session: "s9"}, "m1", architect),
+		"the border of two texts moved":  rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerSession, Principal: "anns", Session: "9"}, "m1", architect),
+		"another border of two texts":    rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerSession, Principal: "ann", Session: "s9m"}, "1", architect),
+		"an operator without a session":  rolelease.CopyID(fromOperator, "m1", architect),
+		"a second one without a session": rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "eve"}, "m1", architect),
+	} {
+		if first, twice := ids[other]; twice {
+			t.Errorf("%s and %s have one id", what, first)
+		}
+		ids[other] = what
+	}
+}
+
+func TestWhatACopyKeeps(t *testing.T) {
+	outside := message(fromSession)
+	outside.To = rolelease.Role{Project: "_", Name: "reviewer"}
+	open, openOperator := message(fromSession), message(rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"})
+	open.Public = answers(map[string]rolelease.Answer{"ACME": rolelease.Yes})
+	openOperator.Public = open.Public
+	private := message(fromSession)
+	private.Public = answers(map[string]rolelease.Answer{"ACME": rolelease.No})
+	toNoSession := func(from rolelease.Sender) rolelease.Message {
+		m := message(from)
+		m.Public = func(project string) rolelease.Answer {
+			t.Errorf("a message of %+v waits for an answer about %s", from, project)
+			return rolelease.Unknown
+		}
+		return m
+	}
+	operatorFor := fromOperator
+	operatorFor.Session = "s7"
+	for _, row := range []struct {
+		what     string
+		m        rolelease.Message
+		projects []string
+		noticeTo string
+	}{
+		{"a session's message", message(fromSession), []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
+		{"one that names other projects", message(fromSession, "ZED", "CORE", "ZED", "_", "ACME"), []string{"ACME", "CORE", "ZED"}, "notifications.envoy.notice.ACME.s9"},
+		{"one to a role outside every project", outside, []string{}, "notifications.envoy.notice._.s9"},
+		{"one to a role of a public project", open, []string{"ACME"}, "notifications.envoy.notice._.s9"},
+		{"an operator's for a session, to one of a public project", openOperator, []string{"ACME"}, "notifications.envoy.notice._.s7"},
+		{"one to a role of a private project", private, []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
+		{"Dispatch's", toNoSession(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
+		{"a daemon's", toNoSession(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
+		{"an operator's", toNoSession(fromOperator), []string{"ACME"}, ""},
+		{"an unnamed sender's", toNoSession(fromUnnamed), []string{"ACME"}, ""},
+		{"an operator's for a session", message(operatorFor), []string{"ACME"}, "notifications.envoy.notice.ACME.s7"},
+	} {
+		c, err := rolelease.NewCopy(row.m)
+		if err != nil || !reflect.DeepEqual(c.Projects, row.projects) || c.NoticeTo != row.noticeTo || c.From != row.m.From || !c.Placed || c.Origin != origin || c.NoticeID != nonce || c.NoticeEventID != event {
+			t.Errorf("%s: %+v, %v", row.what, c, err)
+		}
+	}
+	changed := func(from rolelease.Sender, change func(*rolelease.Message)) rolelease.Message {
+		m := message(from)
+		change(&m)
+		return m
+	}
+	for _, row := range []struct {
+		what string
+		m    rolelease.Message
+		want error
+	}{
+		{"a daemon without a lane", changed(fromDaemon, func(m *rolelease.Message) { m.DaemonLane = "" }), rolelease.ErrNoReader},
+		{"a session without its id", changed(rolelease.Sender{Kind: rolelease.CallerSession, Principal: "ann"}, func(*rolelease.Message) {}), rolelease.ErrNoReader},
+		{"a session whose id is a pattern", changed(rolelease.Sender{Kind: rolelease.CallerSession, Principal: "ann", Session: "*"}, func(*rolelease.Message) {}), nil},
+		{"no message id", changed(fromSession, func(m *rolelease.Message) { m.ID = "" }), nil},
+		{"no principal", changed(rolelease.Sender{Kind: rolelease.CallerDispatch}, func(*rolelease.Message) {}), nil},
+		{"no kind of caller", changed(rolelease.Sender{Kind: "listener", Principal: "l"}, func(*rolelease.Message) {}), nil},
+		{"one random id twice", changed(fromSession, func(m *rolelease.Message) { m.NoticeEventID = m.NoticeID }), nil},
+		{"a random id that is none", changed(fromSession, func(m *rolelease.Message) { m.NoticeID = "1" }), nil},
+		{"no origin", changed(fromSession, func(m *rolelease.Message) { m.Origin = "" }), nil},
+		{"what is no project", changed(fromSession, func(m *rolelease.Message) { m.Projects = []string{"acme"} }), nil},
+	} {
+		if c, err := rolelease.NewCopy(row.m); err == nil || row.want != nil && !errors.Is(err, row.want) {
+			t.Errorf("%s: %+v, %v", row.what, c, err)
+		}
+	}
+}
+
+func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
+	unplaced := message(fromSession)
+	unplaced.Placed = false
+	good := copyOf(t, message(fromSession, "CORE"))
+	changed := func(change func(*rolelease.CopyRecord)) rolelease.CopyRecord {
+		c := good
+		change(&c)
+		return c
+	}
+	codec(t, rolelease.EncodeCopy, rolelease.DecodeCopy,
+		[]rolelease.CopyRecord{
+			good, copyOf(t, unplaced), copyOf(t, message(fromDispatch)), copyOf(t, message(fromDaemon)), copyOf(t, message(fromOperator)),
+			copyOf(t, message(fromUnnamed)), copyOf(t, message(rolelease.Sender{Kind: rolelease.CallerUnnamed, Principal: "a-verified-one"})),
+		},
+		map[string]rolelease.CopyRecord{
+			"nothing":                    {},
+			"a sender whom nobody tells": changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "" }),
+			"a digest that is none":      changed(func(c *rolelease.CopyRecord) { c.Digest = "x" }),
+			"a lane with a wildcard":     changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "notifications.>" }),
+			"projects out of order":      changed(func(c *rolelease.CopyRecord) { c.Projects = []string{"CORE", "ACME"} }),
+		})
+}
+
+func TestWhoSeesACopy(t *testing.T) {
+	service := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
+	for _, row := range []struct {
+		what   string
+		names  []string
+		by     rolelease.Caller
+		public map[string]rolelease.Answer
+		want   rolelease.Answer
+	}{
+		{"it names no project", nil, session("s1"), nil, rolelease.Yes},
+		{"the token names each one", []string{"ACME", "CORE"}, session("s1", "ACME", "CORE"), nil, rolelease.Yes},
+		{"the other one is public", []string{"ACME", "CORE"}, session("s1", "ACME"), map[string]rolelease.Answer{"CORE": rolelease.Yes}, rolelease.Yes},
+		{"the other one is private", []string{"ACME", "CORE"}, session("s1", "ACME"), map[string]rolelease.Answer{"CORE": rolelease.No}, rolelease.No},
+		{"nobody can say", []string{"ACME", "CORE"}, session("s1", "ACME"), nil, rolelease.Unknown},
+		{"one is private, and nobody can say of the other", []string{"CORE", "ZED"}, session("s1"), map[string]rolelease.Answer{"ZED": rolelease.No}, rolelease.No},
+		{"a service", []string{"CORE", "ZED"}, service, nil, rolelease.Yes},
+	} {
+		c := rolelease.Mentions{Projects: row.names, Placed: true}
+		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != row.want {
+			t.Errorf("%s: %v, want %v", row.what, got, row.want)
+		}
+		c.Placed = false
+		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != rolelease.No {
+			t.Errorf("%s, and the copy could not be placed: %v", row.what, got)
+		}
+	}
+}
+
+func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
+	for _, row := range []struct {
+		what    string
+		from    rolelease.Sender
+		reason  string
+		reader  rolelease.CallerKind
+		subject string
+	}{
+		{"a session, of an expired message", fromSession, rolelease.EndExpired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9"},
+		{"a session, of a refused one", fromSession, rolelease.EndRefused, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9"},
+		{"Dispatch", fromDispatch, rolelease.EndExpired, rolelease.CallerDispatch, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
+		{"a daemon", fromDaemon, rolelease.EndRefused, rolelease.CallerDaemon, "notifications.legion.ACME.reports"},
+		{"the session that an operator named", rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"}, rolelease.EndExpired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s7"},
+	} {
+		n, told := rolelease.NoticeOf(copyOf(t, message(row.from)), row.reason)
+		if want := (rolelease.Notice{Reader: row.reader, Subject: row.subject, ID: "notice.role." + nonce, EventID: event, Reason: row.reason}); !told || n != want {
+			t.Errorf("%s: %+v, %v", row.what, n, told)
+		}
+		if row.reader == rolelease.CallerSession && !native.LaneMessageIDAllowed(n.Subject, n.ID) {
+			t.Errorf("%s: the listener refuses the id %s on %s", row.what, n.ID, n.Subject)
+		}
+	}
+	for _, from := range []rolelease.Sender{fromOperator, fromUnnamed} {
+		if n, told := rolelease.NoticeOf(copyOf(t, message(from)), rolelease.EndExpired); told {
+			t.Errorf("a %s without a session is told %+v", from.Kind, n)
+		}
+	}
+}

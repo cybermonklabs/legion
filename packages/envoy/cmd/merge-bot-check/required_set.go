@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"hash"
 	"io"
 	"maps"
 	"net/http"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -646,11 +649,19 @@ func recordRequiredSetProtection(ctx context.Context, c *apiClient, repo, branch
 	return append(recorded, '}'), nil
 }
 
-func gitBlobSHA(text string) string {
-	h := sha1.New()
+func gitBlobSHA(text, sha string) (string, error) {
+	var h hash.Hash
+	switch commitid.FormatName(sha) {
+	case commitid.SHA1:
+		h = sha1.New()
+	case commitid.SHA256:
+		h = sha256.New()
+	default:
+		return "", fmt.Errorf("its sha %q is not %s", sha, commitid.Words)
+	}
 	_, _ = fmt.Fprintf(h, "blob %d\x00", len(text))
 	_, _ = io.WriteString(h, text)
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 var branchSelector = evidence.Both(evidence.Object(map[string]evidence.Shape{

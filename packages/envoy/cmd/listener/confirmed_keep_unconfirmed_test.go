@@ -34,12 +34,12 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			fmt.Errorf("keep the message: %w", errEarlierAttemptInProcess), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
 		{"a keep denied after a try that was never acknowledged: 503 maybe_stored", false,
 			fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
-		{"a keep that failed and does not say that nothing was stored: 503", false,
-			errors.New("nats: an answer nobody expected"), http.StatusServiceUnavailable, ""},
-		{"the stream knows the message, its copy has ended, and the next keep is denied: 503", true,
-			denied, http.StatusServiceUnavailable, ""},
-		{"a keep that no stream answered while the connection began to reconnect: 503", false,
-			fmt.Errorf("%w: %w", bus.ErrReconnecting, natsgo.ErrNoStreamResponse), http.StatusServiceUnavailable, ""},
+		{"a keep that failed and does not say that nothing was stored: 503 bus_unanswered", false,
+			errors.New("nats: an answer nobody expected"), http.StatusServiceUnavailable, listenerwire.CodeBusUnanswered},
+		{"the stream knows the message, its copy has ended, and the next keep is denied: 503 stored_copy_unread", true,
+			denied, http.StatusServiceUnavailable, listenerwire.CodeStoredCopyUnread},
+		{"a keep that no stream answered while the connection began to reconnect: 503 bus_unanswered", false,
+			fmt.Errorf("%w: %w", bus.ErrReconnecting, natsgo.ErrNoStreamResponse), http.StatusServiceUnavailable, listenerwire.CodeBusUnanswered},
 		{"control: a keep denied at once: 404", false,
 			denied, http.StatusNotFound, ""},
 		{"control: a keep the bus refused: 404", false,
@@ -94,7 +94,7 @@ func TestARepeatOfAKeptMessageThatCannotBeReadBackIsNotAnsweredAsNoHolder(t *tes
 			reads.Fail(bustest.LastRead, bus.KeptRoleCursorSubject(role), -1)
 		}},
 		{name: "the kept copy", fail: func(reads *bustest.UnreadableReads, _ string) {
-			reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+			reads.Fail(bustest.SequenceRead, "", -1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

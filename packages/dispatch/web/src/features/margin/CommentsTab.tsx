@@ -41,7 +41,7 @@ export interface MarginComposer {
 }
 
 interface CommentsTabProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
@@ -64,8 +64,8 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
+  onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
+  onRetryComments: () => Promise<unknown>;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -204,6 +204,7 @@ export const MarginAskCard = memo(function MarginAskCard({
   return (
     <div
       aria-current={selected ? "true" : undefined}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: the ring keeps the corner of the question's card, which keeps main's class
       className={selected ? `rounded-xl ${highlightRing}` : undefined}
       data-margin-item={ask.id}
       data-margin-section={section}
@@ -225,11 +226,10 @@ export const MarginAskCard = memo(function MarginAskCard({
 });
 
 export function CommentsTab({
-  actionFailure,
+  actionFailures,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
   commentsFetching,
   commentsPending,
   expandedThreadKey,
@@ -245,20 +245,27 @@ export function CommentsTab({
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
   onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
   pendingActionIds,
-  foldedAskCount,
   selectedItemId,
   showResolved,
   viewerLogin,
   ...current
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
-  const { decisions, historicalAsks, needsYou, resolvedThreads, threads } = drawn;
+  const {
+    commentsError,
+    decisions,
+    foldedAskCount,
+    historicalAsks,
+    needsYou,
+    onRetryAnsweredAsk,
+    resolvedThreads,
+    threads,
+  } = drawn;
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
@@ -315,7 +322,7 @@ export function CommentsTab({
         ) : (
           <CardPlacesHeld.Provider value={held}>
             <ThreadList
-              actionFailure={actionFailure}
+              actionFailures={actionFailures}
               artifactSlug={artifactSlug}
               expandedThreadKey={expandedThreadKey}
               editingCommentId={editingCommentId}

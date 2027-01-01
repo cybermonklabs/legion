@@ -25,7 +25,7 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	return s
 }
 
-func runJobLayout(jobs []delivery.FetchedJob, staging bool) ([]mergebot.RunJob, bool) {
+func runJobLayout(jobs []delivery.FetchedJob, staging bool) ([]mergebot.RunJob, int) {
 	out := make([]mergebot.RunJob, len(jobs))
 	for index, job := range jobs {
 		out[index] = mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
@@ -33,7 +33,10 @@ func runJobLayout(jobs []delivery.FetchedJob, staging bool) ([]mergebot.RunJob, 
 			out[index].Conclusion = *job.Conclusion
 		}
 	}
-	return out, (staging || len(jobs) == 1) && mergebot.StagingCIIndex(out) >= 0
+	if !staging && len(jobs) != 1 {
+		return out, -1
+	}
+	return out, mergebot.StagingCIIndex(out)
 }
 
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
@@ -45,7 +48,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	if err != nil {
 		return nil, err
 	}
-	out, oneJob := runJobLayout(jobs, r.staging)
+	out, ciIndex := runJobLayout(jobs, r.staging)
 	for index, job := range jobs {
 		summary := &out[index]
 		if job.CompletedAt != nil {
@@ -57,7 +60,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 			}
 		}
 		summary.FailedInGroupsStep = explains(job)
-		summary.FailedInSetupStep = failedInSetup(job, oneJob)
+		summary.FailedInSetupStep = failedInSetup(job, ciIndex >= 0)
 	}
 	return out, nil
 }
@@ -92,7 +95,7 @@ func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergeb
 	if err != nil {
 		return mergebot.GroupRun{}, err
 	}
-	if run.RunID != id || run.HeadSHA != sha || run.Path != ".github/workflows/ci.yaml" ||
+	if run.RunID != id || run.HeadSHA != sha || run.Path != CIWorkflow ||
 		!strings.EqualFold(run.Repository, repo) || run.RunAttempt == nil || *run.RunAttempt <= 0 {
 		return mergebot.GroupRun{}, fmt.Errorf("run %d does not identify a CI attempt at %s", id, sha)
 	}

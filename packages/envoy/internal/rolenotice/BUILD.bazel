@@ -15,7 +15,10 @@ go_library(
 go_test(
     name = "rolenotice_test",
     size = "small",
-    srcs = ["rolenotice_test.go"],
+    srcs = [
+        "listener_bounds_test.go",
+        "rolenotice_test.go",
+    ],
     deps = [
         ":rolenotice",
         "//packages/envoy/internal/contracts",

@@ -3,15 +3,19 @@ package tmux
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-var noServerStderr = regexp.MustCompile(`no server running|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)
+var noServerStderr = regexp.MustCompile(`no server running|no current target|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)
 
 var paneGoneStderr = regexp.MustCompile(`can't find pane|` + noServerStderr.String())
 
@@ -91,6 +95,8 @@ type verdict struct {
 	observedPid   int
 	observedTicks uint64
 	detail        string
+	// launcherRuns says that the recorded launcher lives and the pane is not its own any more.
+	launcherRuns bool
 }
 
 func (v verdict) verified() bool { return v.reason == reasonVerified }
@@ -115,7 +121,26 @@ func describeVerdict(pane string, recorded incarnation, v verdict) string {
 	}
 }
 
+// verifyPane tells whether a pane runs its recorded process. A launcher outlives its pane while it ends
+// what runs below it, and the id of the pane can by then be another agent's. So only the end of the
+// recorded process shows that a launcher has ended.
 func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnation) (verdict, error) {
+	v, err := r.readPane(ctx, pane, recorded)
+	if err != nil || !recorded.launcher || v.verified() || v.reason == reasonListingFailed {
+		return v, err
+	}
+	ticks, alive, err := r.startTicks(recorded.pid)
+	if err != nil {
+		return verdict{}, err
+	}
+	if alive && ticks == recorded.ticks {
+		return verdict{reason: reasonListingFailed, launcherRuns: true,
+			detail: fmt.Sprintf("its launcher %d still runs, and %s", recorded.pid, describeVerdict(pane, recorded, v))}, nil
+	}
+	return v, nil
+}
+
+func (r *Runtime) readPane(ctx context.Context, pane string, recorded incarnation) (verdict, error) {
 	res, err := r.run(ctx, listPaneArgv(r.socket, pane))
 	if err != nil {
 		return verdict{}, err
@@ -140,6 +165,9 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	if ticks != recorded.ticks {
 		return verdict{reason: reasonStartMismatch, observedPid: lookup.pid, observedTicks: ticks}, nil
 	}
+	if recorded.launcher {
+		return verdict{reason: reasonVerified}, nil
+	}
 	agent, err := r.runsAgent(lookup.pid)
 	if err != nil {
 		return verdict{}, err
@@ -148,6 +176,85 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 		return verdict{reason: reasonNotAgent, observedPid: lookup.pid, detail: r.agents}, nil
 	}
 	return verdict{reason: reasonVerified}, nil
+}
+
+// VerifyTaskWorktree reads the live shim's directory before the daemon reuses its pane.
+func (r *Runtime) VerifyTaskWorktree(ctx context.Context, loc runtime.Locator, repo ghrepo.Repository, issue, name string) error {
+	root, err := workspace.Location(r.stateDir, repo, issue)
+	if err != nil {
+		return err
+	}
+	task, err := workspace.TaskLocation(root, name)
+	if err != nil {
+		return err
+	}
+	dir := task.Dir
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return err
+	}
+	v, err := r.verifyPane(ctx, pane, inc)
+	if err != nil {
+		return err
+	}
+	if !v.verified() {
+		return fmt.Errorf("cannot verify worktree %s: %s", dir, describeVerdict(pane, inc, v))
+	}
+	shim := inc
+	if r.pane != nil {
+		pid, uid, err := r.paneShim(inc)
+		if err != nil {
+			return err
+		}
+		if uid != r.pane.Account().UID {
+			return fmt.Errorf("pane %s has a worker shim with unexpected uid %d", pane, uid)
+		}
+		ticks, alive, err := r.startTicks(pid)
+		if err != nil || !alive {
+			return fmt.Errorf("cannot verify worker shim %d in pane %s: running=%t, error=%v", pid, pane, alive, err)
+		}
+		shim = incarnation{pid: pid, ticks: ticks}
+	}
+	match, err := r.matchesProcessDirectory(ctx, shim.pid, dir)
+	if err != nil {
+		return fmt.Errorf("read pane %s's working directory: %w", pane, err)
+	}
+	if !match {
+		return fmt.Errorf("pane %s's worker shim is outside task worktree %s", pane, dir)
+	}
+	for _, p := range []incarnation{shim, inc} {
+		ticks, alive, err := r.startTicks(p.pid)
+		if err != nil || !alive || ticks != p.ticks {
+			return fmt.Errorf("pane %s's process %d could not be reverified after reading its working directory: running=%t, error=%v", pane, p.pid, alive, err)
+		}
+	}
+	return workspace.CheckTaskWorktree(task)
+}
+
+func (r *Runtime) matchesProcessDirectory(ctx context.Context, pid int, dir string) (bool, error) {
+	cwd := fmt.Sprintf("/proc/%d/cwd", pid)
+	if r.pane == nil {
+		processDir, err := os.Stat(cwd)
+		if err != nil {
+			return false, err
+		}
+		expected, err := os.Stat(dir)
+		return err == nil && os.SameFile(processDir, expected), err
+	}
+	answer, err := paneuser.HostOne[paneuser.RunAnswer](ctx, r.pane.Switch(), paneuser.OpRun, paneuser.RunRequest{
+		Argv: []string{"/usr/bin/stat", "-Lc", "%d:%i", "--", cwd, dir}, Dir: dir,
+	})
+	if err != nil {
+		return false, err
+	}
+	if answer.Exit != 0 || answer.Error != "" {
+		return false, fmt.Errorf("stat exited %d: %s %s", answer.Exit, answer.Error, strings.TrimSpace(answer.Stderr))
+	}
+	files := strings.Fields(answer.Stdout)
+	if len(files) != 2 {
+		return false, fmt.Errorf("stat returned %q for two directories", answer.Stdout)
+	}
+	return files[0] == files[1], nil
 }
 
 func processGone(err error) bool {
@@ -271,6 +378,12 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 		if r.paneUserUnconfirmed(loc) {
 			obs.Kind = runtime.Uncertain
 			obs.Detail = fmt.Sprintf("pane %s runs its recorded process, and this daemon has not read that its worker shim runs as runtime.tmux.pane_user %s: the next orphan reconciliation reads it again", pane, r.pane.Account().Name)
+		}
+		if inc.launcher && r.agentEnded(loc) {
+			obs.Kind, obs.Detail = runtime.Gone, fmt.Sprintf("the agent of pane %s ended", pane)
+			if err := r.stop(ctx, loc); err != nil {
+				obs.Kind, obs.Detail = runtime.Uncertain, err.Error()
+			}
 		}
 	case reasonPaneGone:
 		obs.Kind = runtime.Gone
