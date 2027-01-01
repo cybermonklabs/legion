@@ -9,6 +9,7 @@ type LineIssue struct {
 
 type WaitingLineInput struct {
 	Admission *Admission
+	Withheld  map[string]bool
 	Issue     func(key string) (LineIssue, bool)
 	Tree      func(key string) (TreeNode, bool)
 }
@@ -43,7 +44,7 @@ func NewWaitingLine(input WaitingLineInput) *WaitingLine {
 		line.places[key] = index + 1
 	}
 	line.blockers = input.Admission.Blockers()
-	line.withheld = input.Admission.withheldBlockers()
+	line.withheld = input.Withheld
 	return line
 }
 

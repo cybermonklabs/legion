@@ -86,13 +86,22 @@ tar -C "$trusted" --null -T "$scratch/base-checkers" -cf - | tar -xf - -C "$tree
 cat > "$scratch/inventory-bazel" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+bazel=$LEGION_INVENTORY_BAZEL
 case "$*" in
   'build //bazel/bun:typescript'|'info bazel-bin')
     cd "$LEGION_INVENTORY_TRUSTED_TREE"
-    exec "$LEGION_TARGET_BAZEL" "$@"
+    bazel=$LEGION_TARGET_BAZEL
     ;;
 esac
-exec "$LEGION_INVENTORY_BAZEL" "$@"
+# Beside Build and test, each Bazel server of the inventory has an output base of its own, named for
+# its directory, in this file's temporary directory: a startup option on the command line outranks
+# every rc file's, and no rc line of the candidate can know that directory's random name, so none
+# gives the inventory Build and test's output base and lock. A caller that names an output base keeps it.
+if [[ ${LEGION_INVENTORY_OWN_OUTPUT_BASES:-} == true && " $* " != *' --output_base='* ]]; then
+  key=$(pwd -P | sha256sum)
+  exec "$bazel" "--output_base=${BASH_SOURCE[0]%/*}/output-bases/${key:0:16}" "$@"
+fi
+exec "$bazel" "$@"
 SH
 chmod +x "$scratch/inventory-bazel"
 (

@@ -71,7 +71,7 @@ func TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := w.conn.NumSubscriptions()
-	msg, err := batchMessage(internalBatchItems()[0])
+	msg, err := client.batchMessage(internalBatchItems()[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestALostFastBatchIsEndedWithNoWriteOnItsSubject(t *testing.T) {
 				t.Fatal("the reply path's connection was replaced, want the one that was lost to reconnect")
 			}
 			var stopped *BatchStopError
-			later := testwait.Receive(t, "a batch on the next life", rp.WindowUntil(nil).(BatchSender).PublishBatchAsync(t.Context(), internalBatchItems()[:3]).Outcome)
+			later := testwait.Receive(t, "a batch on the next life", rp.WindowUntil(nil).PublishBatchAsync(t.Context(), internalBatchItems()[:3]).Outcome)
 			if !errors.As(later.Err, &stopped) || !errors.Is(stopped.Cause, ErrServerTakesNoBatch) || later.Sent != 0 {
 				t.Fatalf("control: a batch on the next life = %+v, want it refused unsent as on a server before 2.14", later)
 			}

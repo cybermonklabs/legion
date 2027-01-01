@@ -23,6 +23,9 @@ const MOCK_API_FIXTURE = join(FIXTURES, "mock-api.ts");
 const CODEX_DRIVER_FIXTURE = join(FIXTURES, "codex-driver.ts");
 const ENVOY_PLUGIN_DIR = join(FIXTURES, "envoy-plugin");
 const DISPATCH_PLUGIN_DIR = join(FIXTURES, "dispatch-plugin");
+const WARM_CODEX_HOME = process.env.TEST_TMPDIR
+  ? join(tmpdir(), "accept-codex-host-warm")
+  : undefined;
 
 const CLAUDE_BIN = resolveClaudeBin();
 const CODEX_BIN = resolveCodexBin();
@@ -413,7 +416,10 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let stderrDrain: Promise<string> | undefined;
 
   beforeAll(async () => {
-    codexHome = mkdtempSync(join(tmpdir(), "accept-codex-host-"));
+    codexHome =
+      WARM_CODEX_HOME !== undefined && existsSync(WARM_CODEX_HOME)
+        ? WARM_CODEX_HOME
+        : mkdtempSync(join(tmpdir(), "accept-codex-host-"));
 
     const envoyMcpPath = join(ENVOY_PLUGIN_DIR, "envoy-mcp.ts");
     const dispatchMcpPath = join(DISPATCH_PLUGIN_DIR, "dispatch-mcp.ts");

@@ -17,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -678,11 +678,11 @@ func TestAHeadWhoseUnmarkedRecordItsReadNamesIsStampedAndNotReadAgain(t *testing
 	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"test": {Name: "test", CheckRunID: 1, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -912,9 +912,9 @@ func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[VerifyCaller] != 2 || core[githubrate.Other] != 0 {
-		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, VerifyCaller, githubrate.Other)
+	if len(core) != 1 || core[VerifyCaller] != 2 {
+		t.Fatalf("the read request's calls counted %v, want only its two reads (check runs, check suites) under %s",
+			core, VerifyCaller)
 	}
 }
 
@@ -1241,7 +1241,7 @@ func (h *harness) expireRecord(repository string, number int64, sha string) {
 	if !ok {
 		h.t.Fatalf("%q is no owner/name", repository)
 	}
-	if err := h.ciBucket().Purge(cistore.Key(owner, name, strconv.FormatInt(number, 10), sha)); err != nil {
+	if err := h.ciBucket().Purge(cirecord.Key(owner, name, strconv.FormatInt(number, 10), sha)); err != nil {
 		h.t.Fatalf("expire the record of %s#%d at %s: %v", repository, number, sha, err)
 	}
 	h.exec(`update pull_request_heads set ci_record_expires_at = now() - interval '1 second' where repo = $1 and number = $2`, repository, number)
@@ -1367,12 +1367,7 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 			return 0, true
 		default:
 		}
-		var waiting int
-		if err := h.pool.QueryRow(h.ctx, `
-			select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
-		`).Scan(&waiting); err != nil {
-			h.t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
-		}
+		waiting := h.advisoryLockWaiters()
 		return waiting, waiting > 0
 	})
 	select {
@@ -1381,6 +1376,16 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 	default:
 		return false, pushed
 	}
+}
+
+func (h *harness) advisoryLockWaiters() (waiting int) {
+	h.t.Helper()
+	if err := h.pool.QueryRow(h.ctx, `
+		select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
+	`).Scan(&waiting); err != nil {
+		h.t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
+	}
+	return waiting
 }
 
 // errNoProbe is a look into the bucket a probingWriter answers with a failure, as a bucket that
@@ -1431,13 +1436,13 @@ func (w *probingWriter) look(owner, repo, number, sha string) (failing, carried 
 	return w.failing[key], w.carried[key]
 }
 
-func (w *probingWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+func (w *probingWriter) CarriesHead(owner, repo, number, sha string) (cirecord.Carriage, error) {
 	failing, carried := w.look(owner, repo, number, sha)
 	switch {
 	case failing:
-		return cistore.Carriage{}, errNoProbe
+		return cirecord.Carriage{}, errNoProbe
 	case carried:
-		return cistore.Carriage{Carried: true, Created: time.Now()}, nil
+		return cirecord.Carriage{Carried: true, Created: time.Now()}, nil
 	}
 	return w.Writer.CarriesHead(owner, repo, number, sha)
 }
@@ -1573,7 +1578,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				t.Fatalf("the head is %+v before the pass, want it stamped", got)
 			}
 			ctx, cancel := context.WithCancel(h.ctx)
-			h.reconciler.hooks = &passHooks{expiryChecked: cancel}
+			setAfterExpiryCheck(t, h.reconciler, cancel)
 			mark, sent := h.lastMark(), h.github.count()
 
 			h.reconciler.Pass(ctx)
@@ -1623,7 +1628,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		refreshed := false
-		h.reconciler.hooks = &passHooks{beforeClear: func(cleared unreadHead) {
+		setBeforeClear(t, h.reconciler, func(cleared unreadHead) {
 			if cleared.sha != pull.sha || refreshed {
 				return
 			}
@@ -1632,7 +1637,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			h.post("check_run", webhookFor("check_run", runAt(pull, 2, "ci-ok", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
 			h.exec(`update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, now() + interval '1 hour') where repo = $1 and number = $2`,
 				gitHubRepository, pull.number)
-		}}
+		})
 		mark := h.lastMark()
 
 		h.pass()
@@ -1645,7 +1650,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			t.Fatalf("the head after the clear is %+v, want its stamp and the refreshed record's deadline untouched", row)
 		}
 
-		h.reconciler.hooks = nil
+		setBeforeClear(t, h.reconciler, nil)
 		h.expireRecord(gitHubRepository, pull.number, pull.sha)
 		mark = h.lastMark()
 		h.pass()
@@ -1940,11 +1945,11 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h := newHarness(t, verdictAppID)
 		h.besideAListenerThatMarksRecords()
 		h.listHead()
-		h.putOlderListenerRecord(cistore.State{
-			Checks: map[string]cistore.Check{
+		h.putOlderListenerRecord(cirecord.State{
+			Checks: map[string]cirecord.Check{
 				"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 			},
-			Suites:      map[string]cistore.Suite{},
+			Suites:      map[string]cirecord.Suite{},
 			LastEventAt: h.ciClock.Now().UnixMilli(),
 		})
 		h.issueInRepository(gitHubRepository, 7)
@@ -2014,11 +2019,11 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			}
 			h.listHead()
 			if row.record {
-				h.putOlderListenerRecord(cistore.State{
-					Checks: map[string]cistore.Check{
+				h.putOlderListenerRecord(cirecord.State{
+					Checks: map[string]cirecord.Check{
 						"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 					},
-					Suites:      map[string]cistore.Suite{},
+					Suites:      map[string]cirecord.Suite{},
 					LastEventAt: h.ciClock.Now().UnixMilli(),
 				})
 			}
@@ -2304,10 +2309,10 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, pull.number, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 		}
 		var listed []unreadHead
-		h.reconciler.hooks = &passHooks{headsListed: func(heads []unreadHead) {
+		setAfterHeadsListed(t, h.reconciler, func(heads []unreadHead) {
 			listed = heads
 			h.push(gitHubRepository, moved.number, moved.sha, pushed.sha)
-		}}
+		})
 		sent := h.github.count()
 
 		h.pass()
@@ -2362,11 +2367,11 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 		h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
 		var done <-chan error
 		early := false
-		h.reconciler.hooks = &passHooks{headLocked: func(_ string, number int, sha string) {
+		setAfterHeadLocked(t, h.reconciler, func(_ string, number int, sha string) {
 			if sha == pull.sha {
 				early, done = h.pushWhileLocked(gitHubRepository, int64(number), pull.sha, pushed.sha)
 			}
-		}}
+		})
 
 		h.pass()
 

@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -145,7 +144,7 @@ func builtInBlockNode(value BlockSchema, name string) bool {
 	if isInlineNodeType(name) {
 		return false
 	}
-	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaElement) bool { return node.Name == name })
+	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == name })
 }
 
 func validBlockContentRule(rule BlockContentRule) bool {
@@ -492,38 +491,24 @@ func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
 }
 
 func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
-	return attr.Default != nil && !attr.Server && creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
+	return active.Load().writesDefault(typ.Name, attr)
 }
 
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
+func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
-		if _, present := attrs[attr.Name]; present {
+		if _, present := attrs[attr.Name]; present || !m.writesDefault(typ.Name, attr) {
 			continue
 		}
-		if value, ok := writtenDefault(typ, attr); ok {
-			if attrs == nil {
-				attrs = make(BlockValues, len(typ.Attributes))
-			}
-			attrs[attr.Name] = value
+		if attrs == nil {
+			attrs = make(BlockValues, len(typ.Attributes))
 		}
+		attrs[attr.Name] = cloneSchemaValue(attr.Default)
 	}
 	return attrs
-}
-
-func TypedBlockAttributes(node *Node) []blockwire.BlockAttributeValue {
-	typ, ok := typedBlock(node.Type)
-	if !ok {
-		return nil
-	}
-	values, err := typedAttributeValues(node, typ)
-	if err != nil {
-		return nil
-	}
-	return values
 }
 
 func (a BlockAttributeSchema) InMarkdown() bool {
@@ -572,36 +557,9 @@ func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.Bl
 	parts := make([]string, 0, len(values)+1)
 	parts = append(parts, TypedBlockIDAttribute(id))
 	for _, value := range values {
-		parts = append(parts, formatDirectiveAttribute(value.Name, value.Value))
+		parts = append(parts, TypedBlockAttribute(value.Name, value.Value))
 	}
 	return strings.Join(parts, " "), values, nil
-}
-
-func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string {
-	parts := make([]string, 0, len(attrs))
-	if id, _ := attrs[BlockIDAttr].(string); id != "" {
-		parts = append(parts, TypedBlockIDAttribute(id))
-	}
-	typ, _ := typedBlock(blockType)
-	for _, attribute := range typ.Attributes {
-		if value, ok := attrs[attribute.Name].(string); ok {
-			parts = append(parts, formatDirectiveAttribute(attribute.Name, value))
-		}
-	}
-	if len(parts) != len(attrs) {
-		for _, name := range slices.Sorted(maps.Keys(attrs)) {
-			if name != BlockIDAttr && !typ.Attributes.Has(name) {
-				if value, ok := attrs[name].(string); ok {
-					parts = append(parts, formatDirectiveAttribute(name, value))
-				}
-			}
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-func formatDirectiveAttribute(name, value string) string {
-	return name + `="` + escapeDirectiveAttribute(value) + `"`
 }
 
 func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchema, value any) (string, error) {

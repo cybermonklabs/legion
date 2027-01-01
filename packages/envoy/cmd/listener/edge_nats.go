@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -37,11 +38,11 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 		}
 		return nil
 	})
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), bus.WithSourceCheck(cfg.SourceCheck), readStream}, publishAckWaitOptions(), start.options())...)
 }
 
-func connectRelaySockets(cfg config.Service, edge *edgeGrant, dialOptions []bus.ConnectOption) (*bus.Client, error) {
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, dialOptions)...)
+func connectRelaySockets(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, start.options())...)
 }
 
 type streamReadFailed struct{ err error }
@@ -75,6 +76,7 @@ func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time
 	reconnected := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	defer conn.RemoveStatusListener(reconnected)
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
+	eventline.APIError("streamReader.present", "STREAM.INFO", err)
 	switch {
 	case err == nil:
 		return nil

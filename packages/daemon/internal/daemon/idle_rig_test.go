@@ -64,6 +64,7 @@ type idleWakeRig struct {
 	natsURL      string
 	js           jetstream.JetStream
 	board        *liveDispatch
+	tasks        *idleRigTaskWork
 	kube         *issueSandboxAPI
 	second       *issueSandboxAPI
 	kubeconfigs  map[*issueSandboxAPI]string
@@ -108,12 +109,14 @@ type idleRigOptions struct {
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
 	releaseTiming            projectReleaseTiming
-	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
 	unpacedKubeRequests      bool
 	workspaces               bool
 	secondCluster, aimSecond bool
+	natsURL                  string
+	listenerName             string
+	daemonHooks              func(*overrides)
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
 	launchTools              func(*sandbox.Options)
@@ -127,11 +130,12 @@ type idleRigOptions struct {
 }
 
 type idleRigSeed struct {
-	name     string
-	roles    []claim.Role
-	pull     bool
-	plan     *idleRigPlan
-	heldBack bool
+	name        string
+	roles       []claim.Role
+	pull        bool
+	plan        *idleRigPlan
+	heldBack    bool
+	withoutTask bool
 }
 
 func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
@@ -167,11 +171,7 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 		}
 	}
 	rig := newIdleRigWith(t, options, seeds...)
-	if options.parallelStarts {
-		rig.launchAtOnce()
-	} else {
-		rig.launchAll()
-	}
+	rig.launchAll()
 	return rig
 }
 
@@ -181,8 +181,15 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
 	}
-	natsURL := testnats.URL(t)
-	listener := startIdleRigListener(t, natsURL, "idlerig", options.ListenerEnv...)
+	natsURL := options.natsURL
+	if natsURL == "" {
+		natsURL = testnats.URL(t)
+	}
+	listenerName := options.listenerName
+	if listenerName == "" {
+		listenerName = "idlerig"
+	}
+	listener := startIdleRigListener(t, natsURL, listenerName, options.ListenerEnv...)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
@@ -213,6 +220,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
+	rig.tasks = newIdleRigTaskWork(rig)
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -265,6 +273,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		if child {
 			tree = rig.issue(parent).key
 		}
+		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -327,27 +336,7 @@ func (r *idleWakeRig) launchAll() {
 		if issue.heldBack != nil {
 			continue
 		}
-		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
-			r.awaitChildrenWait(issue, children)
-			continue
-		}
 		r.launch(issue)
-	}
-}
-
-func (r *idleWakeRig) launchAtOnce() {
-	r.t.Helper()
-	var starts []idleRigIssue
-	for _, issue := range r.issues {
-		if len(r.childrenOf(r.options.Parents, issue)) == 0 {
-			starts = append(starts, issue)
-		}
-	}
-	r.launchIssues(starts...)
-	for _, issue := range r.issues {
-		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
-			r.awaitChildrenWait(issue, children)
-		}
 	}
 }
 
@@ -431,7 +420,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -449,6 +438,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
+	r.board.mu.Lock()
+	revision := r.board.lastSeq(key)
+	r.board.mu.Unlock()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -459,17 +451,14 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: root, Rank: "U",
+			DispatchStatus: "in_progress", HandedOver: root, Rank: "U", LastDispatchSeq: revision,
 		}, phase.Implementing); err != nil {
 			return err
-		}
-		if !root {
-			return nil
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		if !seed.pull {
+		if !root || !seed.pull {
 			return nil
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -497,6 +486,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
+		if !seed.withoutTask {
+			r.tasks.give(ctx, st, key, role, revision)
+		}
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
@@ -585,6 +577,9 @@ func (r *idleWakeRig) boot() {
 	o.storeTracer = r.options.storeTracer
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
+	}
+	if r.options.daemonHooks != nil {
+		r.options.daemonHooks(&o)
 	}
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, o))
@@ -827,7 +822,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
+	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
@@ -963,50 +958,6 @@ func (r *idleWakeRig) launchIssues(issues ...idleRigIssue) {
 	})
 }
 
-func (r *idleWakeRig) childrenOf(parents map[string]string, parent idleRigIssue) []idleRigIssue {
-	var children []idleRigIssue
-	for _, issue := range r.issues {
-		if name, child := parents[issue.name]; child && name == parent.name {
-			children = append(children, issue)
-		}
-	}
-	return children
-}
-
-func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
-	r.t.Helper()
-	defer func() {
-		if r.t.Failed() {
-			r.t.Log(r.diagnose())
-		}
-	}()
-	keys := make([]string, 0, len(children))
-	for _, child := range children {
-		keys = append(keys, child.key)
-	}
-	var read *record.Issue
-	idleRigEventually(r.t, "the parent "+parent.key+" standing in awaiting_children on its open children "+strings.Join(keys, ", ")+", or a role of it registering", func() bool {
-		if r.agents.role(parent.key, string(parent.role)).Registered > 0 {
-			return true
-		}
-		read = readIssue(r.t, r.pool, parent.key)
-		return read.Phase == phase.AwaitingChildren && read.ChildrenWait != nil
-	})
-	if seen := r.agents.role(parent.key, string(parent.role)); seen.Registered > 0 {
-		r.t.Fatalf("the parent %s ran its %s (%d registrations, session %q) while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
-			parent.key, parent.role, seen.Registered, seen.Session, keys)
-	}
-	for _, key := range keys {
-		if !slices.Contains(read.ChildrenWait.Children, key) {
-			r.t.Fatalf("the parent %s waits in awaiting_children on the children %v, want each of its open children %v", parent.key, read.ChildrenWait.Children, keys)
-		}
-	}
-	if r.kube.pod(parent.pod) || r.kube.sandbox(parent.pod) != nil {
-		r.t.Fatalf("the parent %s waits in awaiting_children on %v and has a pod (%t) or a Sandbox (%t): no role of a waiting parent works (dispatch://INFRA-3320 R9)",
-			parent.key, keys, r.kube.pod(parent.pod), r.kube.sandbox(parent.pod) != nil)
-	}
-}
-
 func (r *idleWakeRig) diagnose() string {
 	daemonLog := strings.Split(strings.TrimSpace(r.logs.String()), "\n")
 	if len(daemonLog) > 40 {
@@ -1062,25 +1013,25 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	})
 }
 
-func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
-	r.t.Helper()
-	data, err := json.Marshal(map[string]any{
+func idleRigNotification(subject, source, eventID, payload string) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
 		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
 		"payload": payload, "trace_id": eventID + "-trace",
 	})
+}
+
+func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
+	r.t.Helper()
+	data, err := idleRigNotification(subject, source, eventID, payload)
 	if err != nil {
 		r.t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
-	if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
+	ack, err := r.js.Publish(context.Background(), subject, data)
+	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
-}
-
-func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
-	r.t.Helper()
-	stored, eventID := r.board.storeNext(event)
-	r.publish(subject, "dispatch", eventID, string(stored))
+	return ack.Sequence
 }
 
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {

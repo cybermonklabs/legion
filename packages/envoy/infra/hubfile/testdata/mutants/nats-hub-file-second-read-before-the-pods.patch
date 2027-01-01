@@ -1,0 +1,28 @@
+# nats-hub-file-second-read-before-the-pods: the StatefulSet is read again before its pods, so a change while they are read is passed over.
+# package: ./infra/hubfile/
+# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver
+# must fail: TestAHubThatCannotBeReadAgainIsNotPassedOver
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -93,6 +93,10 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	after, err := statefulSetOf(ctx, client, namespace, statefulSet)
++	if err != nil {
++		return nil, err
++	}
+ 	first, count := kubeclient.DeclaredRange(hub)
+ 	selector, err := metav1.LabelSelectorAsSelector(hub.Spec.Selector)
+ 	if err != nil {
+@@ -117,10 +121,6 @@
+ 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, err)
+ 		}
+ 	}
+-	after, err := statefulSetOf(ctx, client, namespace, statefulSet)
+-	if err != nil {
+-		return nil, err
+-	}
+ 	switch found := len(files); {
+ 	case after.ResourceVersion != hub.ResourceVersion:
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s changed while its pods were read, so its status does not tell which pods it has: read them again", namespace, statefulSet)

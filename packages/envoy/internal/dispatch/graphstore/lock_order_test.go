@@ -127,12 +127,7 @@ func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, n
 		return err
 	}
 	project := lockOrderProj
-	event, err := f.broker.Append(ctx, tx, model.Event{
-		ProjectKey: &project,
-		Type:       "graph.written",
-		Actor:      model.Actor{Kind: "user", ID: "alice"},
-		Payload:    map[string]any{},
-	})
+	event, err := f.broker.Append(ctx, tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project}, model.Actor{Kind: "user", ID: "alice"}, model.ProjectUpdatedEventPayload{}))
 	if err != nil {
 		return err
 	}
@@ -392,6 +387,15 @@ var storeWriters = []struct {
 	}},
 	{name: "WriteArms", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
 		arms, params, err := WriteArms(1, nodes, tuples, nil)
+		if err != nil {
+			return err
+		}
+		_, err = conn.Exec(ctx, "with "+arms+"\nselect 1", params...)
+		return err
+	}},
+	{name: "WriteArmsWhere", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
+		relations, values := splitTuples(tuples)
+		arms, params, err := WriteArmsWhere(1, nodes, values, nil, ConditionalTuples{Where: "true", Tuples: relations})
 		if err != nil {
 			return err
 		}

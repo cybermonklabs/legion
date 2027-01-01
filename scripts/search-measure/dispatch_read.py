@@ -6,14 +6,17 @@ routes, so no URL and no token is ever written into this repository:
 
 - Through `dispatch proxy` (`dispatch proxy --help`): where DISPATCH_PROXY_SOCKET is set, the
   caller names no token, and the server is DISPATCH_URL, each GET goes to that unix socket with no
-  bearer, and the proxy sends it to the session's Dispatch with the session's broker token.
+  bearer, and the proxy sends it to the session's Dispatch with the session's broker token. The
+  proxy sends no /healthz, which Dispatch answers without a credential, so that GET goes
+  straight to DISPATCH_URL with none.
 - Through the local `dispatch` command (`dispatch api --path <path>`): where DISPATCH_SEARCH_CLI
   is 1, the server is the session's own Dispatch and the caller names no token, each GET runs as
   that command, which signs the request with the session's own sign-in. The command takes the
   same path this client would send, answers its JSON on standard output, and reports a refusal on
   standard error, which this client raises as DispatchRefused with the status the command names.
   A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
-  this way and no other.
+  this way and no other. Of the paths with a query it takes only those whose query names an
+  include or a page.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
@@ -38,6 +41,7 @@ import urllib.request
 
 SEARCH_QUALITY_VERSION = "1"
 SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
+LIST_LIMIT = 200
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -125,6 +129,10 @@ class ReadOnlyDispatch:
         # so the first JSON value is taken and whatever follows it is left alone.
         return self._get(path, tries, _one_json)
 
+    def get_page(self, path, tries=5):
+        """The answer, and the target of the page after it: None where the answer links to none."""
+        return self._get(path, tries, lambda answer: (_one_json(answer), _next_target(answer.headers)))
+
     def get_bytes(self, path, tries=5):
         # A file version's bytes are the answer itself, so nothing is stripped from them.
         return self._get(path, tries, lambda answer: answer.read(), raw=True)
@@ -137,6 +145,8 @@ class ReadOnlyDispatch:
         send = self._send_proxied if self.proxy_socket else (self._send_cli if self.cli else self._send)
         if self.cli:
             send = functools.partial(self._send_cli, raw=raw)
+        if self.proxy_socket and path == "/healthz":
+            send = self._send_open
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
@@ -145,10 +155,11 @@ class ReadOnlyDispatch:
             except DispatchRefused:
                 raise
             except urllib.error.HTTPError as error:
-                body = error.read()[:400].decode("utf-8", "replace")
+                whole = error.read()
+                body = whole[:400].decode("utf-8", "replace")
                 last, status = f"{error.code} {body}", error.code
                 if error.code < 500:
-                    raise DispatchRefused(error.code, body) from error
+                    raise DispatchRefused(error.code, body, _problem_code(whole)) from error
             except Exception as error:  # noqa: BLE001 - a transport error is worth another try
                 last, status = repr(error), None
         raise DispatchUnanswered(path, status, last)
@@ -157,6 +168,11 @@ class ReadOnlyDispatch:
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
 
         request.add_unredirected_header("Authorization", "Bearer " + self.token)
+        with self.opener.open(request, timeout=self.timeout) as answer:
+            return decode(answer)
+
+    def _send_open(self, path, headers, decode):
+        request = urllib.request.Request(self.base + path, headers=headers, method="GET")
         with self.opener.open(request, timeout=self.timeout) as answer:
             return decode(answer)
 
@@ -169,12 +185,13 @@ class ReadOnlyDispatch:
         the one that code names, and None where the map does not name it. No token is read, named
         or printed here: the command holds the session's credential.
         """
-        if "?" in path:
+        query = urllib.parse.urlsplit(path).query
+        if not {name for name, _ in urllib.parse.parse_qsl(query, keep_blank_values=True)} <= _CLI_QUERY_KEYS:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
-            # query, which can hold a person's or an agent's search words, does not go this way.
+            # query that can hold a person's or an agent's search words does not go this way.
             # This refusal names no path, so the query reaches no message of this client either.
-            raise DispatchRefused(None, "a path with a query does not go through the dispatch "
-                                        "command; name a token for this read")
+            raise DispatchRefused(None, "a path whose query names more than an include or a page does "
+                                        "not go through the dispatch command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
@@ -187,25 +204,25 @@ class ReadOnlyDispatch:
             "utf-8", "replace")) else (done.stderr.strip() and done.stderr or done.stdout)
         body = spoken[:400].decode("utf-8", "replace")
         seen = _cli_warnings(spoken)[:400].decode("utf-8", "replace")
+        code = _cli_code(seen)
         # The command states the status of the answer it could not use, so the code word is read
         # only where it did not: an older command, or a failure that reached no server.
         spoken_status = _spoken_status(done.stderr[:4000].decode("utf-8", "replace"))
         if spoken_status is not None:
             if spoken_status < 500:
-                raise DispatchRefused(spoken_status, body)
+                raise DispatchRefused(spoken_status, body, code)
             raise urllib.error.HTTPError(self.base + path, spoken_status, body, None,
                                          io.BytesIO(spoken[:400]))
         status = _cli_status(seen)
-        if status is None and _cli_code(seen) in _CLI_RETRY_CODES:
+        if status is None and code in _CLI_RETRY_CODES:
             # The server answers this code with more than one status and every one of them is a
             # server failure, so the number is unknown and the decision is not: try it again, and
             # report it unanswered with no status rather than under a number it may not have had.
             raise _CLIRetry(body or f"dispatch api exited {done.returncode}")
-        if status is None or status >= 500:
-            # A 5xx is worth another try, as it is on the other routes; a code that names no
-            # status keeps its words and is not tried again, since the command already refused it.
-            if status is None:
-                raise DispatchRefused(None, body or f"dispatch api exited {done.returncode}")
+        if status is None or status < 500:
+            # A code that names no status keeps its words and is not tried again, since the
+            # command already refused it; a 5xx is worth another try, as it is on the other routes.
+            raise DispatchRefused(status, body or f"dispatch api exited {done.returncode}", code)
         raise urllib.error.HTTPError(self.base + path, status, body, None,
                                      io.BytesIO(spoken[:400]))
 
@@ -229,40 +246,106 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
+_CLI_QUERY_KEYS = frozenset({"include", "limit", "offset"})
+
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
 # and the command exposes no status of its own, so the code word is the only machine-readable
 # source. A code of the form HTTP_<number> carries its own status. A code this map does not hold
 # is still a refusal, and keeps its own words: the status is then None, and no number is read out
 # of the message, where an issue key, a row count or a year can read as one.
 _CLI_STATUSES = {
-    "ACCOUNT_LACKS_POWER": 502, "ACCOUNT_NOT_LISTED": 502, "ACCOUNT_TOKENS_OFF": 502,
-    "ACCOUNT_TOKEN_EXPIRED": 502, "ACCOUNT_TOKEN_INVALID": 502, "ACCOUNT_TOKEN_TOO_LONG_LIVED":
-    502, "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500, "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
-    "AGENT_SECRETS_UNAVAILABLE": 503, "ASK_STATE_INVALID": 500, "BAD_REQUEST": 400,
-    "BROKER_UNAVAILABLE": 503, "CHECK_RUN_UNREADABLE": 503, "CHECK_STATES_UNSETTLED": 503,
-    "CONFLICT": 409, "DATABASE_BUSY": 503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503,
-    "DOC_SERVICE_UNAVAILABLE": 503, "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503,
-    "FILES_UNREADABLE": 503, "FILE_MISSING": 500,
-    "FILE_STORE_UNCONFIGURED": 503, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED": 503,
-    "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
-    "ISSUER_UNAVAILABLE": 503, "ISSUE_CHECKS_CHANGED": 503, "ISSUE_CHECKS_UNREADABLE": 503,
-    "MEMBER_KIND_UNCHECKABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOTICE_RENDER_FAILED": 500,
-    "NOT_FOUND": 404, "NO_IDENTITY": 401, "OIDC_ISSUER_UNAVAILABLE": 503, "OUTAGE_NOT_READY": 503,
+    "ACCOUNT_LACKS_POWER": 502,
+    "ACCOUNT_NOT_LISTED": 502,
+    "ACCOUNT_TOKENS_OFF": 502,
+    "ACCOUNT_TOKEN_EXPIRED": 502,
+    "ACCOUNT_TOKEN_INVALID": 502,
+    "ACCOUNT_TOKEN_TOO_LONG_LIVED": 502,
+    "ACTOR_SESSION_MISMATCH": 403,
+    "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
+    "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
+    "AGENT_SECRETS_UNAVAILABLE": 503,
+    "ARTIFACT_DELETED": 410,
+    "ARTIFACT_NOT_FOUND": 404,
+    "ASK_NOT_FOUND": 404,
+    "ASK_STATE_INVALID": 500,
+    "BAD_REQUEST": 400,
+    "BROKER_UNAVAILABLE": 503,
+    "CHECK_RUN_UNREADABLE": 503,
+    "CHECK_STATES_UNSETTLED": 503,
+    "COMMENT_NOT_FOUND": 404,
+    "CONFLICT": 409,
+    "DATABASE_BUSY": 503,
+    "DATABASE_UNAVAILABLE": 503,
+    "DEFINE_NO_MODEL": 503,
+    "DOC_SERVICE_UNAVAILABLE": 503,
+    "ENVOY_REFILLING": 503,
+    "ENVOY_UNAVAILABLE": 503,
+    "FENCE_BUSY": 503,
+    "FENCE_NOT_CHECKED": 503,
+    "FILES_UNREADABLE": 503,
+    "FILE_MISSING": 500,
+    "FILE_STORE_UNCONFIGURED": 503,
+    "FORBIDDEN": 403,
+    "GITHUB_APP_UNCONFIGURED": 503,
+    "GITHUB_UNREADABLE": 502,
+    "GONE": 410,
+    "IDENTITY_ERROR": 500,
+    "INTERNAL": 500,
+    "ISSUER_UNAVAILABLE": 503,
+    "ISSUE_CHECKS_CHANGED": 503,
+    "ISSUE_CHECKS_UNREADABLE": 503,
+    "ISSUE_NOT_FOUND": 404,
+    "MEMBER_KIND_UNCHECKABLE": 503,
+    "MESSAGE_NOT_FOUND": 404,
+    "METHOD_NOT_ALLOWED": 405,
+    "NOTICE_RENDER_FAILED": 500,
+    "NOT_FOUND": 404,
+    "NOT_READY": 503,
+    "NO_IDENTITY": 401,
+    "NO_ROUTE": 404,
+    "OIDC_ISSUER_UNAVAILABLE": 503,
+    "OUTAGE_NOT_READY": 503,
     "PAYLOAD_TOO_LARGE": 413,
-    "POD_VIEW_UNAVAILABLE": 503, "PROJECT_ACCESS_UNAVAILABLE": 503, "PROOF_STORE_UNAVAILABLE":
-    503, "RATE_LIMITED": 503, "RECOVERY_UNREADABLE": 503,
-    "REFERENCES_TIMEOUT": 503, "REQUEST_ENDED": 503,
-    "REQUEST_TIMEOUT": 503, "REWRITE_NO_MODEL": 503,
-    "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE": 503, "SEARCH_BUSY": 503,
-    "SEARCH_COVERAGE_FOLD_BEHIND": 503, "SEARCH_COVERAGE_NOT_FILLED": 503,
-    "SEARCH_COVERAGE_TIMEOUT": 503, "SEARCH_ITEMS_NOT_FILLED": 503, "SEARCH_TIMEOUT": 503,
-    "SERVICE_UNAVAILABLE": 503, "SHUTTING_DOWN": 503, "SIGNIN_UNAVAILABLE": 503,
-    "SLOW_WRITE_CUT_OFF": 503, "SOURCE_MAPS_BUSY": 503, "STREAM_UNAVAILABLE": 503,
+    "POD_VIEW_UNAVAILABLE": 503,
+    "PROJECT_ACCESS_UNAVAILABLE": 503,
+    "PROJECT_NOT_FOUND": 404,
+    "PROOF_STORE_UNAVAILABLE": 503,
+    "RATE_LIMITED": 503,
+    "RECOVERY_UNREADABLE": 503,
+    "REFERENCES_TIMEOUT": 503,
+    "REQUEST_ENDED": 503,
+    "REQUEST_TIMEOUT": 503,
+    "REWRITE_NO_MODEL": 503,
+    "RUM_DISABLED": 503,
+    "RUM_INTAKE_UNAVAILABLE": 502,
+    "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE": 503,
+    "SEARCH_BUSY": 503,
+    "SEARCH_COVERAGE_FOLD_BEHIND": 503,
+    "SEARCH_COVERAGE_NOT_FILLED": 503,
+    "SEARCH_COVERAGE_TIMEOUT": 503,
+    "SEARCH_ITEMS_NOT_FILLED": 503,
+    "SEARCH_TIMEOUT": 503,
+    "SERVICE_UNAVAILABLE": 503,
+    "SHUTTING_DOWN": 503,
+    "SIGNIN_UNAVAILABLE": 503,
+    "SLOW_WRITE_CUT_OFF": 503,
+    "SOURCE_MAPS_BUSY": 503,
+    "STREAM_UNAVAILABLE": 503,
     "TASK_TAKE_FLEET_BEHIND": 503,
-    "TEST_HOOK_FAILED": 500, "TIMEOUT": 504, "TOO_MANY": 429, "TOO_MANY_REQUESTS": 429,
-    "TRANSACTION_OUTCOME_UNKNOWN": 503, "TRANSACTION_TIMEOUT": 503, "UNAUTHORIZED": 401,
-    "UNAVAILABLE": 503, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
+    "TEST_HOOK_FAILED": 500,
+    "THREAD_FORBIDDEN": 403,
+    "TIMEOUT": 504,
+    "TOO_MANY": 429,
+    "TOO_MANY_REQUESTS": 429,
+    "TRANSACTION_OUTCOME_UNKNOWN": 503,
+    "TRANSACTION_TIMEOUT": 503,
+    "UNAUTHORIZED": 401,
+    "UNAVAILABLE": 503,
+    "UNPROCESSABLE": 422,
+    "UNPROCESSABLE_ENTITY": 422,
+    "VERSION_NOT_FOUND": 404,
     "WORKFLOW_UNREADABLE": 503,
+    "WRITE_CONFLICT": 503,
 }
 
 # Codes the server answers with more than one status, every one of them a server failure:
@@ -297,30 +380,43 @@ def _cli_warnings(stream):
 def _spoken_status(stderr):
     """The status `dispatch api` stated for an answer it could not use, else None.
 
-    No `dispatch` writes this line today: its `api` command keeps standard error empty on a
-    refusal, and adding the line broke four cases that pin that, in two of its three host modes
-    (run 20261226T165952Z-24ea554ed549-bacc), so the change belongs to that command's own lane.
-    This reader takes the number where a command states it, because the word alone cannot always
-    decide - FILE_STORE_UNAVAILABLE is 502 and 503, DOC_SCHEMA 409 and 500 - and falls back to the
-    word, which is what every command on this box does now.
+    A command that keeps standard error empty on a refusal states none, and its code word then
+    decides. The number is taken where a command states it, because the word alone cannot always
+    decide: FILE_STORE_UNAVAILABLE is 502 and 503, DOC_SCHEMA 409 and 500.
     """
     found = re.findall(r"^dispatch: status: ([1-5][0-9][0-9])\s*$", stderr, re.M)
     return int(found[-1]) if found else None
 
 
 def _cli_code(text):
-    """The code word a `dispatch api` refusal begins with, else None."""
     found = re.match(r"\s*([A-Z][A-Z0-9_]{2,47})\s*:", text)
     return found[1] if found else None
 
 
 def _cli_status(text):
-    """The HTTP status the refusal's code word names, else None, which is not a status."""
     code = _cli_code(text)
     if code is None:
         return None
     named = re.fullmatch(r"HTTP_([1-5][0-9][0-9])", code)
     return int(named[1]) if named else _CLI_STATUSES.get(code)
+
+
+def _problem_code(body):
+    try:
+        code = json.loads(body)["code"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    return code if isinstance(code, str) else None
+
+
+def _next_target(headers):
+    # A proxy may join an answer's Link headers with commas into one value.
+    for value in headers.get_all("Link") or ():
+        for target, parameters in re.findall(r'<([^>]*)>((?:[^",]|"[^"]*")*)', value):
+            named = dict(re.findall(r';\s*([\w*-]+)=("[^"]*"|[^";\s]+)', parameters))
+            if target.startswith("/") and named.get("rel") == '"next"':
+                return target
+    return None
 
 
 def _one_json(answer):
@@ -358,19 +454,26 @@ class _CLIRetry(RuntimeError):
 
 class DispatchRefused(Exception):
     """Dispatch refused the read. status is the HTTP status, or None where the answer named a
-    code with no status of its own; body always holds the words Dispatch refused it with."""
+    code with no status of its own; body always holds the words Dispatch refused it with, and code
+    is the refusal's code, or None where the answer named none."""
 
-    def __init__(self, status, body):
+    def __init__(self, status, body, code=None):
         super().__init__(f"{status if status is not None else 'refused'}: {body}")
         self.status = status
         self.body = body
+        self.code = code
+
+
+class AnswerMalformed(RuntimeError):
+    """A 200 answer that is no page, on a route whose answer is one."""
 
 
 class DispatchUnanswered(RuntimeError):
-    """Every try of a GET failed. status is the last try's HTTP status, None for a transport error.
+    """Dispatch gave no whole answer: every try of a GET failed, or a list ended before its total.
 
-    The message names the path, which for a search holds the query: a record that must carry no
-    Dispatch text keeps the class and the status alone.
+    status is the last answer's HTTP status, None for a transport error. The message names the path,
+    which for a search holds the query: a record that must carry no Dispatch text keeps the class and
+    the status alone.
     """
 
     def __init__(self, path, status, last):
@@ -392,11 +495,46 @@ def _token():
     return token
 
 
+def program_wrong(error):
+    """Whether error says that the program and the server disagree on what is served.
+
+    That is so for every item, so it is never one item that cannot be read.
+    """
+    return isinstance(error, AnswerMalformed) or (
+        isinstance(error, DispatchRefused) and error.code in ("NO_ROUTE", "QUERY_KEY_UNKNOWN"))
+
+
+def page_of(answer, route):
+    """The items and the total of a list's or a search's 200 answer. A refusal names route, which
+    holds no query."""
+    items, total = (answer.get("items"), answer.get("total")) if isinstance(answer, dict) else (None, None)
+    if not isinstance(items, list) or type(total) is not int:
+        raise AnswerMalformed(f"GET {route} answered 200 without a list of items and their total")
+    return items, total
+
+
+def read_items(client, path):
+    """Every row of a list that keeps its order while it is read, a page at a time.
+
+    A list that ends with fewer rows than a page of it counted is refused.
+    """
+    rows, total = [], 0
+    while True:
+        items, counted = page_of(client.get(f"{path}?limit={LIST_LIMIT}&offset={len(rows)}"), path)
+        rows.extend(items)
+        total = max(total, counted)
+        if len(rows) >= total:
+            return rows
+        if not items:
+            raise DispatchUnanswered(path, 200, f"the list counts {total} items, and its pages held {len(rows)}")
+
+
 def pmap(function, items, workers=12, label=None, every=200):
     """function over items, workers at a time, answers in the order of items.
 
     An item whose call raises keeps its exception as the answer, so one unreachable issue never
-    ends a harvest; the caller counts them.
+    ends a harvest; the caller counts them. An exception that is so for every item (program_wrong)
+    is raised instead, and no further item is asked for.
     """
     answers = [None] * len(items)
     work = queue.Queue()
@@ -404,9 +542,10 @@ def pmap(function, items, workers=12, label=None, every=200):
         work.put(index)
     done = [0]
     lock = threading.Lock()
+    wrong = []
 
     def worker():
-        while True:
+        while not wrong:
             try:
                 index = work.get_nowait()
             except queue.Empty:
@@ -415,6 +554,8 @@ def pmap(function, items, workers=12, label=None, every=200):
                 answers[index] = function(items[index])
             except Exception as error:  # noqa: BLE001 - kept as this item's answer
                 answers[index] = error
+                if program_wrong(error):
+                    wrong.append(error)
             with lock:
                 done[0] += 1
                 if label and done[0] % every == 0:
@@ -425,6 +566,8 @@ def pmap(function, items, workers=12, label=None, every=200):
         thread.start()
     for thread in threads:
         thread.join()
+    if wrong:
+        raise wrong[0]
     return answers
 
 

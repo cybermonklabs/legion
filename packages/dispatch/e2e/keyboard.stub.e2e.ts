@@ -24,7 +24,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/d62e19a3-d1d2-4ef5-a18d-f04224563edc",
+    request: "GET //stub/api/v1/asks/{uuid}",
     row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
   },
   {
@@ -269,7 +269,7 @@ boardTest(
       "Writing",
     ]);
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
-    await expect(writing.getByRole("listitem")).toHaveCount(15);
+    await expect(writing.getByRole("listitem")).toHaveCount(16);
     await expect(writing.locator("kbd")).toHaveText([
       "Ctrl+Enter",
       "Enter",
@@ -278,6 +278,7 @@ boardTest(
       "/",
       "!",
       "@",
+      "Alt+↓",
       "#",
       "[[",
       "Enter",
@@ -291,8 +292,12 @@ boardTest(
       "Control+M",
       "Shift+Tab",
     ]);
-    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(15);
+    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(16);
     for (const [label, keys] of [
+      [
+        "With the cursor inside a saved date in an editable document, reopen the date picker",
+        ["Alt+↓"],
+      ],
       [
         "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
         ["Enter", "Shift+Enter"],
@@ -303,8 +308,8 @@ boardTest(
       ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
-      ["Leave a list to the next control", ["Control+M", "Tab"]],
-      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+      ["Leave the text to the next control", ["Control+M", "Tab"]],
+      ["Leave the text to the previous control", ["Control+M", "Shift+Tab"]],
     ] as const) {
       const row = writing.getByRole("listitem").filter({ hasText: label });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);

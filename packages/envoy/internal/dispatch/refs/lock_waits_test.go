@@ -4,8 +4,10 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -71,5 +73,28 @@ func TestTheExcerptsOweLockWaitsPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a document's mention rows (ClearExcerpts)", Hold: owe, Wait: owe},
+	})
+}
+
+// A write of an item's windows waits for the window input tables past the role's default
+// statement_timeout and gives its transaction back the bound in force before
+// (store.WriteBatch.QueueLockWait): a writer ahead holds the vectors table through its whole
+// transaction (storetest.RequireLockWaitsPastTheRolesDefault). The windows' own statement keeps
+// its bound of its own (windowsStatementTimeout).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheWindowWritesTableLockWaitsPastTheRolesDefault(t *testing.T) {
+	database := storetest.Open(t)
+	hold := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `lock table embeddings in access exclusive mode`)
+		return err
+	}
+	owner := uuid.NewString()
+	windows := []itemblocks.Window{{IDSuffix: "b1", Covers: []string{"b1"}, Text: "A held window"}}
+	write := func(ctx context.Context, tx pgx.Tx) error {
+		return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, blockState{query: `select 'v1'::text as block_state`})
+	}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{Name: "an item's window input tables (queueWindowsBounded)", Hold: hold, Wait: write},
 	})
 }

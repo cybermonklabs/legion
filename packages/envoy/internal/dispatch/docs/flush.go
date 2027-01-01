@@ -32,11 +32,12 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		})
 		return point, pointRead{}, false, nil
 	}
+	schema := pmdoc.ServedSchema()
 	live.View(func(view *crdt.ApplyView) {
 		point.seq = rendering.seq
 		read.mark = forkReadMark{roomPoint: point}
-		if rendering.rendering != nil {
-			read.markdown = &rendering.rendering.markdown
+		if rendering.rendering.madeUnder(schema) {
+			read.rendering = rendering.rendering
 		}
 		take(point, view)
 	})
@@ -44,9 +45,7 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 }
 
 func (s *Service) drainReadPoint(room string, rendering *roomRendering, seq uint64) (settles bool) {
-	if hook := s.commitHooks.beforeReadPointDrain.Load(); hook != nil {
-		(*hook)(room)
-	}
+	s.commitHooks.readPointDrain(room)
 	_, before, after := rendering.drain(seq)
 	s.armDrainedSettle(room, after)
 	return before.settles
@@ -72,9 +71,7 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 		if at != nil && *at != point {
 			return
 		}
-		if hook := s.commitHooks.afterForkPointPosition.Load(); hook != nil {
-			(*hook)(room)
-		}
+		s.commitHooks.forkPointPosition(room)
 		fork = view.Clone(forkOptions(client)...)
 	})
 	if settles {
@@ -212,7 +209,7 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 }
 
 func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass) {
-	state, taking, stored := s.measureUnstored(flush.room, flush.cursor, flush.through, through, s.beforeFlushMeasure)
+	state, window, taking := s.unstoredClasses(flush.room, flush.cursor, flush.through, through)
 	if state == nil {
 		return nil, nil
 	}
@@ -221,6 +218,8 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	if len(taking) == 0 {
 		return nil, nil
 	}
+	s.serviceSeams.runBeforeFlushMeasure(flush.room)
+	stored := storedClasses(flush.room, window, taking)
 	updates := make([]BrowserUpdate, len(taking))
 	for index, class := range taking {
 		updates[index] = BrowserUpdate{
@@ -236,10 +235,10 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	return updates, taking
 }
 
-func (s *Service) measureUnstored(room string, cursor *roomCursor, after, through uint64, measure func(room string)) (*roomState, []*queuedClass, []storedClass) {
+func (s *Service) unstoredClasses(room string, cursor *roomCursor, after, through uint64) (*roomState, shadowWindow, []*queuedClass) {
 	state := s.lockExistingState(room)
 	if state == nil {
-		return nil, nil, nil
+		return nil, shadowWindow{}, nil
 	}
 	var classes []*queuedClass
 	for _, class := range state.updateClasses {
@@ -250,13 +249,7 @@ func (s *Service) measureUnstored(room string, cursor *roomCursor, after, throug
 	}
 	window := state.shadowWindowLocked()
 	s.unlockState(room, state)
-	if len(classes) == 0 {
-		return state, nil, nil
-	}
-	if measure != nil {
-		measure(room)
-	}
-	return state, classes, storedClasses(room, window, classes)
+	return state, window, classes
 }
 
 func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, first persistence.Version) {

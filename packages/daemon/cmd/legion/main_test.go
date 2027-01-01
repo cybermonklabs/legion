@@ -94,6 +94,10 @@ func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--test-claude-description-mcp" {
+		serveClaudeDescriptionMCP(os.Stdin, os.Stdout)
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
 		if err := privateNamesGraphQLStdin(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -2380,7 +2384,6 @@ func TestPlainStateNamesTheConsumerNamingMode(t *testing.T) {
 	for _, tc := range []struct {
 		name, settings, want string
 	}{
-		{name: "fresh", settings: `,"settings":{"consumer_names":"fresh"}`, want: "durable consumer names: fresh\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
 		{name: "fixed", settings: `,"settings":{"consumer_names":"fixed"}`, want: "durable consumer names: fixed\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
 		{name: "a daemon from before the setting", want: "durable consumer names: fixed\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
 	} {

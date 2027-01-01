@@ -25,9 +25,10 @@ export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCA
 rm -f -- "$out/trim.txt"
 """
 
-_BUILD = _script("GoStdlibCache", """source=$PWD/$3
-files=$4
-shift 4
+_BUILD = _script("GoStdlibCache", """files=$3
+trimpath=$4
+source=${5:+$PWD/$5}
+shift 5
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 """, """# Go keys its package index by GOROOT's path and the sources' modification times.
@@ -35,14 +36,14 @@ find "$tmp/sdk/src" -type f -exec touch -m -d @0 {} +
 # Each process that go starts inherits the descriptor, so the path is right in all of them.
 exec 9<"$tmp/sdk"
 export GOROOT=/proc/self/fd/9
-"$GOROOT/bin/go" build "$@"
-# go test builds a main package and vets every dependency, which no list of packages can name. A
-# standard package has the same path in every build; a module made here would not.
-"$GOROOT/bin/go" test -c -o /dev/null errors
-"$GOROOT/bin/go" build -trimpath crypto/sha256 encoding/json go/parser
-# The source replay case runs Go with -trimpath from a materialized registry.
-cp -L "$source" .
-"$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
+"$GOROOT/bin/go" build "$trimpath" "$@"
+"$GOROOT/bin/go" test "$trimpath" -c -o /dev/null testing/synctest
+if [ -n "$source" ]; then
+    "$GOROOT/bin/go" build -trimpath crypto/sha256 encoding/json go/parser
+    # The source replay case runs Go with -trimpath from a materialized registry.
+    cp -L "$source" .
+    "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
+fi
 """)
 
 _CGO_BUILD = _script("GoCgoStdlibCache", """zig_out=$PWD/$3
@@ -179,11 +180,18 @@ def _env(toolchain, cgo):
 def _go_stdlib_cache_impl(ctx):
     toolchain, inputs, files = _sdk_inputs(ctx)
     cache = ctx.actions.declare_directory(ctx.label.name)
+    source = [ctx.file.source_program] if ctx.file.source_program else []
     ctx.actions.run_shell(
         outputs = [cache],
-        inputs = depset([ctx.file.source_program], transitive = [inputs]),
+        inputs = depset(source, transitive = [inputs]),
         command = _BUILD,
-        arguments = [toolchain.sdk.root_file.dirname, cache.path, ctx.file.source_program.path, files] + ctx.attr.packages,
+        arguments = [
+            toolchain.sdk.root_file.dirname,
+            cache.path,
+            files,
+            "-trimpath=%s" % ("true" if ctx.attr.trimpath else "false"),
+            source[0].path if source else "",
+        ] + ctx.attr.packages,
         env = _env(toolchain, cgo = False),
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
@@ -202,7 +210,10 @@ go_stdlib_cache = rule(
         ),
         "source_program": attr.label(
             allow_single_file = [".go"],
-            mandatory = True,
+            doc = "A program run with -trimpath after the packages are built, so the cache also holds the -trimpath builds of what it imports.",
+        ),
+        "trimpath": attr.bool(
+            doc = "Build the packages with -trimpath, for tests whose go commands all pass it.",
         ),
     },
     toolchains = ["@rules_go//go:toolchain"],

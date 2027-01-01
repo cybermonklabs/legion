@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,15 +21,12 @@ func (startup *startupState) buildAppContext() bool {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
 	appCfg, natsClient := startup.appCfg, startup.natsClient
-	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
+	parentStatusRule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	ciReconcileInterval := cireconcile.Interval
-	if boot.CIReconcileInterval > 0 {
-		ciReconcileInterval = boot.CIReconcileInterval
-	}
+	ciReconcileInterval := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
@@ -38,8 +37,8 @@ func (startup *startupState) buildAppContext() bool {
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
-	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
+	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
 	}
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",

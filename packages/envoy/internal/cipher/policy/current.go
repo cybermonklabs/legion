@@ -705,18 +705,23 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		c.warnRedundantProxies()
 	}
 	if c.loader.Groups != nil {
-		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
+		names := c.loader.effective(c.base).GroupNames()
 		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
 }
 
 // warnRedundantProxies writes ProxyKindRedundantMessage for each profile of the live set whose
-// proxy names a kind its source already holds.
+// proxy names a kind its source already holds. It skips a name the live set does not serve as a
+// profile, so a refusal that runs after the profiles are applied and leaves a name in the list
+// writes no line for it and reads no Profile it does not hold.
 func (c *Current) warnRedundantProxies() {
 	live := c.Get()
 	for _, name := range live.redundantProxy {
-		served := live.Secrets[name]
+		served, ok := live.Secrets[name]
+		if !ok || served.Profile == nil {
+			continue
+		}
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
 }
@@ -1486,7 +1491,7 @@ func (c *Current) withhold() *Set {
 		withheld.Secrets, withheld.Refused = served, refused
 		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
+	return c.loader.effective(set)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -18,29 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func commentAnchor(service *Service, artifactID, markID, quote string, actor model.Actor) (Anchored, error) {
-	var anchored Anchored
-	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		ctx = WithCommentMarks(ctx)
-		mark := MarkSpec{Kind: MarkComment, ID: markID, By: actor}
-		if anchored, err = service.MarkQuote(ctx, artifactID, mark, quote, nil); err != nil {
-			return err
-		}
-		record := MarkRecord{
-			Kind:      "comment",
-			By:        ActorRef(actor),
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
-			Text:      "About this.",
-		}
-		if err := service.ProjectMark(ctx, artifactID, markID, record, actor); err != nil {
-			return err
-		}
-		_, err = service.SnapshotVersion(ctx, artifactID, actor)
-		return err
-	})
-	return anchored, err
-}
 
 func closeIssueAgo(t *testing.T, database *store.Store, issueKey string, ago time.Duration) {
 	t.Helper()

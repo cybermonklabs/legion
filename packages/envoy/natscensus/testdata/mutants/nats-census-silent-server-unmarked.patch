@@ -3,12 +3,12 @@
 # must fail: TestAServerStoppedDuringItsPassRefusesAsSilent
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -425,7 +425,7 @@
- 	case 1:
- 		return answers[0], nil
- 	case 0:
--		return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
-+		return answer{}, fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)
+@@ -429,7 +429,7 @@
+ 	case err != nil:
+ 		return answer{}, err
  	}
- 	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
+-	return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
++	return answer{}, fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)
  }
+ 
+ func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]byte, error) {

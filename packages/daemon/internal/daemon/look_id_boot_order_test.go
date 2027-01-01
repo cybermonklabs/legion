@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -32,17 +33,17 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 	t.Helper()
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/events")
+		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/issues/"), "/events")
 		var body any
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = listing
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), listing)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/rank-order"):
 			project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/rank-order")
 			body = map[string]any{"project": project, "revision": 1, "keys": []string{}}
 		case r.Method == http.MethodGet && events &&
 			slices.ContainsFunc(listing, func(row map[string]any) bool { return row["key"] == key }):
-			body = []json.RawMessage{}
+			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return

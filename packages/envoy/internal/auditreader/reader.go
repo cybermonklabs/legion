@@ -23,10 +23,11 @@ import (
 type Timing struct {
 	// Minute is the span of a heartbeat.
 	Minute time.Duration
-	// UserLife is how long the hub keeps the user it admits at a connection.
+	// UserLife is the longest that the hub keeps the user it admits at a connection. The hub's auth
+	// callout can draw a shorter life (natsgrant.ShortestCalloutLife), and does not tell the reader.
 	UserLife time.Duration
-	// RenewBefore is how long before its user ends the reader starts to replace a connection, so it
-	// is also the longest the hub's auth callout may be away without a gap.
+	// RenewBefore is how long before the earliest end of its user the reader starts to replace a
+	// connection, so it is also the longest the hub's auth callout may be away without a gap.
 	RenewBefore time.Duration
 	// Retry is the wait from one attempt at a replacement to the next.
 	Retry time.Duration
@@ -288,11 +289,12 @@ func (r *Reader) wantsConnection(now time.Time) (wants, later bool) {
 	if l == nil || l.lameDuck {
 		return true, false
 	}
-	due := userEnd(l.started, timing)
-	if !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(due) {
-		due = l.tokenExpiry
+	left := timing.UserLife
+	if !l.tokenExpiry.IsZero() {
+		left = min(left, l.tokenExpiry.Sub(l.started)-time.Second)
 	}
-	if now.Before(due.Add(-timing.RenewBefore)) {
+	earliest := l.started.Add(natsgrant.ShortestCalloutLife(left)).Truncate(time.Second)
+	if now.Before(earliest.Add(-timing.RenewBefore)) {
 		return false, false
 	}
 	return true, !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(userEnd(l.connected, timing))

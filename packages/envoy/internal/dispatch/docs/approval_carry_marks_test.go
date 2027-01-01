@@ -110,7 +110,7 @@ const checkAndAskDocument = "Checks\n\n" +
 func seededCheckAndAskDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database, service, artifactID := seededChecksDocument(t, checkAndAskDocument)
-	service.SettleNow(artifactID)
+	armSettlement(service, artifactID)
 	testwait.Until(t, "settlement to index the block", func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&rows); err != nil {

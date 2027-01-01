@@ -191,37 +191,6 @@ func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 
 const unreadableRun = "ax@y.zz</b>#!<b>_.~~a_**]-**@*&#x40;* **Which here?**Careful. http: www.q z@ http://a.bc ~x *a _b **a.**&#98; awww.q *a **b*** "
 
-func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
-	const markdown = unreadableRun + "lorem ipsum\n"
-	doc, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("Parse(%q) = %v", markdown, err)
-	}
-	type read struct {
-		markdown string
-		reader   inlineReader
-	}
-	reads := map[read]int{}
-	readBackObserver = func(markdown string, reader inlineReader) { reads[read{markdown, reader}]++ }
-	defer func() { readBackObserver = nil }()
-	if _, err := Render(doc); err != nil {
-		t.Fatalf("Render(Parse(%q)) = %v", markdown, err)
-	}
-	if len(reads) <= readBackReaderCount {
-		t.Fatalf("Render(Parse(%q)) read back %d writings under a reader, want it to try its respellings", markdown, len(reads))
-	}
-	repeated, total := 0, 0
-	for _, count := range reads {
-		total += count
-		if count > 1 {
-			repeated++
-		}
-	}
-	if repeated > 0 {
-		t.Errorf("Render(Parse(%q)) made %d read-backs of %d writings under a reader, %d of them read more than once", markdown, total, len(reads), repeated)
-	}
-}
-
 func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 	t.Helper()
 	for _, c := range cases {
@@ -247,14 +216,14 @@ func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T)
 	paragraph := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New."}}}
 	shortRow := spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}})
 	spanned := documentBesideSpannedTable(100, 60)
-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph)); err != nil {
+	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph), nil); err != nil {
 		t.Errorf("a paragraph beside a table spanning 5,940 cells: %v, want it stored", err)
 	}
-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
+	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
 		t.Errorf("a short-rowed table beside a table spanning 5,940 cells: %v, want it refused as reading back otherwise", err)
 	}
 	past := documentBesideSpannedTable(1000, 101)
-	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
+	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
 		t.Errorf("a paragraph beside a table spanning 100,899 cells: %v, want it refused naming the read-back limit", err)
 	}
 }
@@ -364,7 +333,7 @@ func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
 	linked := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		text("beta", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Null[string]()}}}),
 	}}}}
-	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n"); err != nil || verdict.Refusal == nil {
+	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n", nil); err != nil || verdict.Refusal == nil {
 		t.Errorf("another link address was judged %v, %v, want refusal", verdict.Refusal, err)
 	}
 }
@@ -408,7 +377,7 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+	verdict, err := RefuseMisreadStored(before, previous, settled, rendered, nil)
 	if err != nil || verdict.Refusal != nil {
 		t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
 	}

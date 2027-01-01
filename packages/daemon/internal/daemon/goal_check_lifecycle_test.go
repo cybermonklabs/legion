@@ -706,8 +706,6 @@ func (r *goalTimerRig) move(key, kind, status string) {
 func (r *goalTimerRig) readmit(key string) {
 	r.t.Helper()
 	old := r.issue(key)
-	// The person's backlog stopped the root. The issue worker's custody write clears that stop on the
-	// person's later todo, and the workflow re-admits the root on the same move.
 	r.tx(func(ctx context.Context, tx pgx.Tx) error {
 		if todo := r.seq + 1; !old.TodoClearsHold(todo) {
 			return fmt.Errorf("the todo of %s at %d clears no stop: held by %q at %d", key, todo, old.StoppedBy, old.StopSeq)
@@ -747,6 +745,7 @@ func (r *goalTimerRig) closeVerified(key string) {
 		LastSeq: r.seq, ResolvedRepo: liveRepo, HandedOver: true}
 	r.runner.dispatch = &outboxDispatch{issue: remote}
 	var receipt dispatch.CloseRecord
+	r.runner.closeState = neverAskedToClose
 	r.runner.requestClose = func(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		if issue != key || request.RequestID == "" || request.ExpectedRevision != remote.LastSeq {
 			return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, request)
@@ -974,6 +973,7 @@ type goalTimerPublisher struct {
 	mu      sync.Mutex
 	waiting bool
 	sent    []goalTimerPublication
+	stalls  []goalTimerPublication
 }
 
 func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload any, _ string) (notify.Published, error) {
@@ -989,6 +989,11 @@ func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload
 		}
 		p.sent = append(p.sent, goalTimerPublication{topic: topic, at: p.now(), notice: notice})
 	}
+	if ok && notice.Kind == record.TreeStalledNotice {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.stalls = append(p.stalls, goalTimerPublication{topic: topic, at: p.now(), notice: notice})
+	}
 	return notify.Published{Holder: "ses-goal-architect"}, nil
 }
 
@@ -996,6 +1001,13 @@ func (p *goalTimerPublisher) publications() []goalTimerPublication {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.sent)
+}
+
+// stalled lists the quiet-tree notices published, in order.
+func (p *goalTimerPublisher) stalled() []goalTimerPublication {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.stalls)
 }
 
 type goalTimerSelectors struct {
@@ -1032,11 +1044,11 @@ func (s *goalTimerSelectors) Gates(ctx context.Context, tx pgx.Tx, keys []string
 	return gates, err
 }
 
-func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string, except int64) (bool, error) {
+func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string) (bool, error) {
 	if s.ignorePending {
 		return false, nil
 	}
-	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening, except)
+	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening)
 }
 
 func (s *goalTimerSelectors) GoalCheckOf(ctx context.Context, tx pgx.Tx, key string) (*record.GoalCheck, error) {

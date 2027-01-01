@@ -2,7 +2,10 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,11 +13,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,16 +47,9 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		return err
 	}
 
-	gone := registerProcess(t, service.store, service.buildCommit)
-	refused("a live process that is no member", upload(func() {}), roomUnanswered, uploadAfterAnswer)
-	gone()
-	gone = registerProcess(t, service.store, service.buildCommit+"-next")
+	gone := registerProcess(t, service.store, service.buildCommit+"-next")
 	refused("a live process of another build", upload(func() {}), roomOtherBuild, uploadAfterDeploy)
 	gone()
-
-	leave := silentMember(t, service)
-	refused("a member this process cannot hear", upload(func() {}), roomUnanswered, uploadAfterAnswer)
-	leave()
 
 	refused("another rebuild of the document", upload(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
@@ -78,7 +82,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	}
 }
 
-func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
+func TestAnUploadsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPair(t, "Text.\n")
 	pair.runRoomSync(t)
@@ -86,15 +90,19 @@ func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 
 	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
 	_, err := attemptRebuild(pair.taskA, pair.artifactID, capRebuildUpload, func() {})
-	rebuildRefused(t, pair.taskA, pair.artifactID, "a room loading in another process", err, roomOpenElsewhere, closeThenUpload, history)
+	if err != nil {
+		t.Fatalf("rebuild with no live owner while B loads: %v", err)
+	}
+	if after := historyCountOf(t, pair.taskA, pair.artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
 	let()
 	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
+func TestAnUploadsRebuildIgnoresASilentLegacyListener(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -104,15 +112,16 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	var started time.Time
-	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() { started = time.Now() })
-	if waited := time.Since(started); waited < roomQueryWait {
-		t.Fatalf("the rebuild answered %v after the write read the document, want it to wait %v for the silent member's answer", waited, roomQueryWait)
+	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
+	if err != nil {
+		t.Fatalf("rebuild beside a silent legacy listener: %v", err)
 	}
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, uploadAfterAnswer, history)
+	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
 }
 
-func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T) {
+func TestAnUploadsRebuildIgnoresDuplicateLegacyListenerConnections(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -123,30 +132,186 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 	registerProcess(t, service.store, service.buildCommit)
 	registerProcess(t, service.store, service.buildCommit)
 	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
-	rebuildRefused(t, service, artifactID, "a live process hidden by a stale listener connection", err, roomUnanswered, uploadAfterAnswer, history)
+	if err != nil {
+		t.Fatalf("rebuild beside duplicate listener connections: %v", err)
+	}
+	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
+}
+
+type rebuildQueryTransport struct {
+	roombus.Transport
+	request func(context.Context, string, []byte, envoybus.QueueBound, func(envoybus.RoomMessage) bool) (envoybus.Replies, error)
+}
+
+func (r rebuildQueryTransport) Request(ctx context.Context, subject string, data []byte, bound envoybus.QueueBound, each func(envoybus.RoomMessage) bool) (envoybus.Replies, error) {
+	return r.request(ctx, subject, data, bound, each)
+}
+
+type refusedUploadRebuildStore struct {
+	VersionedStore
+	before   func(context.Context, pgx.Tx)
+	rebuilds int
+	refusal  error
+}
+
+func (s *refusedUploadRebuildStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error) {
+	s.rebuilds++
+	s.before(ctx, tx)
+	report, err := s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
+	s.refusal = err
+	return report, err
+}
+
+func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	database := storetest.Open(t)
+	service, _ := newTestServiceInstanceOnClock(t, database, nil, fake)
+	room := createDocument(t, database, "Text.\n")
+	ctx := testwait.Context(t)
+	service.settle = time.Hour
+	service.roomQueries.wait = roomQueryWait
+	seedServiceText(t, service, room, "Text.\n")
+	first, second := uuid.NewString(), uuid.NewString()
+	if _, err := service.store.Pool.Exec(ctx, `
+		update doc_room_state set owner = $2::uuid, owner_fence = owner_fence + 1 where artifact_id = $1
+	`, room, first); err != nil {
+		t.Fatalf("set the first owner: %v", err)
+	}
+	probing := make(chan context.Context, 1)
+	transport := rebuildQueryTransport{Transport: roombus.None()}
+	transport.request = func(ctx context.Context, subject string, data []byte, _ envoybus.QueueBound, each func(envoybus.RoomMessage) bool) (envoybus.Replies, error) {
+		if !strings.HasSuffix(subject, ".owner") {
+			return envoybus.Replies{}, envoybus.ErrNoResponders
+		}
+		var query roombus.Query
+		if err := json.Unmarshal(data, &query); err != nil {
+			return envoybus.Replies{}, err
+		}
+		if query.Owner == second {
+			probing <- ctx
+			<-ctx.Done()
+			return envoybus.Replies{}, ctx.Err()
+		}
+		fake.Advance(400 * time.Millisecond)
+		if _, err := service.store.Pool.Exec(ctx, `
+			update doc_room_state set owner = $2::uuid, owner_fence = owner_fence + 1 where artifact_id = $1
+		`, room, second); err != nil {
+			return envoybus.Replies{}, err
+		}
+		reply, err := json.Marshal(roombus.Answer{ID: query.ID, Process: first})
+		if err != nil {
+			return envoybus.Replies{}, err
+		}
+		each(envoybus.RoomMessage{Data: reply})
+		return envoybus.Replies{Read: 1}, nil
+	}
+	service.roomBus = roombus.New(transport, service.processID, roombus.Options{Clock: fake})
+	service.roomOwners = roomowner.New(service.processID, service.roomBus.Probe)
+	history := historyCountOf(t, service, room)
+
+	returned := make(chan error, 1)
+	go func() {
+		_, err := attemptRebuild(service, room, capRebuildUpload, func() {})
+		returned <- err
+	}()
+	probe := testwait.Receive(t, "the replacement owner's probe after the first owner answered", probing)
+	fake.Advance(100 * time.Millisecond)
+	if probe.Err() == nil {
+		t.Error("the replacement owner's probe outlived the room question's original deadline")
+	}
+	fake.Advance(400 * time.Millisecond)
+	if err := testwait.Receive(t, "the rebuild to return after its shared query deadline", returned); !errors.Is(err, ErrDocumentLive) {
+		t.Fatalf("rebuild after the ownership changed: %v, want ErrDocumentLive", err)
+	}
+	if after := historyCountOf(t, service, room); after != history {
+		t.Fatalf("the refused rebuild changed the history from %+v to %+v", history, after)
+	}
 }
 
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {
-	err = joinedWrite(service, func(ctx context.Context) error {
-		op, err := service.openLiveOperation(ctx, artifactID)
-		if err != nil {
-			return err
-		}
-		defer op.abandon()
-		meanwhile()
-		valid, err := service.readForkTree(op.fork)
-		if err != nil {
-			return err
-		}
-		op.capRebuild = kind
-		if kind == capRebuildEdit {
-			op.write.loss = &lossCheck{client: op.write.clientID}
-		}
-		_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
-		kept = op.write.loss
+	err = joinedWrite(service, func(ctx context.Context) (err error) {
+		kept, err = rebuildJoined(ctx, service, artifactID, kind, meanwhile)
 		return err
 	})
 	return kept, err
+}
+
+func rebuildJoined(ctx context.Context, service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (*lossCheck, error) {
+	op, err := service.openLiveOperation(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	defer op.abandon()
+	meanwhile()
+	valid, err := service.readForkTree(op.fork)
+	if err != nil {
+		return nil, err
+	}
+	op.capRebuild = kind
+	if kind == capRebuildEdit {
+		op.write.loss = &lossCheck{client: op.write.clientID}
+	}
+	_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
+	return op.write.loss, err
+}
+
+func TestARebuildIsLoggedOnlyWhereItsTransactionCommits(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, line string
+		rebuild    func(context.Context, *Service, string) error
+	}{
+		{"a person's", "rebuilt a document's history", func(ctx context.Context, service *Service, artifactID string) error {
+			_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		}},
+		{"an upload's", "rebuilt its document's history", func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := rebuildJoined(ctx, service, artifactID, capRebuildUpload, func() {})
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Text.\n")
+			service, held, logs := newUnloadableService(t, database)
+			seedServiceText(t, service, artifactID, "Text.\n")
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			unloadable := test.name == "a person's"
+			held.broken.Store(unloadable)
+			history := historyCountOf(t, service, artifactID)
+
+			later := errors.New("a later write of the request fails")
+			err := joinedWrite(service, func(ctx context.Context) error {
+				if err := test.rebuild(ctx, service, artifactID); err != nil {
+					return err
+				}
+				return later
+			})
+			if !errors.Is(err, later) {
+				t.Fatalf("the request answered %v, want its later write's failure", err)
+			}
+			if after := historyCountOf(t, service, artifactID); after != history {
+				t.Fatalf("the request that failed left the history %+v, want %+v", after, history)
+			}
+			if line := linesHolding(logs.String(), test.line); line != "" {
+				t.Fatalf("the rebuild that did not commit logged %q, want nothing", line)
+			}
+
+			held.broken.Store(unloadable)
+			if err := joinedWrite(service, func(ctx context.Context) error { return test.rebuild(ctx, service, artifactID) }); err != nil {
+				t.Fatalf("rebuild the document: %v", err)
+			}
+			if lines := linesHolding(logs.String(), test.line); strings.Count(lines, "\n") != 1 {
+				t.Fatalf("the rebuild that committed logged %q, want one line", lines)
+			}
+		})
+	}
 }
 
 func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err error, cause, next string, history historyCount) {
@@ -306,4 +471,139 @@ func holdsMark(tree *pmdoc.Node, kind MarkKind, id string) bool {
 		return !found
 	})
 	return found
+}
+
+func TestAnUploadsRolledBackRebuildLeavesNoOwnership(t *testing.T) {
+	t.Parallel()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	ctx := testwait.Context(t)
+	seedServiceText(t, service, room, "Text.\n")
+	if err := service.Evict(ctx, room); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+		t.Fatalf("give up the document before the rebuild: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(ctx, `delete from doc_room_state where artifact_id = $1`, room); err != nil {
+		t.Fatalf("take the document's room state row out: %v", err)
+	}
+	errStopped := errors.New("the upload stopped after its rebuild")
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := rebuildJoined(ctx, service, room, capRebuildUpload, func() {}); err != nil {
+			return err
+		}
+		if !service.roomOwners.Owns(room) {
+			t.Error("the upload's rebuild took no ownership, so its rollback proves nothing")
+		}
+		return errStopped
+	}); !errors.Is(err, errStopped) {
+		t.Fatalf("the upload answered %v, want %v", err, errStopped)
+	}
+	requireOwnership(t, service, roomowner.Standing{Room: room}, false)
+}
+
+func TestAWriteWhoseRebuildLosesTheDocumentIsRefusedAsTooLarge(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		kind capRebuildKind
+		next string
+	}{
+		{"an upload", capRebuildUpload, readThenUpload},
+		{"an edit", capRebuildEdit, readThenEdit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			for _, changed := range []string{"ownership moved", "ownership row locked", "head moved", "generation moved"} {
+				t.Run(changed, func(t *testing.T) {
+					t.Parallel()
+					logs := &storetest.LockedLog{}
+					service, room := newTestServiceTo(t, slog.New(slog.NewJSONHandler(logs, nil)))
+					ctx := testwait.Context(t)
+					service.settle = time.Hour
+					seedServiceText(t, service, room, "Text.\n")
+					if err := service.Evict(ctx, room); err != nil {
+						t.Fatalf("close the document's room: %v", err)
+					}
+					if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+						t.Fatalf("give up the document before the rebuild: %v", err)
+					}
+					other, _ := newTestServiceInstance(t, storetest.SecondProcess(t, service.store))
+					gate, err := service.store.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer gate.Rollback(ctx)
+					persist := &refusedUploadRebuildStore{VersionedStore: service.persistence}
+					persist.before = func(ctx context.Context, tx pgx.Tx) {
+						t.Helper()
+						switch changed {
+						case "ownership moved":
+							takeQueryOwner(t, other, room)
+						case "ownership row locked":
+							if _, err := gate.Exec(ctx, `select 1 from doc_room_state where artifact_id = $1 for no key update`, room); err != nil {
+								t.Fatal(err)
+							}
+						case "head moved":
+							if _, err := tx.Exec(ctx, `
+								insert into doc_updates (artifact_id, version, update, content_changed)
+								select artifact_id, version + 1, update, content_changed from doc_updates
+								where artifact_id = $1 order by version desc limit 1
+							`, room); err != nil {
+								t.Fatal(err)
+							}
+						case "generation moved":
+							if _, err := tx.Exec(ctx, `update doc_room_state set generation = generation + 1 where artifact_id = $1`, room); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					service.persistence = persist
+					history := historyCountOf(t, service, room)
+					versions := savedVersionsOf(t, service, room)
+
+					_, err = attemptRebuild(service, room, test.kind, func() {})
+
+					if persist.rebuilds != 1 {
+						t.Fatalf("%s tried to replace the history %d times (%v), want once", test.name, persist.rebuilds, err)
+					}
+
+					if !errors.Is(persist.refusal, ErrDocumentLive) {
+						t.Fatalf("the persistence rebuild answered %v, want ErrDocumentLive", persist.refusal)
+					}
+					if !errors.Is(err, ErrDocumentTooLarge) || errors.Is(err, ErrDocumentLive) {
+						t.Fatalf("%s answered %v, want ErrDocumentTooLarge without changing its route error class", test.name, err)
+					}
+					var refusal *liveRebuildError
+					if !errors.As(persist.refusal, &refusal) {
+						t.Fatalf("the persistence rebuild answered %v without a rebuild cause", persist.refusal)
+					}
+					rebuildRefused(t, service, room, test.name, err, refusal.cause, test.next, history)
+					var logged bool
+					for line := range strings.Lines(logs.String()) {
+						var record map[string]any
+						if err := json.Unmarshal([]byte(line), &record); err != nil {
+							t.Fatal(err)
+						}
+						logged = logged || record["room"] == room && record["error"] == persist.refusal.Error()
+					}
+					if !logged {
+						t.Fatalf("the refusal's underlying error was not logged for room %s:\n%s", room, logs.String())
+					}
+					if after := historyCountOf(t, service, room); after != history {
+						t.Fatalf("the refused rebuild changed history from %+v to %+v", history, after)
+					}
+					if after := savedVersionsOf(t, service, room); !maps.Equal(after, versions) {
+						t.Fatalf("the refused rebuild changed saved versions from %v to %v", versions, after)
+					}
+					if changed == "ownership moved" {
+						if standing, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || standing.Owner != other.processID {
+							t.Fatalf("after refusal ownership is %+v (%v), want the process that took the document", standing, err)
+						}
+					}
+				})
+			}
+		})
+	}
 }

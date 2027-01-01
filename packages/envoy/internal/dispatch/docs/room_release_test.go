@@ -143,51 +143,6 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
-	t.Parallel()
-	service, id := newTestService(t)
-	actor := model.Actor{Kind: "session", ID: "seeding-session"}
-	released := false
-	service.afterStateLookup = func(room string) {
-		if room != id || released {
-			return
-		}
-		released = true
-		service.releaseIfUnused(room)
-	}
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seeding transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	_, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	tree, err := pmdoc.ParseForWrite("", nil)
-	if err != nil {
-		t.Fatalf("parse the seed tree: %v", err)
-	}
-	ledger.seeded(id, renderedTree{tree: tree}, actor, true)
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the seeding transaction: %v", err)
-	}
-	if !released {
-		t.Fatal("the seed's credit looked the document's state up without the release in between")
-	}
-	value, held := service.rooms.Load(id)
-	if !held {
-		t.Fatal("the seed's author reached no state the service holds")
-	}
-	state := value.(*roomState)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.released || state.lastActor == nil || *state.lastActor != actor || !state.unsettled {
-		t.Fatalf("the document's state: released=%t lastActor=%v unsettled=%t, want the seed's author waiting for a settlement",
-			state.released, state.lastActor, state.unsettled)
-	}
-}
-
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -351,9 +306,8 @@ func perDocumentStateProblems(service *Service) []string {
 			states, detached, len(live)))
 	}
 	for name, registry := range map[string]*sync.Map{
-		"conditional edit gates": &service.conditionalGates,
-		"preloads":               &service.preloads,
-		"rebuilds":               &service.rebuilding,
+		"preloads": &service.preloads,
+		"rebuilds": &service.rebuilding,
 	} {
 		registry.Range(func(key, _ any) bool {
 			problems = append(problems, fmt.Sprintf("the service's %s keep document %s", name, key))

@@ -39,12 +39,12 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/fc4e6d62-2541-4e77-a3a0-22784b1090b0",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "j from inside the reading pane leaves the focus on a row, not on the body",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/359c3a9d-c33a-4952-9f0e-fcc25af8ac75",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   }
 );
@@ -128,14 +128,14 @@ test.describe("inbox selection", () => {
     const first = await askIdOf(page, 0);
     const second = await askIdOf(page, 1);
 
-    await page.route(`**/api/v1/me/asks/${first}/snooze`, (route) =>
+    await page.route(`**/api/v2/me/marks/ask/${first}`, (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
         contentType: "application/json",
         status: 400,
       })
     );
-    await page.route(`**/api/v1/me/asks/${second}/snooze`, (route) =>
+    await page.route(`**/api/v2/me/marks/ask/${second}`, (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "UNAUTHENTICATED", error: "sign in again" }),
         contentType: "application/json",
@@ -242,7 +242,7 @@ test.describe("inbox selection", () => {
         attribute
       );
 
-    const checkboxes = await named("input[type=checkbox]");
+    const checkboxes = await named('[role="checkbox"]');
     expect(checkboxes).toContain("Select CORE-2: Ship it?");
     expect(checkboxes.filter((name) => name.startsWith("Select CORE-1")).sort()).toEqual([
       "Select CORE-1, ask 1 of 2: Which of the two long-running migration strategi…",
@@ -282,7 +282,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("1 selected");
 
       let wrote = false;
-      await page.route(`**/api/v1/me/asks/${scene.hiddenAskId}/snooze`, (route) => {
+      await page.route("**/api/v2/me/marks/ask/*", (route) => {
         wrote = true;
         return route.fallback();
       });
@@ -330,7 +330,7 @@ test.describe("inbox selection", () => {
 
   test("Escape dismisses a refusal the reader has already unticked", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
-    await page.route("**/api/v1/me/asks/*/snooze", (route) =>
+    await page.route("**/api/v2/me/marks/ask/*", (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
         contentType: "application/json",
@@ -402,7 +402,10 @@ paneTest(
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
 
     const scroller = paneScroller(page);
-    await expect(scroller.getByTestId(`ask-${scene.cardAskId}`)).toContainText(RETRY_QUESTION);
+    const card = inboxPane(page).getByTestId(`ask-${scene.cardAskId}`);
+    await expect(scroller).toHaveCount(1);
+    await expect(card.getByTestId("inbox-pane-scroller")).toHaveCount(1);
+    await expect(scroller.locator("[data-ask-question]")).toContainText(RETRY_QUESTION);
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await expect(inboxPane(page).getByRole("region", { name: "Question body" })).toBeFocused();

@@ -8,7 +8,8 @@ import (
 // The series the probe serves on /metrics, each by path (pathLabel) and, for the sends, by result
 // (resultLabel). Every series of the fixed lists is written from the probe's start, at 0, so the
 // overdue counter is an increase from its first overdue message on and the rules read a path that
-// never sent as 0 rather than as absent.
+// never sent as 0 rather than as absent. The three of the session on the native path are served only
+// by a probe with that session, and take no path.
 const (
 	// LastSendMetric is the probe-clock time of the path's last send the listener accepted, in
 	// Unix seconds, 0 before the first.
@@ -30,6 +31,15 @@ const (
 	SendsMetric = "envoy_probe_sends_total"
 	// DuplicatesMetric counts each copy of a message the probe had already received.
 	DuplicatesMetric = "envoy_probe_duplicate_receipts_total"
+	// NativeMissingSinceMetric is the probe-clock time since which the session on the native path has
+	// no standing heartbeat, in whole Unix seconds: the send time of its first heartbeat with no
+	// answer that its presence stands, or the moment from which it could send none. It is 0 while the
+	// last heartbeat stands, and has no sample while the broker does not offer the session the path.
+	NativeMissingSinceMetric = "envoy_probe_native_heartbeat_missing_since_timestamp_seconds"
+	// NativeHeartbeatsMetric counts each heartbeat of that session by what became of it.
+	NativeHeartbeatsMetric = "envoy_probe_native_heartbeats_total"
+	// NativeChangesMetric counts each change of that session's state, as its standard output says it.
+	NativeChangesMetric = "envoy_probe_native_changes_total"
 )
 
 // The probe's two paths, as its series' path label and its standard output name them: a direct
@@ -49,9 +59,24 @@ const (
 	ResultFailed   = "failed"
 )
 
+// The results of a heartbeat, NativeHeartbeatsMetric's result label, and the states of the session on
+// the native path, NativeChangesMetric's state label. The read service answered that the presence
+// stands, refused the heartbeat, or gave no answer in time. The session stands, is lost (no
+// connection, no sign-in, no answer or none that can be read), is refused (by the broker, the hub or
+// the read service), or is not offered the path.
+const (
+	NativeStands     = "stands"
+	NativeRefused    = "refused"
+	NativeUnanswered = "unanswered"
+	NativeLost       = "lost"
+	NativeNotOffered = "not_offered"
+)
+
 var (
-	pathLabel   = metrics.Label{Name: "path", Values: paths[:]}
-	resultLabel = metrics.Label{Name: "result", Values: []string{ResultAccepted, ResultRefused, ResultFailed}}
+	pathLabel         = metrics.Label{Name: "path", Values: paths[:]}
+	resultLabel       = metrics.Label{Name: "result", Values: []string{ResultAccepted, ResultRefused, ResultFailed}}
+	nativeResultLabel = metrics.Label{Name: "result", Values: []string{NativeStands, NativeRefused, NativeUnanswered}}
+	nativeStateLabel  = metrics.Label{Name: "state", Values: []string{NativeStands, NativeLost, NativeRefused, NativeNotOffered}}
 )
 
 var receiptBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30, 45, 60, 90, 120, 300, 600}
@@ -82,5 +107,18 @@ func newSeries(registry *metrics.Registry, clk clock.Clock) *series {
 			"The probe's sends, by path and by what the listener answered", pathLabel, resultLabel),
 		duplicates: registry.NewFixedCounter(DuplicatesMetric,
 			"Copies of a message the probe had already received", pathLabel),
+	}
+}
+
+type nativeSeries struct{ heartbeats, changes *metrics.FixedCounter }
+
+func newNativeSeries(registry *metrics.Registry, missingSince func() (int64, bool)) *nativeSeries {
+	registry.NewOptionalGaugeFunc(NativeMissingSinceMetric,
+		"The probe-clock time since which the session on the native path has no standing heartbeat, in Unix seconds, 0 for none", missingSince)
+	return &nativeSeries{
+		heartbeats: registry.NewFixedCounter(NativeHeartbeatsMetric,
+			"The heartbeats of the session on the native path, by result", nativeResultLabel),
+		changes: registry.NewFixedCounter(NativeChangesMetric,
+			"The changes of the state of the session on the native path, by the state it changed to", nativeStateLabel),
 	}
 }

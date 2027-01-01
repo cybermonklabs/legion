@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # vm.sh: the Dispatch load test on the separate deployment of INFRA-988 -- the virtual machines
 # its deployment file names and a Cloud SQL instance of its own (dispatch://INFRA-1051) --
-# driven from a Legion worker pod over ssh. cluster/cluster.sh is the model: the same
-# subcommands, the same flag parsing and refusals, the same run directory; only the deployment
-# changes, from a Kubernetes namespace to a set of virtual machines and a managed instance.
+# driven from a Legion worker pod over ssh. cluster/cluster.sh is the model: the same flag
+# parsing and refusals and the same run directory, for the subcommands below, on a set of virtual
+# machines and a managed instance in place of a Kubernetes namespace.
 #
+#   vm.sh -h | --help
+#       Print this help. It reaches no machine and needs no --config.
 #   vm.sh up --config FILE [--run ID] [--loadgen PATH]
 #       Starts every container of the deployment by image digest, each on the machine the
 #       deployment file puts it on, with the CPU and memory limits of the specification below
-#       and nothing silently defaulted, gives NATS the buckets a listener copies before any
+#       and nothing silently defaulted, gives NATS the operator-managed buckets before any
 #       listener starts (nats_provision), installs loadgen and the stub embedder on the load
 #       machine, makes the database cloudsql.database names when the instance does not hold it
 #       yet, and waits until Dispatch answers /healthz. With no --run it makes the run
@@ -22,7 +24,7 @@
 #       from the Compute API, every endpoint setting of every container, and that each
 #       production address the deployment file names is refused from every machine. Exit 1 on
 #       any difference.
-#   vm.sh seed --config FILE [--run ID] [--embed-timeout 8h] [--workers 8]
+#   vm.sh seed --config FILE [--run ID] [--loadgen PATH] [--embed-timeout 8h] [--workers 8]
 #       Both seeds a step draws on: loop-seed-plan, loop-seed-write (on the load machine),
 #       loop-seed-check and loop-seed-export, then the baseline population's own seed (`loadgen
 #       seed` on the load machine, into <remote_work>/seed.json), then seed-finish with the
@@ -34,22 +36,34 @@
 #       in <run>/seed.json that this run adopted it.
 #   vm.sh reset --config FILE [--run ID]
 #       The whole reset of decision D6, in order, its duration recorded.
-#   vm.sh step --config FILE [--run ID] NAME FACTOR [--duration 10m] [--warmup 30s]
+#   vm.sh step --config FILE [--run ID] [--loadgen PATH] NAME FACTOR [--duration 10m] [--warmup 30s]
 #       One step: the reset, the VM sampler, Postgres's own collectors, loadgen run at FACTOR,
 #       cgroup-merge, cloudsql-cpu and tables. Every profile of the window -- its CPU profile
 #       and the three state snapshots at its end -- is `loadgen run`'s own, taken from inside
 #       the run through the step's tunnel, and once the load has started this driver reads
 #       nothing of Dispatch's profiling port. A step that ends before its window is out -- a
 #       refusal, a failure, an operator's interrupt -- takes its remote work with it.
-#   vm.sh series --config FILE [--run ID] [--duration 10m] [--long 60m] [--long-warmup 5m]
+#   vm.sh series --config FILE [--run ID] [--loadgen PATH] [--duration 10m] [--long 60m] [--long-warmup 5m]
 #       The baseline, 1x and 2x steps at --long after a --long-warmup warm-up, then the grid 3,
 #       4, 6, 8, 12, 16 and 20 at --duration, stopping at the first failing step, then the
 #       refinement loadgen curves asks for, until refine.txt is empty.
-#   vm.sh collect --config FILE [--run ID]
+#   vm.sh collect --config FILE [--run ID] [--loadgen PATH]
 #       loadgen curves -series loop over the run's steps, in the order they ran, into <run>/curves.
 #   vm.sh down --config FILE [--run ID]
 #       Stops every container and the stub embedder. The machines and the instance are left
 #       alone: they are dispatch://INFRA-1051's to create and to remove.
+#
+# The flags, each taken by the subcommands whose lines above name it:
+#   --config FILE         the deployment file (below); every subcommand needs it.
+#   --run ID              the run to act on, in place of the one <root>/current names (below).
+#   --loadgen PATH        the loadgen this pod runs and up installs on the load machine (default:
+#                         the deployment file's paths.loadgen, else $LOADTEST_ROOT/bin/loadgen).
+#   --embed-timeout D     how long seed-finish's embedding gate waits, in s, m or h (default 8h).
+#   --workers N           the writers of loop-seed-write and of the baseline seed (default 8).
+#   --duration D          a step's window (default 10m), and each grid step's in series.
+#   --warmup D            a step's warm-up before its window (default 30s).
+#   --long D              the window of series' baseline, 1x and 2x steps (default 60m).
+#   --long-warmup D       their warm-up (default 5m).
 #
 # The container specification (R3 and the plan's departure 7), which up starts and check reads
 # back. Every container is started by image digest, never by a tag:
@@ -84,11 +98,11 @@
 # Once a step's load has started, one reader reaches it, `loadgen run` on the load machine, and
 # everything a step keeps of that port is what it reads through the tunnel: the CPU profile of
 # the window and the three state snapshots at that window's end (run.go step.profile), and the
-# 5 s sampler's goroutines, pool acquire waiters and heap while the step runs (sample.go:325,
-# :453 and :508). This driver reads nothing of that port from the load's start to its end,
-# which leaves the window one owner (README.md, "The profiling tunnel", says what a reader of
-# the driver's own cost). Its one read of the port is the tunnel's probe below, made before any
-# load is sent. So step opens a tunnel for the life of the load --
+# 5 s sampler's goroutines and pool acquire waiters while the step runs. The sampler reads no heap,
+# because step passes no -heap-samples to loadgen run. This driver reads nothing of that port from
+# the load's start to its end, which leaves the window one owner (README.md, VM deployment, says
+# what a reader of the driver's own cost). Its one read of the port is the tunnel's probe below,
+# made before any load is sent. So step opens a tunnel for the life of the load --
 # `ssh -N -L <ports.pprof_tunnel>:127.0.0.1:<ports.pprof> <the machine Dispatch runs on>`, run
 # on the load machine -- and gives loadgen
 # `-pprof http://127.0.0.1:<ports.pprof_tunnel>`. The step proves that tunnel answers
@@ -259,8 +273,9 @@
 # not RUNNING removes the step's directory, says which machine stopped, and ends the step with
 # status 3, which series reports and stops on.
 #
-# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, git and loadgen. Every
-# subcommand needs --config; none creates, resizes or removes a machine or the instance.
+# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, git and loadgen, and up
+# also needs fixturebuckets in loadgen's directory (stack.sh setup builds both). Every subcommand
+# needs --config; none creates, resizes or removes a machine or the instance.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -951,8 +966,8 @@ nats_provision() {
   # shellcheck disable=SC2016 # expanded by the NATS machine's sh
   on_vm "$vm" sh -c 'i=0; until "$1" -url "$2"; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' \
     sh "$(remote_fixturebuckets)" "nats://127.0.0.1:$(port_of nats)" >/dev/null ||
-    die "fixturebuckets could not give NATS on the $vm VM the buckets a listener copies"
-  note "NATS on the $vm VM holds the buckets a listener copies (fixturebuckets)"
+    die "fixturebuckets could not give NATS on the $vm VM the operator-managed buckets"
+  note "NATS on the $vm VM holds the operator-managed buckets (fixturebuckets)"
 }
 
 
@@ -2132,6 +2147,7 @@ main() {
     series) cmd_series "$@" ;;
     collect) cmd_collect "$@" ;;
     down) cmd_down "$@" ;;
+    -h | --help) help_text ;;
     *) usage ;;
   esac
 }

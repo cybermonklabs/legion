@@ -1,0 +1,95 @@
+{
+  "type": "plan.recorded",
+  "payload": {
+    "id": "90000000-0000-4000-8000-000000000001",
+    "issue": "ACME-1",
+    "generation": 1,
+    "source": "owner",
+    "plan_group": "owner",
+    "production_check_role": "tester",
+    "artifact_id": "a0000000-0000-4000-8000-000000000001",
+    "version": 3,
+    "tasks": [
+      {
+        "id": "build",
+        "block_id": "b-build",
+        "needs": [],
+        "attesters": null,
+        "role": "implementer",
+        "type": "feature",
+        "agent": "omp",
+        "model": "example/model-a",
+        "workspace": "worktree",
+        "merges": true,
+        "repository": "acme/widgets",
+        "pull_request": 42,
+        "fixes_defect": "20000000-0000-4000-8000-000000000004",
+        "text": "Implement the requested widget and preserve the existing API.",
+        "guidance": {
+          "skills": "skill://test-driven-development",
+          "docs": "packages/widgets/ARCHITECTURE.md"
+        },
+        "role_prompt": "Implement the selected task and report the observed result."
+      },
+      {
+        "id": "review",
+        "block_id": "b-review",
+        "needs": [
+          "dispatch://ACME-2/spec#b-library",
+          "dispatch://ACME-3"
+        ],
+        "attesters": null,
+        "role": "reviewer",
+        "type": "code",
+        "attests": [
+          "build"
+        ],
+        "workspace": "issue",
+        "merges": false,
+        "qualified_needs": [
+          {
+            "reference": "dispatch://ACME-2/spec#b-library",
+            "issue": "ACME-2",
+            "task_key": "b-library"
+          },
+          {
+            "reference": "dispatch://ACME-3",
+            "issue": "ACME-3"
+          }
+        ],
+        "text": "Review the implementation against the selected contract.",
+        "guidance": {
+          "skills": "",
+          "docs": ""
+        },
+        "role_prompt": null
+      },
+      {
+        "id": "docs",
+        "block_id": "b-docs",
+        "needs": null,
+        "attesters": null,
+        "role": "implementer",
+        "workspace": "pod",
+        "merges": false,
+        "child_issue": "ACME-4",
+        "text": "Deliver the documentation through the delegated child issue.",
+        "guidance": {
+          "skills": "",
+          "docs": ""
+        },
+        "role_prompt": null
+      }
+    ],
+    "changed": [
+      "issue",
+      "generation",
+      "source",
+      "artifact_id",
+      "version",
+      "plan_group",
+      "production_check_role",
+      "tasks"
+    ]
+  }
+}

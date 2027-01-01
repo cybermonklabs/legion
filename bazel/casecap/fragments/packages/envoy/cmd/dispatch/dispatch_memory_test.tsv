@@ -3,7 +3,6 @@
 ["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300
 ["TestAnAsksTextIsWeighedBeforeItIsRendered"]	300
 ["TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound"]	300
-["TestColdReadCacheEvictionPlateaus"]	300
 ["TestConcurrentColdReadsStayWithinTheMemoryBound"]	300
 ["TestEveryQuoteAtTheCapStaysWithinTheMemoryBound"]	300
 ["TestEveryUploadAtTheCapStaysWithinTheMemoryBound"]	300

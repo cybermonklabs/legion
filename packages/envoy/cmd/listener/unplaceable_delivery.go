@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -117,15 +119,20 @@ func (cfg listenerDeliveryHandlerConfig) noRecordWait(message deliveryMessage) t
 }
 
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if wait := cfg.noRecordWait(message); wait > 0 {
-		if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
-			sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
-			return
-		}
-		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
-			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
+	if wait := cfg.noRecordWait(message); wait > 0 && sendBackHeld(cfg, message, item, sessionID, wait) {
+		return
 	}
 	decideNoRecordAgentMessage(cfg, message, item, sessionID)
+}
+
+func sendBackHeld(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, wait time.Duration) bool {
+	if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
+		sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
+		return true
+	}
+	cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+		slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
+	return false
 }
 
 const agentWaitUnheldLine = "listener could not hold a message for the agent wait"
@@ -137,20 +144,45 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 	}
 	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
-		if err != nil {
-			cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not read how far the session's consumer has read, so it decides the message as one the consumer did not take",
-				sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
-		}
 		if took {
 			acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
 			return
 		}
+		if err != nil {
+			cfg.logger.DeliveryLog(slog.LevelWarn, consumerUnreadLine, sessionID, item.Topic, item.EventID, "consumer_unread",
+				slog.String("error", err.Error()), slog.Uint64("delivered", metadata.NumDelivered))
+			if sendBackBeforeLast(cfg, message, item, sessionID) {
+				return
+			}
+		}
+	}
+	scope := message.scope(sessionID)
+	verdict, _ := privateRecordVerdict(scope, nil)
+	if cfg.private != nil {
+		verdict = cfg.private.handOffVerdict(scope)
+	}
+	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, cfg.agentWait()) {
+		return
+	}
+	if verdict.action != framePass {
+		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+		return
 	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
 	if offered {
 		return
 	}
 	reportNoRecordWake(cfg, message, item, sessionID, read)
+}
+
+const consumerUnreadLine = "listener could not read how far the session's consumer has read"
+
+func (message deliveryMessage) scope(reader string) copyScope {
+	var header nats.Header
+	if message.msg != nil {
+		header = message.msg.Header
+	}
+	return checkedCopyScope(reader, bus.KeepOf(message.subject, header).Origin, message.frame)
 }
 
 func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead) {
@@ -179,14 +211,12 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	if !cfg.lastTry(message) {
-		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
-		sendAgentMessageBack(cfg, message, item, sessionID)
+	if sendBackBeforeLast(cfg, message, item, sessionID) {
 		return
 	}
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 		slog.String("error", err.Error()))
-	message.finalize(false)
+	message.answer(durableGiveUp, 0)
 }
 
 func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, readErr error) {
@@ -195,12 +225,18 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent record unread", sessionID, item.Topic, item.EventID, "record_unread",
 			slog.String("error", readErr.Error()))
 	}
-	if cfg.lastTry(message) {
+	if !sendBackBeforeLast(cfg, message, item, sessionID) {
 		decideNoRecordAgentMessage(cfg, message, item, sessionID)
-		return
 	}
-	cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
+}
+
+func sendBackBeforeLast(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
+	if cfg.lastTry(message) {
+		return false
+	}
+	cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
 	sendAgentMessageBack(cfg, message, item, sessionID)
+	return true
 }
 
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {

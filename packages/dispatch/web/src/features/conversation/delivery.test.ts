@@ -8,6 +8,7 @@ import {
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
+  acceptedAttemptFailure,
   broadcastDelivery,
   type DeliveryOutcome,
   deliveryModesOf,
@@ -133,6 +134,25 @@ test("a row reads as answered with an error only when a send that reached the li
   expect(rowAnsweredWithError({ state: "sent", envelope_id: "envelope-1" })).toBe(false);
 });
 
+test("an accepted attempt that failed reads out its stored error, whoever stored it", () => {
+  const accepted = { accepted_as: "user_turn" } as const;
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: "e1", error: "it refused", state: "failed" })
+  ).toBe("The session answered: it refused");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "failed" })
+  ).toBe("Accepted as a turn of the live conversation. The attempt failed: it refused");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: null, state: "failed" })
+  ).toBe("Accepted as a turn of the live conversation. The attempt failed.");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "sent" })
+  ).toBe(undefined);
+  expect(
+    acceptedAttemptFailure({ envelope_id: null, error: "no live session", state: "failed" })
+  ).toBe(undefined);
+});
+
 test("a client whose clock trails the server still gets the safe retry", () => {
   const stamped = new Date(now).toISOString();
   for (const skew of [2_000, 30_000, 300_000]) {
@@ -233,4 +253,25 @@ test("a list with no delivery mode does not decide a plain message's or a broadc
   expect(broadcastDelivery([claude, unknown])).toBe(broadcastDelivery([claude]));
   expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
   expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
+});
+
+test("a withdrawn attempt reads out no accepted failure, whatever its stored state", () => {
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: "envelope-1",
+      error: "the session refused the turn",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
 });

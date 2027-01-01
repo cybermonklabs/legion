@@ -15,7 +15,29 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Packages reached by `go list -deps ./cmd/...` are release inputs, so `core` keeps small listener rules local to avoid making the rest of the listener's implementation a release dependency.
   `core` imports Envoy's `natslayout` and its verifier so the layout ships at the infrastructure version that applies it.
   The verifier brings in NATS server subject validation for the plugin and command.
-  `core` takes the names of the login levels from Envoy's `natslevel`.
+  `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
+
+- `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
+  It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config` or `hub-file`, as the kubelet writes it.
+  The two forms of a hub's file have a name each, because the Kubernetes provider previews the first change after an object's creation under another field manager than the one that created it.
+  The API server then keeps the old source of a volume of the same name beside the new one, and refuses the preview.
+  So a caller names no ConfigMap, and gets the right file in the middle of a roll too.
+  A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while such a server has a pod.
+  The status cannot show it alone, because it does not count a pod that the controller has just made, so `hubfile` also gets the pods beside the range by name.
+  The doc comment of `OfPods` names the two cases in which a server far above the range is still left out.
+  A StatefulSet that changes while `OfPods` reads its pods is an error too, and another call can pass.
+  It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
+  Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
+  The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
+
+- From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
+  A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
+  So nobody changes a file that a server may still start with: each text of `auth.conf` has an immutable ConfigMap of its own, and `nats.conf` stands in the pod template beside its name.
+  A roll that is held keeps each held server's file with no code of ours, because Kubernetes gives that server the template from before.
+  The name holds the text's hash and is not random, so the way back from the middle of a roll restarts no server that never left the file.
+  That name can exist already, and Pulumi's Kubernetes provider refuses to make an object that exists.
+  So this object alone has a provider that takes it over, since the same name means the same text.
+  The text does not stand in the pod template, because all annotations of a pod hold 256 KiB together and a hub's file is larger.
 
 ## Component contracts
 
@@ -34,6 +56,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The consumer selects the patched version and its download URL on that provider, and the children inherit it.
   Provider selection comes from that explicit registration, independent of component SDK pins and child resource versions.
 
+- A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could stop what runs in the cluster and none of its inputs shows it.
+  It asks in a preview too, once the preview knows the kubeconfig, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
+  `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
+
 - The calls a `seed` store mode makes determine the secret-store permissions an operator must grant.
 
 - The `aws:Dispatch` bootstrap runs as the server's master login against a database owned by Dispatch's login.
@@ -44,6 +70,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
+- `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
+  Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
+  The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
+
 ## NATS authorization
 
 - The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
@@ -51,7 +81,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A custom static grant passes the hub check when its denies cover what its allow admits.
 
 - One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
-  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, because nats-server has other names for some keys and keeps one of two equal ones.
+  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes and the entry `envoy-file` that the component adds, because nats-server has other names for some keys and keeps one of two equal ones.
   A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
 
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
@@ -61,6 +91,17 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
+
+- `envoy-infra census readers` starts no Job and holds no rule of its own: it asks each server's monitoring port, and `natscensus.FindStoredReaders` judges the answers.
+  It takes the servers from its caller, because only the server that holds a direct consumer reports it, and an answer does not show that a server was left out.
+  A finding is a report, not a refusal, so it exits zero, while a reading that is not complete exits one and says nothing of the consumers.
+
+- The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
+  The level that they need comes from the records of `natslevel`: a caller names denies and rules, and never a number.
+  A census reading names the hub that it read, and each check compares that name, so no other hub vouches for the one it judges.
+  `barrier-read` also refuses where the hub's own `auth.conf` sets a lower level, since a server that restarts would take that one.
+  Except in a hold that is `held`, it also refuses while an old client is left.
+  A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
@@ -79,6 +120,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The [infrastructure release workflow](../../../.github/workflows/release-envoy-infra.yaml) publishes the plugin and command under `envoy-infra-v<version>`, which `provider/provider.go` uses to advertise Pulumi's download URL.
   The URL and archive names form the installation contract.
   The Envoy image also carries `envoy-infra` so a deployment's Kubernetes Jobs can use the image they already pin, including for `envoy-infra buckets create`.
+  A clustered hub's pods run it from that image as well, as the collector of the waiting-items metrics (`waitingmetrics/`).
   The image builds it in a workspace containing the Envoy and infrastructure modules, with the image's other binaries built from Envoy's module.
 
 - `aws-provider/` builds the corrected Pulumi AWS provider from pinned upstream sources.

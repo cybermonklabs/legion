@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { sortQueryParameters } from "./lib/url-query";
 import type { Manifest } from "./results-many-heads-fixture";
 
@@ -25,6 +26,142 @@ export const numberOf = (value: JsonValue | undefined): number | null =>
 
 export function parsedJson(text: string): JsonValue {
   return JSON.parse(text) as JsonValue;
+}
+
+export interface ConsumedResponse {
+  readonly logical_read: string;
+  readonly exchange: number;
+  readonly status: number;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+export interface CapturedRead {
+  readonly logical_read?: string;
+  readonly consumed?: readonly ConsumedResponse[];
+  readonly form?: string;
+  readonly uncorrelated?: {
+    readonly answers: readonly unknown[];
+    readonly access: readonly unknown[];
+  };
+  readonly code: number;
+  readonly command: string;
+  readonly wall_ms: number;
+  readonly answers: readonly {
+    readonly exchange: number;
+    readonly logical_read?: string | null;
+    readonly status: number | null;
+    readonly complete: boolean;
+    readonly bytes: number;
+  }[];
+  readonly access: readonly {
+    readonly exchange?: number | null;
+    readonly status: number | null;
+    readonly elapsed_ms: number | null;
+    readonly db_calls: number | null;
+    readonly bytes: number | null;
+  }[];
+}
+
+export interface SelectedResponse {
+  readonly answer?: JsonValue;
+  readonly exchange?: number;
+  readonly access?: CapturedRead["access"][number];
+  readonly problems: readonly string[];
+}
+
+export function consumedResponseOf(
+  read: CapturedRead,
+  bodies: ReadonlyMap<number, string>,
+  stdout?: string
+): SelectedResponse {
+  const receipts = read.consumed ?? [];
+  const receipt = receipts.at(-1);
+  if (receipt === undefined) {
+    return { problems: ["no consumed-response receipt; the client's response cannot be identified"] };
+  }
+  const problems: string[] = [];
+  if ((read.uncorrelated?.answers.length ?? 0) > 0 || (read.uncorrelated?.access.length ?? 0) > 0) {
+    problems.push("some physical responses or server requests have no logical-read correlation");
+  }
+  if (read.logical_read === undefined || receipt.logical_read !== read.logical_read) {
+    problems.push("the consumed-response receipt names another logical read");
+  }
+  if (
+    receipts.some((each) => each.logical_read !== read.logical_read) ||
+    receipts.slice(0, -1).some(
+      (each) =>
+        (each.exchange === receipt.exchange && each.status !== receipt.status) ||
+        (each.status === 200 &&
+          (each.exchange !== receipt.exchange ||
+            each.sha256 !== receipt.sha256 ||
+            each.bytes !== receipt.bytes))
+    )
+  ) {
+    problems.push("conflicting consumed-response receipts name different successful responses");
+  }
+  const matches = read.answers.filter((each) => each.exchange === receipt.exchange);
+  const captured = matches[0];
+  if (matches.length !== 1 || captured?.logical_read !== receipt.logical_read) {
+    problems.push(
+      `consumed exchange ${receipt.exchange} does not identify one attempt of this logical read`
+    );
+  }
+  if (captured?.complete !== true || captured.status !== 200 || receipt.status !== 200) {
+    problems.push(`consumed exchange ${receipt.exchange} is no complete 200 answer`);
+  }
+  const body = bodies.get(receipt.exchange);
+  if (
+    body === undefined ||
+    captured?.bytes !== receipt.bytes ||
+    Buffer.byteLength(body) !== receipt.bytes ||
+    createHash("sha256").update(body).digest("hex") !== receipt.sha256
+  ) {
+    problems.push(`consumed exchange ${receipt.exchange} does not match the bytes the client read`);
+  }
+  const access = read.access.filter((each) => each.exchange === receipt.exchange);
+  if (access.length !== 1 || access[0]?.status !== receipt.status) {
+    problems.push(`consumed exchange ${receipt.exchange} has no unique matching server request`);
+  }
+  if (access.length === 1 && access[0]?.elapsed_ms === null) {
+    problems.push(`consumed exchange ${receipt.exchange} has no server request timing`);
+  }
+  let answer: JsonValue | undefined;
+  if (body !== undefined) {
+    try {
+      answer = parsedJson(body);
+    } catch {
+      problems.push(`consumed exchange ${receipt.exchange} holds no whole JSON answer`);
+    }
+  }
+  if (read.form === "json" && answer !== undefined && stdout !== undefined) {
+    try {
+      if (jsonDiff(parsedJson(stdout), answer).length > 0) {
+        problems.push("the client's printed JSON differs from its consumed response");
+      }
+    } catch {
+      problems.push("the client's printed JSON is not a whole answer");
+    }
+  }
+  return {
+    access: access[0],
+    answer: problems.length === 0 ? answer : undefined,
+    exchange: receipt.exchange,
+    problems,
+  };
+}
+
+export function logicalReadProblems(
+  read: CapturedRead,
+  selected: SelectedResponse,
+  boundMs: number
+): string[] {
+  const problems = [...selected.problems];
+  if (read.wall_ms >= boundMs) {
+    problems.push(`it took ${read.wall_ms} ms, past the client's ${boundMs}`);
+  }
+  if (selected.answer === undefined) problems.push("its client got no complete consumed 200 answer");
+  return problems;
 }
 
 const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -77,11 +78,15 @@ type Requester interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }
 
-// JetStreamAPI supplies the leader reads and counter of the expected-empty guard.
+// JetStreamAPI supplies the leader reads and counter of the expected-empty guard. Indexed, where set,
+// is given the store and last number of each index in which LastValue or ReadSubject looks a subject up,
+// since their answer that the subject holds nothing is true of that store at that number alone. The ID
+// is empty where the stream names none.
 type JetStreamAPI struct {
 	Requests   Requester
 	Prefix     string
 	Unreadable *metrics.Counter
+	Indexed    func(StreamInfo)
 }
 
 func (api JetStreamAPI) subject(kind, stream string) string {
@@ -151,11 +156,14 @@ type SubjectRead struct {
 	Listed bool
 	Seq    uint64
 	Marker bool
+	// FromServer says that the server can have written the value: its header block is none that a client
+	// writes (WrittenByClient). A value without a header says nothing of it.
+	FromServer bool
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	stored, err := listedValue(ctx, api, stream, subject, writer)
-	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker}, err
+	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer}, err
 }
 
 func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
@@ -166,15 +174,33 @@ func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	reads := &subjectReads{api: api, stream: stream, subject: subject, left: leaderRequests}
 	stored, err := reads.once(ctx)
-	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+	if !LeaderReturnedNoMessage(err) {
 		return stored, err
 	}
 	stored, err = reads.once(ctx)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		api.CountUnreadable(stream, writer)
 		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return stored, err
+}
+
+const streamReadFailed = 10051
+
+// LeaderReturnedNoMessage reports whether err is how a stream's leader answers the read of a message
+// that it does not hold or cannot read: "no message found", nats.ErrKeyNotFound where the read was of
+// a bucket's key, or its store's error (500 with err_code 10051). Whether it holds the message is for
+// its list or its state to say.
+func LeaderReturnedNoMessage(err error) bool {
+	if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, jetstream.ErrMsgNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
+		return true
+	}
+	var stored *nats.APIError
+	if errors.As(err, &stored) {
+		return stored.Code == http.StatusInternalServerError && stored.ErrorCode == streamReadFailed
+	}
+	var value *jetstream.APIError
+	return errors.As(err, &value) && value.Code == http.StatusInternalServerError && value.ErrorCode == streamReadFailed
 }
 
 const leaderRequests = 4
@@ -200,16 +226,17 @@ func (r *subjectReads) once(ctx context.Context) (StreamValue, error) {
 func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 	for r.left > 0 {
 		r.left--
-		info, err := leaderInfo(ctx, r.api, r.stream, struct {
-			SubjectsFilter string `json:"subjects_filter"`
-		}{r.subject})
+		info, err := subjectsInfo(ctx, r.api, r.stream, r.subject, 0)
 		if errors.Is(err, errNotLeader) {
 			continue
 		}
 		if err != nil {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
-		return info.State.Subjects[r.subject] > 0, nil
+		if r.api.Indexed != nil {
+			r.api.Indexed(StreamInfo{ID: info.Config.Metadata[StreamIDMetadataKey], Config: info.Config, State: info.State})
+		}
+		return len(info.State.Subjects) > 0, nil
 	}
 	return false, r.noLeaderAnswer()
 }

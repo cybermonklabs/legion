@@ -5,14 +5,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "topology",
     srcs = [
-        "catchup_names.go",
         "context_source.go",
         "control_names.go",
         "fanout_names.go",
         "fixed_infra-9512.go",
         "intake.go",
         "lacking_servers.go",
+        "role_stores.go",
+        "session_records.go",
         "topology.go",
+        "waiting_items.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
@@ -29,9 +31,12 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
+        "fanout_slice_test.go",
         "fixed_infra-9512_test.go",
         "lacking_servers_test.go",
+        "role_stores_test.go",
         "topology_test.go",
+        "waiting_items_test.go",
     ],
     deps = [
         ":topology",

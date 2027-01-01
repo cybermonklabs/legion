@@ -8,6 +8,7 @@ go_library(
         "pull_request.go",
         "push.go",
         "review.go",
+        "shapes.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubbody",
     visibility = ["//visibility:public"],

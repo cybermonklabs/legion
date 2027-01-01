@@ -1,5 +1,5 @@
 import { Button, PaletteScope } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -21,6 +21,7 @@ import {
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
+import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
@@ -43,7 +44,7 @@ import type {
   NamedBlock,
 } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -195,6 +196,11 @@ export function Entry({
           entry.event.type === "artifact.renamed" ||
           entry.event.type === "artifact.restored" ? (
             <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
+          ) : entry.event.type === "comment.delivery" ? (
+            <MentionDeliveryLine
+              description={entry.description}
+              reached={entry.event.payload.session_id}
+            />
           ) : entry.block === undefined ? (
             <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />
           ) : (
@@ -460,9 +466,8 @@ function DocumentLine({
   const linked = description.findIndex((part) => typeof part === "string" && part.includes(name));
   return (
     <span>
-      <SentenceParts
-        parts={description}
-        text={(part, index) => {
+      <SentenceParts parts={description}>
+        {(part, index) => {
           if (index !== linked) return part;
           const at = part.lastIndexOf(name);
           return (
@@ -478,7 +483,30 @@ function DocumentLine({
             </>
           );
         }}
-      />
+      </SentenceParts>
+    </span>
+  );
+}
+
+function MentionDeliveryLine({
+  description,
+  reached,
+}: {
+  description: readonly SentencePart[];
+  reached: string | null;
+}): ReactNode {
+  return (
+    <span>
+      {description.map((part, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+        <Fragment key={index}>
+          {typeof part === "object" && "sessionId" in part ? (
+            <DeliveryRecipient reached={reached} recipient={part} />
+          ) : (
+            <SentenceParts parts={[part]} />
+          )}
+        </Fragment>
+      ))}
     </span>
   );
 }
@@ -492,30 +520,29 @@ function BlockLine({
 }): ReactNode {
   return (
     <span>
-      <SentenceParts
-        parts={description}
-        text={(part, index) => (index === block.part ? <BlockName block={block.block} /> : part)}
-      />
+      <SentenceParts parts={description}>
+        {(part, index) => (index === block.part ? <BlockName block={block.block} /> : part)}
+      </SentenceParts>
     </span>
   );
 }
 
 function BlockName({ block }: { block: HistoryBlock }): ReactNode {
-  const { line, reads } = useNodeLine(block.node, { surface: "issue-page-history-block" });
-  const marks = line === "" ? pageChrome : authorText;
-  const words = lineOrKindWord(line, block.node.type);
+  const title = useNodeLine(block.node, { surface: "issue-page-history-block" });
+  const marks = title.line === "" ? pageChrome : authorText;
+  const name = renderNodeLineName(title, block.node.type);
   return (
     <>
-      {reads}
+      {title.reads}
       {block.path === undefined ? (
-        <span {...marks}>{words}</span>
+        <span {...marks}>{name}</span>
       ) : (
         <Link
           className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
           to={block.path}
           {...marks}
         >
-          {words}
+          {name}
         </Link>
       )}
     </>
@@ -563,7 +590,13 @@ function Turn({
           <MarkdownBody
             taskComments={WHOLE_TEXT}
             markdown={turn.body}
-            source={textSourceOf(turn.kind, turn.id, issueKey, turn.questionDocument)}
+            source={textSourceOf(
+              turn.kind,
+              turn.id,
+              issueKey,
+              turn.questionDocument,
+              turn.author.kind
+            )}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
             wholeText

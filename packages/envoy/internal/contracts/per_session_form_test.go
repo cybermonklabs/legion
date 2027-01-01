@@ -16,6 +16,12 @@ func TestPerSessionFormOfReadsEachSubjectAsTheSharedFixtureDoes(t *testing.T) {
 		if got, ok := PerSessionFormOf(row.Subject); ok != (row.Kind != "") || got != want {
 			t.Errorf("PerSessionFormOf(%q) = %+v, %t; want %+v, %t", row.Subject, got, ok, want, row.Kind != "")
 		}
+		if got, want := DispatchFormFor(row.Subject, row.Session), row.Kind == PerSessionFormDispatch; got != want {
+			t.Errorf("DispatchFormFor(%q, %q) = %t, want %t", row.Subject, row.Session, got, want)
+		}
+		if DispatchFormFor(row.Subject, "ses_another") {
+			t.Errorf("DispatchFormFor(%q, ses_another) = true, want false", row.Subject)
+		}
 	}
 	for _, row := range fixture.PerSessionFormBound {
 		subject := "notifications.github._._.merge_state.ses_a.acme." + strings.Repeat(row.Fill, row.Repeat) + ".7"
@@ -51,5 +57,30 @@ func TestPerSessionFormOfNamesASessionIDUpToTheNativeBoundAndNonePastIt(t *testi
 			t.Errorf("PerSessionFormOf(%s with a %d-byte session id) = %q naming %d bytes, %t; want %q naming %d bytes, %t",
 				row.Subject, row.Repeat, got.Kind, len(got.Session), ok, want.Kind, len(want.Session), row.Kind != "")
 		}
+	}
+}
+
+func TestDispatchSessionCopyNamesPlacesACopyByItsProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		project, session string
+		subject, topic   string
+		unnamed          bool
+	}{
+		{name: "empty project", session: "s1", subject: "notifications.agent.s1", topic: "notifications.agent.s1"},
+		{name: "empty project, session the form cannot name", session: "ses~x", subject: "notifications.agent.ses~x", topic: "notifications.agent.ses~x"},
+		{name: "project key", project: "TT", session: "s1", subject: "notifications.dispatch.agent.TT.s1", topic: "notifications.agent.TT.s1"},
+		{name: "no project", project: NoProject, session: "s1", subject: "notifications.dispatch.agent._.s1", topic: "notifications.agent._.s1"},
+		{name: "session the form cannot name", project: "TT", session: "ses~x", subject: "notifications.agent.ses~x", topic: "notifications.agent.ses~x", unnamed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			subject, topic, err := DispatchSessionCopyNames(tc.project, tc.session)
+			if subject != tc.subject || topic != tc.topic || (err != nil) != tc.unnamed {
+				t.Errorf("DispatchSessionCopyNames(%q, %q) = (%q, %q, %v), want (%q, %q, error %t)",
+					tc.project, tc.session, subject, topic, err, tc.subject, tc.topic, tc.unnamed)
+			}
+		})
 	}
 }

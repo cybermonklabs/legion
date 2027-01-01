@@ -11,12 +11,9 @@ import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   decisionUnsureText,
-  focusBorder,
   pageFailedText,
-  pageHairBorder,
   pageKindBullet,
   pageKindTag,
-  pagePaperBg,
   pageWordsText,
   primaryButton,
   textMutedOnSelectedCard,
@@ -36,8 +33,13 @@ import {
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
-import { usePlainHeadline } from "../refs/plain-text";
-import { blockTextScope } from "../refs/task-comments";
+import { useMarkdownHeadline } from "../refs/markdown-engine";
+import {
+  type RenderedPlainHeadline,
+  renderPlainHeadline,
+  usePlainHeadline,
+} from "../refs/plain-text";
+import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -49,8 +51,10 @@ import {
   DECISION_STATE_WORDS,
 } from "./decision-card-words";
 import {
+  type ChangeCancel,
   type ChangeSend,
   fieldAfterChangeError,
+  useChangeCancel,
   useChangeField,
   writeKeptWords,
 } from "./useChangeSend";
@@ -58,7 +62,6 @@ import {
 const TONES = {
   main: {
     failed: dangerText,
-    field: undefined,
     filled: primaryButton,
     ink: textPrimaryOnSurface,
     level: decisionUnsureText,
@@ -70,7 +73,6 @@ const TONES = {
   },
   page: {
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
     filled: PAGE_LOOKS.primary,
     ink: pageInkText,
     level: pageQuietText,
@@ -145,18 +147,16 @@ export interface CardChangeAct {
   readonly kept?: CardKeptChange;
   readonly pending: boolean;
   readonly quote: string;
-}
-
-export interface CardHeading {
-  readonly node: ReactNode;
-  readonly words: string;
+  readonly quoteTree?: DisplayTree;
 }
 
 export interface DecisionCardProps {
   readonly authorLine: boolean;
   readonly change?: CardChangeAct;
+  readonly children: ReactNode;
   readonly decision: CardDecision;
-  readonly heading: CardHeading;
+  readonly heading: string;
+  readonly headingContent?: RenderedPlainHeadline;
   readonly issueKey?: string;
   readonly keep?: CardKeepAct;
   readonly marks?: Pick<PageWords, "authorText" | "pageChrome">;
@@ -198,7 +198,7 @@ function StatementLink({
         to={to}
         {...(line === "" ? marks?.pageChrome : marks?.authorText)}
       >
-        {line === "" ? DECISION_LINK_WORDS.statement : line}
+        {line === "" ? DECISION_LINK_WORDS.statement : renderPlainHeadline(line, text)}
       </Link>
       {link.changed_since_tie ? (
         <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
@@ -217,8 +217,10 @@ function StatementLink({
 export function DecisionCard({
   authorLine,
   change,
+  children,
   decision,
   heading,
+  headingContent,
   issueKey,
   keep,
   marks,
@@ -265,18 +267,19 @@ export function DecisionCard({
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
+            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its type of 15 px on lines of 24 px (INFRA-8370 R3)
             className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
           >
             {paths.decision === undefined ? (
-              heading.node
+              children
             ) : (
               <Link className={tones.link} to={paths.decision} {...marks?.authorText}>
-                {}
-                {heading.words}
+                {headingContent ?? heading}
               </Link>
             )}
           </h3>
           <p
+            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
             className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
           >
             <span
@@ -325,6 +328,7 @@ export function DecisionCard({
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
+                // biome-ignore lint/suspicious/noArrayIndexKey: one statement can be tied twice, so the key holds the index
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}
@@ -368,7 +372,7 @@ export function DecisionCard({
             issueKey={issueKey}
             keep={keep}
             marks={marks}
-            name={heading.words}
+            name={heading}
             palette={palette}
           />
         ) : null}
@@ -400,12 +404,13 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
+  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={acts}>
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <button
@@ -512,9 +517,10 @@ function DecisionActs({
           marks={marks}
           name={name}
           onBody={field.write}
-          onDone={close}
+          onDone={cancel}
           onSend={() => change.change(field.words, close, { refused })}
           palette={palette}
+          ref={formLeft}
         />
       ) : null}
     </div>
@@ -531,6 +537,7 @@ function ChangeForm({
   onDone,
   onSend,
   palette,
+  ref,
 }: {
   body: string;
   change: CardChangeAct;
@@ -541,9 +548,12 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
+  ref: ChangeCancel<HTMLDivElement>["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
+  const { quote, quoteTree } = change;
+  const quoted = useMarkdownHeadline(quoteTree, Number.POSITIVE_INFINITY, EMPTY_CUT);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (body.trim() === "" || change.pending) return;
@@ -554,22 +564,21 @@ function ChangeForm({
       aria-label={`${DECISION_ACT_WORDS.change} ${name}`}
       className="space-y-2"
       onSubmit={submit}
+      ref={ref}
       {...marks?.authorText}
     >
       <blockquote className={`border-l-2 pl-2 text-sm ${tones.quote}`} data-testid="decision-quote">
-        {}
-        {change.quote}
+        {quoted?.timestamps === undefined ? quote : renderPlainHeadline(quoted.text, quoted)}
       </blockquote>
       <MentionField
         body={body}
-        fieldClassName={tones.field}
         held={change.pending}
         issueKey={issueKey}
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
         onChange={(next) => onBody(next.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {change.error === null ? null : (

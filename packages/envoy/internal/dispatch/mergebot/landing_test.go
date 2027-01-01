@@ -497,7 +497,8 @@ func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 // A staging pushed more than once (a retry of flaky targets, a run again after a cancel) names the
 // run of its last push, whose result the staging ended on, and only that one: part 14 of
 // main-bypass-check.sh takes exactly one. Its member is named at the head the staging tested. With
-// no run of its last push found, the message is empty: the repository's squash setting writes it.
+// no run of its last push found, the message is the member line alone: the bot still sends a
+// message, so the repository's squash setting never writes the body from pull request text.
 func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 	head := strings.Repeat("ab", 20)
 	member := mergebot.Member{Number: 12319, Head: head}
@@ -506,12 +507,12 @@ func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 		{N: 2, Reason: mergebot.PushRetry, Run: 51114600000},
 	}}
 	want := "Train-Run: 51114600000\nTrain-Member: #12319 " + head
-	if got := mergebot.LandMessageForTest(s, member); got != want {
+	if got := mergebot.LandMessageForTest(s, member, false); got != want {
 		t.Fatalf("message = %q, want %q", got, want)
 	}
 	s.Pushes = append(s.Pushes, mergebot.StagingPush{N: 3, Reason: mergebot.PushRunsAgain})
-	if got := mergebot.LandMessageForTest(s, member); got != "" {
-		t.Fatalf("a last push with no run found gave %q, want no message", got)
+	if got, want := mergebot.LandMessageForTest(s, member, false), "Train-Member: #12319 "+head; got != want {
+		t.Fatalf("a last push with no run found gave %q, want %q", got, want)
 	}
 }
 
@@ -525,13 +526,74 @@ func TestMergeBotLandMessageIsWhatGitReadsAsTheTwoTrailers(t *testing.T) {
 	s := mergebot.Staging{Members: []mergebot.Member{member}, Pushes: []mergebot.StagingPush{{N: 1, Reason: mergebot.PushFirst, Run: 41}}}
 	cmd := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	cmd.Stdin = strings.NewReader("A change (#7)\n\n" + mergebot.LandMessageForTest(s, member))
+	cmd.Stdin = strings.NewReader("A change (#7)\n\n" + mergebot.LandMessageForTest(s, member, false))
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("git interpret-trailers: %v", err)
 	}
 	if want := "Train-Run: 41\nTrain-Member: #7 " + head + "\n"; string(out) != want {
 		t.Fatalf("git reads the trailers %q, want %q", out, want)
+	}
+}
+
+// An urgent member's message ends with the release lane line, which release.yaml reads only as the
+// last line of the squash commit's message, to run the push beside the build under way. The bot
+// writes the whole body, so no pull request text follows that line, and git still reads all three
+// lines as trailers. With no run of the last push, the member line and the release lane line are
+// the whole message.
+func TestMergeBotLandMessageOfAnUrgentReleaseEndsWithTheReleaseLane(t *testing.T) {
+	head := strings.Repeat("0b", 20)
+	member := mergebot.Member{Number: 7, Head: head}
+	s := mergebot.Staging{Members: []mergebot.Member{member}, Pushes: []mergebot.StagingPush{{N: 1, Reason: mergebot.PushFirst, Run: 41}}}
+	got := mergebot.LandMessageForTest(s, member, true)
+	if want := "Train-Run: 41\nTrain-Member: #7 " + head + "\nRelease-Lane: urgent"; got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+	if plain := mergebot.LandMessageForTest(s, member, false); !strings.HasPrefix(got, plain+"\n") {
+		t.Fatalf("the urgent message %q does not start with the train's trailers %q", got, plain)
+	}
+	cmd := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Stdin = strings.NewReader("A change (#7)\n\n" + got)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git interpret-trailers: %v", err)
+	}
+	if want := got + "\n"; string(out) != want {
+		t.Fatalf("git reads the trailers %q, want %q", out, want)
+	}
+	s.Pushes = append(s.Pushes, mergebot.StagingPush{N: 2, Reason: mergebot.PushRunsAgain})
+	if got, want := mergebot.LandMessageForTest(s, member, true), "Train-Member: #7 "+head+"\nRelease-Lane: urgent"; got != want {
+		t.Fatalf("an urgent member whose last push has no run gave %q, want %q", got, want)
+	}
+}
+
+// A member whose pull request has the label urgent-release, in any capitals, lands with the release
+// lane line after the train's trailers. The other members land as before, and no landing is
+// reported as missing its trailers.
+func TestMergeBotLandsAnUrgentReleaseMemberWithTheReleaseLane(t *testing.T) {
+	r, g := newLandingRig(t)
+	pushes := r.first(t).Pushes
+	if len(pushes) == 0 || pushes[len(pushes)-1].Run == 0 {
+		t.Fatalf("control: the passed staging records no run of its last push: %+v", pushes)
+	}
+	run := pushes[len(pushes)-1].Run
+	i := slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })
+	r.readiness.Snapshot.PullRequests[i].Labels = append(r.readiness.Snapshot.PullRequests[i].Labels, "Urgent-Release")
+	r.step(t)
+	var want []string
+	for n := 1; n <= 4; n++ {
+		message := fmt.Sprintf("Train-Run: %d\nTrain-Member: #%d head-%d", run, n, n)
+		if n == 2 {
+			message += "\nRelease-Lane: urgent"
+		}
+		want = append(want, message)
+	}
+	if !slices.Equal(g.messages, want) {
+		t.Fatalf("squash messages = %q, want %q", g.messages, want)
+	}
+	if lines := logLines(r.logs.String(), noTrailers); len(lines) != 0 {
+		t.Fatalf("squashes with trailers were reported as missing them: %v", lines)
 	}
 }
 
@@ -580,19 +642,20 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 	})
 }
 
-// A staging whose last push has no run found names no run, so the bot's squash merge sends no
-// message and the bot says so at Info, before the call, for each pull request it merges so.
+// A staging whose last push has no run found names no run: the bot's squash merge still sends a
+// message, the member line alone, so GitHub never writes the body from the pull request's text,
+// and the bot says at Info, before the call, that the merge goes with no Train-Run trailer.
 func TestMergeBotLandsDirectSayingASquashGoesWithNoTrailersWithoutARun(t *testing.T) {
 	r, g := newLandingRig(t)
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set run=null where repo=$1 and staging=$2`, stagingRepo, r.first(t).ID); err != nil {
 		t.Fatal(err)
 	}
 	r.step(t)
-	if !slices.Equal(g.messages, []string{"", "", "", ""}) {
-		t.Fatalf("squash messages = %q, want none", g.messages)
+	if want := []string{"Train-Member: #1 head-1", "Train-Member: #2 head-2", "Train-Member: #3 head-3", "Train-Member: #4 head-4"}; !slices.Equal(g.messages, want) {
+		t.Fatalf("squash messages = %q, want %q", g.messages, want)
 	}
 	logs := r.logs.String()
-	if lines := logLines(logs, `msg="dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run"`, "level=INFO"); len(lines) != 4 {
+	if lines := logLines(logs, `msg="dispatch: merge bot: a squash merge is sent with no Train-Run trailer, since the staging's last push has no run"`, "level=INFO"); len(lines) != 4 {
 		t.Fatalf("want one Info line for each of the four merges; logs:\n%s", logs)
 	}
 	lines := logLines(logs, noTrailers)

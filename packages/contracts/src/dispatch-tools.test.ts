@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
+import { goValueLists } from "../scripts/gen-go-value-lists";
 import { ISSUE_TITLE_MAX } from "./dispatch-api";
 import {
   DISPATCH_HANDOFF_BODY_MAX,
@@ -68,6 +71,28 @@ function argumentDescription(name: string, field: string): string {
   >;
   const argument = fields[field];
   return argument?.description ?? argument?.unwrap?.().description ?? "";
+}
+
+function goListValues(goPackage: string, name: string): string[] {
+  const directory = join(import.meta.dir, "../../envoy/internal/dispatch", goPackage);
+  for (const file of readdirSync(directory)) {
+    if (!file.endsWith(".go") || file.endsWith("_test.go")) continue;
+    const source = readFileSync(join(directory, file), "utf8");
+    const entries = source.match(new RegExp(`^var ${name} = \\[\\]string\\{([^}]*)\\}$`, "m"))?.[1];
+    if (entries === undefined) continue;
+    return entries
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== "")
+      .map((entry) => {
+        const text = entry.startsWith('"')
+          ? entry
+          : source.match(new RegExp(`^const ${entry} = (".*")$`, "m"))?.[1];
+        if (text === undefined) throw new Error(`${file} declares no string constant ${entry}`);
+        return JSON.parse(text);
+      });
+  }
+  throw new Error(`no file of ${directory} declares the list ${name}`);
 }
 
 const validCalls = {
@@ -204,6 +229,22 @@ const COMMENT_OWNER_RULE =
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 
+const GO_KEEPS_PATH = /^(?:[\w.~$&+,/:;=@!'()*[\]-]|%[0-9a-f]{2})*$/i;
+
+function servedAsSessionMove(path: string): boolean {
+  const route = path.split("?", 1)[0] ?? "";
+  if (/%(?![0-9a-f]{2})/i.test(route)) return false;
+  const decoded = (text: string) =>
+    text.replace(/%([0-9a-f]{2})/gi, (_, octet) => String.fromCharCode(Number.parseInt(octet, 16)));
+  const kept = GO_KEEPS_PATH.test(route);
+  const segments: string[] = [];
+  for (const segment of (kept ? route : decoded(route)).split("/")) {
+    if (segment === "..") segments.pop();
+    else if (segment !== "" && segment !== ".") segments.push(kept ? decoded(segment) : segment);
+  }
+  return segments.slice(0, 3).join("/") === "api/v2/session-moves";
+}
+
 describe("zodSchemaApi", () => {
   test("rejects fractional values when integers are required", () => {
     expect(schemaApi.number({ int: true }).safeParse(1.5).success).toBe(false);
@@ -266,6 +307,15 @@ describe("dispatchToolSpecs", () => {
         left.order - right.order || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
     );
     expect(names).toEqual(byOrderThenName.map((spec) => spec.name));
+  });
+
+  test("each list that the generated Go tools take from Go holds this package's values, in its order", () => {
+    expect(goValueLists.size).toBeGreaterThan(0);
+    for (const [values, list] of goValueLists) {
+      expect(goListValues(list.package, list.name), `${list.package}.${list.name}`).toEqual([
+        ...values,
+      ]);
+    }
   });
 
   // If this test fails because it is brittle, delete it.
@@ -780,7 +830,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
-  test("dispatch_api sends only POST /api/v2/session-moves under /api/v2", () => {
+  test("dispatch_api reserves a session move with an exact POST alone, and sends no other session-move request", () => {
     const schema = schemaFor("dispatch_api");
     const path = "/api/v2/session-moves";
     expect(schema.safeParse({ path, method: "POST", body: "{}" }).success).toBe(true);
@@ -791,36 +841,67 @@ describe("dispatchToolSpecs", () => {
       `${path}/`,
       `${path}?actor=other`,
       "/api/v2/session-moves/consume",
-      "/api/v2/asks",
+      "/api/v2/session-moves%2Fconsume",
       "/api/v2/%73ession-moves",
+      "/api/v2/%73ession-moves/assign?actor=other",
+      "/api/v2//session-moves",
+      "/api/v2//session-moves/consume",
+      "/api/v2/%2Fsession-moves",
+      "/api/v2/|/..%2Fsession-moves",
+      "/api/v2/session-moves/%ff",
+      "/api/v2/session-moves/consume%",
       "/api/v2/other/../session-moves",
     ]) {
-      expect(schema.safeParse({ path: other, method: "POST" }).success).toBe(false);
+      expect(schema.safeParse({ path: other, method: "POST" }).success, other).toBe(false);
     }
+    const printable = Array.from({ length: 94 }, (_, index) => String.fromCharCode(33 + index));
+    const sent: string[] = [];
+    for (const spelling of [
+      path,
+      `${path}/consume`,
+      "/api/v2//%73ession-moves/%61ssign",
+      "/api/v2/x/..%2Fsession-moves",
+      "/api/v2/x%2F..%2Fsession-moves%2Fconsume",
+    ]) {
+      for (let place = "/api/v2".length; place <= spelling.length; place++) {
+        for (const character of printable) {
+          const other = spelling.slice(0, place) + character + spelling.slice(place);
+          if (servedAsSessionMove(other) && schema.safeParse({ path: other, method: "POST" }).success)
+            sent.push(other);
+        }
+      }
+    }
+    expect(sent).toEqual([]);
   });
 
-  test("dispatch_api takes a route under /api/v1, a write method with a body, and refuses the rest by name", () => {
+  test("dispatch_api takes a route under /api/v1 or /api/v2, a write method with a body, and refuses the rest by name", () => {
     const schema = schemaFor("dispatch_api");
     const refusals = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
 
-    expect(schema.safeParse({ path: "/api/v1" }).success).toBe(true);
-    expect(schema.safeParse({ path: "/api/v1/issues?project=ACME" }).success).toBe(true);
-    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-      const call = { path: "/api/v1/issues/ACME-1/comments", method };
-      expect(schema.safeParse(call).success, method).toBe(true);
-      expect(schema.safeParse({ ...call, body: '{"body":"Looks good."}' }).success, method).toBe(
+    for (const version of ["/api/v1", "/api/v2"]) {
+      expect(schema.safeParse({ path: version }).success, version).toBe(true);
+      expect(schema.safeParse({ path: `${version}/issues?project=ACME` }).success, version).toBe(
         true
       );
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const call = { path: `${version}/issues/ACME-1/comments`, method };
+        const named = `${method} ${version}`;
+        expect(schema.safeParse(call).success, named).toBe(true);
+        expect(schema.safeParse({ ...call, body: '{"body":"Looks good."}' }).success, named).toBe(
+          true
+        );
+      }
     }
+    expect(schema.safeParse({ path: "/api/v2/issues?q=/session-moves" }).success).toBe(true);
     expect(schema.safeParse({ path: "/api/v1/whoami", method: "GET" }).success).toBe(false);
     expect(refusals({ path: "/api/v1/whoami", body: "{}" })).toEqual([
       "body goes only with method: a call that names no method is a GET, which sends no body.",
     ]);
-    for (const character of ['"', "<", ">", "^", "`", "{", "}"]) {
+    for (const character of ['"', "<", ">", "^", "`", "{", "|", "}"]) {
       const path = `/api/v1/issues/a${character}b`;
       expect(refusals({ path }), character).toEqual([
-        `path ${JSON.stringify(path)} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`,
+        `path ${JSON.stringify(path)} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`,
       ]);
       expect(schema.safeParse({ path: `/api/v1/issues?q=a${character}b` }).success, character).toBe(
         true
@@ -832,8 +913,11 @@ describe("dispatchToolSpecs", () => {
       "\\\\dispatch.internal.example/api/v1/whoami",
       "/healthz",
       "/api/v1x",
-      "/api/v2/whoami",
+      "/api/v2x",
+      "/api/v3/me",
+      "/api",
       "/api/v1/../healthz",
+      "/api/v2/%2e%2e/healthz",
       "/api/v1/%2e%2e/healthz",
     ]) {
       const [refusal, ...more] = refusals({ path }) ?? [];
@@ -1127,7 +1211,9 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["x".repeat(41)] }).success).toBe(false);
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     expect(update.validation?.message).toContain("labels_add goes without labels.");
-    expect(argumentDescription("dispatch_issue_update", "labels")).toContain("Use labels or labels_add, not both.");
+    expect(argumentDescription("dispatch_issue_update", "labels")).toContain(
+      "Use labels or labels_add, not both."
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1189,9 +1275,7 @@ describe("dispatchToolSpecs", () => {
       ).toEqual([refusal]);
     }
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
-    expect(update.validation?.message).toEndWith(
-      "Omit all other update fields."
-    );
+    expect(update.validation?.message).toEndWith("Omit all other update fields.");
   });
 
   test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
@@ -1272,6 +1356,72 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ ...reply, reply_to_ask: "ask-1", turn: "nobody" }).success).toBe(
       false
     );
+  });
+
+  test("dispatch_ask and dispatch_comment keep under, and refuse it beside another place", () => {
+    const under = "dispatch://DSP-1/ask/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const ask = schemaFor("dispatch_ask");
+    const question = { question: "Ship it?" };
+    expect(ask.safeParse({ ...question, issue: "DSP-1", under })).toMatchObject({
+      success: true,
+      data: { under },
+    });
+    for (const beside of [
+      { project: "CORE", artifact: "runbook" },
+      { issue: "DSP-1", artifact: "spec" },
+      { issue: "DSP-1", anchor: { artifact: "spec", quote: "the dashboard" } },
+    ]) {
+      const refused = ask.safeParse({ ...question, ...beside, under });
+      expect(refused.error?.message, JSON.stringify(beside)).toContain(
+        "under places the ask in its issue's conversation tree"
+      );
+    }
+
+    const comment = schemaFor("dispatch_comment");
+    const body = { body: "Placed under the ask." };
+    expect(comment.safeParse({ ...body, issue: "DSP-1", under })).toMatchObject({
+      success: true,
+      data: { under },
+    });
+    expect(comment.safeParse({ ...body, ref: "dispatch://DSP-1", under }).success).toBe(true);
+    for (const beside of [
+      { project: "CORE", artifact: "runbook" },
+      { issue: "DSP-1", artifact: "spec" },
+      { issue: "DSP-1", artifact: "spec", quote: "the dashboard" },
+      { issue: "DSP-1", reply_to: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c" },
+      { issue: "DSP-1", reply_to_ask: "ask-1" },
+    ]) {
+      const refused = comment.safeParse({ ...body, ...beside, under });
+      expect(refused.error?.message, JSON.stringify(beside)).toContain(
+        "under places the comment in its issue's conversation tree"
+      );
+    }
+  });
+
+  test("dispatch_comment takes turn with an under that names an ask, and no mentions under a message", () => {
+    const comment = schemaFor("dispatch_comment");
+    const id = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const body = { body: "Placed.", issue: "DSP-1" };
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/ask/${id}`, turn: "agent" }).success
+    ).toBe(true);
+    expect(
+      comment.safeParse({ ...body, responds_to: `dispatch://DSP-1/comment/${id}`, turn: "agent" })
+        .error?.message
+    ).toContain("With responds_to, add under with the address of the ask");
+    for (const under of ["dispatch://DSP-1", `dispatch://DSP-1/comment/${id}`]) {
+      expect(comment.safeParse({ ...body, under, turn: "agent" }).error?.message, under).toContain(
+        "turn requires reply_to_ask or an under that names an ask"
+      );
+    }
+    const mentions = ["session:abc"];
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/message/${id}`, mentions }).error
+        ?.message
+    ).toContain("a reply to a message takes no mentions");
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/comment/${id}`, mentions }).success
+    ).toBe(true);
   });
 
   test("rejects a document edit op carrying an unknown key rather than stripping it", () => {

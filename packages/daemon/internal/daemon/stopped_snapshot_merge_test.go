@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -43,11 +44,8 @@ func readStoppedMergeRows(t *testing.T, pool *store.Pool, key string) stoppedMer
 	return rows
 }
 
-// serveQuietHistory answers Dispatch's page of key's events after a cursor with one comment at each
-// later revision through revision, a history that holds no stop. The issue worker reads it before it
-// applies a snapshot past the revision it records (recoverMissedTaskStop).
 func serveQuietHistory(w http.ResponseWriter, r *http.Request, key string, revision int64) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/"+key+"/events" {
+	if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/events" {
 		return false
 	}
 	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
@@ -60,7 +58,7 @@ func serveQuietHistory(w http.ResponseWriter, r *http.Request, key string, revis
 		page = append(page, map[string]any{"id": seq, "issue_key": key, "seq": seq, "type": "comment.created"})
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(page)
+	_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), page))
 	return true
 }
 
@@ -85,7 +83,7 @@ func readDeliveredSnapshotOf(t *testing.T, st *store.Store, records record.Store
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
 		projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
@@ -126,8 +124,6 @@ func seedStoppedMergeIssue(t *testing.T, pool *store.Pool, records *record.Postg
 	if !stopped {
 		return "in_progress"
 	}
-	// The issue worker attaches the history read it made of the root's events, which holds no verified
-	// close, to a stop of a root that began work (recoverVerifiedCloseBeforeTaskStop).
 	applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog", Title: key,
 		Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 2,
 		TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}}, engine)

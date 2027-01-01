@@ -4,16 +4,16 @@
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -212,7 +212,7 @@
+@@ -244,7 +244,7 @@
  	}
  
  	info := jsAPI + "INFO"
--	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
-+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, IntakeAccount} {
+-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
++	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, IntakeAccount, MoveToolAccount} {
  		b.service(JetStreamAccount, account, info, readResponse)
  	}
  
-@@ -331,7 +331,11 @@
+@@ -372,7 +372,11 @@
  
  	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
  		consumer := durable.stream + "." + durable.name

@@ -14,16 +14,18 @@ const (
 	roomResidentBytesGauge  = "envoy_dispatch_room_resident_bytes"
 	roomAppendQueueMaxGauge = "envoy_dispatch_room_append_queue_max_updates"
 	roomSyncSendsCounter    = "envoy_dispatch_room_sync_sends_total"
+	roomSyncDropsCounter    = "envoy_dispatch_room_sync_drops_total"
 	roomRoundTripSeconds    = "envoy_dispatch_room_round_trip_seconds"
 	roundTripApplied        = "applied"
 	roundTripRefused        = "refused"
 )
 
 type roomMetrics struct {
+	roundTripSeams
 	sockets          atomic.Int64
 	syncSends        *metrics.Counter
+	syncDrops        *metrics.Counter
 	applied, refused *metrics.HistogramSeries
-	roundTripped     func(received, returned time.Time, outcome string)
 }
 
 func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
@@ -47,6 +49,14 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		documentRemovedChannel, documentQueryChannel, documentAnswerChannel,
 	} {
 		m.syncSends.Declare([2]string{"channel", channel})
+	}
+	m.syncDrops = registry.NewCounter(roomSyncDropsCounter,
+		"Notifications of document rooms this process dropped, by channel: past the bound of the queue that waits for the channel's handler")
+	for _, channel := range []string{
+		documentHeadChannel, documentChangedChannel, documentAwarenessChannel,
+		issueOpenChangedChannel, documentRemovedChannel, documentQueryChannel,
+	} {
+		m.syncDrops.Declare([2]string{"channel", channel})
 	}
 	roundTrip := registry.NewHistogram(roomRoundTripSeconds,
 		"Seconds from a browser update's last byte reaching the document socket to the return of the room's hook that applies it, by ygo's verdict on the update: applied or refused",
@@ -80,14 +90,12 @@ func socketReceipt(ctx context.Context) time.Time {
 
 func (m *roomMetrics) observeRoundTrip(received time.Time, applied bool) {
 	returned := time.Now()
-	series, outcome := m.refused, roundTripRefused
+	series := m.refused
 	if applied {
-		series, outcome = m.applied, roundTripApplied
+		series = m.applied
 	}
 	if series != nil {
 		series.Observe(returned.Sub(received).Seconds())
 	}
-	if m.roundTripped != nil {
-		m.roundTripped(received, returned, outcome)
-	}
+	m.roundTripSeams.onRoundTrip(received, returned, applied)
 }

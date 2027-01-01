@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type PullRequestDeploy struct {
@@ -250,8 +251,8 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	}
 	if tag.RowsAffected() == 1 {
-		if _, err := tx.Exec(ctx, `select delivery_change_log('pull_request', null::text, $1::text, $2::integer::text, $3::timestamptz, $3::timestamptz)`,
-			pr.repo, pr.number, pr.mergedAt); err != nil {
+		logChange := "select " + advisorystore.DeliveryChangeLogCall(`'pull_request'`, "null::text", "$1::text", "$2::integer::text", "$3::timestamptz", "$3::timestamptz")
+		if _, err := tx.Exec(ctx, logChange, pr.repo, pr.number, pr.mergedAt); err != nil {
 			return err
 		}
 	}
@@ -272,12 +273,12 @@ const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
 	) as ship_lead_timed`
 
-func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
+func scanShippedPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
 	var deployID *int64
 	var deploy PullRequestDeploy
 	var deployedAt *time.Time
 	var leadTimed *bool
-	pr, err := scanPullRequest(row, append([]any{&deployID, &deploy.RunID, &deployedAt, &leadTimed}, extra...)...)
+	pr, err := scanPullRequest(row, &deployID, &deploy.RunID, &deployedAt, &leadTimed)
 	if err != nil {
 		return DeliveryPullRequest{}, err
 	}

@@ -145,7 +145,7 @@ func reportAt(s State, t Task, place int64) Handoff {
 }
 
 func (st *stepping) resumeLegacyStarts() {
-	if st.s.Lingers {
+	if st.s.Lingers || st.s.DispatchOwnsJoinStarts {
 		return
 	}
 	for ti, t := range st.s.Tasks {

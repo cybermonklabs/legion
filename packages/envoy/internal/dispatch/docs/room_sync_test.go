@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -20,6 +21,26 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+const roomSyncMembersStatement = `
+	select application_name from pg_stat_activity
+	where datname = current_database() and application_name like '` + ListenerApplicationPrefix + `%'
+	order by application_name`
+
+func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
+	rows, err := q.Query(ctx, roomSyncMembersStatement)
+	if err != nil {
+		return nil, fmt.Errorf("read the room-sync members: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the room-sync members: %w", err)
+	}
+	for index, name := range names {
+		names[index] = strings.TrimPrefix(name, ListenerApplicationPrefix)
+	}
+	return names, nil
+}
+
 func newListenerHub(service *Service) *pglisten.Hub {
 	return &pglisten.Hub{
 		Owner: "dispatch test",
@@ -33,13 +54,13 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 	t.Helper()
 	hub.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	connected := make(chan struct{}, 4)
-	rs.listening = func() {
+	run := rs.register(hub)
+	hub.OnConnected(func() {
 		select {
 		case connected <- struct{}{}:
 		default:
 		}
-	}
-	run := rs.register(hub)
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	running.Add(2)

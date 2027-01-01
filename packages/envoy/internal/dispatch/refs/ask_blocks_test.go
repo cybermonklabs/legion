@@ -89,9 +89,9 @@ func indexAskPartsAt(t *testing.T, tx pgx.Tx, ask model.Ask, index int) []Target
 	if err != nil {
 		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
 	}
-	held, err := AskBlockHeld(ctx, tx, ask)
-	if err != nil {
-		t.Fatalf("read the ask's block: %v", err)
+	var held bool
+	if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a")+` from asks a where a.id = $1::uuid`, ask.ID).Scan(&held); err != nil {
+		t.Fatalf("read whether a block holds the ask: %v", err)
 	}
 	indexing, err := PlanAskParts(stored, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, AskIndexedText(ask, held), at)
 	if err != nil {
@@ -465,7 +465,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if want := []OwedItemBlock{{Kind: ItemAsk, ID: askID}}; !slices.Equal(owed, want) {
 		t.Fatalf("the items owed a block index = %v, want %v", owed, want)
 	}
-	indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins)
+	indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the owed ask = %v, %v; want it indexed", indexed, err)
 	}
@@ -476,7 +476,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if again, err := OwedItemBlocks(ctx, database.Pool, 10); err != nil || len(again) != 0 {
 		t.Fatalf("the items owed after the index = %v, %v; want none", again, err)
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins); err != nil || indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins); err != nil || indexed {
 		t.Fatalf("index the ask again = %v, %v; want nothing indexed", indexed, err)
 	}
 }
@@ -552,7 +552,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 		t.Fatalf("index the ask's question and its parts: %v", err)
 	}
 
-	if got := tx.reads("select (" + askScope + ")::text"); got != 1 {
+	if got := tx.reads("left join artifacts s on s.id = " + askScope); got != 1 {
 		t.Errorf("the write read the document its text belongs to %d times; want once", got)
 	}
 	if got := tx.reads(`k.block_artifact_id = d.id and k.block_id is not null`); got != 1 {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `agent-secrets` refuses a Google credentials file that holds an address such as `http://LOCALHOST`: a `token_url`, a `credential_source` address, a `service_account_impersonation_url` or a service account's `token_uri`. Go sends such an address to `HTTP_PROXY`, and the credential in the file, or a token traded for it, went with it. The refusal names the field. Write `localhost`. This holds for the file that `GOOGLE_APPLICATION_CREDENTIALS` names, for a command that proves the machine's identity and for the forms of `agent-secrets secret`, and for the well-known credentials file, which only `agent-secrets secret` reads. An address of another host, such as the AWS metadata service's, is taken as before.
+time: 2026-12-28T20:30:00Z
+custom:
+  Issue: INFRA-9626

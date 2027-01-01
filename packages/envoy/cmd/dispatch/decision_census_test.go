@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var decisionCensusKinds = []string{
@@ -168,20 +170,15 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 
 func awaitRolePublished(t *testing.T, database *store.Store, role string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "the publisher to write the node and the page of the role "+role, func() (string, bool) {
 		var held int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from graph_nodes where (kind = $1 and id = $2) or (kind = $3 and id = $4)
 		`, graphstore.KindRole, role, graphstore.KindPage, graphstore.RolePageID(role)).Scan(&held); err != nil {
 			t.Fatalf("read the role's node and page: %v", err)
 		}
-		if held == 2 {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("the publisher wrote no node and page of the role %s", role)
+		return fmt.Sprintf("%d of the two", held), held == 2
+	})
 }
 
 func requireCensusLine(t *testing.T, printed, name string, agrees bool) {
@@ -214,8 +211,8 @@ func requireCensusLine(t *testing.T, printed, name string, agrees bool) {
 
 func awaitBlockAsk(t *testing.T, process *dispatchProcess, issue, blockID string) string {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	var opened string
+	testwait.Until(t, fmt.Sprintf("a settlement to open the ask of block %s on %s", blockID, issue), func() (withOutput[string], bool) {
 		var asks []struct {
 			ID      string  `json:"id"`
 			BlockID *string `json:"block_id"`
@@ -225,19 +222,17 @@ func awaitBlockAsk(t *testing.T, process *dispatchProcess, issue, blockID string
 		}
 		for _, ask := range asks {
 			if ask.BlockID != nil && *ask.BlockID == blockID {
-				return ask.ID
+				opened = ask.ID
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("no settlement opened the ask of block %s on %s:\n%s", blockID, issue, process.Output.String())
-	return ""
+		return readWith(fmt.Sprintf("%d asks", len(asks)), process.Output), opened != ""
+	})
+	return opened
 }
 
 func awaitSettledCopy(t *testing.T, database *store.Store, askID string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "a settlement to state the copy's copied_from to ask "+askID+", with no block index still owed", func() (string, bool) {
 		var copied, owed int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from graph_tuples where kind = $1 and to_kind = $2 and to_id = $3 and asserted),
@@ -245,10 +240,6 @@ func awaitSettledCopy(t *testing.T, database *store.Store, askID string) {
 		`, graphstore.TupleCopiedFrom, graphstore.KindAsk, askID).Scan(&copied, &owed); err != nil {
 			t.Fatalf("read the copy's tuple and the owed block indexes: %v", err)
 		}
-		if copied == 1 && owed == 0 {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("no settlement stated the copy's copied_from to ask %s, or a block index is still owed", askID)
+		return fmt.Sprintf("%d copied_from, %d block indexes owed", copied, owed), copied == 1 && owed == 0
+	})
 }

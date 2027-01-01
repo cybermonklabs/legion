@@ -1,12 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import { asksWaitingCountQuery, whoAmIQuery } from "../api/queries";
+import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -96,8 +96,10 @@ function project(overrides: Partial<Project> = {}): Project {
   };
 }
 
+const OFF_INBOX = "/settings";
+
 function renderSidebar(
-  pathname = "/",
+  pathname = OFF_INBOX,
   pending?: CredentialPendingRow[] | "unreadable",
   priorities: Priorities = summary(0, 0, false),
   unreadThreads: number | null = 0,
@@ -150,7 +152,7 @@ function renderSidebar(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(WorkspaceSidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
+        createElement(WorkspaceSidebar, { user: { kind: "user", login: "alice" } })
       )
     )
   );
@@ -188,7 +190,7 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
 });
 
 test("sidebar counts a pending credential request in the Inbox count, beside the asks waiting on you", async () => {
-  const sidebar = renderSidebar("/", [
+  const sidebar = renderSidebar(OFF_INBOX, [
     {
       dispatch_scopes: null,
       identifiers: ["DEMO_API_KEY"],
@@ -212,7 +214,7 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
 });
 
 test("sidebar leaves an expired credential request out of the Inbox count", async () => {
-  const sidebar = renderSidebar("/", [
+  const sidebar = renderSidebar(OFF_INBOX, [
     {
       dispatch_scopes: null,
       identifiers: ["DEMO_API_KEY"],
@@ -263,6 +265,37 @@ test("sidebar marks the current project", async () => {
   }
 });
 
+test("sidebar marks the current pinned issue on its Threads tab where the rule draws the tree or behind ?threads=1, reading no issue for it, and not on a child's Threads address", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  for (const [path, parent, current] of [
+    ["/issues/CORE-1/threads", null, true],
+    ["/issues/CORE-1/threads/4c9f3e12-1111-4222-8333-444444444444", null, true],
+    ["/issues/CORE-1/threads?threads=1", "CORE-0", true],
+    ["/issues/CORE-1/threads", "CORE-0", false],
+  ] as const) {
+    const sidebar = renderSidebar(path);
+    act(() =>
+      sidebar.queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+        closed_at: null,
+        key: "CORE-1",
+        parent,
+      } as never)
+    );
+    try {
+      const pinned = await screen.findByRole("link", { name: /CORE-1.*Pinned work/ });
+      if (current) expect(pinned, path).toHaveAttribute("aria-current", "page");
+      else expect(pinned, path).not.toHaveAttribute("aria-current");
+      expect(sidebar.getIssue).not.toHaveBeenCalled();
+    } finally {
+      sidebar.view.unmount();
+      sidebar.getCredentialPending.mockRestore();
+      sidebar.getIssue.mockRestore();
+      sidebar.listIssues.mockRestore();
+      sidebar.listProjects.mockRestore();
+    }
+  }
+});
+
 test("sidebar never requests the full issue list", async () => {
   const sidebar = renderSidebar();
 
@@ -297,7 +330,7 @@ for (const [unread, name] of [
       rows: [],
       total: unread,
     });
-    const sidebar = renderSidebar("/", undefined, undefined, null);
+    const sidebar = renderSidebar(OFF_INBOX, undefined, undefined, null);
 
     try {
       await waitFor(() =>
@@ -326,7 +359,7 @@ test("the rail draws no Inbox number while a read it adds up is out, and the sum
   });
   const counted = Promise.withResolvers<MyRepliesResponse>();
   const listMyReplies = spyOn(api, "listMyReplies").mockReturnValue(counted.promise);
-  const sidebar = renderSidebar("/", undefined, undefined, null);
+  const sidebar = renderSidebar(OFF_INBOX, undefined, undefined, null);
 
   try {
     const inbox = await screen.findByRole("link", { name: "Inbox" });
@@ -352,7 +385,7 @@ test("the rail draws no Inbox number after the credential list's first read fail
     kind: "user",
     login: "alice",
   });
-  const sidebar = renderSidebar("/", "unreadable");
+  const sidebar = renderSidebar(OFF_INBOX, "unreadable");
 
   try {
     const inbox = await screen.findByRole("link", { name: "Inbox" });
@@ -390,7 +423,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
           onHide: () => {
             hideCount += 1;
           },
-          user: { event_head: "0", kind: "user", login: "alice" },
+          user: { kind: "user", login: "alice" },
         })
       )
     )
@@ -409,7 +442,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
 });
 
 test("the rail's Priorities entry opens the page and counts both faults as one number", async () => {
-  const sidebar = renderSidebar("/", undefined, summary(5, 7));
+  const sidebar = renderSidebar(OFF_INBOX, undefined, summary(5, 7));
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
@@ -442,7 +475,7 @@ test("the rail's Priorities entry carries no number where no priority exists", a
 
 test("a count read that fails hides no navigation, and the rail draws the Inbox with no number", async () => {
   const sidebar = renderSidebar(
-    "/",
+    OFF_INBOX,
     undefined,
     undefined,
     0,
@@ -453,9 +486,7 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
     await screen.findByRole("link", { name: /CORE.*Core/ });
     await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
     await waitFor(() =>
-      expect(sidebar.queryClient.getQueryState(asksWaitingCountQuery().queryKey)?.status).toBe(
-        "error"
-      )
+      expect(sidebar.queryClient.getQueryState(myInboxCountQuery().queryKey)?.status).toBe("error")
     );
     expect(screen.getByRole("link", { name: "Inbox" }).textContent).toBe("Inbox");
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -101,7 +103,6 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 		if pending == 2 {
 			return "both hand-backs admitted", true
 		}
-		passNextWait(row.callClock, callWait(t))
 		return fmt.Sprintf("%d hand-back publish(es) pending, want 2", pending), false
 	})
 	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's publish", handBackPublish...)

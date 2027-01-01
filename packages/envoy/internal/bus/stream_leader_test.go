@@ -52,7 +52,7 @@ func hasLeader(t *testing.T, ctx context.Context, js nats.JetStreamContext, stre
 
 func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamContext, bucket string) {
 	t.Helper()
-	info, err := readBucketStream(ctx, slog.Default(), js, bucket)
+	info, err := readBucketStream(ctx, slog.Default(), js, bucket, sendUnwrapped)
 	if err != nil {
 		t.Fatalf("another program's read of %s: %v", bucket, err)
 	}
@@ -375,7 +375,12 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 
 	conn := client.Conn
 	var err error
-	testwait.Returns(t, "the run of the reconnect hooks to end", func() { err = client.runReconnectHooks(conn) })
+	testwait.Returns(t, "the run of the reconnect hooks to end", func() {
+		client.rewatchMu.Lock()
+		defer client.rewatchMu.Unlock()
+		events, _ := HookCoverage(client)
+		err = client.runReconnectHooks(conn, events)
+	})
 	if err != nil || !after.Load() {
 		t.Fatalf("a run that found the stream with no leader = %v, the hook after the ensure ran: %t; want nil and the hook run", err, after.Load())
 	}

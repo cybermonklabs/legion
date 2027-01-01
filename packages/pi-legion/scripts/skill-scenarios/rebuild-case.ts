@@ -223,6 +223,27 @@ export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined 
   return world.moment === "planning" ? world.roles : undefined;
 }
 
+const OLD_PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
+
+function refineNamedPlans(
+  kase: { dispatchReads: readonly string[]; world: CaseWorld },
+  context: z.RefinementCtx
+): void {
+  const overrides = kase.world.dispatch?.map((read) => read.path) ?? [];
+  for (const [path, reads] of [
+    [["dispatchReads"], kase.dispatchReads],
+    [["world", "dispatch"], overrides],
+  ] as const) {
+    const old = reads.find((read) => OLD_PLANS_ROUTE.test(read));
+    if (old !== undefined)
+      context.addIssue({
+        code: "custom",
+        path: [...path],
+        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
+      });
+  }
+}
+
 function refineCaseBase(
   kase: { id: string; issue: { key: string }; world: CaseWorld },
   context: z.RefinementCtx
@@ -321,6 +342,7 @@ export const RebuildCase = z
   .superRefine(refineCaseBase)
   .superRefine(refineActs)
   .superRefine(refineSessionEntry)
+  .superRefine(refineNamedPlans)
   .superRefine(refineCatchUpPatch);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
@@ -468,6 +490,19 @@ function refineStagedTask(
     });
 }
 
+function refineCapturedPlans(
+  kase: { dispatch: readonly CapturedRead[] },
+  context: z.RefinementCtx
+): void {
+  const old = kase.dispatch.find((read) => OLD_PLANS_ROUTE.test(read.path));
+  if (old !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["dispatch"],
+      message: `the case holds the answer of GET ${old.path}, which dispatch plans no longer asks: stage the case again`,
+    });
+}
+
 export const StagedCase = z
   .strictObject({
     version: z.literal(1),
@@ -486,5 +521,6 @@ export const StagedCase = z
   .superRefine(refineActs)
   .superRefine(refineStagedTask)
   .superRefine(refineCatchUpRecord)
+  .superRefine(refineCapturedPlans)
   .superRefine(refineCatchUpPatch);
 export type StagedCase = z.infer<typeof StagedCase>;

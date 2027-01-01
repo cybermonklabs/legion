@@ -38,7 +38,7 @@ import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const ABSENCE_MARGIN_MS = 150;
@@ -136,7 +136,7 @@ function watchAgentWrites(page: Page, includeComments = false): Request[] {
     const path = new URL(request.url()).pathname;
     if (
       request.method() === "POST" &&
-      (path === "/api/v1/broadcasts" ||
+      (path === "/api/v2/broadcasts" ||
         /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path) ||
         (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
     ) {
@@ -330,7 +330,8 @@ test("releasing a recipient while the secondary button is held ends the broadcas
     const point = await pressRecipient(page, checkbox);
     await page.mouse.down({ button: "right" });
     const before = await page.evaluate(() => window.scrollY);
-    const top = () => checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+    const top = () =>
+      checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
     const beforeTop = await top();
     try {
       await page.mouse.move(point.x + 80, point.y);
@@ -522,7 +523,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(many);
     const agentsMany = page.waitForRequest(
       (request) =>
-        request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/broadcasts"
+        request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/broadcasts"
     );
     await composer.getByRole("button", { name: "Send to 3" }).click();
     const agentsManyInput = keyedWrite(await agentsMany).input;
@@ -587,7 +588,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     expect(
       writes.map((request) => new URL(request.url()).pathname),
       `the writes the dialog sent for three recipients:\n${described(writes)}`
-    ).toEqual(["/api/v1/broadcasts"]);
+    ).toEqual(["/api/v2/broadcasts"]);
     await expect(outcomes).toBeVisible();
     const [broadcastWrite] = writes;
     if (broadcastWrite === undefined) throw new Error("the dialog sent no broadcast");
@@ -855,11 +856,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(broadcastBox, "the message after they were added back").toHaveValue(body);
 
     const { promise: readHeld, resolve: releaseRead } = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/broadcasts\/[^/]+$/, async (route) => {
+    await page.route(/\/api\/v2\/broadcasts\/[^/]+$/, async (route) => {
       await readHeld;
       await route.continue();
     });
-    const answer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const answer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 3" }).click();
     const created = (await (await answer).json()) as BroadcastCreated;
     await expect(dialog).toBeVisible();
@@ -870,11 +871,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       );
     }
     const broadcastRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/broadcasts/${created.id}`
+      (response) => new URL(response.url()).pathname === `/api/v2/broadcasts/${created.id}`
     );
     releaseRead();
     await broadcastRead;
-    await page.unroute(/\/api\/v1\/broadcasts\/[^/]+$/);
+    await page.unroute(/\/api\/v2\/broadcasts\/[^/]+$/);
     await expect(outcomeOf(page, running.session_id)).toContainText("Sent");
     await expect(outcomeOf(page, stalled.session_id)).toContainText(
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
@@ -903,11 +904,14 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
 
     await pickUnknownAlone();
     const reads = await holdRequests(page, "GET", /\/api\/v1\/messages\/[^/]+$/);
-    const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
-    const queuedReadAnswer = nextMessageRead(page);
-    await dialog.getByRole("button", { name: "Send" }).click();
-    const queuedMessage = (await (await queuedAnswer).json()) as Message;
+    let queuedMessage: Message;
+    let queuedReadAnswer: Promise<Response>;
     try {
+      const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
+      queuedReadAnswer = nextMessageRead(page);
+      void queuedReadAnswer.catch(() => undefined);
+      await dialog.getByRole("button", { name: "Send" }).click();
+      queuedMessage = (await (await queuedAnswer).json()) as Message;
       await expect
         .poll(
           async () => {
@@ -918,6 +922,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
           { message: "the server never settled the message", timeout: 20_000 }
         )
         .not.toBe("pending");
+      await expect
+        .poll(reads.count, { message: "the hold caught no read of the message by the page" })
+        .toBeGreaterThan(0);
     } finally {
       await reads.release();
     }
@@ -1127,13 +1134,13 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       .fill("Freeze at five, please.");
     const mode = listTrigger(dialog, "Delivery mode");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    await page.route("**/api/v1/broadcasts", async (route) => {
+    await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
       await sleep(2_000);
       await route.fulfill({ response });
     });
-    const broadcastAnswer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const broadcastAnswer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 2" }).click();
     await expect(mode).toHaveAttribute("aria-disabled", "true");
     await mode.click({ force: true });
@@ -1146,7 +1153,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     ).toBe("false");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await (await broadcastAnswer).finished();
-    await page.unroute("**/api/v1/broadcasts");
+    await page.unroute("**/api/v2/broadcasts");
 
     await done.click();
     await page.mouse.move(0, 0);

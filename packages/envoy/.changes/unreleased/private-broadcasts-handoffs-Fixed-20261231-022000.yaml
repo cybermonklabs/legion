@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  While a project is private, a member who is not on its list no longer reads its text through broadcasts, handoffs and Define.
+  `GET /broadcasts` and `GET /broadcasts/{id}` show and count only the recipients whose messages the reader may see, and a broadcast with none of them answers as a missing one, also to its sender.
+  `POST /broadcasts` treats a session that the sender may not see as one that is not live: it gets no message, and the answer does not give its title.
+  A repeat of a send under its `Idempotency-Key` still answers the broadcast, without the copies that the sender may no longer see.
+  `GET /handoffs/{id}` answers a private project's handoff as a missing one.
+  `POST /definitions` for a deleted file of an agent's conversation no longer gives the file's name.
+  The routes under `/api/v1` and `/api/v2` change alike, and no answer changes while no project is private.
+time: 2026-12-31T02:20:00Z
+custom:
+  Issue: INFRA-7293

@@ -1,16 +1,24 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -56,20 +64,118 @@ type silenceBounds struct {
 }
 
 func shutdownProbes(probe time.Duration) silenceBounds {
-	if probe <= 0 {
-		return silenceBounds{clock: clock.Real(), probeTimeout: store.HealthProbeTimeout, pause: drainPollInterval}
-	}
+	probe = cmp.Or(probe, store.HealthProbeTimeout)
 	return silenceBounds{clock: clock.Real(), probeTimeout: probe, pause: min(probe/8, drainPollInterval)}
 }
 
 var processStarted = time.Now()
 
 const (
-	accessLineCap = 4096
-	accessByteCap = 8 << 20
+	queuedWriteCap = 4096
+	queuedByteCap  = 8 << 20
 )
 
 const accessDrainBound = 5 * time.Second
+
+const logExitMargin = 500 * time.Millisecond
+
+const diagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
+
+const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the event log goes through neither),"
+
+type switchedLines struct {
+	direct io.Writer
+	queue  atomic.Pointer[accesslog.Lines]
+}
+
+func (s *switchedLines) Write(lines []byte) (int, error) {
+	if queue := s.queue.Load(); queue != nil {
+		return queue.Write(lines)
+	}
+	return s.direct.Write(lines)
+}
+
+func (state *startupState) startLogLines() func() {
+	outcomes := accesslog.NewLineCounter(state.met, diagnosticLinesMetric, diagnosticLinesHelp)
+	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	state.log.queue.Store(state.diagnostics)
+	if state.signals.Err() != nil {
+		state.stopWork()
+	} else {
+		context.AfterFunc(state.signals, state.stopWork)
+	}
+	return state.closeLogLines
+}
+
+func (state *startupState) stopWork() {
+	state.log.queue.Store(state.stopReport)
+	state.cancelWork(context.Cause(state.signals))
+}
+
+func (state *startupState) closeLogLines() {
+	by := time.Now().Add(accessDrainBound)
+	if exit := state.exitDeadline.Add(shutdownExitReserve - logExitMargin); !state.exitDeadline.IsZero() && exit.Before(by) {
+		by = exit
+	}
+	state.log.queue.Store(state.stopReport)
+	state.diagnostics.Close(max(0, time.Until(by)))
+	state.stopReport.Close(max(0, time.Until(by)))
+}
+
+func (state *startupState) beginStop(exitDeadline time.Time) {
+	if err := serveMetricsUntilExit(state.listener, state.met.Handler()); err != nil {
+		slog.Warn("dispatch: /metrics ends with the server's listener", "error", err)
+	}
+	state.background.ArmExit(exitDeadline)
+}
+
+func serveMetricsUntilExit(listener net.Listener, metrics http.Handler) error {
+	tcp, ok := listener.(*net.TCPListener)
+	if !ok {
+		return fmt.Errorf("a %T has no TCP socket to duplicate", listener)
+	}
+	socket, err := duplicateListenerSocket(tcp)
+	if err != nil {
+		return err
+	}
+	defer socket.Close()
+	kept, err := net.FileListener(socket)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	metricsPath.Handle(mux, metrics)
+	mux.HandleFunc("/", routes.RefuseWhileStarting)
+	server := newHTTPServer(refuseContentSniffing(mux), time.Now, nil)
+	server.SetKeepAlivesEnabled(false)
+	go func() { _ = server.Serve(kept) }()
+	return nil
+}
+
+func duplicateListenerSocket(tcp *net.TCPListener) (*os.File, error) {
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var fd int
+	var duplicateErr error
+	if err := raw.Control(func(original uintptr) {
+		fd, duplicateErr = unix.FcntlInt(original, unix.F_DUPFD_CLOEXEC, 0)
+	}); err != nil {
+		return nil, err
+	}
+	if duplicateErr != nil {
+		return nil, duplicateErr
+	}
+	return os.NewFile(uintptr(fd), "dispatch-metrics"), nil
+}
+
+func closeAccessLines(lines *accesslog.Lines, bound time.Duration) {
+	if abandoned := lines.Close(bound); abandoned > 0 {
+		slog.Warn("dispatch: access lines abandoned at shutdown", "lines", abandoned, "bound", bound.String())
+	}
+}
 
 func startServing(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
@@ -88,8 +194,8 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	return serveErr
 }
 
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress *stopProgress, server *http.Server, serveErr <-chan error,
+	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waits []stopStep, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
 	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
@@ -99,11 +205,11 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		cancel()
 	}
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
-	armExit(exitDeadline)
+	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
-	lines.Close(max(0, min(accessDrainBound, time.Until(exitDeadline))))
+	shutdown(progress, server, documentService, pool, waits, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -112,7 +218,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(progress *stopProgress, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+	c := progress.clock
+	progress.begin("requests in flight")
+	progress.reportPast(exitDeadline, pool)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -125,17 +234,33 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	case <-c.After(httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
+	progress.begin("document service")
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	waitBackground()
-	waitIntakes()
+	for _, step := range waits {
+		progress.wait(step.name, step.wait)
+	}
+	progress.beginNamed(func() string { return stillOpen(drained, pool) })
 	if waitUntilIdle(drained, pool, probes) {
+		progress.begin("events outbox")
 		waitForOutbox(c, outboxStopped, exitDeadline)
-		deregister()
+		progress.wait("registry entry", deregister)
+		progress.begin("close of the connection pools")
 		closePool(pool, probes)
+	}
+}
+
+type stopStep struct {
+	name string
+	wait func()
+}
+
+func waitAll(steps []stopStep) {
+	for _, step := range steps {
+		step.wait()
 	}
 }
 

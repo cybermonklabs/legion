@@ -119,13 +119,39 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 		!cfg.followedWakes.stored(interval, key)
 }
 
-func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
-	if cfg.edge != nil {
-		return false
+func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() copyScope) (bool, error) {
+	if cfg.private == nil {
+		return true, nil
+	}
+	entry, _ := cfg.sessions.Lookup(sessionID)
+	record, recorded := cfg.known.Get(sessionID)
+	scopes, held, unread := stoppedScopes(cfg.known, entry, record, recorded)
+	if !held {
+		scopes = []sessionScope{{noToken: unread == nil}}
+	}
+	for _, last := range scopes {
+		access := last.mail()
+		if last.noToken || !last.known {
+			access = mailAccess{known: true, noToken: last.noToken}
+		}
+		switch privateNamedVerdict(access, cfg.private.current, published()).action {
+		case framePass:
+		case frameGiveBack:
+			return false, errPrivateProjectsUnknown
+		default:
+			return false, unread
+		}
+	}
+	return true, nil
+}
+
+func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack, lost bool) {
+	if cfg.edge != nil || cfg.besideDispatch {
+		return false, false
 	}
 	stopped := cfg.registry.MatchStopped(item.Topic)
 	if len(owned) == 0 && len(stopped) == 0 {
-		return false
+		return false, false
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
@@ -136,9 +162,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	if len(owned) > 0 && len(stopped) > 0 {
 		seen = make(map[string]struct{})
 	}
-	subject := item.Topic
+	subject, origin := item.Topic, message.frame.Subject()
 	if message.msg != nil {
-		subject = message.msg.Subject
+		subject, origin = message.msg.Subject, bus.KeepOf(message.msg.Subject, message.msg.Header).Origin
+	}
+	published := sync.OnceValue(func() copyScope { return checkedCopyScope("", origin, message.frame) })
+	undecided := false
+	notStored := func(sessionID string, err error) {
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
+			slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", err.Error()))
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
@@ -153,6 +185,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				return
 			}
 			seen[sessionID] = struct{}{}
+		}
+		if shown, err := followedWakeShown(cfg, sessionID, published); !shown {
+			if err != nil {
+				undecided = true
+				if !canRetry {
+					notStored(sessionID, err)
+				}
+			}
+			return
 		}
 		if !started {
 			reports.SetLimit(wakeReportsInFlight)
@@ -176,8 +217,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				<-pending.done
 			}
 			if pending.err != nil && !canRetry {
-				cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
-					slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", pending.err.Error()))
+				notStored(sessionID, pending.err)
 			}
 			return pending.err
 		})
@@ -190,5 +230,6 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	for _, interest := range stopped {
 		report(interest.SessionID)
 	}
-	return reports.Wait() != nil && canRetry
+	failed := reports.Wait() != nil || undecided
+	return failed && canRetry, failed && !canRetry
 }

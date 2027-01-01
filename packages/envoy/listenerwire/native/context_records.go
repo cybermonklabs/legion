@@ -133,11 +133,7 @@ func (r *recordReader) recordSeq(key string) uint64 {
 }
 
 func (r *recordReader) word(key string, words []string) string {
-	var value string
-	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
-		r.fail("%s %q is none of %v", key, value, words)
-	}
-	return value
+	return oneOf(r, key, words)
 }
 
 type ContextWatermark struct {
@@ -717,12 +713,21 @@ func jsonMembers(raw []byte) []jsonMember {
 	}
 }
 
-func (r *recordReader) refuseRepeatedMember(raw []byte) {
+func (r *recordReader) refuseRepeatedMember(raw []byte, apart ...string) {
 	if r.failed() != nil {
 		return
 	}
-	if _, name, found := scanJSONValue(raw, skipJSONSpace(raw, 0)); found {
-		r.fail("repeated member %s", name)
+	named := map[string]bool{}
+	for _, member := range jsonMembers(raw) {
+		name, found := member.name, named[member.name]
+		if !found && !slices.Contains(apart, name) {
+			_, name, found = scanJSONValue(member.value, 0)
+		}
+		if found {
+			r.fail("repeated member %s", name)
+			return
+		}
+		named[member.name] = true
 	}
 }
 

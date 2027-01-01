@@ -128,7 +128,10 @@ func decodeTaskImportSource(issue string, stage store.TaskWorkflowImportStage) (
 	if err != nil {
 		return legacyTaskWorkflow{}, err
 	}
-	source.LegacyTaskSource = opened
+	if opened, err = opened.WithFinishedUncountedSteps(issue, stage.Generation, stage.Tasks); err != nil {
+		return legacyTaskWorkflow{}, err
+	}
+	source.LegacyTaskSource = opened.WithUncountedRunStarts()
 	return source, nil
 }
 

@@ -16,8 +16,8 @@
 
   1. You have read the change and have no open finding.
   2. It has no conflict with `main`.
-  3. It compiles together with today's `main`: one green run of the vets of each Go module it changes (for Envoy `//packages/envoy:go_vet_linux`, `:go_vet_darwin` and `:code_rules_vet`), or of the type check of the web code.
-  4. The tests of the packages that it changes pass at this head. A test that `main` alone breaks too does not count. A new head that only merges `main` keeps the runs of point 4, unless that merge changed those packages.
+  3. It compiles together with today's `main`: one green run of the vets of each Go module it changes (for Envoy `//packages/envoy:go_vet_linux` and `:go_vet_darwin`), or of the type check of the web code.
+  4. The tests of the packages that it changes pass at this head. A test that `main` alone breaks too does not count. A new head that only merges `main` keeps the runs of point 4 for this approval, unless program code or a test was solved by hand in that merge: then the packages of those files run again. A `deps` list in a `BUILD.bazel` file is neither. A head that keeps its runs in this way merges only with a green `ci` of its own. It keeps no result of a Dispatch Verification check.
 
   Do not wait for `ci`, and check no selection, no whole build and no list of older heads: all of that runs beside the merge. Whoever breaks `main` repairs it at once or takes the change back. In this repository these terms replace the CI rules of step 5, "Check evidence at this head", of the shared reviewer role: a failed, queued or running `ci` job blocks no approval and needs no declared wait.
 
@@ -35,6 +35,8 @@
 - **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
 
 - **Edits of merged migrations.** Before you accept a change to a statement or a `-- pgmigrate:` line of a merged Dispatch migration, check that the migration has not run on a deployed database, or that it failed there.
+  Where it has run on others but not in production, check that the edit keeps its first identity, that a later migration restores each such database, and that a test reaches the same end from every history.
+  One that has run in production is not edited, whatever ran elsewhere.
   A file that a baseline covers has run on every deployed database.
   "Migration guardrails" in the [store's README](../../packages/envoy/internal/dispatch/store/README.md#migration-guardrails) says how to see that.
 

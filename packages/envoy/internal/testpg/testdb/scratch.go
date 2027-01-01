@@ -13,8 +13,6 @@ import (
 
 const serverSetting = "the server's URL"
 
-// scratchDropTimeout bounds Scratch.Drop's attempts (Drop), which a client that keeps reconnecting
-// would otherwise hold forever.
 const scratchDropTimeout = 2 * time.Minute
 
 // ServerOf is the server serverURL names, which a scratch database's own URL is built from

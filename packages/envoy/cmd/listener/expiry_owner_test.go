@@ -14,7 +14,8 @@ import (
 
 func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 	t.Parallel()
-	first := newExpiryRig(t)
+	first := expiryRigOn(t, expiryRelay(t))
+	first.joinAs(t, expirySession, expiryReturn{confirms: true})
 	second := expiryRigOn(t, expiryRelay(t))
 	second.sessionID, second.resume = first.sessionID, first.resume
 	lost, next := first.store(t, first.inbox()), first.store(t, first.inbox())
@@ -37,7 +38,7 @@ func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 	t.Parallel()
 	clock := &edgeClock{}
-	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
@@ -45,16 +46,16 @@ func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 		t.Helper()
 		return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
 	}
-	rig.join(t, privIntruder)
+	rig.joinAs(t, privIntruder, expiryReturn{confirms: true})
 	held := rig.storeProjectMail(t, "PRIV")
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it is held back", held)
 	clock.advance(privateProjectsStale + time.Second)
 	standIn := rig.attach(t, answerDone)
-	testwait.Eventually(t, "the relay to take the message whose project it cannot judge", func() bool {
-		info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
-		return err == nil && info.Delivered.Stream >= held
-	})
+	behind := rig.store(t, rig.inbox())
+	if frame := standIn.receive(t, 1)[0]; frame.seq != behind {
+		t.Fatalf("UNKNOWN: the host was sent the message at %d while the private projects are unread, want only the one at %d", frame.seq, behind)
+	}
 	rig.ageOut(t, held)
 	access.read(t)
 	next := rig.storeProjectMail(t, "INFRA")

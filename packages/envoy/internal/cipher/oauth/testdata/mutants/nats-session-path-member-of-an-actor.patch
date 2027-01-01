@@ -1,0 +1,14 @@
+# nats-session-path-member-of-an-actor: an actor's first token has the word and its renewed one does not, so its context id changes.
+# package: ./internal/cipher/oauth/
+# must fail: TestTheRightsSayWhoIsLimited/actor
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -21,8 +21,6 @@
+ 		return "", nil
+ 	case len(values) != 1 || values[0] != "true":
+ 		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
+-	case decided.BindingID != "":
+-		return "", nil
+ 	case decided.HeldFor != "" || keyHolder != "" && !listed:
+ 		return "", nil
+ 	case decided.Person == "":

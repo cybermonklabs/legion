@@ -7,11 +7,9 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
-  crossBuildSpec,
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
-  sameBuildStoreTitle,
   stubProjectNames,
   stubProjects,
   stubSpecs,
@@ -52,24 +50,25 @@ const webkitPhoneRows = [
   /on a phone a narrowed Inbox counts its filters on Inbox options/,
   /on a phone emptying a search the address brought/,
   /on a phone an opened item's strip comes first in the focus order/,
-  /on a phone f opens the search and h opens More/,
+  /on a phone f opens the search and h focuses the question's Snooze/,
   /on a phone a question withdrawn while the reader answers it/,
   /on a phone the search bar's key over an open More/,
-  /on a phone Escape in Request changes opened from More/,
-  /on a phone the approval chip and Request changes, pressed in More/,
+  /on a phone Escape in the reason box Request changes opens/,
+  /on a phone Reviews in More and Request changes in the foot/,
   /a refused snooze wraps beside its own control and never widens the page:/,
   /on a phone the reading view answers a decision block/,
-  /on a phone Skip to the answer slides the strip away/,
+  /on a phone Show in the document slides the strip away/,
   /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
   /a ready choice pressed (?:as Safari presses it|the Safari way)/,
   /the Inbox count is the same badge in the phone top bar and the drawer/,
   /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
+  /at 390 px a short issue title that has the room stands whole/,
+  /at 3[69]0 px the head of an (?:answered|open) question's thread stands still/,
+  /at 390 px the request, conversation and Approve of an approval of two documents stay/,
+  /at 390 px an approval's text stays where it is first drawn when Next change comes/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
-const dashboardCrossBuildExclusion = new RegExp(
-  `(?:^|[ /])${crossBuildSpec.replaceAll(".", "\\.")} (?!.*${sameBuildStoreTitle.source})`
-);
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
@@ -132,8 +131,6 @@ const multiprocessProjects = [
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
-    grepInvert:
-      process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1" ? dashboardCrossBuildExclusion : undefined,
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
@@ -142,7 +139,7 @@ const multiprocessProjects = [
 const readersPlaceRows =
   /a long message arriving above the reader|a reader who scrolls while a long body|Jump to latest keeps a newest long turn/;
 
-const visualSpecs = /(?:visual|rewrite-instructions-pictures)\.e2e\.ts$/;
+const visualSpecs = /visual\.e2e\.ts$/;
 
 const parallelProjects = [
   {
@@ -193,7 +190,7 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|live-socket|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,

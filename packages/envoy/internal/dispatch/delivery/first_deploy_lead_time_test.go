@@ -2,12 +2,12 @@ package delivery_test
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,7 +21,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 	first, later := day.Add(10*time.Hour), day.Add(12*time.Hour)
 	record := func(commit int, deployedAt time.Time) int64 {
 		t.Helper()
-		deploy, created, err := delivery.RecordDeploy(ctx, pool, events.NewBroker(), displaymodel.Deploy{
+		deploy, created, err := delivery.RecordDeploy(ctx, pool, events.NewBroker(), model.Deploy{
 			Repo: repo, Program: "widgets", Commit: fmt.Sprintf("%040x", commit), DeployedAt: deployedAt,
 			Source: "route", RecordedBy: model.Actor{Kind: "system", ID: "test"},
 		})
@@ -90,7 +90,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		if status := delivery.ComputeDeployedStatus(pr, repo, deployedRepos); status != delivery.DeployedStatusDeployed {
 			t.Errorf("#%d is %q, want deployed", pr.Number, status)
 		}
-		measured[i] = measures.PROf(pr)
+		measured[i] = measuredPR(pr)
 		for b, builder := range builders {
 			cell := measures.FoldLeadTime(builder.build(day, measured[i:i+1]))
 			switch {
@@ -114,4 +114,16 @@ func leadTimeOf(cell measures.LeadTimeCell) string {
 		return "no sample"
 	}
 	return fmt.Sprintf("%d samples, median %v and at most %v minutes", cell.N, *cell.MedianMinutes, *cell.MaxMinutes)
+}
+
+func measuredPR(pr delivery.DeliveryPullRequest) measures.PR {
+	measured := measures.PR{
+		ID: pr.Repo + "#" + strconv.Itoa(pr.Number), CreatedAt: *pr.CreatedAt, MergedAt: *pr.MergedAt,
+		FirstCommitAt: pr.FirstCommitAt, Rework: pr.Rework,
+	}
+	if pr.Deploy != nil {
+		deployedAt := pr.Deploy.DeployedAt
+		measured.DeployRunID, measured.DeployedAt, measured.LeadTimed = pr.Deploy.RunID, &deployedAt, pr.Deploy.LeadTimed
+	}
+	return measured
 }

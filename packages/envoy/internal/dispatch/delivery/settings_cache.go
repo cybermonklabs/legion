@@ -20,11 +20,11 @@ const SettingsChannel = "dispatch_delivery_settings"
 const settingsRetryInterval = 30 * time.Second
 
 type SettingsCache struct {
-	pool    *store.Pool
-	wake    <-chan struct{}
-	log     *slog.Logger
-	waiting *atomic.Pointer[func(retrying bool)]
-	clock   intakeClock
+	pool  *store.Pool
+	wake  <-chan struct{}
+	log   *slog.Logger
+	hooks *intakeHooks
+	clock intakeClock
 
 	current atomic.Pointer[DeliverySettings]
 
@@ -33,9 +33,9 @@ type SettingsCache struct {
 }
 
 func newSettingsCache(pool *store.Pool, wake <-chan struct{}, tuning *intakeTuning) *SettingsCache {
-	cache := &SettingsCache{pool: pool, wake: wake, log: slog.Default(), clock: clock.Real(), read: make(chan struct{})}
+	cache := &SettingsCache{pool: pool, wake: wake, log: slog.Default(), hooks: &intakeHooks{}, clock: clock.Real(), read: make(chan struct{})}
 	if tuning != nil {
-		cache.log, cache.waiting, cache.clock = cmp.Or(tuning.log, cache.log), &tuning.settingsWaiting, tuning.clock
+		cache.log, cache.hooks, cache.clock = cmp.Or(tuning.log, cache.log), &tuning.intakeHooks, tuning.clock
 	}
 	return cache
 }
@@ -58,11 +58,7 @@ func (c *SettingsCache) loop() duty.WokenLoop {
 		if !c.reload(ctx) {
 			retryAt = c.clock.Now().Add(settingsRetryInterval)
 		}
-		if c.waiting != nil {
-			if hook := c.waiting.Load(); hook != nil {
-				(*hook)(!retryAt.IsZero())
-			}
-		}
+		c.hooks.runAfterSettingsPass(!retryAt.IsZero())
 		return retryAt
 	}}
 }

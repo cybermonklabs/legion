@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -400,7 +400,7 @@ func endStartOnNATS(err error, start *natsStart) {
 	if bus.AuthorizationRefused(err) {
 		start.refused(err)
 	}
-	log.Fatal(startFailureLine(err, start, os.LookupEnv))
+	fatalListener(startFailureLine(err, start, os.LookupEnv))
 }
 
 func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, what string, buckets []string, replicas int, open func(*nats.Conn) (T, error)) T {
@@ -437,7 +437,7 @@ func startStoreStep(logger *logging.Logger, grant, what string, buckets []string
 		ends: func(err error) {
 			logger.Error(what+" open failed", named, slog.String("error", err.Error()))
 			try.close()
-			os.Exit(1)
+			exitListener(1)
 		},
 	}
 }
@@ -472,14 +472,43 @@ func spentProofStep(logger *logging.Logger, grant string, replicas int, opened *
 		ends: func(err error) {
 			logger.Error("spent-proof bucket open failed", bucket, slog.String("error", err.Error()))
 			opened.close()
-			os.Exit(1)
+			exitListener(1)
 		},
 	}
 }
 
+type leaseConn struct {
+	stepConn
+	mu    sync.Mutex
+	ended bool
+}
+
+func (c *leaseConn) reconnected(dial func() (*nats.Conn, error)) (*nats.Conn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return nil, nats.ErrConnectionClosed
+	}
+	if c.conn.IsClosed() {
+		dialled, err := dial()
+		if err != nil {
+			return nil, err
+		}
+		c.conn = dialled
+	}
+	return c.conn, nil
+}
+
+func (c *leaseConn) end() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ended = true
+	c.conn.Close()
+}
+
 func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart) *lease {
-	opened := &stepConn{}
-	return runStartStep(deliveryLeaseStep(replicas, logger, start, opened), func() (*lease, error) {
+	opened := &leaseConn{}
+	return runStartStep(deliveryLeaseStep(replicas, logger, start, &opened.stepConn), func() (*lease, error) {
 		if opened.conn != nil && opened.conn.IsClosed() {
 			opened.conn = nil
 		}
@@ -501,16 +530,15 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 			return nil, err
 		}
 		reopen := func(ctx context.Context) (bus.KeyValue, error) {
-			if opened.conn.IsClosed() {
-				redialled, err := dialLease(ctx, urls, instance, os.LookupEnv)
-				if err != nil {
-					return bus.KeyValue{}, err
-				}
-				opened.conn = redialled
+			conn, err := opened.reconnected(func() (*nats.Conn, error) { return dialLease(ctx, urls, instance, os.LookupEnv) })
+			if err != nil {
+				return bus.KeyValue{}, err
 			}
-			return openListenerState(ctx, opened.conn, replicas, listenerStateRequestWait)
+			return openListenerState(ctx, conn, replicas, listenerStateRequestWait)
 		}
-		return newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, reopen), nil
+		l := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, reopen)
+		l.disconnect = opened.end
+		return l, nil
 	})
 }
 
@@ -540,7 +568,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		left := start.waitLeft()
 		if left <= 0 {
 			start.stepFailed(logger, listenerStateEndedLine, err, os.LookupEnv)
-			os.Exit(1)
+			start.exit(1)
 		}
 		wait := min(backoff.take(classCredentialWait), left)
 		logger.Warn(listenerStateCredentialRefusedLine, bucket, slog.String("error", err.Error()), slog.String("retry_in", wait.String()))
@@ -561,7 +589,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 		ends: func(err error) {
 			logger.Error("listener state bucket open failed", bucket, slog.String("error", err.Error()))
 			opened.close()
-			os.Exit(1)
+			start.exit(1)
 		},
 		hooks: []startHook{notMade, withoutLease, credentialWait},
 	}
@@ -606,7 +634,7 @@ func startConnectionStep(logger *logging.Logger, start *natsStart, failedLine, e
 		ends: func(err error) {
 			start.refused(err)
 			start.stepFailed(logger, endedLine, err, os.LookupEnv)
-			os.Exit(1)
+			start.exit(1)
 		},
 		hooks: []startHook{release},
 	}
@@ -628,7 +656,7 @@ func startReadStep(logger *logging.Logger, grant, what, stream, endedLine string
 		unreachable:  startLine{msg: what + " read failed; retrying", attrs: []slog.Attr{named}},
 		accountState: bus.AccountStateAnswer,
 		accountLine:  what + " refused by the NATS account's limits or the server's state; retrying",
-		ends:         func(err error) { log.Fatalf("%s: %v", endedLine, err) },
+		ends:         func(err error) { fatalListener(fmt.Sprintf("%s: %v", endedLine, err)) },
 	}
 }
 

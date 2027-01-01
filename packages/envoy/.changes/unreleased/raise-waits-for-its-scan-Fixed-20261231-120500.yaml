@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-listener raise-holder-epochs` waits until its scan's consumer is deleted before it closes
+  its connection. It could close first: the delete then failed, the command logged the warning
+  "could not stop the role claims watch of the bucket", and the consumer stayed until the server
+  removed it. The raise itself was not affected.
+time: 2026-12-31T12:05:00Z
+custom:
+    Issue: INFRA-7057

@@ -381,9 +381,9 @@ func TestARefusedMessageTheEdgeWithholdsAndAcknowledgesIsLoggedThen(t *testing.T
 	fake.Advance(250 * time.Millisecond)
 	agent := contracts.LegacyAgentSubject(sessionID)
 	acked := &countingAcker{}
-	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: acked, Subject: agent, StreamSeq: 7}, "not_in_project")
+	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: acked, Subject: agent, StreamSeq: 7}, frameDrops("not_in_project"))
 	refusedAck := &failingAcker{}
-	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: refusedAck, Subject: agent, StreamSeq: 8}, "not_in_project")
+	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: refusedAck, Subject: agent, StreamSeq: 8}, frameDrops("not_in_project"))
 
 	if acked.acks.Load() != 1 || refusedAck.acks.Load() != 1 {
 		t.Fatalf("the withheld messages were acknowledged %d and %d times, want once each", acked.acks.Load(), refusedAck.acks.Load())
@@ -485,10 +485,12 @@ func TestARefusalSummaryOnAFrameTheRelayAwaitsIsLoggedWithEveryField(t *testing.
 
 func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRefusalRig(t, time.Hour)
+	rig, _ := newRefusalRigUnowned(t, time.Hour)
 	sessionID, standIn := startRefusalSession(t, rig, "ses_refusal_refused_")
 	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	second, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	leaveUnconfirmed(t, rig.consumers, sessionID, 2)
+	rig.relays.setOwned(true)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first, second)
 	held, marker := frames[0], frames[1]

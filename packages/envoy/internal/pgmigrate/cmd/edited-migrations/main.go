@@ -16,14 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-var stores = []struct {
+type migrationStore struct {
 	name, dir, former string
 	isNew             bool
-}{
-	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", false},
-	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", false},
-	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", true},
-	{"login", "packages/envoy/internal/cipher/logindb/migrations", "", true},
+	withdrawn         []pgmigrate.Withdrawn
+}
+
+var stores = []migrationStore{
+	{name: "dispatch", dir: "packages/envoy/internal/dispatch/store/migrations"},
+	{name: "broker", dir: "packages/envoy/internal/cipher/store/migrations", former: "packages/envoy/internal/broker/store/migrations", withdrawn: []pgmigrate.Withdrawn{
+		{Version: 78, Identity: pgmigrate.Identity{Name: "0078_numbered_oauth_uses.up.sql", Checksum: "03fb540c6917d00a0482f2f9bc50cc0ecf8d7dfa96ebd27f34c7a9ca3dba3dbf"}},
+	}},
+	{name: "events", dir: "packages/envoy/internal/dispatch/telemetry/schema", isNew: true},
+	{name: "login", dir: "packages/envoy/internal/cipher/logindb/migrations", isNew: true},
 }
 
 const forwardNames = "*.up.sql"
@@ -74,7 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
-		check, err := checkStore(root, base, store.name, store.dir, store.former)
+		check, err := checkStore(root, base, store)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
@@ -85,7 +90,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if failed {
 		if dispatchRefused {
-			fmt.Fprintln(stdout, "edited-migrations: change a statement or a -- pgmigrate: line only where the migration has run on no deployed database, or has failed there; otherwise a later migration corrects it. An edit of comments alone needs only its replaces line. See \"Migration guardrails\" in packages/envoy/internal/dispatch/store/README.md")
+			fmt.Fprintln(stdout, "edited-migrations: for Dispatch's store, change a statement or a -- pgmigrate: line only where the migration has run on no deployed database, or has failed there, or has not run in production and a later migration restores each database that ran it, which a test shows; otherwise a later migration corrects it. An edit of comments alone needs only its replaces line. See \"Migration guardrails\" in packages/envoy/internal/dispatch/store/README.md")
 		}
 		fmt.Fprintln(stdout, "edited-migrations: NOT OK")
 		return 1
@@ -185,10 +190,10 @@ func (b *changeBase) read(dir string) (fstest.MapFS, error) {
 	return files, nil
 }
 
-func checkStore(root string, base *changeBase, store, dir, former string) (*pgmigrate.EditCheck, error) {
-	baseDir := dir
-	if former != "" && !base.holds(dir) {
-		baseDir = former
+func checkStore(root string, base *changeBase, store migrationStore) (*pgmigrate.EditCheck, error) {
+	baseDir := store.dir
+	if store.former != "" && !base.holds(store.dir) {
+		baseDir = store.former
 	}
 	files, err := base.read(baseDir)
 	if err != nil {
@@ -198,11 +203,11 @@ func checkStore(root string, base *changeBase, store, dir, former string) (*pgmi
 	if err != nil {
 		return nil, fmt.Errorf("load the base's %s: %w", baseDir, err)
 	}
-	head, err := loadHead(root, dir)
+	head, err := loadHead(root, store.dir)
 	if err != nil {
 		return nil, err
 	}
-	return pgmigrate.CheckEdits(store, baseSet, head), nil
+	return pgmigrate.CheckEdits(store.name, baseSet, head, store.withdrawn...), nil
 }
 
 func newIn(root string, base *changeBase, dir, former string, others []string) (int, error) {

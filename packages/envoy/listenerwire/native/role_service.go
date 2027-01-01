@@ -58,7 +58,8 @@ func RoleServiceDispatchScope(machineID string) (CanonicalScope, error) {
 }
 
 // RoleRequestAuthority is the scope metadata of a role service request: a direct caller's Scope, or
-// a listener's Ceiling with the caller that it delegates, if any.
+// a listener's Ceiling with the caller that it delegates, if any. A listener's authority holds no
+// Member, in neither of the two: its context id covers none, so nothing would prove the word.
 type RoleRequestAuthority struct {
 	Scope     *CanonicalScope          `json:"scope,omitempty"`
 	Ceiling   *CanonicalScope          `json:"ceiling,omitempty"`
@@ -279,6 +280,9 @@ func readRoleAuthority(r *recordReader) RoleRequestAuthority {
 	if r.has("delegated") {
 		authority.Delegated = new(readRoleDelegated(r.object("delegated", r.fields["delegated"])))
 	}
+	if authority.Ceiling.Member != "" || authority.Delegated != nil && authority.Delegated.Scope.Member != "" {
+		r.fail("a listener's authority states member")
+	}
 	return authority
 }
 
@@ -324,7 +328,8 @@ func checkedRoleRecord[T any](wire any, decode func([]byte) (T, error), texts ..
 
 // ListenerContextID is a listener's context id: the lowercase hex SHA-256 of the JSON array
 // [RoleListenerContextDomain, id, scope, read_only, approve_only, projects, owner,
-// binding_generation, on_behalf_of], whose domain keeps it apart from every session's context id.
+// binding_generation, on_behalf_of], whose domain keeps it apart from every session's context id. It
+// refuses a ceiling with a Member.
 func ListenerContextID(identity string, ceiling CanonicalScope) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: listener identity %q is not one subject token", identity)

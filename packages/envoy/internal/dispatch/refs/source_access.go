@@ -1,10 +1,9 @@
 package refs
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -42,7 +41,7 @@ func boundOnce(bind func(any) string, argument []byte) func() string {
 	placeholder := ""
 	return func() string {
 		if placeholder == "" {
-			placeholder = bind(argument)
+			placeholder = bind(json.RawMessage(argument))
 		}
 		return placeholder
 	}
@@ -51,11 +50,7 @@ func boundOnce(bind func(any) string, argument []byte) func() string {
 func binder(args *[]any) func(any) string {
 	return func(value any) string {
 		*args = append(*args, value)
-		bound := len(*args)
-		if _, mode := (*args)[0].(pgx.QueryExecMode); mode {
-			bound--
-		}
-		return "$" + strconv.Itoa(bound)
+		return "$" + strconv.Itoa(len(*args))
 	}
 }
 
@@ -169,6 +164,9 @@ func storeSourceReadable(kind string) sourceAccessRule {
 	return func(id string, _ bool, viewer func() string) string {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
-			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + ` offset 0)`
+			and ` + access.StoreNodeClause("source_node", viewer()) + `
+			and (source_node.project_key is not null or coalesce(cardinality(source_node.parties), 0) > 0
+				or not exists (` + CurrentFarEndSQL(`source_node.kind`, `source_node.id`, graphstore.TuplePartOf) + `)
+				or ` + access.EveryProjectClause(viewer()) + `) offset 0)`
 	}
 }

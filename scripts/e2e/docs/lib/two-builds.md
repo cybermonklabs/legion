@@ -1,10 +1,10 @@
 # lib/two-builds.sh
 
-The harness of a live two-builds proof:
-`dispatch-historical-search-two-builds.sh` runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
-Everything the proof does before its own cases is here:
+The harness the live two-builds proofs share:
+`dispatch-historical-search-two-builds.sh` and [`dispatch-references-two-builds.sh`](../dispatch-references-two-builds.md), each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
+Everything the proofs do before their own cases is here:
 the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
-Each binary is stamped with its commit, since the proof reads each build's commit back from `/healthz` and from its registry row.
+Each binary is stamped with its commit; `dispatch-historical-search-two-builds.sh` reads each build's commit back from `/healthz` and from its registry row.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 
 ```sh
@@ -55,3 +55,6 @@ Each item below names a function, then what it does.
 
   signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and fails when the answer sets no session cookie.
   Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so the proof signs its person in and names them as `default_assignee` in the agent's create of HIST
+
+Running the proofs at once takes a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to two of them leaves each build migrating a schema the other emptied.
+Their ports differ, so nothing else collides.

@@ -16,7 +16,7 @@ import { type AskSpawnControl, controlAskSpawn } from "./launch.fixture";
 import { askServiceEntry } from "./service.fixture";
 
 const temp = temporaryDirectories("activity-ask-service", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const issues: Sources = {

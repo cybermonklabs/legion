@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "catchup.go",
         "declared.go",
+        "file_entry.go",
         "graph_digest.go",
         "layout.go",
         "prepare_conf.go",
@@ -33,6 +34,7 @@ go_test(
     name = "natslayout_test",
     size = "small",
     srcs = [
+        "file_entry_test.go",
         "graph_digest_test.go",
         "launcher_conforacle_linux_test.go",
         "layout_test.go",
@@ -53,6 +55,7 @@ go_test(
     embed = [":natslayout"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout/reviewed",

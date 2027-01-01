@@ -153,7 +153,7 @@ func TestARegistryWriteOfADaemonOfNoLegionProjectIsRefused(t *testing.T) {
 		if !daemonCaller(request) {
 			t.Fatalf("the caller of project %q is no daemon's own; want daemonCaller to take it, so the rule below decides it", project)
 		}
-		refusal, writable := registryWriteRule(request, logger)
+		refusal, writable := registryWriteRule(request, legionKeyObserve, logger)
 		if (refusal != "") != want.refused || writable != want.project {
 			t.Errorf("the registry write of a daemon of project %q = refusal %q, project %q; want refused %t, project %q",
 				project, refusal, writable, want.refused, want.project)

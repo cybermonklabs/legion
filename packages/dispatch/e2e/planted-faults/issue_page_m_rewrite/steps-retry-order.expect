@@ -1,6 +1,6 @@
 {
   "runner": "bun",
-  "target": "//packages/dispatch:bun_test_web_main",
+  "target": "//packages/dispatch:bun_test_web_main___tests__",
   "tests": [
     {
       "id": "web/src/__tests__/issue-page-m-claims.test.tsx › History Retry reads refused steps once and draws the three runs newest first",

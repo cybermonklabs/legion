@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
@@ -39,7 +40,10 @@ afterAll(async () => {
   await service?.stop();
   await store.stop(true);
 });
-const directory = temporaryDirectory("activity-first-generation-service");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const directory = temporaryDirectory("activity-first-generation-service", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 beforeAll(async () => {
   const settings = await serviceSettings(directory, store.url);
   // The next try starts 1 s after the failed one.
