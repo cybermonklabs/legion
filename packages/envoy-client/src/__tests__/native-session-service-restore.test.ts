@@ -67,7 +67,7 @@ describe("a store set back to an earlier moment", () => {
       replaces_wanted: true,
     });
     expect(await program.page()).toMatchObject({ copies: [{ seq: 1n }] });
-    expect((await program.stored({ base })).list.topics).toEqual([A, B]);
+    expect((await program.stored({ base, replaces: [] })).list.topics).toEqual([A, B]);
     expect((await program.known()).replaces_wanted).toBe(false);
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
