@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -308,8 +309,11 @@ func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
 				default:
 					if view.name == "list" {
 						info, shown := listed(t, got)[target]
-						if !shown {
-							t.Fatalf("GET %s omitted %s, whose public record it authorized and whose plugin answered: %s", view.path, target, got.Body.String())
+						if shown == interleaved {
+							t.Fatalf("GET %s shows %s %t, want %t, where a registration under PRIV that stopped meanwhile hides it: %s", view.path, target, shown, !interleaved, got.Body.String())
+						}
+						if interleaved {
+							return
 						}
 						lastSeen, state = info.LastSeen, string(info.State)
 						break
@@ -690,5 +694,111 @@ func TestTheListHoldsASessionThatRegistersWhileItIsMade(t *testing.T) {
 		if _, found := listed[sessionID]; !found {
 			t.Errorf("GET /v1/sessions%s lists %v, want %s, which ran before and after its registration", query, listed, sessionID)
 		}
+	}
+}
+
+func stopUnderPUB(t *testing.T, rig *privateRig, target string) {
+	t.Helper()
+	public := oneRegistrations["PUB"]
+	requireStatus(t, public.register(t, rig, target), http.StatusOK, "the registration of "+target+" under PUB")
+	requireStatus(t, rig.call(t, http.MethodDelete, public.token(rig, target), "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
+	awaitRecordUnder(t, rig, target, "PUB")
+	if entry, err := rig.deps.sessions.Get(target); err == nil {
+		t.Fatalf("the stop left the entry of %s: %+v", target, entry)
+	}
+}
+
+func awaitRecordUnder(t *testing.T, rig *privateRig, target, project string) {
+	t.Helper()
+	testwait.Eventually(t, "the known-session copy to hold "+target+" under "+project, func() bool {
+		record, found := rig.deps.known.Get(target)
+		return found && slices.Equal(record.ScopeProjects(), []string{project})
+	})
+}
+
+func TestTheListJudgesASessionThatRegistersWhileItIsProbedByItsNewProject(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct {
+		name      string
+		registers func(t *testing.T, rig *privateRig, target, project string)
+	}{
+		{"entry_written_and_record_not_yet", func(t *testing.T, rig *privateRig, target, project string) {
+			t.Helper()
+			now := rig.harness.sessionClock.Now().UnixMilli()
+			putSnapshotEntry(t, rig, target, session.SessionEntry{
+				MachineID: "other-machine", Title: oneRegistrations[project].title, SelfSubscribed: true,
+				Projects: []string{project}, BrokerToken: true, UpdatedAt: now, CredentialAt: now,
+			})
+			awaitRecordUnder(t, rig, target, "PUB")
+		}},
+		{"whole_registration", func(t *testing.T, rig *privateRig, target, project string) {
+			t.Helper()
+			requireStatus(t, oneRegistrations[project].register(t, rig, target), http.StatusOK, "the registration of "+target+" under "+project)
+			awaitRecordUnder(t, rig, target, project)
+		}},
+	} {
+		for _, row := range []struct {
+			name, project string
+			namesPRIV     bool
+			shown         bool
+		}{
+			{"private_project", "PRIV", false, false},
+			{"control_public_project", "PUB", false, true},
+			{"control_token_names_PRIV", "PRIV", true, true},
+		} {
+			t.Run(order.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig, token := newSnapshotRig(t, row.namesPRIV)
+				for _, asked := range []struct{ target, query string }{
+					{"ses_moves_in_the_whole_list", "?include=unresponsive"},
+					{"ses_moves_in_a_list_by_id", "?include=unresponsive&ids=ses_moves_in_a_list_by_id"},
+				} {
+					stopUnderPUB(t, rig, asked.target)
+					startSessionStandIn(t, rig.url, asked.target, answerDone)
+					probing, release := holdSnapshotProbe(t, rig)
+					answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, "/v1/sessions"+asked.query, token, ""))
+					testwait.Receive(t, "the list to probe "+asked.target+" once it looked at the public record", probing)
+					order.registers(t, rig, asked.target, row.project)
+					release()
+					answer := testwait.Receive(t, "the list to answer once its probe did", answers)
+					info, shown := listed(t, answer)[asked.target]
+					if shown != row.shown || shown && (info.Title != oneRegistrations["PUB"].title || info.State != session.Unresponsive || !info.FromRecord) {
+						t.Errorf("GET /v1/sessions%s shows %s %t as %+v, want shown %t, from its public record: %s",
+							asked.query, asked.target, shown, info, row.shown, answer.Body.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAListThatCannotLookAtARecordAgainShowsNoRowOfIt(t *testing.T) {
+	t.Parallel()
+	const target = "ses_unread_at_the_last_look"
+	for _, row := range []struct {
+		name      string
+		namesPRIV bool
+		status    int
+	}{
+		{"token_without_PRIV", false, http.StatusServiceUnavailable},
+		{"control_token_names_PRIV", true, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, token := newSnapshotRig(t, row.namesPRIV)
+			stopUnderPUB(t, rig, target)
+			startSessionStandIn(t, rig.url, target, answerDone)
+			probing, release := holdSnapshotProbe(t, rig)
+			path := "/v1/sessions?include=unresponsive&ids=" + target
+			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""))
+			testwait.Receive(t, "the list to probe "+target+" once it looked at the public record", probing)
+			closeRecords(t, rig.deps.known)
+			release()
+			answer := testwait.Receive(t, "the list to answer once its probe did", answers)
+			requireStatus(t, answer, row.status, "GET "+path)
+			if named := strings.Contains(answer.Body.String(), target); named != row.namesPRIV {
+				t.Errorf("GET %s names %s %t, want %t: %s", path, target, named, row.namesPRIV, answer.Body.String())
+			}
+		})
 	}
 }
