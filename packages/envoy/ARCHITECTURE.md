@@ -1629,7 +1629,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The copy for the issue's role still goes, under its own key: that session may never be back, and kept mail has an order within one role alone.
   Each try of one attempt has the same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's intent holds, and the event's own dedupe key for an event's copy.
 
-- An event stores only how many of its tries failed (`events.attempt_count`, and that of each keep), so the comment on an event with a failed try says that Dispatch does not know whether it arrived.
+- The state of an event's delivery stores only how many of its tries failed (`event_delivery_state.attempt_count`, and that of each keep), so the comment on an event with a failed try says that Dispatch does not know whether it arrived.
   An event that is released at once counts a try all the same where the role service's answer was lost, as when Dispatch stops while the copy is on its way.
 
 - `envoybus.DispatchSessions` asks the listeners' endpoints for Dispatch and reads who is present, on a NATS connection of its own.
@@ -2682,7 +2682,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `envoy_session_consumer_missing_total` (listener, counter, none, each time a session's consumer went missing, as its relay on this listener finds it, once however often the relay looks again ("Consumers and restarts", below)): sum
 
-- `envoy_session_moves_oldest_unfinished_timestamp_seconds` (listener, gauge, none, since when the oldest record of a session's move that is open, says unknown or does not decode has been so, 0 where none is): minimum of those above 0
+- `envoy_session_moves_oldest_unfinished_timestamp_seconds` (listener, gauge, none, since when the oldest record of a session's move that is open, says unknown or cannot be read has been so, 0 where none is): minimum of those above 0
 
 - `envoy_session_moves_last_way_back_timestamp_seconds` (listener, gauge, none, when a session last went back from the new path to the old one, 0 where none did): maximum
 
@@ -2708,6 +2708,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So this read leaves an open replacement open.
   A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time, until the next change.
   It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
+  The read by a restart or a registration that cannot learn which path serves the session (`bus.SessionConsumers.Standing`) leaves it open too.
+  A registration that does not know the session's place finishes the replacement while the consumer that it replaces stands, since the saved start was read from that consumer, and gives it up once that consumer is gone.
   A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
   The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
   No message the record has not settled leaves it for any floor, nor one settled with no completion while a client entry of it is open, since that entry's settling answer still counts ("Outcomes", above); the relay's end drops the whole record.
@@ -4101,6 +4103,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   They read the record and decide what it shows in one step (`privateHold.stoppedRecord`), and show that snapshot only to a caller the record's own scope shows it to: where an entry newer than the record decides that the session is shown, a record whose scope the caller may not see is answered as no record, so a newer public entry shows nothing of an older private registration's record.
   The list's `dir` and `title` filters judge a session, by its entry or by its record, only once the private-project rule shows it to the caller, so whether a hidden session's directory or title matches changes no answer, the `503` of a rule that cannot judge it included.
   A `404` for a session with no entry, in either view of `GET /v1/registry/<id>` and on the send route, names the final heartbeat the registry remembers only where the private-project rule shows the caller the registration that heartbeat is of, which the registry reads with it (`session.SessionRegistry.LastSeenEntry`).
+
+- An interest row, `GET /v1/roles/<role>`, a role publish's `202` and `404`, and a role question name a session's `last_seen` by the same rule (`privateHold.shownHeartbeat`).
+  Where the rule does not show the caller that registration, each leaves `last_seen` out, and the error of a role's `404` says `last seen unavailable`.
+  Two answers have the key there too: the `200` of `GET /v1/roles/<role>` says 0, and the answer to a role question `null`.
+  The resolution of a role carries the registration that its time is of (`roles.Resolution.LastSeenEntry`), and the rule judges that one, also where the holder registers again before the answer is written.
+  For a role that the role service serves, the lookup also has the service's time, the moment at which the presence record of the holder's process was stored, which names no registration (`resolveAtService`).
+  A caller from whom nothing can be hidden gets a role's time unchanged: everybody while no project is private, a token that names every private project, and always Dispatch and a Legion daemon that asks by the role question.
+  Only the first two can get the service's time: the lookup of a role of the service is refused to Dispatch (`callerForLookup`), and the role question reads the listener's own claims (`whoHolds`).
+  Where the service gives no time, those two get that of the registration which stands for the holder's session, or else of the last one that the listener remembers, if the holder's process made it.
+  Every other caller gets the time of the registration that the rule judged, never the service's, and none where that registration is hidden or unknown (`privateHold.shownHolder`).
+  For a role of the service, the rule counts a registration of another process than the holder's as unknown (`resolveAtService`).
+  A Legion daemon that looks a role up over HTTP is such a caller, with its token's one project.
+  An edge listener applies this rule to nobody: it shows a holder by its own projects, with the time unchanged (`edgeScope.holderConfirmed`).
+  An interest row's `updated_at` names no registration: a registration writes its own time there, a later one that changes nothing else can leave it, and the interest reaper writes the session's last heartbeat there.
+  So an interest row, and the `200` of a role claim, which carries the claimant's row, answer `updated_at` as 0 to a caller from whom the rule can hide any private project, the session's own token included (`privateHold.shownRow`).
 
 - A registration with a broker's token that leaves out a project that the entry or an edge's admission names narrows both once, before its topics are judged, where the listener can read the session's known-session record and the recorded key or proof, or without a recorded key the entry's admission token, allows the registration.
   The entry then holds those of its projects that the token names, those that Dispatch refused among them, and the time of that check, written as one value, and the admission holds the same projects without the refused ones.
