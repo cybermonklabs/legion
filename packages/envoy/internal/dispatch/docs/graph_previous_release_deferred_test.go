@@ -76,7 +76,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, []blockLinkRow{link})
+	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, nil)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
