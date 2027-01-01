@@ -56,6 +56,7 @@ import {
   stillRunningText,
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
+import { formatDispatchWarning } from "../dispatch-warning";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -3050,12 +3051,23 @@ describe("the dispatch CLI", () => {
         ).toMatchObject({ content: stored });
       });
 
+      test("doc-read shows the same character outside the stored text", async () => {
+        const { stdout } = await run(document, omp, "", {
+          fetchImpl: changing("/api/v1/artifacts/doc-5/text", {
+            markdown: "\u007f",
+            sha256: "\u007f",
+          }),
+        });
+        expect(stdout).toStartWith("\u007f\n\n");
+        expect(stdout).toContain("Content: sha256:\\u007f\n");
+      });
+
       test("doc-read shows it on a terminal", async () => {
         const { stdout } = await run(document, omp, "", { fetchImpl, terminal: true });
         expect(stdout).toStartWith(`# A plan\r\n\n${shown}\n\tindented \u{1f469}\u200d\u{1f4bb}\n`);
       });
 
-      test("doc-read prints an uploaded file as stored, and shows it on a terminal", async () => {
+      test("doc-read prints an uploaded file as stored, with --as-of too, and shows it on a terminal", async () => {
         const file = "/api/v1/artifacts/doc-5/versions/1";
         const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
           const request = new Request(input, init);
@@ -3081,6 +3093,17 @@ describe("the dispatch CLI", () => {
         expect((await run(document, omp, "", { fetchImpl, terminal: true })).stdout).toContain(
           `\n\n# A plan\r\n\n${shown}\n\tindented`
         );
+
+        const at = "2026-12-01T00:00:00Z";
+        const fetchAt = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const answer = await fetchImpl(input, init);
+          answer.headers.set(DISPATCH_AS_OF_HEADER, at);
+          return answer;
+        }) as typeof fetch;
+        const past = await run([...document, "--as-of", at], omp, "", { fetchImpl: fetchAt });
+        expect(past.stdout).toMatch(/^Left out at [^\n]+\nFile /u);
+        expect(past.stdout).toContain(`\nFile ${shown}: text/plain, version 1`);
+        expect(past.stdout).toEndWith(`\n\n${stored}`);
       });
 
       test("handoff-read prints a handoff as stored, and shows it on a terminal", async () => {
@@ -4937,6 +4960,10 @@ describe("cliRefusals", () => {
     expect(moved.code).toBe(0);
     expect(moved.stdout).toStartWith("dispatch: ");
     expect(cliRefusals(moved.stdout)).toEqual([]);
+  });
+
+  test("a carriage return inside a warning starts no line of its own", () => {
+    expect(formatDispatchWarning("a\rb\nc")).toBe("dispatch: warning: a\rb\ndispatch: warning: c");
   });
 
   // If this test fails because it is brittle, delete it.
