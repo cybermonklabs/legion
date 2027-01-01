@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"regexp"
@@ -412,6 +413,7 @@ type Judged struct {
 	against []Migration
 	rows    []judgedRow
 	known   bool
+	sum     hash.Hash
 }
 
 type judgedRow struct {
@@ -435,6 +437,11 @@ func (j *Judged) Recorded(migration Migration) {
 		return
 	}
 	j.rows = slices.Insert(j.rows, at, row)
+	if at == len(j.rows)-1 {
+		writeJudgedRow(j.sum, row)
+	} else {
+		j.sum = judgedSum(j.rows)
+	}
 }
 
 func judgedRowOrder(held judgedRow, version int) int { return cmp.Compare(held.version, version) }
@@ -468,27 +475,34 @@ func (j *Judged) judge(migrations []Migration, rows []judgedRow, fixes []Fix, er
 	if fixes, err := Reconcile(migrations, recordedRows(rows)); err != nil || len(fixes) > 0 {
 		return
 	}
-	*j = Judged{against: migrations, rows: rows, known: true}
+	*j = Judged{against: migrations, rows: rows, known: true, sum: judgedSum(rows)}
 }
 
 func (j *Judged) digest() string {
-	var text strings.Builder
-	for _, row := range j.rows {
-		text.WriteString(strconv.Itoa(row.version))
-		for _, value := range []*string{row.name, row.checksum, row.applied} {
-			text.WriteByte(',')
-			if value == nil {
-				text.WriteByte('-')
-				continue
-			}
-			text.WriteString(strconv.Itoa(len(*value)))
-			text.WriteByte(':')
-			text.WriteString(*value)
-		}
-		text.WriteByte(';')
+	return hex.EncodeToString(j.sum.Sum(nil))
+}
+
+func judgedSum(rows []judgedRow) hash.Hash {
+	sum := sha256.New()
+	for _, row := range rows {
+		writeJudgedRow(sum, row)
 	}
-	sum := sha256.Sum256([]byte(text.String()))
-	return hex.EncodeToString(sum[:])
+	return sum
+}
+
+func writeJudgedRow(sum hash.Hash, row judgedRow) {
+	text := strconv.AppendInt(nil, int64(row.version), 10)
+	for _, value := range []*string{row.name, row.checksum, row.applied} {
+		text = append(text, ',')
+		if value == nil {
+			text = append(text, '-')
+			continue
+		}
+		text = strconv.AppendInt(text, int64(len(*value)), 10)
+		text = append(text, ':')
+		text = append(text, *value...)
+	}
+	sum.Write(append(text, ';'))
 }
 
 func judgedDigest(table string) string {

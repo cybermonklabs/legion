@@ -472,16 +472,20 @@ func TestRecheckRecordedSinceComparesWithPgCatalogsFunctionsWhateverTheSearchPat
 
 // TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged is what Judged saves: after
 // one recheck reads and judges every row, the rows the run records and the identities that
-// recheck wrote leave nothing to read whole again.
+// recheck wrote leave nothing to read whole again, also where the run records a version below one
+// it recorded before.
 func TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
 		judged *Judged
+		order  []int
 		reads  int
 	}{
-		"a run that keeps what it judged":                     {judged: &Judged{}, reads: 1},
-		"control: a run that keeps nothing (RecheckRecorded)": {reads: 3},
+		"a run that keeps what it judged":                                 {judged: &Judged{}, order: []int{2, 3, 4}, reads: 1},
+		"a run that keeps what it judged and records 4, then 3, then 5":   {judged: &Judged{}, order: []int{3, 2, 4}, reads: 1},
+		"control: a run that keeps nothing (RecheckRecorded)":             {order: []int{2, 3, 4}, reads: 3},
+		"control: a run that keeps nothing and records 4, then 3, then 5": {order: []int{3, 2, 4}, reads: 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -491,8 +495,8 @@ func TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged(t *testing
 			}
 			counted := &wholeReads{Conn: run}
 			var fixed [][]Fix
-			for _, migration := range set[2:] {
-				fixed = append(fixed, applyJudged(t, ctx, counted, set, migration, tc.judged))
+			for _, at := range tc.order {
+				fixed = append(fixed, applyJudged(t, ctx, counted, set, set[at], tc.judged))
 			}
 			if want := [][]Fix{{{Version: 2, To: set[1].RecordedIdentity()}}, nil, nil}; !reflect.DeepEqual(fixed, want) {
 				t.Errorf("the three rechecks fixed %v; want %v", fixed, want)
@@ -502,6 +506,65 @@ func TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged(t *testing
 			}
 		})
 	}
+}
+
+// TestJudgedDigestEqualsARebuildOfEveryPrefixItRecords checks that the digest Judged keeps as it
+// records rows equals, after the judgment and after each row it records, the digest written again
+// from every row it holds and the digest the server takes of the table: through two rows recorded
+// above every other and one recorded between two.
+func TestJudgedDigestEqualsARebuildOfEveryPrefixItRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, _, set := openJudgedTable(t, ctx)
+	judged := &Judged{}
+	if applied, _, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[2], judged); err != nil || applied || !judged.holds(set) {
+		t.Fatalf("the first recheck = %v, %v, holding %v; want a judgment of every row", applied, err, judged.holds(set))
+	}
+	check := func(after string) {
+		t.Helper()
+		held := make([]int, len(judged.rows))
+		for i, row := range judged.rows {
+			held[i] = row.version
+		}
+		if kept, rebuilt := judged.digest(), rebuiltJudgedDigest(judged.rows); kept != rebuilt {
+			t.Errorf("after %s, holding versions %v, the kept digest is %s; a rebuild of those rows gives %s", after, held, kept, rebuilt)
+		}
+		var same bool
+		if err := run.QueryRow(ctx, judgedDigest(judgedTable), pgx.QueryExecModeExec, judged.digest()).Scan(&same); err != nil || !same {
+			t.Errorf("after %s, holding versions %v, the server's digest of %s equals the kept one: %v (%v); want true", after, held, judgedTable, same, err)
+		}
+	}
+	check("the judgment")
+	for _, migration := range []Migration{set[2], set[4], set[3]} {
+		if err := Record(ctx, run, judgedTable, migration); err != nil {
+			t.Fatal(err)
+		}
+		judged.Recorded(migration)
+		if !judged.holds(set) {
+			t.Fatalf("Judged forgot what it judged after recording %s", migration.Name)
+		}
+		check("recording " + migration.Name)
+	}
+}
+
+func rebuiltJudgedDigest(rows []judgedRow) string {
+	var text strings.Builder
+	for _, row := range rows {
+		text.WriteString(fmt.Sprint(row.version))
+		for _, value := range []*string{row.name, row.checksum, row.applied} {
+			text.WriteByte(',')
+			if value == nil {
+				text.WriteByte('-')
+				continue
+			}
+			text.WriteString(fmt.Sprint(len(*value)))
+			text.WriteByte(':')
+			text.WriteString(*value)
+		}
+		text.WriteByte(';')
+	}
+	sum := sha256.Sum256([]byte(text.String()))
+	return hex.EncodeToString(sum[:])
 }
 
 // TestRecheckRecordedSinceJudgesAgainTheRowsARolledBackFixLeft is a fix written in a transaction
