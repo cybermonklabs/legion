@@ -92,10 +92,10 @@ func EndTokensSQL(where string) string {
 		update oauth_access_tokens t set active = false from named where t.signature = named.signature`
 }
 
-// EndLost ends the stored grants and the tokens that each of losses names, hides the lost projects in
-// the kept answers, and stores the names of the tokens with the loss for the copies that cut
-// connections (UnwrittenEnds). A loss that was told before ends nothing again. One that names nobody and
-// nothing is left out: with an empty person it would read as everybody.
+// EndLost takes each new loss in one transaction. A hold saves the person's standing and
+// names tokens whose connections to cut. Other losses also end the affected tokens, delete
+// grants and hide lost projects. A loss that names nobody and nothing is left out, since an
+// empty person alone would read as everybody.
 func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	losses = namedLosses(losses)
 	if len(losses) == 0 {
@@ -111,10 +111,9 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 		return err
 	}
 	var counts []accesscount.Name
-	var ids, persons, projects, limited, held []string
+	var ids, persons, projects, limited, holdIDs, held []string
 	var limitedAt, heldAt []time.Time
 	for _, loss := range losses {
-		ids, persons, projects = append(ids, loss.ID), append(persons, loss.Person), append(projects, loss.Project)
 		if loss.Person == "" {
 			counts = append(counts, accesscount.Project(loss.Project))
 		} else {
@@ -124,7 +123,9 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 			limited, limitedAt = append(limited, loss.Person), append(limitedAt, loss.RecordedAt)
 		}
 		if loss.Held {
-			held, heldAt = append(held, loss.Person), append(heldAt, loss.RecordedAt)
+			holdIDs, held, heldAt = append(holdIDs, loss.ID), append(held, loss.Person), append(heldAt, loss.RecordedAt)
+		} else {
+			ids, persons, projects = append(ids, loss.ID), append(persons, loss.Person), append(projects, loss.Project)
 		}
 	}
 	if err := accesscount.Raise(ctx, tx, counts); err != nil {
@@ -139,11 +140,17 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	}
 	if len(held) > 0 {
 		batch.Queue(holdMembers, held, heldAt)
+		unscoped := make([]string, len(held))
+		for _, statement := range nameHeldTokens {
+			batch.Queue(statement, holdIDs, held, unscoped)
+		}
 	}
-	for _, statement := range endLost {
-		batch.Queue(statement, ids, persons, projects)
+	if len(ids) > 0 {
+		for _, statement := range endLost {
+			batch.Queue(statement, ids, persons, projects)
+		}
+		batch.Queue(hideLostProjects, persons, projects)
 	}
-	batch.Queue(hideLostProjects, persons, projects)
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return fmt.Errorf("end what a loss names: %w", err)
 	}
@@ -238,7 +245,11 @@ const lossOfEach = `live
 
 var endLost = []string{
 	deleteLostGrants("result_grants"), deleteLostGrants("approve_grants"),
-	endLostTokens("oauth_access_tokens"), endLostTokens("oauth_narrowed_access_tokens"),
+	lostTokens("oauth_access_tokens", true), lostTokens("oauth_narrowed_access_tokens", true),
+}
+
+var nameHeldTokens = []string{
+	lostTokens("oauth_access_tokens", false), lostTokens("oauth_narrowed_access_tokens", false),
 }
 
 func deleteLostGrants(table string) string {
@@ -247,12 +258,18 @@ func deleteLostGrants(table string) string {
 		delete from ` + table + ` g using named where g.id = named.id`
 }
 
-// endLostTokens also names a token that had ended before, since its connection can still stand. An
-// expired one opens nothing, and its login at the hub has ended with it at the latest
-// (natscallout.loginEnd). The minute is for the hub's clock. A machine's token that is held for
-// somebody (oauthwire.Claims.HeldFor) ends as they are limited, and stays as they lose one project: a
-// machine has its projects by the operator's entry.
-func endLostTokens(table string) string {
+// lostTokens names even a token that ended before, since its connection can still stand.
+// An expired one opens nothing, and its login at the hub has ended with it at the latest
+// (natscallout.loginEnd). The minute is for the hub's clock. A loss for one project leaves
+// the tokens of machines held for the person, since an operator gave the machines their
+// projects. A loss of the person names those tokens too.
+func lostTokens(table string, end bool) string {
+	var endTokens string
+	if end {
+		endTokens = `,
+		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
+		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)`
+	}
 	return `with live as materialized (
 			select signature, request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects,
 				lower((request #>> '{session,extra,held_for}') collate "C") as holder
@@ -260,9 +277,7 @@ func endLostTokens(table string) string {
 		fits as (select live.signature, live.request_id, loss.id from ` + lossOfEach + `
 			union all select live.signature, live.request_id, loss.id from live
 				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''),
-		named as materialized (select distinct on (signature) signature, request_id, id from fits order by signature),
-		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
-		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)
+		named as materialized (select distinct on (signature) signature, request_id, id from fits order by signature)` + endTokens + `
 		update access_losses l set tokens = l.tokens || names.tokens
 			from (select id, array_agg(request_id) as tokens from named group by id) names where l.id = names.id`
 }

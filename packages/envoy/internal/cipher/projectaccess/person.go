@@ -161,9 +161,8 @@ func (c *Client) person(ctx context.Context, person string, budget *personFlight
 		return PersonAnswer{}, errors.New("projectaccess: a person's answer is asked of a person, and none was named")
 	}
 	answer, err := c.personAnswer(ctx, person, personUse{
-		keep:      func(cachedPerson) time.Duration { return c.personTTL() },
-		refuses:   func(answer cachedPerson) bool { return answer.held != nil && *answer.held },
-		lossproof: true,
+		keep:    func(cachedPerson) time.Duration { return c.personTTL() },
+		refuses: func(answer cachedPerson) bool { return answer.held != nil && *answer.held },
 	}, budget)
 	switch {
 	case err != nil:
