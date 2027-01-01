@@ -704,6 +704,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round.
   A terminal or terminating pod can still have a bound scratch disk.
   An unread pod status or a failed report write keeps the round open.
+  A pod status from a Sandbox or pod store whose list or watch has failed is unread.
   While the sweep cannot read the pod, the disk block that the Sandbox stores still holds the round, so the sweep records and tries no replacement over that disk.
   The first scoped role launch fixes ownership of the retained volume.
   An incompatible storage class or size blocks recovery while that disk remains retained.

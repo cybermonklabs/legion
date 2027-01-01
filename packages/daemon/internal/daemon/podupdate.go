@@ -1486,11 +1486,6 @@ func (s *supervision) podUpdateVolumeBlock(issue, pod string, group []supervise.
 	return s.livePodVolumeBlock(issue, pod, now)
 }
 
-// sweptRoundVolumeBlock is the disk block that keeps the sweep from replacing the pod of an open round:
-// the one the issue's Sandbox stores at the round's opening. A pod the sweep cannot read keeps that
-// block, so settleBlockedPodRound holds the round open until the pod is read, and no replacement is
-// recorded or tried over a disk that cannot be reused. Only a pod read gone lifts it: the round then
-// ends over the gone pod.
 func (s *supervision) sweptRoundVolumeBlock(issue, pod string, group []supervise.Claim, round string, now time.Time) string {
 	volumes, ok := s.runtime.(runtime.IssueVolumeRecoveryReader)
 	if !ok || readIssuePod(s.runtime, issue, pod) == podGone {

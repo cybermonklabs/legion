@@ -1321,8 +1321,6 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 		t.Run(tc.name, func(t *testing.T) {
 			unanswered := readyWorker(role)
 			unanswered.round, unanswered.reasons, unanswered.repository = podUpdateRound, podUpdateDrift, podUpdateRepo
-			// In the unread case the machine takes no round post until the sweep has decided, so no
-			// decision of the machine's own holds the pod: the sweep's own reading must keep it.
 			held := newHeldRoundPost(mustClaimToken(t, podUpdateIssue, role))
 			var opts podUpdateRigOptions
 			if tc.unread {
