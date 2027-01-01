@@ -216,6 +216,27 @@ test("ready rows: the mark goes to the first row when its own leaves, and stays 
   expect(says("Marked")).toBe("a");
 });
 
+test("ready rows: a marked row that leaves is forgotten, and is not marked when it comes back", () => {
+  const view = render(<Ready marksFirst={false} rows={["a", "b"]} />);
+  press("ArrowUp");
+  expect(says("Marked")).toBe("b");
+  view.rerender(<Ready marksFirst={false} rows={["a"]} />);
+  expect(says("Marked")).toBe("");
+  view.rerender(<Ready marksFirst={false} rows={["a", "b"]} />);
+  expect(says("Marked")).toBe("");
+  expect(press("Enter")).toBe(true);
+  expect(says("Picked")).toBe("");
+});
+
+test("ready rows: when all rows leave, the first of the new ones is marked", () => {
+  const view = render(<Ready rows={["a", "b"]} />);
+  press("ArrowDown");
+  view.rerender(<Ready rows={[]} />);
+  expect(says("Marked")).toBe("");
+  view.rerender(<Ready rows={["a", "b"]} />);
+  expect(says("Marked")).toBe("a");
+});
+
 test("ready rows: until the caller holds the first row, one that comes before it takes the mark", () => {
   const view = render(<Ready hold={false} rows={["b"]} />);
   view.rerender(<Ready hold={false} rows={["a", "b"]} />);
@@ -239,6 +260,21 @@ test("ready rows: the arrows go round inside the rows that the caller names", ()
   render(<Ready rows={["a", "b", "later"]} taken={{ within: 2 }} />);
   press("ArrowUp");
   expect(says("Marked")).toBe("b");
+  press("ArrowDown");
+  expect(says("Marked")).toBe("a");
+});
+
+test("ready rows: from a row beyond those that the caller names, an arrow goes back inside them", () => {
+  const view = render(<Ready rows={["a", "b", "c", "later"]} />);
+  press("ArrowUp");
+  expect(says("Marked")).toBe("later");
+  view.rerender(<Ready rows={["a", "b", "c", "later"]} taken={{ within: 2 }} />);
+  press("ArrowUp");
+  expect(says("Marked")).toBe("b");
+  view.rerender(<Ready rows={["a", "b", "c", "later"]} />);
+  press("ArrowDown");
+  press("ArrowDown");
+  view.rerender(<Ready rows={["a", "b", "c", "later"]} taken={{ within: 2 }} />);
   press("ArrowDown");
   expect(says("Marked")).toBe("a");
 });

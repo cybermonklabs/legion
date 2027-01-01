@@ -6,7 +6,10 @@ export interface UseListboxRowsOptions {
   readonly marksFirst?: boolean | undefined;
   readonly onMark?: ((row: string) => void) | undefined;
   readonly onPick?: ((row: string) => void) | undefined;
+  readonly rowOf?: ((marked: string) => string | undefined) | undefined;
   readonly rows: readonly string[];
+  readonly startOn?: string | null | undefined;
+  readonly waits?: boolean | undefined;
 }
 
 export interface ListboxReach {
@@ -27,35 +30,33 @@ export interface ListboxRowsState {
 
 const ENDS: readonly string[] = ["Home", "End"];
 
-function rowAfter(
-  key: string,
-  at: number,
-  { ends = false, within = 0 }: ListboxReach
-): number | undefined {
+function rowAfter(key: string, at: number, within: number, ends: boolean): number | undefined {
   if (within === 0) return undefined;
-  if (key === "ArrowDown") return (at + 1) % within;
-  if (key === "ArrowUp") return at > 0 ? at - 1 : within - 1;
+  if (key === "ArrowDown") return at + 1 < within ? at + 1 : 0;
+  if (key === "ArrowUp") return (at > 0 ? Math.min(at, within) : within) - 1;
   if (ends && key === "Home") return 0;
   return ends && key === "End" ? within - 1 : undefined;
 }
 
-function useMarkedRow(
-  { hold = true, marksFirst = true, onMark, onPick, rows }: UseListboxRowsOptions,
-  marking: {
-    readonly kept: (marked: string) => string | undefined;
-    readonly startOn?: string | undefined;
-    readonly waits: boolean;
-  }
-): ListboxRowsState {
-  const [marked, setMarked] = useState<string | null | undefined>(marking.startOn);
-  const kept = marked == null ? undefined : marking.kept(marked);
+export function useListboxRows({
+  hold = true,
+  marksFirst = true,
+  onMark,
+  onPick,
+  rowOf,
+  rows,
+  startOn,
+  waits = false,
+}: UseListboxRowsOptions): ListboxRowsState {
+  const [marked, setMarked] = useState(startOn);
+  const kept = marked == null ? undefined : rows.includes(marked) ? marked : rowOf?.(marked);
   const active = marked === null ? undefined : (kept ?? (marksFirst ? rows[0] : undefined));
-  const holds = marked === undefined ? hold : marked !== null && !marking.waits;
-  if (holds && active !== undefined && active !== marked) setMarked(active);
+  const holds = marked === undefined ? hold : marked !== null && !waits;
+  if (holds && active !== marked) setMarked(active);
 
-  const move = (key: string, reach: ListboxReach = {}): boolean => {
+  const move = (key: string, { ends = false, within = rows.length }: ListboxReach = {}) => {
     const at = active === undefined ? -1 : rows.indexOf(active);
-    const to = rowAfter(key, at, { within: rows.length, ...reach });
+    const to = rowAfter(key, at, within, ends);
     const row = to === undefined ? undefined : rows[to];
     if (row === undefined) return false;
     setMarked(row);
@@ -77,13 +78,6 @@ function useMarkedRow(
   };
 
   return { active, keys, move, setActive: setMarked };
-}
-
-export function useListboxRows(options: UseListboxRowsOptions): ListboxRowsState {
-  return useMarkedRow(options, {
-    kept: (marked) => options.rows.find((row) => row === marked),
-    waits: false,
-  });
 }
 
 export interface UseListboxOptions {
@@ -124,16 +118,14 @@ export function useListbox({
   const visible = options.filter((option) => matches(labelOf(option)));
   const extra = extraRow?.(words);
   const rows = extra === undefined ? visible : [...visible, extra];
-  const list = useMarkedRow(
-    { onMark, onPick, rows },
-    {
-      kept: (marked) =>
-        rows.find((row) => row === marked) ??
-        rows.find((row) => normalize(row) === normalize(marked)),
-      startOn,
-      waits: true,
-    }
-  );
+  const list = useListboxRows({
+    onMark,
+    onPick,
+    rowOf: (marked) => rows.find((row) => normalize(row) === normalize(marked)),
+    rows,
+    startOn,
+    waits: true,
+  });
   return {
     ...list,
     extra,
