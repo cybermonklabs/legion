@@ -11367,7 +11367,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/going/eval:eval_test	go	["TestTheEvalSetHasItsShape"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestTheSeededStoreHoldsTheSeed"]	300	-
 //packages/envoy/hosttool:hosttool_test	go	["TestPathNamesTheProgramBehindAMiseShim"]	300	-
-//packages/envoy/infra/eventstore:eventstore_clickhouselive_test	go	["TestABackupRestoresIntoANewStoreOfTwoReplicas"]	180	-
 //packages/envoy/infra/eventstore:eventstore_test	go	["TestAccessSyncMakesTheDatabaseAndReloadsUsersOnlyWhenNeeded"]	300	-
 //packages/envoy/infra/eventstore:eventstore_test	go	["TestBackupUsersXMLHoldsTheLoginAndItsProfile"]	300	-
 //packages/envoy/infra/eventstore:eventstore_test	go	["TestConfigXMLOverridesTheImagesConfig"]	300	-

@@ -38,6 +38,7 @@ go_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest/storeshape",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -52,7 +53,6 @@ go_tagged_test(
     size = "medium",
     timeout = "moderate",
     of = "eventstore_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
     data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:state_migrated",

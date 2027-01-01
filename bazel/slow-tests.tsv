@@ -34,7 +34,6 @@
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/listener:listener_event_lines_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_21
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
-//packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
 //packages/envoy/internal/dispatch/api/tests/sight:access_cases_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/access:access_cases_test
 //packages/envoy/internal/dispatch/api/tests/access:access_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test
 //packages/envoy/internal/dispatch/api/tests/sight:sight_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	moved from //packages/envoy/internal/dispatch/api/tests/access:access_test TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne

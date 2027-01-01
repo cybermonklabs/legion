@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/storeshape"
 )
 
 const mergesHeld = `<clickhouse>
@@ -52,6 +54,8 @@ func run() error {
 	holdViews := flag.Bool("hold-views", false, "with -restore: the server holds its refreshable views from its start "+
 		"(stop_refreshable_materialized_views_on_startup); start none of them (telemetrytest.RestoreHeldFixture)")
 	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
+	checkFresh := flag.Bool("check-fresh", false, "beside the store's own migration, migrate a second server as Dispatch does, with its refreshable views running "+
+		"and identities of its own; fail unless the restored store has that store's shape, and write the shape to -out (storeshape.FreshFile)")
 	flag.Parse()
 	if *holdViews && *restore == "" {
 		return errors.New("-hold-views needs -restore")
@@ -79,6 +83,9 @@ func run() error {
 		if strings.TrimSpace(string(state)) == "base" && len(base) == 0 {
 			return errors.New("the change's base holds no event-store migration, so this store would hold all but the two newest: _SCHEMA in bazel/clickhouse/state.bzl and the paths of @envoy_migrations_base in MODULE.bazel name the directory of the schema files")
 		}
+	}
+	if *checkFresh && (*before > 0 || *baseState != "" || *fill != "") {
+		return errors.New("-check-fresh compares a store of every migration, without a fill, with a fresh migration: give none of -before, -base-state and -fill")
 	}
 	buildStart := time.Now().Unix()
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
@@ -108,11 +115,15 @@ func run() error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	ports, held, err := reservePorts()
+	count := 7
+	if *checkFresh {
+		count = 12
+	}
+	ports, held, err := reservePorts(count)
 	if err != nil {
 		return err
 	}
-	defer closePorts(held[:])
+	defer closePorts(held)
 	log, err := os.Create(filepath.Join(logs, "clickhouse.log"))
 	if err != nil {
 		return err
@@ -129,6 +140,36 @@ func run() error {
 	url := "http://127.0.0.1:" + httpPort
 	ctx := context.Background()
 	admin := telemetry.NewClient(url, telemetrytest.Admin)
+	fresh := &freshStore{done: make(chan struct{})}
+	if *checkFresh {
+		freshCtx, cancelFresh := context.WithCancel(ctx)
+		defer func() {
+			cancelFresh()
+			<-fresh.done
+		}()
+		freshLog, err := os.Create(filepath.Join(logs, "fresh-clickhouse.log"))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = freshLog.Close() }()
+		freshURL := "http://127.0.0.1:" + ports[7]
+		freshEnv := slices.DeleteFunc(slices.Clone(env), func(v string) bool {
+			name, _, _ := strings.Cut(v, "=")
+			return slices.Contains([]string{"CLICKHOUSE_HTTP_PORT", "CLICKHOUSE_NATIVE_PORT", "CLICKHOUSE_KEEPER_PORT", "CLICKHOUSE_RAFT_PORT"}, name)
+		})
+		freshEnv = append(freshEnv, "CLICKHOUSE_HTTP_PORT="+ports[7], "CLICKHOUSE_NATIVE_PORT="+ports[8], "CLICKHOUSE_KEEPER_PORT="+ports[9],
+			"CLICKHOUSE_RAFT_PORT="+ports[10], "CLICKHOUSE_INTERSERVER_PORT="+ports[11], "TEST_TMPDIR="+filepath.Join(logs, "fresh"), "CLICKHOUSE_PAUSE_VIEWS=0")
+		go func() {
+			defer close(fresh.done)
+			fresh.err = serve(*launcher, freshEnv, freshLog, freshURL, func(<-chan error) error {
+				var err error
+				fresh.shape, err = migrateFresh(freshCtx, freshURL)
+				return err
+			})
+		}()
+	} else {
+		close(fresh.done)
+	}
 	migrate := func(<-chan error) error {
 		migrationURL, closeProxy, err := fixtureEndpoint(url)
 		if err != nil {
@@ -183,7 +224,13 @@ func run() error {
 		if err := requireMergesHeld(ctx, admin); err != nil {
 			return err
 		}
-		return telemetrytest.RestoreFixture(ctx, url, *out)
+		if err := telemetrytest.RestoreFixture(ctx, url, *out); err != nil {
+			return err
+		}
+		if !*checkFresh {
+			return nil
+		}
+		return fresh.match(ctx, admin, *out)
 	}); err != nil {
 		return err
 	}
@@ -330,19 +377,19 @@ func await(parent context.Context, ended <-chan error, fact string, read func(co
 	}
 }
 
-func reservePorts() ([7]string, [7]int, error) {
-	var ports [7]string
-	var held [7]int
+func reservePorts(count int) ([]string, []int, error) {
+	ports := make([]string, count)
+	var held []int
 	for i := range ports {
 		fd, port, err := telemetrytest.ReservePort(&syscall.SockaddrInet6{})
 		if errors.Is(err, syscall.EAFNOSUPPORT) {
 			fd, port, err = telemetrytest.ReservePort(&syscall.SockaddrInet4{})
 		}
 		if err != nil {
-			closePorts(held[:i])
-			return ports, held, err
+			closePorts(held)
+			return nil, nil, err
 		}
-		held[i] = fd
+		held = append(held, fd)
 		ports[i] = strconv.Itoa(port)
 	}
 	return ports, held, nil
@@ -352,6 +399,42 @@ func closePorts(held []int) {
 	for _, fd := range held {
 		_ = syscall.Close(fd)
 	}
+}
+
+type freshStore struct {
+	done  chan struct{}
+	shape map[string]string
+	err   error
+}
+
+func migrateFresh(ctx context.Context, url string) (map[string]string, error) {
+	admin := telemetry.NewClient(url, telemetrytest.Admin)
+	if err := telemetrytest.ResetStore(ctx, admin, []telemetrytest.Server{{Name: "fresh", URL: url}}); err != nil {
+		return nil, err
+	}
+	if _, err := telemetry.Migrate(ctx, telemetry.NewClient(url, telemetrytest.Schema), telemetrytest.Unlocked); err != nil {
+		return nil, fmt.Errorf("migrate the fresh store: %w", err)
+	}
+	return storeshape.Read(ctx, admin)
+}
+
+func (fresh *freshStore) match(ctx context.Context, admin *telemetry.Client, out string) error {
+	restored, err := storeshape.Read(ctx, admin)
+	if err != nil {
+		return err
+	}
+	<-fresh.done
+	if fresh.err != nil {
+		return fmt.Errorf("the fresh store to compare with: %w", fresh.err)
+	}
+	if differences := storeshape.Differences(restored, fresh.shape); len(differences) != 0 {
+		return fmt.Errorf("%d of %d items of the restored store differ from a fresh migration:\n%s", len(differences), len(fresh.shape), strings.Join(differences, "\n"))
+	}
+	data, err := json.MarshalIndent(fresh.shape, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, storeshape.FreshFile), data, 0o644)
 }
 
 func withoutInsertSyncs(ctx context.Context, admin *telemetry.Client) error {
