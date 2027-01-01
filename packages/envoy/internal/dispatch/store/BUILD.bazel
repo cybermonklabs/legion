@@ -38,14 +38,18 @@ _TABLE_CLASSES = [
     "TestACommentBlockTakesTheProjectThatCommitsWhileItsStampWaits",
     "TestACommentBlockWithoutItsStampLockKeepsTheFormerProject",
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
+    "TestARefusedTableIsShownTheTablesNamedLikeIt",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
+    "TestATableStatementIsRefused",
+    "TestCheckInRowSecurityHidesTheIssueFromAnOutsider",
+    "TestCheckInRowSecurityStampsInsertsFromBothRequestRoles",
     "TestEveryTableIsClassedForRowSecurity",
-    "TestEveryTableStatesItsClass",
+    "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
-    "TestTheTwoListsOfClassesAgree",
+    "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
 ]
 
 # keep
@@ -106,7 +110,7 @@ go_library(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
-        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/advisorystore",
@@ -151,7 +155,7 @@ go_test(
         "README.md",  # keep
         "sqlfunctions_generated.go",  # keep
         ":files_migrations_any",  # keep
-        ":table_classes.txt",  # keep
+        ":table_statements.txt",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
@@ -184,7 +188,6 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",

@@ -316,6 +316,17 @@ var dumpedBlocks = []guard{
 	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
 }
 
+type declarations struct {
+	guards, dumped []guard
+	retired        []string
+}
+
+var shipped = declarations{guards: guards, dumped: dumpedBlocks}
+
+func (d declarations) all() []guard {
+	return slices.Concat(d.guards, d.dumped)
+}
+
 const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`

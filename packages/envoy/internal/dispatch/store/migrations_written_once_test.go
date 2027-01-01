@@ -17,6 +17,8 @@ const firstOfRequestRoles = "20261225163000"
 var writtenAgain = map[string]string{
 	"function events_controller_feed":      "both write the same events, and the later one only asks first whether a controller can receive one",
 	"function events_controller_feed_lock": "the later one only locks fewer projects, and no row keeps a lock",
+	"function events_row_security_stamp":   "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project",
+	"function issue_blocker_deliveries":    "the first one does not follow a merge in a repository that was renamed, and the function only reads",
 	"function session_clause_visible":      "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
 	"function messages_row_security_stamp": "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
 }
@@ -31,7 +33,7 @@ var (
 	writtenNames = map[string]*regexp.Regexp{
 		"function": regexp.MustCompile(`(?i)\bcreate (?:or replace )?function (?:"?public"?\.)?"?(\w+)"?\s*\(`),
 		"view":     regexp.MustCompile(`(?i)\bcreate (?:or replace )?view (?:"?public"?\.)?"?(\w+)"?`),
-		"policy":   regexp.MustCompile(`(?i)\bcreate policy "?(\w+)"? on (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
+		"policy":   regexp.MustCompile(`(?i)\b(?:create|alter) policy "?(\w+)"? on (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
 		"trigger":  regexp.MustCompile(`(?i)\bcreate (?:or replace )?(?:constraint )?trigger "?(\w+)"?\s[^;]*?\son (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
 	}
 )
@@ -81,14 +83,19 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
 		}
 	}
+	for file := range writtenAgainBy {
+		if files[file] == "" {
+			t.Errorf("no file %s is there by now, and writtenAgainBy still names it", file)
+		}
+	}
 
 	control := writtenByMore(map[string]string{
 		"1.up.sql": `create function public.f() returns int; -- create view public.commented as select 1;
-			create policy p on public.a using (true); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`,
-		"2.up.sql": `create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true);
+			create policy p on public.a using (true); create policy q on public.b using (false); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`,
+		"2.up.sql": `create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true); alter policy q on public.b using (true);
 			create or replace trigger g before update on public.a for each row execute function public.f(); -- create view public.commented as select 1;`,
 	})
-	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "trigger g on a"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "policy q on b", "trigger g on a"}; !slices.Equal(got, want) {
 		t.Errorf("control: the reader finds %v written twice, want %v", got, want)
 	}
 }
