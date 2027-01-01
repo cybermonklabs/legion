@@ -125,13 +125,22 @@ func (l RowSecurityList) keptFactsSQL(name string) string {
 		"  if was_unfilled then\n" + keys.String() + "    return new;\n  end if;\n  facts_kept := true;\n  replacing := false;\nend if;\n"
 }
 
+// messagesLeftRegistry is what 20270101070000_messages_left installs. Until the server drops the message tables, the build
+// before writes them, and their own rules stand.
+func messagesLeftRegistry() RowSecurityList {
+	installed := cloneRowSecurityClasses(contentNewestInstalled)
+	for _, name := range messageTables {
+		installed[name] = beforeMessagesLeft[name]
+	}
+	return contentOnlyRegistry(installed)
+}
+
 const messagesLeftRules = "-- The rules as RowSecurityMessagesLeftSQL renders them.\n"
 
 // RowSecurityMessagesLeftSQL renders each function that gives a row its keys, or finds the rows that a request may read, in
 // the form that reads the comment of a post and no message.
 func RowSecurityMessagesLeftSQL() (string, error) {
-	earlier, later := contentOnlyRegistry(beforeMessagesLeft), contentNewestRegistry()
-	changed, err := changedStatements(earlier, later)
+	changed, err := changedStatements(contentOnlyRegistry(beforeMessagesLeft), messagesLeftRegistry())
 	if err != nil {
 		return "", err
 	}
@@ -166,7 +175,7 @@ const messagesLeftTriggersHead = `-- 20270101070002_messages_left_triggers.up.sq
 
 // RowSecurityMessagesLeftTriggersSQL renders the triggers of the functions of RowSecurityMessagesLeftSQL whose columns differ.
 func RowSecurityMessagesLeftTriggersSQL() (string, error) {
-	changed, err := changedStatements(contentOnlyRegistry(beforeMessagesLeft), contentNewestRegistry())
+	changed, err := changedStatements(contentOnlyRegistry(beforeMessagesLeft), messagesLeftRegistry())
 	if err != nil {
 		return "", err
 	}

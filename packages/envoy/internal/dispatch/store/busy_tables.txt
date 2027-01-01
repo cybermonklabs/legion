@@ -4,6 +4,8 @@
 # Each line is a table, the share of moments at which nobody held it, and the share at which no writer did, both in percent:
 # the lower of two samplings of production, 3 minutes each, on 28 December 2026. A name that ends in * is every table that
 # begins so, and was not sampled: the merge bot and the merge window were off.
+# The message tables are gone. They keep their lines because the files of 20261229080408 and later take their numbers from
+# the places in this list.
 # legion_fences is younger than the samplings. Each write of a Legion daemon reads it before its commit.
 pull_request_window_*
 merge_window_*
@@ -13,6 +15,7 @@ issues 12 98
 comments 15 100
 asks 16 100
 artifact_deletions 23 100
+messages 24 100
 graph_nodes 25 98
 projects 28 99
 artifact_versions 37 96
@@ -24,12 +27,14 @@ session_projects_filled 44 100
 document_blocks 46 98
 events 50 99
 artifact_retirements 51 100
+message_blocks 52 100
 refs 55 97
 block_refs 58 98
 comment_blocks 58 100
 comment_block_refs 61 98
 ask_blocks 61 100
 ask_block_refs 61 100
+message_block_refs 63 100
 embeddings 64 85
 doc_updates 65 95
 doc_checkpoints 67 100

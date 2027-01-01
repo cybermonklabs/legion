@@ -40,13 +40,24 @@ order by refusal.place
 end
 $refusal$;
 
+-- A step that walks a table which goes has ended. started_at says whether the fill has begun, so it is set only where another
+-- step has one. The build before passes over a step whose table is gone only if that step has both times.
+insert into public.key_fills (table_name, started_at, done_at)
+select step, case when exists (select from public.key_fills where started_at is not null) then now() end, now()
+from unnest(array['message_block_state', 'message_blocks', 'message_deliveries', 'message_deliveries_error_author',
+  'message_deliveries_error_receipts', 'message_send_request_keys', 'messages', 'user_agent_thread_dismissed']) step
+on conflict (table_name) do update
+  set started_at = coalesce(key_fills.started_at, excluded.started_at), done_at = coalesce(key_fills.done_at, excluded.done_at);
+
+-- No step of the fill: the build before opened it for the pass over what the messages say of their writers, which has ended.
+insert into public.key_fills (table_name, done_at) values ('moved_post_writers', now())
+on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, excluded.done_at);
+
 -- The key fill walks the rows that take their keys from the messages. Until the tables are gone it waits, and no build starts it:
 -- the trigger refuses, also after clear-stop. Its text reaches whoever starts the fill, in this build and in the one before.
 do $hold$
 declare
   begun boolean := exists (select from public.key_fills where started_at is not null);
-  steps constant text[] := array['message_block_state', 'message_blocks', 'message_deliveries', 'message_deliveries_error_author',
-    'message_deliveries_error_receipts', 'message_send_request_keys', 'messages', 'user_agent_thread_dismissed'];
 begin
   if exists (select from public.messages) then
     create function public.key_fill_waits_for_message_tables() returns trigger
@@ -60,19 +71,8 @@ begin
     update public.key_fill_control
        set paused = true, stopped_because = case when begun then 'The key fill ran until 20270101070000_messages_left stopped it. It goes on by itself once the message tables are gone, which happens after the server has found each message in its comment. After clear-stop it stays paused.' end
      where not paused and (not begun
-       or exists (select from public.key_fills where done_at is null and table_name <> all (steps || 'moved_post_writers'::text)));
+       or exists (select from public.key_fills where done_at is null));
   end if;
-
-  -- A step that walks a table which goes has ended. started_at says whether the fill has begun, so it is set only where another
-  -- step has one. The build before passes over a step whose table is gone only if that step has both times.
-  insert into public.key_fills (table_name, started_at, done_at)
-  select step, case when begun then now() end, now() from unnest(steps) step
-  on conflict (table_name) do update
-    set started_at = coalesce(key_fills.started_at, excluded.started_at), done_at = coalesce(key_fills.done_at, excluded.done_at);
-
-  -- No step of the fill: the build before opened it for the pass over what the messages say of their writers, which has ended.
-  insert into public.key_fills (table_name, done_at) values ('moved_post_writers', now())
-  on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, excluded.done_at);
 end
 $hold$;
 
