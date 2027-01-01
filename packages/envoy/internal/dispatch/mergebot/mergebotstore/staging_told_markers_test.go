@@ -147,6 +147,62 @@ func TestTheReleaseBeforeReadsATryRowAsToldAndThisReleaseTellsIt(t *testing.T) {
 	}
 }
 
+func TestAMemberThatLeftAStalledLandingIsToldItsDepartureAlone(t *testing.T) {
+	t.Parallel()
+	for _, told := range []bool{false, true} {
+		t.Run(map[bool]string{false: "both_left_untold", true: "one_told_before_the_stall"}[told], func(t *testing.T) {
+			t.Parallel()
+			s, p, st := pushStaging(t)
+			untold := func() []mergebot.StagingLeft {
+				t.Helper()
+				left, err := s.UntoldLeft(t.Context(), st.Repo, 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return left
+			}
+			tell := func(want ...int) {
+				t.Helper()
+				var got []int
+				for _, l := range untold() {
+					if l.Reason != mergebot.LeftRefused {
+						t.Errorf("#%d is to be told %q; want the departure GitHub's refusal made", l.Number, l.Reason)
+					}
+					got = append(got, l.Number)
+					inTx(t, p, func(tx pgx.Tx) {
+						if _, err := mergebotstore.InsertTellTx(t.Context(), tx, l, "github:1"); err != nil {
+							t.Fatal(err)
+						}
+					})
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("to tell: %v; want %v", got, want)
+				}
+			}
+			for i, m := range st.Members {
+				if err := s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{{Repo: st.Repo, Staging: st.ID, Number: m.Number, Head: m.Head, Reason: mergebot.LeftRefused, Test: "a rule"}}); err != nil {
+					t.Fatal(err)
+				}
+				if told && i == 0 {
+					tell(m.Number)
+				}
+			}
+			if err := s.PauseLanding(t.Context(), st.Repo, st.ID, "none merged"); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.DiscardStaging(t.Context(), st.Repo, st.ID, "none merged"); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if told {
+				tell(st.Members[1].Number)
+			} else {
+				tell(st.Members[0].Number, st.Members[1].Number)
+			}
+			tell()
+		})
+	}
+}
+
 func endedNotice(t *testing.T, unknown bool) (*mergebotstore.Store, *store.Pool, mergebot.StagingLeft) {
 	t.Helper()
 	s, p, st := pushStaging(t)
