@@ -29,7 +29,6 @@ case $url in
   https://token.github.test/*'&audience=%2F%2Fiam.googleapis.com%2Fprojects%2F1%2Fproviders%2Fp') echo '{"value":"github-token"}' ;;
   https://sts.googleapis.com/v1/token) echo '{"access_token":"federated-token"}' ;;
   *'/serviceAccounts/ci@private.test:generateAccessToken') echo '{"accessToken":"access-token"}' ;;
-  *'/projects/private-project/secrets/build-service-endpoint/'*) secret grpcs://builds.private.test:443 ;;
   *'/projects/private-project/secrets/build-service-buildbarn-endpoint/'*) secret grpcs://buildbarn.private.test:443 ;;
   *'/projects/private-project/secrets/build-service-audience/'*) secret private-audience ;;
   *'/projects/private-project/secrets/build-service-ca-certificate/'*) secret CERTIFICATE ;;
@@ -90,18 +89,21 @@ oidc=(ACTIONS_ID_TOKEN_REQUEST_URL='https://token.github.test/token?api-version=
 export CI_DISK_FLOOR_BYTES=0 CI_DISK_FLOOR_INODES_PERCENT=0
 case_number=0
 
-# Runs build-service.sh with the given environment in a runner directory of its own.
+# Leaves the private network's resolver in the runner directory $1, as build-service.sh tailnet does.
+leave_resolver() {
+  install -d -m 700 "$1/build-service"
+  printf '%s\n' 10.0.0.53 > "$1/build-service/resolver"
+}
+# Runs build-service.sh with the given environment in a runner directory of its own, which holds the
+# resolver unless the case sets no_resolver.
 run() {
   case_number=$((case_number + 1))
   runner="$work/runner-$case_number"
   mkdir "$runner"
-  if [[ -n ${left_resolver:-} ]]; then
-    install -d -m 700 "$runner/build-service"
-    printf '%s\n' "$left_resolver" > "$runner/build-service/resolver"
-  fi
+  if [[ -z ${no_resolver-} ]]; then leave_resolver "$runner"; fi
   status=0
   env -u BUILD_SERVICE -u BUILD_SERVICE_TAILNET -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-    PATH="$work/bin:$PATH" RUNNER_TEMP="$runner" FAKE_CURL_LOG="$runner/requests" "$@" \
+    PATH="$work/bin:$PATH" RUNNER_TEMP="$runner" FAKE_CURL_LOG="$runner/requests" FAKE_HOSTS="$runner/hosts" "$@" \
     bash "$script" sign-in > "$runner/out" 2> "$runner/err" || status=$?
   out=$(< "$runner/out") err=$(< "$runner/err")
   requests=$(cat "$runner/requests" 2> /dev/null || true)
@@ -139,20 +141,20 @@ check "sends no request" "$(is "$requests" '')"
 echo "A sign-in prints the build service's options and masks each private value:"
 run BUILD_SERVICE="$secret" "${oidc[@]}"
 check "exits 0" "$(is "$status" 0)"
-want=$(printf '%s\n' --config=remote --remote_executor=grpcs://builds.private.test:443 --remote_instance_name=rocq/legion-ci \
-  "--tls_certificate=$runner/build-service/ca-certificate" "--credential_helper=builds.private.test=$runner/build-service/helper" \
+want=$(printf '%s\n' --config=remote --remote_executor=grpcs://buildbarn.private.test:443 --remote_instance_name=rocq/legion-ci \
+  "--tls_certificate=$runner/build-service/ca-certificate" "--credential_helper=buildbarn.private.test=$runner/build-service/helper" \
   --remote_default_exec_properties=container-image=docker://registry.private.test/runner@sha256:0123 \
   --build_event_json_file_path_conversion=false)
 check "prints the options" "$(is "$out" "$want")"
 for value in projects/1/providers/p ci@private.test private-project docker://registry.private.test/runner@sha256:0123 \
-  github-token federated-token access-token grpcs://builds.private.test:443 private-audience builds.private.test id-token; do
+  github-token federated-token access-token grpcs://buildbarn.private.test:443 private-audience buildbarn.private.test id-token; do
   check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
 done
 check "says it signed in" "$(contains "$err" 'Build service: signed in')"
 check "makes a private directory for Bazel's files" "$(is "$(stat -c %a "$runner/build-service/raw" 2> /dev/null)" 700)"
 helper="$runner/build-service/helper"
 check "its credential helper gives the ID token" \
-  "$(is "$("$helper" get <<< '{"uri": "https://builds.private.test"}')" '{"headers":{"Authorization":["Bearer id-token"]}}')"
+  "$(is "$("$helper" get <<< '{"uri": "https://buildbarn.private.test"}')" '{"headers":{"Authorization":["Bearer id-token"]}}')"
 helper_status=0
 "$helper" other > /dev/null 2>&1 || helper_status=$?
 check "its credential helper refuses another command" "$(is "$helper_status" 2)"
@@ -160,7 +162,8 @@ signed_in=$runner
 
 echo "ci-build-and-test.sh adds the options after the others in each build and test:"
 bazel_run() {
-  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG="$1/requests" \
+  leave_resolver "$1"
+  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG="$1/requests" FAKE_HOSTS="$1/hosts" \
     FAKE_BAZEL_ARGS="$1/args" "${@:3}" bash -c 'source "$1"; ci_bazel_prepare 60; ci_bazel_run $2' \
     step "$script_dir/ci-build-and-test.sh" "$2" 2> /dev/null
   cat "$1/args"
@@ -216,7 +219,8 @@ check "only the heap in another command, so its server is the same" \
   "$(is "$(bazel_run "$work/bazel-3" 'info' BUILD_SERVICE="$secret" "${oidc[@]}")" "$(printf '%s\ninfo' "$heap")")"
 check "none without the secret" "$(is "$(bazel_run "$work/bazel-4" 'test //:a --jobs=8')" "$(printf 'test\n//:a\n--jobs=8')")"
 failed=0
-env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/bazel-5" BEP_DIR="$work/bazel-5/bazel-bep" FAKE_CURL_LOG=/dev/null \
+leave_resolver "$work/bazel-5"
+env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/bazel-5" BEP_DIR="$work/bazel-5/bazel-bep" FAKE_CURL_LOG=/dev/null FAKE_HOSTS="$work/bazel-5/hosts" \
   BUILD_SERVICE="$secret" "${oidc[@]}" FAKE_CURL_FAIL=generateIdToken \
   bash -c 'set -e; source "$1"; ci_bazel_prepare 60; echo prepared' step "$script_dir/ci-build-and-test.sh" > "$work/bazel-5.out" 2>&1 || failed=$?
 check "a failed sign-in stops the step" "$(is "$failed:$(grep -c prepared "$work/bazel-5.out" || true)" 1:0)"
@@ -245,8 +249,9 @@ chmod +x "$work/stop/python3" "$work/kill/zstd" "$work/broken/zstd" "$work/marke
 # secret, with the commands in $2 first on PATH.
 step_test() {
   mkdir -p "$1/home"
+  if [[ -n $3 ]]; then leave_resolver "$1"; fi
   printf '%s\n' 'startup --host_jvm_args=-Xmx4g' > "$1/home/.bazelrc"
-  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" HOME="$1/home" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
+  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" HOME="$1/home" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null FAKE_HOSTS="$1/hosts" \
     BUILD_SERVICE_TAILNET="$tailnet" FAKE_BAZEL_ARGS="$1/args" ${3:+BUILD_SERVICE="$3"} "${oidc[@]}" bash -c 'source "$1"; ci_bazel_prepare 60
       ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst"' \
     step "$script_dir/ci-build-and-test.sh" > "$1/run.out" 2>&1 || :
@@ -433,7 +438,8 @@ for later in record build full-record full-build; do
     for file in held test.exit; do ln -s "$run_dir/absent/$file" "$run_dir/ci-build-and-test/$file"; done
   fi
   # As in ci.yaml: the record is a child of the step's shell, and a later command runs in that shell.
-  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" BEP_DIR="$run_dir/bazel-bep" FAKE_CURL_LOG=/dev/null \
+  leave_resolver "$run_dir"
+  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" BEP_DIR="$run_dir/bazel-bep" FAKE_CURL_LOG=/dev/null FAKE_HOSTS="$run_dir/hosts" \
     FAKE_BAZEL_ARGS="$run_dir/args" BUILD_SERVICE="$secret" "${oidc[@]}" LATER="$later" \
     TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bash -c 'source "$1"; ci_bazel_prepare 60
       FAKE_BAZEL_EXIT=8 FAKE_BAZEL_LATE=$RUNNER_TEMP/server ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" \
@@ -592,14 +598,12 @@ for run_dir in "$work/signed" "$work/unsigned" "$work/no-oidc"; do
 done
 
 echo "With the resolver that tailnet leaves, a sign-in dials the private endpoint at the private resolver's address:"
-left_resolver=10.0.0.53
 run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-private" "${oidc[@]}"
 check "exits 0" "$(is "$status" 0)"
 check "dials the private endpoint" "$(contains "$out" '^--remote_executor=grpcs://buildbarn.private.test:443$')"
 check "gives its credential helper the private name" \
   "$(contains "$out" "^--credential_helper=buildbarn.private.test=$runner/build-service/helper\$")"
-check "reads the private endpoint, not the public one" \
-  "$(is "$(contains "$requests" build-service-buildbarn-endpoint/):$(contains "$requests" build-service-endpoint/)" true:false)"
+check "reads the private endpoint's secret" "$(contains "$requests" build-service-buildbarn-endpoint/)"
 check "pins the private address for the runner" "$(is "$(cat "$work/hosts-private" 2> /dev/null)" '10.9.8.7 buildbarn.private.test')"
 for value in 10.0.0.53 10.9.8.7 buildbarn.private.test; do
   check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
@@ -633,14 +637,15 @@ check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-fail" 2> /dev/null || true)" '')"
-left_resolver=
-
-echo "BUILD_SERVICE_TAILNET in the sign-in's environment, with no resolver that tailnet left, keeps the public endpoint:"
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-env" "${oidc[@]}"
-check "exits 0" "$(is "$status" 0)"
-check "reads the public endpoint, not the private one" \
-  "$(is "$(contains "$requests" build-service-buildbarn-endpoint/):$(contains "$requests" build-service-endpoint/)" false:true)"
-check "pins nothing" "$(is "$(cat "$work/hosts-env" 2> /dev/null || true)" '')"
+echo "With no resolver that tailnet left, a sign-in ends with an error that names the missing secret, also with BUILD_SERVICE_TAILNET in its environment:"
+for given in "" "$tailnet"; do
+  no_resolver=1 run BUILD_SERVICE="$secret" ${given:+BUILD_SERVICE_TAILNET="$given"} "${oidc[@]}"
+  check "exits 1" "$(is "$status" 1)"
+  check "prints no option" "$(is "$out" '')"
+  check "names the missing secret" "$(contains "$err" '^::error::Build service: .*BUILD_SERVICE_TAILNET')"
+  check "sends no request" "$(is "$requests" '')"
+  check "pins nothing" "$(is "$(cat "$runner/hosts" 2> /dev/null || true)" '')"
+done
 
 echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET and BUILD_SERVICE:"
 tailnet_run() {
