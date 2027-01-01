@@ -351,6 +351,7 @@ filegroup(
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/cmd/dispatch-write-counts-test:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -365,6 +366,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "reads_cmd_dispatch_write_counts_test",
+    srcs = [
+        "embeddings_write_counts.go",
+        "embeddings_write_counts_triggers.go",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch-write-counts-test:__pkg__"],
 )
 
 # keep

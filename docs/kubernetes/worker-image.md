@@ -8,8 +8,9 @@ It carries:
   — the linux-x64 archive of the release `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256`, and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
   installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`).
   Bazel verifies the same archive against the `omp` row in `.github/ci-tools.yaml`.
-  Update both digest values when bumping `.omp-pin`.
-  A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and `--version` prints only the upstream version, the same for every fork release of that version.
+  When you bump `.omp-pin`, update both digest values, and in `bazel/images/worker_notice_sources.bzl` the digests of Oh My Pi's two `THIRD-PARTY-NOTICES.txt` files.
+  A bump to a new upstream base needs more than that: see [Moving the pin to a new upstream base](#moving-the-pin-to-a-new-upstream-base).
+  A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and on the 18.18.6 line `--version` prints only the upstream version, the same for every fork release of it; a release on 19.9 prints its whole tag.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
@@ -518,3 +519,18 @@ legion probe-image \
   --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy \
   --skip-agent-models
 ```
+
+## Moving the pin to a new upstream base
+
+Oh My Pi can change what an agent without a terminal gets, while the suites of both plugins stay green.
+Before you move `.omp-pin` to a release on a new upstream base:
+
+1. Search the new source for `isInteractiveHost`, `hasUI` and `isRpcMode`, and list each setting that the new release adds, whatever its default.
+   Compare each with the release that runs today.
+   The daemon's `omp-worker-settings.yml` (`OMPWorkerSettingsYAML` in `packages/daemon/internal/runtime/omp_worker_settings.go`) sets what a role must keep.
+
+2. Begin a session with the release that runs today, continue it with the new one in RPC mode, and have it call `handoff_complete`.
+   An old session goes on sending fields that the new release no longer takes off a call, and a tool that refuses an unknown field then refuses the handoff.
+
+3. Run `//packages/daemon/internal/daemon:daemon_step_models_chain_test`, in which several roles hand off to each other with the real program.
+   The required `ci` does not run it.

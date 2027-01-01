@@ -2964,7 +2964,7 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
 		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
 	exec(insert, arguments...)
-	exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
+	exec(apitest.IssueEmbeddingsInsert(`$1::text[]`), keys)
 	exec(`set constraints all immediate`)
 	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
 		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)

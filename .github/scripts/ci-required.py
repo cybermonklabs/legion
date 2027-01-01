@@ -100,6 +100,8 @@ DISPATCH_TEST_INPUTS = {
 }
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
+API = DISPATCH + '/api'
+SERVED_ROUTES = API + '/tests/routes'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
@@ -126,6 +128,7 @@ RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
+    SERVED_ROUTES: {'no_database_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/envoy/infra/core': {'core_test'},
@@ -387,6 +390,8 @@ def related_targets(changed, definitions, script_tests):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
+    if any(within(name, tree) for name in changed for tree in (API, DISPATCH + '/routes')):
+        targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
