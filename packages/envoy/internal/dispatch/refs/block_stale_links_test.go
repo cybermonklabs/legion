@@ -305,10 +305,10 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 }
 
 // Postgres expects few rows that wait for a node or a position. Where it reads the rows of the
-// document for each named link, each of these statements takes minutes at this size.
-func TestThousandsOfLinksAreWrittenInSeconds(t *testing.T) {
+// document for each named link, one of these statements handles over a hundred million rows.
+func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
-	const links = 13107
+	const links, rowsForEach = 13107, 16
 	database := storetest.Open(t)
 	ctx := context.Background()
 	setup, err := database.Pool.Begin(ctx)
@@ -350,7 +350,19 @@ func TestThousandsOfLinksAreWrittenInSeconds(t *testing.T) {
 					t.Fatalf("store the links: %v", err)
 				}
 			}
-			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true), set_config('statement_timeout', '10s', true)`, mode); err != nil {
+			statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
+				return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
+					indexing.queueBlockRefs(b)
+					return nil
+				})
+			})
+			for index, plan := range explaintest.ExplainEach(t, ctx, tx, statements, mode) {
+				if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled > rowsForEach*links {
+					t.Errorf("statement %d handled %.0f rows for %d links, want at most %d:\n%s",
+						index+1, handled, links, rowsForEach*links, explaintest.Outline(t, plan))
+				}
+			}
+			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
 				t.Fatal(err)
 			}
 			writePhase(t, tx, "name the nodes and copy the positions", indexing.queueBlockRefs)
