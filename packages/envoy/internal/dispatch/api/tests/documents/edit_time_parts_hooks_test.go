@@ -319,6 +319,9 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 		{"spec-920KB", issue, "", plain},
 		{"document-920KB", "", "", plain},
 	} {
+		if os.Getenv("EDIT_TIME_NO_WORDS") != "" && shape.name != "spec-920KB" {
+			continue
+		}
 		t.Run(shape.name, func(t *testing.T) {
 			t.Setenv(givenSpecEnv, shape.spec)
 			filled := givenDocumentOf(t, shape.name, shape.history, shape.text)
@@ -336,6 +339,12 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 			ctx := context.Background()
 			if _, err := database.Pool.Exec(ctx, "vacuum (analyze)"); err != nil {
 				t.Fatal(err)
+			}
+			if os.Getenv("EDIT_TIME_NO_WORDS") != "" {
+				if _, err := database.Pool.Exec(ctx, "create or replace function artifact_versions_search() returns trigger language plpgsql as $$ begin new.search := ''::tsvector; return new; end $$"); err != nil {
+					t.Fatalf("leave the words out of a save: %v", err)
+				}
+				rig.edit(t, given, editRequest{ops: []model.EditOp{{Op: "replace", Find: places[0].phrase, With: places[0].phrase + " first"}}})
 			}
 			recorder.take()
 			var insert, update partsStatement
