@@ -12,9 +12,9 @@ linters:
       analyze-types: true
       forbid:
         - pattern: ^os\.(Getenv|LookupEnv|Environ|ExpandEnv)$
-          msg: A program reads each setting through its settings accessor alone (INFRA-6496 R15 (6)).
+          msg: A program reads each setting through its settings accessor alone.
         - pattern: ^syscall\.(Getenv|Environ)$
-          msg: A program reads each setting through its settings accessor alone (INFRA-6496 R15 (6)).
+          msg: A program reads each setting through its settings accessor alone.
     paralleltest:
       ignore-missing-subtests: true
     nolintlint:

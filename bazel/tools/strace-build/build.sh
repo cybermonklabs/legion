@@ -40,7 +40,6 @@ src="$work/strace-$version"
 printf '#!%s\nexec "%s" "%s" "$@"\n' "$SHELL" "$loader" "$make_bin" > "$work/bin/make"
 chmod +x "$work/bin/make"
 cd "$src"
-# These release helpers run directly from Makefile recipes rather than through $(SHELL).
 for helper in src/generate_sen.sh src/gen_bpf_attr_check.sh src/xlat/gen.sh; do
     sed -i "1c\\#!$SHELL" "$helper"
 done

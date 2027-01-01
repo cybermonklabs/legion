@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# INFRA-9032 R7: golangci-lint with the forbidigo rule of the root .golangci.yml over serverentry
-# and the clitest fixture programs, with and without -tags testhooks. The negative control runs
-# first: the rule must report each of the three environment reads in lint/forbidden, or the clean
-# result on the other packages proves nothing. Run it from packages/envoy.
 set -euo pipefail
 
 config=${FORBIDIGO_CONFIG:-../../.golangci.yml}
