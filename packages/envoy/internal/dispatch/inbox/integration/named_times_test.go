@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -113,6 +115,15 @@ func (s namingServer) answer(t *testing.T, ask, text string) {
 	}
 }
 
+// answerAgain gives a question a later answer with its facts. Every release names the people of an
+// answer before it writes those, and they give the people its time.
+func answerAgain(t *testing.T, q facts.Execer, ask string) {
+	t.Helper()
+	facts.Settle(t, q, ask, "answered", map[string]any{
+		"user": alice, "selected": []string{}, "text": "Another way.", "at": time.Now().UTC().Format(time.RFC3339Nano),
+	}, nil)
+}
+
 // TestANamedPersonsRowTakesItsTimeFromTheItem: whatever the statement that names a person sends, the
 // person's row has the time that the item is stored with, and the writer's own row keeps its read mark.
 func TestANamedPersonsRowTakesItsTimeFromTheItem(t *testing.T) {
@@ -163,9 +174,13 @@ func TestANamedPersonsRowTakesItsTimeFromTheItem(t *testing.T) {
 			if got, own := rowOf(t, s.db.Pool, alice, thread), (namedRow{ReadThrough: at}); got != own {
 				t.Errorf("the writer's own row is %+v, want %+v", got, own)
 			}
-			exec(t, s.db, `delete from user_threads where login = $1 and thread_id = $2::uuid`, test.person, thread)
 			for _, wrong := range []string{"2020-02-02T02:02:02Z", "2040-04-04T04:04:04Z"} {
+				exec(t, s.db, `delete from user_threads where login = $1 and thread_id = $2::uuid`, test.person, thread)
 				exec(t, s.db, olderReleasesRow, test.person, thread, test.kind, s.issue, wrong, lastReply)
+				if test.timeSQL == answerTime {
+					answerAgain(t, s.db.Pool, thread)
+					want.RepliedAt, want.ReadThrough = timeOf(t, s.db.Pool, test.timeSQL, item)
+				}
 				if got := rowOf(t, s.db.Pool, test.person, thread); got != want {
 					t.Errorf("after the older release sent %s the row is %+v, want %+v", wrong, got, want)
 				}
@@ -265,6 +280,13 @@ func TestANamedPersonsRowFindsAnItemThatARowRuleHides(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatalf("name bob as the request role: %v", err)
+			}
+			if test.timeSQL == answerTime {
+				if _, err := tx.Exec(t.Context(), `reset role`); err != nil {
+					t.Fatal(err)
+				}
+				answerAgain(t, tx, test.item)
+				want.RepliedAt, want.ReadThrough = timeOf(t, tx, test.timeSQL, test.item)
 			}
 			if got := rowOf(t, tx, bob, test.item); got != want {
 				t.Errorf("the request role stored %+v, want %+v", got, want)

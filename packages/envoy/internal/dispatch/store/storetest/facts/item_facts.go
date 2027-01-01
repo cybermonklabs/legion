@@ -96,7 +96,10 @@ func TryExecItems(ctx context.Context, database Database, statement string, args
 func LetRowsDiffer(t testing.TB, database Execer) {
 	t.Helper()
 	for _, table := range []string{"asks", "comments", "ask_followers", "artifacts", "graph_nodes", "graph_tuples"} {
-		for _, trigger := range []string{"hand_written_facts", "item_guard_insert", "item_guard_update", "item_guard_delete"} {
+		for _, trigger := range []string{
+			"a_hand_written_facts", "item_guard_insert", "item_guard_update", "item_guard_delete",
+			"item_guard_state", "item_guard_state_insert", "item_guard_state_update", "item_guard_state_delete",
+		} {
 			byHand(t, database, "drop trigger if exists "+trigger+" on public."+table)
 		}
 	}
