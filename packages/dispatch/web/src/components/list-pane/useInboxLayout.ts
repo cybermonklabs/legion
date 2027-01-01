@@ -21,6 +21,8 @@ import {
 } from "../../features/shell/useDialog";
 import { footPassNow } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
+import { focusOwnStop } from "../focus-place";
+import { ROW_SELECTOR } from "./list-types";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the
@@ -181,6 +183,15 @@ function focusFell(): boolean {
   return active === null || active === document.body || !active.isConnected;
 }
 
+function listHolding(list: HTMLElement | null): HTMLElement | null {
+  const row = list?.querySelector<HTMLElement>(ROW_SELECTOR);
+  return row?.parentElement?.closest<HTMLElement>('ul, ol, [role="list"]') ?? list;
+}
+
+const SETTLE_MS = 1000;
+
+const READER_ACTS = ["keydown", "pointerdown", "touchstart", "wheel"] as const;
+
 function rowIn(scroller: HTMLElement, id: string | undefined): HTMLElement | null {
   return id === undefined
     ? null
@@ -274,16 +285,42 @@ export function useReadingViewPlace({
       if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
     }
     const row = rowIn(scroller, was);
-    if (focusFell()) (row ?? list.current)?.focus({ preventScroll: true });
+    if (focusFell()) {
+      const holder = row === null ? listHolding(list.current) : null;
+      if (row !== null) row.focus({ preventScroll: true });
+      else if (holder !== null) focusOwnStop(holder);
+    }
     const stepped = back !== undefined && back.row !== was;
     if (row === null || !(covered || stepped)) return;
     const look = () => {
-      if (showTheRow(scroller, row, footNow.current)) return;
-      showing.current = row;
+      const now = rowIn(scroller, was) ?? row;
+      if (showTheRow(scroller, now, footNow.current)) return;
+      showing.current = now;
     };
     look();
     const frame = requestAnimationFrame(look);
-    return () => cancelAnimationFrame(frame);
+    const settling = new AbortController();
+    const rows = list.current;
+    const grown =
+      rows === null || typeof ResizeObserver !== "function" ? null : new ResizeObserver(look);
+    if (rows !== null) grown?.observe(rows);
+    const settled = () => {
+      grown?.disconnect();
+      settling.abort();
+    };
+    for (const type of READER_ACTS) {
+      document.addEventListener(type, settled, {
+        capture: true,
+        passive: true,
+        signal: settling.signal,
+      });
+    }
+    const timer = window.setTimeout(settled, SETTLE_MS);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      settled();
+    };
   }, [list, listScroller, open, region]);
   const footShown = foot?.shown === true;
   useLayoutEffect(() => {
