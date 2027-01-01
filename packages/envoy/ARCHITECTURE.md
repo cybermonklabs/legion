@@ -3710,7 +3710,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is repeated also once the session has claimed the role at the service itself: the service takes it then, but shows the listener no page any more.
   The word that mail waits comes to every listener of every project, since the service does not know which one delivers to a session, and it is no authority: it only makes a listener read with the session's own rights.
   A claim through the listener starts the same read, so the mail that waited for a holder does not wait for the word.
-  That read goes by the projects of the claim's own token, which the session's record gets only after it.
+  That read starts only once the session's record has the projects of the claim's token, because the listener gives each message out by that record.
   A lost word costs a minute, because the service repeats it for unread mail.
   An edge listener may not hear it, since it names sessions of other projects, and reads each five seconds.
   Its notice that messages to a role may be missing carries the role's mark, so that a connection whose token hides the project does not read the role's name.

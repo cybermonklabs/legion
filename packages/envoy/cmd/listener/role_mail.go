@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +45,6 @@ func (c roleMailCalls) Refuse(ctx context.Context, by native.VerifiedDelegatedCa
 
 type holderMail struct {
 	reader *holdermail.Reader
-	host   roleMailHost
 	stands *atomic.Bool
 	edge   bool
 	push   *rolePass
@@ -70,29 +68,19 @@ func newRoleMailWith(cfg listenerDeliveryHandlerConfig, service holdermail.Servi
 	waits := met.NewCounter("envoy_listener_role_mail_waits_total",
 		"Messages of a role that the listener left in the role's mailbox, since their format is newer than the listener knows. A later listener reads them, and the role service ends such a message after 72 hours and tells its sender.")
 	waits.Declare()
-	host := roleMailHost{cfg: cfg, projects: projects}
 	return &holderMail{
-		host:   host,
 		stands: newHandOverGauge(met, "envoy_listener_role_mail_subscribed", "the word of the role service that mail waits for a role"),
 		edge:   len(projects) > 0,
-		reader: holdermail.New(service, host, holdermail.Options{
+		reader: holdermail.New(service, roleMailHost{cfg: cfg, projects: projects}, holdermail.Options{
 			Clock: cfg.clk(), Logger: cfg.logger.Slog(), Waits: func() { waits.Inc() },
 		}),
 	}
 }
 
 func (h roleMailHost) Caller(sessionID string) (native.VerifiedDelegatedCaller, bool) {
-	return h.callerWith(sessionID, nil)
-}
-
-func (h roleMailHost) callerWith(sessionID string, token *session.TokenProjects) (native.VerifiedDelegatedCaller, bool) {
 	entry, err := h.cfg.sessions.Get(sessionID)
 	if err != nil || entry.Delivery != session.DeliveryConsumer || entry.MachineID != h.cfg.machineID {
 		return native.VerifiedDelegatedCaller{}, false
-	}
-	if token != nil {
-		entry.BrokerToken = true
-		entry.SetTokenProjects(*token)
 	}
 	return roleCallerOf(sessionID, entry, h.projects, bus.ListenerSpelling(h.cfg.machineID)), true
 }
@@ -205,17 +193,14 @@ func (m *holderMail) done(ctx context.Context, sessionID string, copied roleCopy
 	return m != nil && m.reader.Done(ctx, sessionID, copied.held, copied.id)
 }
 
-func (m *holderMail) claimed(r *http.Request, claim landedClaim) {
+func (m *holderMail) claimed(claim landedClaim) {
 	if m == nil {
 		return
 	}
-	var token *session.TokenProjects
-	if _, proved := brokerCaller(r); proved {
-		token = new(registeringProjects(r))
-	}
-	name, err := contracts.RoleClaimOf(claim.role)
-	if by, ours := m.host.callerWith(claim.session, token); ours && err == nil {
-		m.reader.Claimed(by, native.HeldRole{Role: name.Role, Project: name.Project, HolderEpoch: claim.epoch})
+	if name, err := contracts.RoleClaimOf(claim.role); err == nil {
+		m.reader.Push(native.RolePassMail{
+			HeldRole: native.HeldRole{Role: name.Role, Project: name.Project, HolderEpoch: claim.epoch}, Session: claim.session,
+		})
 	}
 }
 

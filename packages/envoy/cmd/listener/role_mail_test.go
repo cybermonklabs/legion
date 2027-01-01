@@ -624,12 +624,30 @@ func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
 	sender := rig.register(t, sidesOther, "epoch-1", "PRIV")
 	requireStatus(t, rig.publish(t, sender, sidesOther, sidesSecret, "waits"), http.StatusAccepted, "a send to a role that nobody holds")
 	rig.heartbeat(t, rig.signedInOn(t, sidesHolder, "INFRA"), sidesHolder, "epoch-1")
-	rig.takes(t, rig.signedInOn(t, sidesHolder, "INFRA", "PRIV"), sidesHolder, sidesSecret)
-	testwait.Until(t, "the message on the subject of the session whose claim is the first to name the role's project", func() (string, bool) {
+	arrived := func() (string, bool) {
 		stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
 		if err != nil {
 			return err.Error(), false
 		}
 		return string(stored.Data), stored.Header.Get(bus.RoleCopyHeader) != ""
+	}
+	token := rig.signedInOn(t, sidesHolder, "INFRA", "PRIV")
+
+	var writes bus.KeyValue
+	swapRegistryInterestHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {
+		writes = current
+		return current
 	})
+	failInterestUpdates(t, rig.deps.registry, natsgo.ErrTimeout)
+	requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesSecret}),
+		http.StatusServiceUnavailable, "a claim that the role service grants and the session's records do not take")
+	early := testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
+		_, stored := arrived()
+		return stored
+	})
+	require.False(t, early, "the message is on the session's subject before the session's record has the projects of the claim")
+
+	swapRegistryInterestHandle(t, rig.deps.registry, func(bus.KeyValue) bus.KeyValue { return writes })
+	rig.takes(t, token, sidesHolder, sidesSecret)
+	testwait.Until(t, "the message on the subject of the session whose claim is the first to name the role's project", arrived)
 }

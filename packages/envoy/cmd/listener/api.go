@@ -2559,6 +2559,8 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 	}
 	if claim.drains {
 		startHandover(*d.delivery, claim.role, runTakenRoleDrain)
+	} else if unrecorded == nil {
+		d.delivery.roleMail.claimed(claim)
 	}
 	if unrecorded != nil {
 		writeStoreError(ctx, w, unrecorded, http.StatusServiceUnavailable)
