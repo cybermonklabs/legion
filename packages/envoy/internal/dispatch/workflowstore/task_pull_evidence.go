@@ -51,6 +51,13 @@ func (h TaskPullHead) Identified() bool {
 	return h.RepositoryID > 0 && h.PullRequestID > 0
 }
 
+// TaskPullBinding answers the issue and the task a pull request is bound to, and pgx.ErrNoRows where it has no binding.
+func TaskPullBinding(ctx context.Context, q store.Queryer, repository string, number int) (issue, task string, err error) {
+	err = q.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
+		repository, number).Scan(&issue, &task)
+	return issue, task, err
+}
+
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
 func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
 	var current TaskPullHead
