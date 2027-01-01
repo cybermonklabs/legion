@@ -2906,7 +2906,7 @@ func ranOutRootStart(c supervise.Claim, payload record.SuperviseRequest) bool {
 // finishRanOutRootStart finishes a start of the ran-out claim c that ranOutRootStart refuses, and launches nothing.
 func (r *outbox) finishRanOutRootStart(ctx context.Context, row record.OutboxRow, issue string, payload record.SuperviseRequest,
 	token claim.Token, c supervise.Claim) error {
-	if payload.WaitID != "" {
+	if false && payload.WaitID != "" {
 		// A person's wait ended, and its task exists only in this row: a failed claim takes no task (supervise's
 		// deliver ignores it), and an architect entry would replace the architect's own task. The row waits, and
 		// the architect a person or the controller brings back takes it.
