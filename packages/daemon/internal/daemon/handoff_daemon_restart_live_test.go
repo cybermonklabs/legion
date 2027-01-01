@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -143,6 +145,7 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 	if r.dispatch.command.Process.Pid != dispatchProcess || handoffReviewerStarts(r, issue) != 0 {
 		t.Fatal("the cut restarted Dispatch or started review before the daemon went down")
 	}
+	acks := eventlinetest.Install(t, eventline.Daemon, r.cfg.Project+"-replacement", time.Hour)
 	duplicate, err := r.js.Publish(ctx, event.Subject, event.Data)
 	if err != nil || duplicate.Duplicate || duplicate.Sequence <= event.Sequence {
 		t.Fatalf("republish stored event %d while the daemon is down: %+v, %v", eventID, duplicate, err)
@@ -167,16 +170,36 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 	if err != nil || !sameAcceptedHandoff(replay, accepted) {
 		t.Fatalf("repeated report = %+v, %v, want the same committed answer %+v", replay, err, accepted)
 	}
-	consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-dispatch")
+	name := "legion-go-" + r.cfg.Project + "-dispatch"
+	consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the replacement daemon to acknowledge the republished report event", func() bool {
+	stored, err := stream.GetMsg(ctx, duplicate.Sequence)
+	if err != nil || stored.Sequence != duplicate.Sequence || !bytes.Equal(stored.Data, event.Data) {
+		t.Fatalf("read back the exact republished stream sequence %d: %+v, %v", duplicate.Sequence, stored, err)
+	}
+	checkRestartSubjectExcluded(t, r, stream, stored)
+	var ack map[string]any
+	testwait.Eventually(t, "the replacement daemon to acknowledge this exact stream message", func() bool {
 		info, err := consumer.Info(ctx)
-		return err == nil && info.AckFloor.Stream >= duplicate.Sequence
+		if err != nil || info.AckFloor.Stream < duplicate.Sequence {
+			return false
+		}
+		ack = restartHandoffAck(acks.Entries(t), name, subject, stored)
+		return ack != nil
 	})
+	evidence, err := json.Marshal(struct {
+		Subject string         `json:"subject"`
+		Event   int64          `json:"event_id"`
+		Ack     map[string]any `json:"ack"`
+	}{stored.Subject, eventID, ack})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepRestartHandoff(t, "accepted-event-ack.json", evidence)
 	r.assertHandoffDetail(accepted, "test")
-	r.note("the replacement acknowledged the republished event at stream sequence %d and replay returned receipt %s", duplicate.Sequence, replay.ID)
+	r.note("the replacement acknowledged %s at stream sequence %d and replay returned receipt %s", stored.Subject, stored.Sequence, replay.ID)
 
 	handoffs := r.dispatch.handoffs(issue)
 	for _, bad := range []struct {
@@ -206,6 +229,54 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 	})
 	r.note("one reviewer %s launch %d binding %s, original receipt %s and handoff %s version %d; one report, launch and prompt after restart and both replays",
 		successor.Attempt, successor.Launch, successor.BindingID, accepted.ID, accepted.HandoffID, accepted.HandoffVersion)
+}
+
+func restartHandoffAck(entries []map[string]any, consumer, subject string, msg *jetstream.RawStreamMsg) map[string]any {
+	if msg.Subject != subject {
+		return nil
+	}
+	at := slices.IndexFunc(entries, func(row map[string]any) bool {
+		return row["event"] == "envoy.durable_ack" && row["durable"] == consumer &&
+			row["stream_seq"] == float64(msg.Sequence) && row["outcome"] == string(eventline.AckAck) &&
+			row["subject_family"] == eventline.SubjectFamily(subject)
+	})
+	if at < 0 {
+		return nil
+	}
+	return entries[at]
+}
+
+func checkRestartSubjectExcluded(t *testing.T, r *handoffRecordsLive, stream jetstream.Stream, target *jetstream.RawStreamMsg) {
+	t.Helper()
+	ctx := t.Context()
+	const name = "handoff-restart-excluded-subject"
+	const subject = "notifications.team.handoff_restart_control"
+	control, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable: name, FilterSubject: subject, AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverNewPolicy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker, err := r.js.Publish(ctx, subject, []byte("acknowledgement floor control"))
+	if err != nil {
+		t.Fatalf("publish the control marker on %s: %v", subject, err)
+	}
+	msg, err := control.Next(jetstream.FetchMaxWait(5 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := msg.Metadata()
+	if err != nil || msg.Subject() != subject || meta.Sequence.Stream != marker.Sequence || marker.Sequence <= target.Sequence {
+		t.Fatalf("control received %s at %+v, want %s after the report's sequence %d: %v", msg.Subject(), meta, subject, target.Sequence, err)
+	}
+	if err := msg.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	info, err := control.Info(ctx)
+	if err != nil || info.AckFloor.Stream != marker.Sequence || info.Config.FilterSubject != subject {
+		t.Fatalf("the consumer that excludes %s did not acknowledge the later sequence: %+v, %v", target.Subject, info, err)
+	}
+	r.note("excluded-subject control: %s acknowledged %s at stream sequence %d, above excluded %s at %d", name, subject, marker.Sequence, target.Subject, target.Sequence)
 }
 
 func observeRestartHandoff(items []handoffRecord, receipt report.Receipt) error {
