@@ -376,7 +376,7 @@ for (const width of [390, 1366]) {
     }
     const context = await asUser(browser, "alice", {
       hasTouch: true,
-      viewport: { height: 900, width },
+      viewport: { height: 1200, width },
     });
 
     try {
