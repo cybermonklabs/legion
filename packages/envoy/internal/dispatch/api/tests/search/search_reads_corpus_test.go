@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -232,9 +231,8 @@ func explainOnce(database *store.Store, statement corpusReadStatement, scan []st
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			return readBlocks{}, fmt.Errorf("explain failed: SQLSTATE %s", pgErr.Code)
+		if refused := store.ReadSQLState(err).PgError(); refused != nil {
+			return readBlocks{}, fmt.Errorf("explain failed: SQLSTATE %s", refused.Code)
 		}
 		return readBlocks{}, errors.New("explain failed")
 	}
