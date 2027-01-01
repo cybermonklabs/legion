@@ -245,22 +245,17 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			facts.ReturnTo = nil
 		}
-		// A converted merger's failing report returns the work it merges only when the merger's return
-		// rule holds, as for a live report. The older workflow already took this report, so the import
-		// does not refuse it where the rule refuses the return. It asks the rule before it reads the
-		// tasks that the report names, and then only the merger's own attempt fails, and the work
-		// keeps its pass.
-		refused := facts.Verdict == "fail" && workflowstore.ConvertedMerger(attempt) &&
-			apiMoveCore.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil
-		if refused {
-			facts.FailedTasks = nil
+		if facts.Verdict == "fail" && workflowstore.ConvertedMerger(attempt) &&
+			apiMoveCore.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, 0, []string{attempt.ID}, workflowstore.TestingResult{}); err != nil {
+				return nil, err
+			}
+			failed = true
+			continue
 		}
 		result, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
 			return nil, err
-		}
-		if refused && result.Decision == report.TaskFail {
-			result.Failed = []string{attempt.ID}
 		}
 		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested); err != nil {
 			return nil, err
