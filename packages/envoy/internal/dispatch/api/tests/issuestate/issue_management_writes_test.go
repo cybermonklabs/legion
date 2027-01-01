@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,7 +94,7 @@ func holdIssueLoad(t *testing.T, serving *testserver.TestServerOptions) *loadHol
 
 func (hold *loadHold) On(key string) { hold.holding.Store(&key) }
 
-func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStatusRig, pid uint32, what string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStatusRig, pid storetest.CurrentPID, what string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	return testwait.UntilPolling(t, 5*time.Millisecond, what+" (what was last read)", func() (*httptest.ResponseRecorder, bool) {
 		select {
@@ -106,8 +107,8 @@ func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStat
 			select exists (
 				select 1 from pg_stat_activity a
 				where a.datname = current_database() and a.application_name = $2 and a.pid = any(pg_blocking_pids($1::int))
-			)`, int64(pid), issuekit.IssuePatchApplicationName).Scan(&queued); err != nil {
-			t.Fatalf("read what blocks backend %d: %v", pid, err)
+			)`, int64(pid()), issuekit.IssuePatchApplicationName).Scan(&queued); err != nil {
+			t.Fatalf("read what blocks backend %d: %v", pid(), err)
 		}
 		return nil, queued
 	})

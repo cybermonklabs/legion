@@ -97,7 +97,7 @@ func brokerBackoff() *duty.Backoff { return &duty.Backoff{First: brokerWaitFirst
 
 var errStartStopped = errors.New("the start stopped while it asked the secrets broker")
 
-func askProfile(ctx context.Context, broker *brokertokens.Client, apiBase string, repos []string, profile string, wait bool, log *slog.Logger) error {
+func askProfile(ctx context.Context, c clock.Clock, broker *brokertokens.Client, apiBase string, repos []string, profile string, wait bool, log *slog.Logger) error {
 	backoff := brokerBackoff()
 	for {
 		err := broker.Probe(ctx, apiBase, repos, []string{profile})[profile]
@@ -110,11 +110,11 @@ func askProfile(ctx context.Context, broker *brokertokens.Client, apiBase string
 		pause := duty.JitteredWithin(backoff.Next())
 		log.WarnContext(ctx, "dispatch: the secrets broker does not answer; the start waits and asks again",
 			"repositories", repos, "profile", profile, "retry_in", pause, "error", err)
-		_ = clock.Real().Sleep(ctx, pause)
+		_ = c.Sleep(ctx, pause)
 	}
 }
 
-func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
+func openMergeBotWriter(ctx context.Context, c clock.Clock, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
 	if broker == nil {
 		return mergeBotWriter{}, mergeBotWithoutBroker(boot.MergeBotModes, repos)
 	}
@@ -127,7 +127,7 @@ func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfi
 		mode := boot.MergeBotModes.Of(repo)
 		for _, profile := range brokertokens.Profiles {
 			needed := slices.Contains(mergeBotModeProfiles(mode), profile)
-			err := askProfile(ctx, broker, boot.GitHubAPIBase, []string{repo}, profile, needed && len(refusals) == 0, log)
+			err := askProfile(ctx, c, broker, boot.GitHubAPIBase, []string{repo}, profile, needed && len(refusals) == 0, log)
 			if errors.Is(err, errStartStopped) {
 				return mergeBotWriter{}, err
 			}

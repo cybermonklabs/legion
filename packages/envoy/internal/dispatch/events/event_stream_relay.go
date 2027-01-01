@@ -186,6 +186,9 @@ func (r *EventStreamRelay) Subscribe(ctx context.Context, buffer int) (RelaySubs
 	return subscription, err
 }
 
+// Callers that come while a run starts wait for that start, by a flight of its own and not by
+// singleflight: after a failed start the next caller tries again on its own context, where
+// singleflight would hand one caller's error to all.
 func (r *EventStreamRelay) join(ctx context.Context, subscribeLocked func(g *relayGeneration)) error {
 	for {
 		r.mu.Lock()

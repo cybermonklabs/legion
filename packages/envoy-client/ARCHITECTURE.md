@@ -429,9 +429,9 @@ A role that none of these answers brings has to be told once, and only once, as 
 Where the host has given the role up and asks no question, the play goes on for 33 minutes, and the slow looks are checked too: one with each heartbeat that owes it, none before, and no word to the host.
 It plays a fixed draw, and `LEGION_TEST_ROLE_STEADY_SHARE=0/40` plays the first of 40 shares of all of them.
 `native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
-It leaves out each script with a step that the model lacks (`STEPS_THE_MODEL_LACKS` in its `data.ts`): there, another holder has a role until he lets it go, and is never gone.
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
 Clients that break one rule each at the edge of the library (`broken-clients.ts`) show that the judge finds what it is for.
+A client that acts by a list of times (`scripted-client.ts`) shows both sides of a rule that has an exception (`judged-plays.ts`): a play that the judge has to fault, and one beside it that it must not.
 It also plays the host's words for one role in every order, as the block `words` of that file says.
 `LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
 The Bazel targets do not pass that variable on, since the full set takes longer than a small test may.

@@ -205,6 +205,10 @@ everybody gets `github_repository.invalidated`. Any other event of no project go
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
 has no rule yet. An event that is left out does not make a replay incomplete.
 
+No events view sends a `controller.feed` event, to any reader, live or in a replay: Dispatch sends
+each one only to the controller role of its project, and the event log (`GET /api/v1/events/log`,
+`GET /api/v2/events`) leaves them out too. They do not count toward a replay's bounds.
+
 An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
 that is not `responding`, and no history. A token sees a private project only where its list names it,
 so that is also its answer for its own person's agent that worked in another one. When the answer

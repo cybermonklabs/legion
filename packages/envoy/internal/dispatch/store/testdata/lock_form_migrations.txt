@@ -123,3 +123,4 @@
 20261231044551_controller_feeds.up.sql
 20270101005900_drop_search_queue_notifications.up.sql
 20270101005901_drop_event_notifications.up.sql
+20270101032400_drop_merge_bot_staging_prefix_index.up.sql

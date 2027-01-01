@@ -619,17 +619,38 @@ func mergeWriteVary(header http.Header, lines []string) {
 	}
 }
 
-func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
-	for key, values := range headers {
+// ServiceDescRel is the relation of the link that names the document of the API that a request calls.
+const ServiceDescRel = `; rel="service-desc"`
+
+// CopyAnswerHeaders puts the headers of an answer on the one in hand. The link to the document stays
+// the one of the request in hand, because a kept answer may come from the write's other address.
+func CopyAnswerHeaders(to, answer http.Header) {
+	for key, values := range answer {
 		switch {
 		case strings.EqualFold(key, canonicalWriteValueHeader), key == StoredWriteRecipients:
 		case strings.EqualFold(key, "Vary"):
-			mergeWriteVary(w.Header(), values)
+			mergeWriteVary(to, values)
+		case key == "Link":
+			isOther := func(link string) bool { return !strings.HasSuffix(link, ServiceDescRel) }
+			links := slices.DeleteFunc(slices.Clone(to.Values(key)), isOther)
+			to.Del(key)
+			for _, link := range values {
+				if isOther(link) {
+					links = append(links, link)
+				}
+			}
+			for _, link := range links {
+				to.Add(key, link)
+			}
 		default:
-			w.Header()[key] = values
+			to[key] = values
 		}
 	}
-	w.Header().Del(canonicalWriteValueHeader)
+	to.Del(canonicalWriteValueHeader)
+}
+
+func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
+	CopyAnswerHeaders(w.Header(), headers)
 	nonObject := status >= 200 && status < 300 &&
 		(status == http.StatusNoContent || recipients != nil || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")))
 	if nonObject {

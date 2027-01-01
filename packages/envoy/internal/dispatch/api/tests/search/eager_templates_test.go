@@ -46,7 +46,9 @@ var (
 	}
 	filteredBaseUsers = []string{
 		"TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss",
+		"TestAFilteredSearchsMarksTellNothingOfAStatusCommentsHiddenLines",
 		"TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead",
+		"TestAPrivateProjectsRowsChangeTheFilteredSearchMarksOfItsOwner",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
 		"TestFilteredFallbackCannotRefreshItsAllowance",
 		"TestFilteredPassAndExactReadTimeoutsRecover",
@@ -77,7 +79,64 @@ var (
 		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt",
 		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList",
 	}
+	cutReadsCorpusUsers = []string{
+		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
+		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
+		"TestASearchAtACutWalksNoVectorIndex",
+		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
+		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
+		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
+	}
+	hiddenRowsBaseUsers = []string{
+		"TestAHiddenProjectMovesNoCheckOfAListedProject",
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswers",
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRouteOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRouteOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutesOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
+		"TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone",
+	}
+	hiddenRowsVectorUsers = []string{
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswers",
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRouteOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutesOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
+	}
 )
+
+type madeTemplate struct {
+	filled storetest.Filled
+	users  []string
+}
 
 func eagerTemplates() []storetest.Filled {
 	if !flag.Parsed() {
@@ -88,11 +147,24 @@ func eagerTemplates() []storetest.Filled {
 	filtered := filledInMain(filteredBaseFilled)
 	kept := filledInMain(keptBaseFilled)
 	readerCost := filledInMain(readerCostFilled)
+	return selectedTemplates([]madeTemplate{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}, {readerCost, readerCostUsers}})
+}
+
+func besideTemplates() []storetest.Filled {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	cutReads := filledInMain(func(t testing.TB) storetest.Filled {
+		return cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{})
+	})
+	hiddenRows := filledInMain(hiddenRowsBaseFilled)
+	hiddenRowsVector := filledInMain(func(t testing.TB) storetest.Filled { return hiddenRowsVectorBaseFilled(t, hiddenRows) })
+	return selectedTemplates([]madeTemplate{{cutReads, cutReadsCorpusUsers}, {hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers}})
+}
+
+func selectedTemplates(templates []madeTemplate) []storetest.Filled {
 	var made []storetest.Filled
-	for _, template := range []struct {
-		filled storetest.Filled
-		users  []string
-	}{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}, {readerCost, readerCostUsers}} {
+	for _, template := range templates {
 		if slices.ContainsFunc(template.users, selectedTopLevel) {
 			made = append(made, template.filled)
 		}
@@ -106,7 +178,7 @@ func requireEagerUser(t testing.TB, users []string) {
 		return
 	}
 	if top, _, _ := strings.Cut(t.Name(), "/"); !slices.Contains(users, top) {
-		t.Fatalf("%s opens a template TestMain makes only for the tests named beside it in eager_templates_test.go: name %s there", top, top)
+		t.Fatalf("%s opens a template the binary makes only for the tests named beside it in eager_templates_test.go: name %s there", top, top)
 	}
 }
 
@@ -135,7 +207,7 @@ var shardTests = sync.OnceValues(func() (map[string]bool, bool) {
 	}
 	listed, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "dispatch api tests: read this shard's tests from %s: %v; TestMain makes the templates of every test the flags select, in any shard\n", path, err)
+		fmt.Fprintf(os.Stderr, "dispatch api tests: read this shard's tests from %s: %v; the binary makes the templates of every test the flags select, in any shard\n", path, err)
 		return nil, false
 	}
 	names := map[string]bool{}
