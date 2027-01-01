@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,6 +273,50 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 				t.Fatalf("comments on #%d = %q; want %d, with the reason it left", tc.number, sent, want)
 			}
 		})
+	}
+}
+
+// slowPullRequests is a GitHub that takes its full time limit on each read of a pull request's
+// comments, the first call of each comment that the teller writes.
+type slowPullRequests struct {
+	pullRequestNotices
+	lists atomic.Int32
+}
+
+func (p *slowPullRequests) ListIssueCommentsSince(ctx context.Context, _, _, _ string, _ int, _ time.Time) ([]githubapp.IssueComment, error) {
+	p.lists.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The notice work of a stage step shares one time budget, landUnitBudget, so a slow GitHub delays no
+// landing: the notices that do not fit wait for the next step, and the landing step runs in the same
+// stage step.
+func TestMergeBotStageStepFitsItsNoticesInOneBudget(t *testing.T) {
+	t.Parallel()
+	const budget, owed = 30 * time.Second, 8
+	r, g := newLandingRig(t)
+	startIssueTeller(t, r)
+	slow := &slowPullRequests{}
+	r.b.Teller = r.b.Teller.(*delivery.MergeBotTeller).OnPullRequests(slow)
+	for n := range owed {
+		if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests)
+			values($1,$2,$3,$4,'',$5,0,'','{}')`, stagingRepo, r.group.ID, 100+n, fmt.Sprintf("%040d", 100+n), mergebot.LeftFromFork); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	r.step(t)
+	took := time.Since(start)
+	if len(g.merges()) == 0 || len(g.posts()) == 0 {
+		t.Fatalf("the step merged %v and posted %v; want the landing step to run; logs=%s", g.merges(), g.posts(), r.logs.String())
+	}
+	// Each notice waits its full limit for GitHub, so the budget fits fewer than all of them.
+	if lists := slow.lists.Load(); took > budget+30*time.Second || lists == 0 || lists >= owed {
+		t.Fatalf("the step took %s and asked GitHub for %d of the %d notices; want the notices cut at the budget, %s", took, lists, owed, budget)
+	}
+	if left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100); err != nil || len(left) != owed {
+		t.Fatalf("owed after the step: %d notices (%v); want all %d to wait for the next step", len(left), err, owed)
 	}
 }
 
