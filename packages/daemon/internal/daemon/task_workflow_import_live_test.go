@@ -37,6 +37,11 @@ import (
 )
 
 // TestTaskWorkflowImportContinuesAReleasedWriterLive imports the work the legion-v34.1.0 writer left.
+//
+// This test and the two below are the three imports of the composed `upgrade` case
+// (scripts/e2e/composed-workflows.sh). The imports run one after another, so that they do not
+// compete for the machine. Each import declares ClickHouse's reader of the notification stream,
+// as a deployment has one, so a daemon stops without a 5-second wait for that reader.
 func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v34.1.0"), taskImportAnyTurn)
 }
