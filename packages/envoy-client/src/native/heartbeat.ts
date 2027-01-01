@@ -159,9 +159,9 @@ function taken(
     case "no-rights":
       return { ...state, up: false, open: undefined, since: undefined };
     case "end":
-      return state.ending === "no"
-        ? { ...state, ending: "yes", open: undefined, endsFrom: state.beats + 1, againAt: now }
-        : state;
+      return state.ending === "yes"
+        ? state
+        : { ...state, ending: "yes", open: undefined, endsFrom: state.beats + 1, againAt: now };
     case "answer": {
       const { answer, beat } = event;
       const presences = state.presences.filter((sent) => sent.beat !== beat);
