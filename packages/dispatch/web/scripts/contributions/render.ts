@@ -354,6 +354,38 @@ export function watchTriggers(
   return { anyScript, reads, suffixes };
 }
 
+/**
+ * The start of the line on which `render.ts --triggers` prints the triggers as JSON. A kind may
+ * print lines of its own as it loads or as the process exits, so a reader takes the last line
+ * that starts with this.
+ */
+export const TRIGGERS_LINE = "dispatch-contributions-triggers ";
+
+/** The triggers that `render.ts --triggers` printed, or undefined when no line holds them. */
+export function parseTriggers(output: string): WatchTriggers | undefined {
+  const line = output
+    .split("\n")
+    .filter((text) => text.startsWith(TRIGGERS_LINE))
+    .at(-1);
+  if (line === undefined) return undefined;
+  const value: unknown = JSON.parse(line.slice(TRIGGERS_LINE.length));
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "anyScript" in value &&
+    typeof value.anyScript === "boolean" &&
+    "reads" in value &&
+    Array.isArray(value.reads) &&
+    value.reads.every((read) => typeof read === "string") &&
+    "suffixes" in value &&
+    Array.isArray(value.suffixes) &&
+    value.suffixes.every((suffix) => typeof suffix === "string")
+  ) {
+    return { anyScript: value.anyScript, reads: value.reads, suffixes: value.suffixes };
+  }
+  return undefined;
+}
+
 /** True when a change to the file at `path` can change what the kinds write. */
 export function triggers(watch: WatchTriggers, path: string): boolean {
   return (
@@ -386,7 +418,7 @@ if (import.meta.main) {
       const lines = await printSets();
       if (lines.length > 0) console.log(lines.join("\n"));
     } else if (flags.includes("--triggers")) {
-      console.log(JSON.stringify(watchTriggers(await loadKinds())));
+      console.log(`${TRIGGERS_LINE}${JSON.stringify(watchTriggers(await loadKinds()))}`);
     } else {
       const outDir = resolve(
         roots[0] === undefined ? PACKAGE_DIR : resolve(roots[0], "packages", "dispatch")

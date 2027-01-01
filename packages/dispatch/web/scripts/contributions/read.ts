@@ -197,6 +197,72 @@ function importsOf(
   return { imports, loads };
 }
 
+/**
+ * The errors for each value reference to the exported binding outside its declaration. Such a
+ * reference could change the contribution after the literal that the script reads, and the script
+ * runs no file to see it. A checker of this one file resolves each identifier, so a local binding
+ * of the same name is not a reference; a reference inside a type (`typeof contributions`) changes
+ * nothing, and an expression that runs (a class's `extends`) is not a type.
+ */
+function laterReferences(
+  ts: TS,
+  source: TypeScript.SourceFile,
+  file: string,
+  declaration: TypeScript.VariableDeclaration
+): string[] {
+  if (!ts.isIdentifier(declaration.name)) return [];
+  const binding = declaration.name;
+  const host: TypeScript.CompilerHost = {
+    fileExists: (name) => name === file,
+    getCanonicalFileName: (name) => name,
+    getCurrentDirectory: () => "",
+    getDefaultLibFileName: () => "lib.d.ts",
+    getNewLine: () => "\n",
+    getSourceFile: (name) => (name === file ? source : undefined),
+    readFile: () => undefined,
+    useCaseSensitiveFileNames: () => true,
+    writeFile: () => undefined,
+  };
+  const checker = ts
+    .createProgram({
+      host,
+      options: { noLib: true, noResolve: true, types: [] },
+      rootNames: [file],
+    })
+    .getTypeChecker();
+  const exported = (symbol: TypeScript.Symbol | undefined): TypeScript.Symbol | undefined =>
+    symbol === undefined ? undefined : checker.getExportSymbolOfSymbol(symbol);
+  // Unresolved, each identifier of the name counts: the check refuses more, never less.
+  const target = exported(checker.getSymbolAtLocation(binding));
+  // `typeof contributions` names the binding in a type and runs nothing.
+  const inTypeQuery = (node: TypeScript.Node): boolean => {
+    for (let at: TypeScript.Node | undefined = node.parent; at !== undefined; at = at.parent) {
+      if (ts.isTypeQueryNode(at)) return true;
+    }
+    return false;
+  };
+  const errors: string[] = [];
+  const visit = (node: TypeScript.Node): void => {
+    if (ts.isIdentifier(node) && node.text === binding.text && node !== binding) {
+      const parent = node.parent;
+      const symbol =
+        ts.isShorthandPropertyAssignment(parent) && parent.name === node
+          ? checker.getShorthandAssignmentValueSymbol(parent)
+          : checker.getSymbolAtLocation(node);
+      const refers = target === undefined || exported(symbol) === target;
+      if (refers && !ts.isPartOfTypeNode(node) && !inTypeQuery(node)) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        errors.push(
+          `${file}:${line + 1}: refers to ${binding.text} outside its declaration, so the file could change it after the literal that the script reads`
+        );
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return errors;
+}
+
 export function readContributions(
   ts: TS,
   kind: ContributionKind,
@@ -236,6 +302,7 @@ export function readContributions(
     }
     const declaration = declarations[0];
     const exportName = (declaration.name as TypeScript.Identifier).text;
+    errors.push(...laterReferences(ts, source, file, declaration));
     const value = declaration.initializer && unwrap(ts, declaration.initializer);
     if (exportName === "contribution") {
       if (value === undefined || !ts.isObjectLiteralExpression(value)) {

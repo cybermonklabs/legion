@@ -64,25 +64,37 @@ export function contributionsIndex(): Plugin {
         if (next.reads.length > 0) server.watcher.add([...next.reads]);
         return next;
       };
+      // When the triggers cannot be read, any script file makes a render: more renders than
+      // needed, and none missed.
+      const anyChange = (earlier?: WatchTriggers): WatchTriggers => ({
+        anyScript: true,
+        reads: earlier?.reads ?? [],
+        suffixes: earlier?.suffixes ?? [],
+      });
       let watch: Promise<WatchTriggers> = loadRender()
         .then(async ({ loadKinds, watchTriggers }) => watchReads(watchTriggers(await loadKinds())))
         .catch((error: unknown) => {
-          fail("the kinds did not load, so no file but the script's makes a render", error);
-          return { anyScript: false, reads: [], suffixes: [] };
+          fail("the kinds did not load, so any script file makes a render", error);
+          return anyChange();
         });
       const refreshTriggers = async (): Promise<void> => {
         const run = await runScript(script, ["--triggers"]);
-        if (run.failed) {
-          logger.error(run.stderr, { timestamp: true });
+        let next: WatchTriggers | undefined;
+        try {
+          next = run.failed ? undefined : (await loadRender()).parseTriggers(run.stdout);
+        } catch (error) {
+          fail("render.ts --triggers printed triggers it cannot parse", error);
+        }
+        if (next === undefined) {
+          if (run.failed) logger.error(run.stderr, { timestamp: true });
+          fail(
+            "render.ts --triggers gave no triggers",
+            "any script file makes a render until it does"
+          );
+          watch = watch.then(anyChange);
           return;
         }
-        // The triggers are the last line: a kind may print lines of its own as it loads.
-        const last = run.stdout.trimEnd().split("\n").at(-1) ?? "";
-        try {
-          watch = Promise.resolve(watchReads(JSON.parse(last) as WatchTriggers));
-        } catch (error) {
-          fail("render.ts --triggers gave no triggers; the earlier ones stay", error);
-        }
+        watch = Promise.resolve(watchReads(next));
       };
       const renderOnce = async (scriptChanged: boolean): Promise<void> => {
         if (scriptChanged) await refreshTriggers();

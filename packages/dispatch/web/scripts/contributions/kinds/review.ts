@@ -125,7 +125,11 @@ export const kind: ContributionKind = {
           "  at: string,\n" +
           "  read: Readonly<Record<string, unknown>>\n" +
           "): ReviewRoute {\n" +
-          "  const copy: Record<string, unknown> = { ...entry };\n" +
+          "  // The descriptors, so that a getter (a lazy `ready`) runs when it is read, not here.\n" +
+          "  const copy: Record<string, unknown> = Object.defineProperties(\n" +
+          "    {},\n" +
+          "    Object.getOwnPropertyDescriptors(entry)\n" +
+          "  );\n" +
           "  for (const [field, value] of Object.entries(read)) {\n" +
           "    const now = copy[field];\n" +
           "    if (JSON.stringify(now) !== JSON.stringify(value)) {\n" +
@@ -133,7 +137,9 @@ export const kind: ContributionKind = {
           `        \`\${at}: \${field} is \${JSON.stringify(now)} as the file runs, not \${JSON.stringify(value)} as its literal reads\`\n` +
           "      );\n" +
           "    }\n" +
-          "    if (Array.isArray(value)) copy[field] = Object.freeze([...value]);\n" +
+          "    if (Array.isArray(value)) {\n" +
+          "      Object.defineProperty(copy, field, { enumerable: true, value: Object.freeze([...value]) });\n" +
+          "    }\n" +
           "  }\n" +
           "  return Object.freeze(copy) as unknown as ReviewRoute;\n" +
           "}\n\n" +

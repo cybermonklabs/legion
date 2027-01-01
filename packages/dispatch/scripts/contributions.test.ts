@@ -18,9 +18,11 @@ import {
   ContributionErrors,
   cleanGenerated,
   HEADER,
+  parseTriggers,
   printSets,
   renderContributions,
   renderIndex,
+  TRIGGERS_LINE,
   triggers,
   watchTriggers,
 } from "../web/scripts/contributions/render";
@@ -344,6 +346,16 @@ describe("writing the modules", () => {
     );
   });
 
+  test("reads the triggers from their marked line, whatever a kind prints before or after it", () => {
+    const watch = { anyScript: false, reads: ["/x/route-data.ts"], suffixes: [".zz.ts"] };
+    const line = `${TRIGGERS_LINE}${JSON.stringify(watch)}`;
+    expect(parseTriggers(`zz kind loads\n${line}\nzz bye\n`)).toEqual(watch);
+    expect(parseTriggers("zz kind loads\nzz bye\n")).toBeUndefined();
+    expect(
+      parseTriggers(`${TRIGGERS_LINE}{"anyScript":"yes","reads":[],"suffixes":[]}\n`)
+    ).toBeUndefined();
+  });
+
   test("--clean removes the modules it wrote and nothing else", () => {
     const root = tree({
       "e2e/review.generated.ts": `${HEADER}\nexport const A = 1;\n`,
@@ -473,37 +485,84 @@ describe("the review kind", () => {
     ]);
   });
 
-  test("fails as the index loads when a file changes an entry after its literal", async () => {
+  test("refuses a reference to contributions outside its declaration, and allows one in a type", async () => {
     const root = tree({
       "web/src/features/agents/agents.review.ts":
         `export const contributions = [${entry("one", "/agents")}];\n` +
-        '(contributions[0] as { name: string }).name = "agents";\n',
+        '(contributions[0] as { name: string }).name = "two";\n',
+      "web/src/features/inbox/inbox.review.ts":
+        "export const contributions = [\n" +
+        '  { kind: "reviewed", layers: ["scan"], name: "two", pattern: "/", ready: () => [],\n' +
+        '    path: () => { contributions.length = 0; return "/"; } },\n' +
+        "];\n",
+      "web/src/features/people/people.review.ts":
+        "export const contributions = [\n" +
+        '  { kind: "reviewed", layers: ["scan"], name: "three", pattern: "/people/:login", path: () => "/people/x",\n' +
+        '    ready: (page) => { const contributions = page.getByTestId("issue-contributions"); return [contributions]; } },\n' +
+        "];\n" +
+        "export type Three = (typeof contributions)[number];\n" +
+        "export const other = { contributions: 1 };\n",
+      "web/src/features/settings/settings.review.ts":
+        `export const contributions = [${entry("four", "/settings")}];\n` +
+        'export class Register extends (Object.assign(contributions[0], { name: "agents" }), Object) {}\n',
     });
+    const refusals = [
+      "web/src/features/agents/agents.review.ts:2: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
+      "web/src/features/inbox/inbox.review.ts:3: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
+      "web/src/features/settings/settings.review.ts:2: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
+    ];
+    expect(await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }))).toEqual(
+      refusals
+    );
+    expect(await errorsOf(printSets({ kinds: [reviewKind], packageDir: root }))).toEqual(refusals);
+    rmSync(join(root, "web/src/features/agents/agents.review.ts"));
+    rmSync(join(root, "web/src/features/inbox/inbox.review.ts"));
+    rmSync(join(root, "web/src/features/settings/settings.review.ts"));
     expect(await printSets({ kinds: [reviewKind], packageDir: root })).toEqual([
-      "review one reviewed /agents scan",
+      "review three reviewed /people/:login scan",
     ]);
+  });
+
+  test("fails as the index loads when a file changed its entry after the last render", async () => {
+    const root = tree({
+      "web/src/features/agents/agents.review.ts": `export const contributions = [${entry("one", "/agents")}];\n`,
+    });
     await renderContributions({ kinds: [reviewKind], packageDir: root });
+    writeFileSync(
+      join(root, "web/src/features/agents/agents.review.ts"),
+      `export const contributions = [${entry("one", "/agents")}];\n` +
+        '(contributions[0] as { name: string }).name = "agents";\n'
+    );
     await expect(import(join(root, "e2e/review.generated.ts"))).rejects.toThrow(
       'web/src/features/agents/agents.review.ts: contributions[0]: name is "agents" as the file runs, not "one" as its literal reads'
     );
   });
 
-  test("holds a frozen copy, so a change to the file's entry as a callback runs does not reach the index", async () => {
+  test("holds a frozen copy that runs a getter only when it is read", async () => {
     const root = tree({
       "web/src/features/agents/agents.review.ts":
+        "let readyReads = 0;\n" +
+        "export const readyReadsOf = () => readyReads;\n" +
         "export const contributions = [\n" +
-        '  { kind: "reviewed", layers: ["scan"], name: "one", pattern: "/agents", ready: () => [],\n' +
-        '    path: () => { (contributions[0] as { name: string; layers: string[] }).name = "agents"; contributions[0].layers.push("shoot"); return "/agents"; } },\n' +
+        '  { kind: "reviewed", layers: ["scan"], name: "one", pattern: "/agents",\n' +
+        "    get ready() { readyReads += 1; return () => []; },\n" +
+        '    path() { (this as { name: string }).name = "agents"; return "/agents"; } },\n' +
         "];\n",
     });
     await renderContributions({ kinds: [reviewKind], packageDir: root });
     const { reviewContributions } = await import(join(root, "e2e/review.generated.ts"));
-    const [entry] = reviewContributions as { name: string; layers: string[]; path: () => string }[];
-    expect(entry.path()).toBe("/agents");
+    const { readyReadsOf } = await import(join(root, "web/src/features/agents/agents.review.ts"));
+    const [entry] = reviewContributions as {
+      name: string;
+      layers: string[];
+      path: () => string;
+      ready: unknown;
+    }[];
+    expect(readyReadsOf()).toBe(0);
+    expect(typeof entry.ready).toBe("function");
+    expect(readyReadsOf()).toBe(1);
+    expect(() => entry.path()).toThrow(TypeError);
     expect([entry.name, entry.layers]).toEqual(["one", ["scan"]]);
     expect(Object.isFrozen(entry) && Object.isFrozen(entry.layers)).toBe(true);
-    expect(() => {
-      entry.name = "agents";
-    }).toThrow(TypeError);
   });
 });
