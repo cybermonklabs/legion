@@ -209,6 +209,7 @@ func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, erro
 func mergeHalves(asks, threads Page) Page {
 	page := asks
 	page.Threads, page.Agents, page.Plans, page.Titles = threads.Threads, threads.Agents, threads.Plans, threads.Titles
+	page.WaitingPlans = threads.WaitingPlans
 	page.Entries = make([]Entry, 0, len(asks.Entries)+len(threads.Entries))
 	page.ids = make([]string, 0, cap(page.Entries))
 	for a, t := 0, 0; a < len(asks.Entries) || t < len(threads.Entries); {
@@ -258,6 +259,7 @@ type columns struct {
 	snapshot                              string
 	total, asksWaiting, threadsUnread     int
 	plansWaiting                          int
+	waitingPlans                          []string
 	byType                                map[string]int
 	visibility                            []byte
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
@@ -270,7 +272,7 @@ type columns struct {
 }
 
 func (c *columns) targets(counting bool) []any {
-	head := []any{&c.asOf, &c.snapshot, &c.total, &c.asksWaiting, &c.threadsUnread, &c.plansWaiting, &c.byType}
+	head := []any{&c.asOf, &c.snapshot, &c.total, &c.asksWaiting, &c.threadsUnread, &c.plansWaiting, &c.waitingPlans, &c.byType}
 	if counting {
 		return head
 	}
@@ -296,6 +298,7 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		AsOf:     c.asOf,
 		snapshot: c.snapshot,
 	}
+	page.WaitingPlans = c.waitingPlans
 	if page.Counts.ByType == nil {
 		page.Counts.ByType = map[string]int{}
 	}
