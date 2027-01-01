@@ -85,7 +85,7 @@ The tools on `PATH` are these:
 - `dig`
 
 It then prints the table, one `probe-image: capability <name>: <status> (<detail>)` line per row, before the OK line:
-`probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/18.18.6 omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>` (`model-fallback=on` is Oh My Pi's own default for `retry.modelFallback`:
+`probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/<version> omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>` (`model-fallback=on` is Oh My Pi's own default for `retry.modelFallback`:
 the build runs under no operator overlay, where a probe pod reads the operator's value;
 the mark reads `unread` when the probe could not read `retry.modelFallback` under the pod's Oh My Pi settings
 — the probe pod's log says why — and the daemon's report shows the row open).
@@ -143,7 +143,7 @@ check): build the image from this daemon's commit`), a line that carries `capabi
 the stage 4a harness's `image-probe-capability-negative` check drives that with an operator pod env `PUPPETEER_EXECUTABLE_PATH=/nonexistent/chromium`).
 With `runtime.kubernetes.agent_secrets.exchange_audience` set, the runtime requires `omp-session-id=taken`, because it starts each new Oh My Pi role of a pod that carries the exchange identity with `--session-id <id>`.
 It refuses `absent`, `unread`, or no `omp-session-id` mark, and names the Oh My Pi version where the line carries one.
-The first cybermonklabs/oh-my-pi release that takes that flag is `v18.18.6-sami.20261117-074351`; the version does not distinguish fork revisions, because each release of the fork's 18.18.6 line prints `omp/18.18.6`.
+The first cybermonklabs/oh-my-pi release that takes that flag is `v18.18.6-sami.20261117-074351`; the version does not tell the releases of the fork's 18.18.6 line apart, because each of them prints `omp/18.18.6`, while a release on 19.9 prints its whole tag.
 An older worker `legion` is refused first for its daemon API contract.
 Without an exchange audience, the runtime does not judge `omp-session-id`.
 The runtime also requires `omp-resume-in-cwd=taken` whenever a role the deployment runs is on Oh My Pi.

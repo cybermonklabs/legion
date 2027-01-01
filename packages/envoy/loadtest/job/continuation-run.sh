@@ -241,8 +241,8 @@
 #   CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
 #     CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
 #     bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
 #   # once job-where names the worker that runs the Job and its pod has a node:
 #   CONTINUATION_RUN=<run> KUBECONFIG=<that worker's kubeconfig> bash continuation-run.sh bed <the Job's name>
 #   gcloud storage ls "$CONTINUATION_BUCKET/<run>/"

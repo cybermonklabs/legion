@@ -8,7 +8,7 @@ import { AppDialog } from "../shell/AppDialog";
 
 export function ConfirmDialog({
   title,
-  body,
+  children,
   busyLabel,
   changes,
   confirmLabel,
@@ -18,7 +18,7 @@ export function ConfirmDialog({
   problem,
 }: {
   title: string;
-  body: ReactNode;
+  children: string;
   busyLabel?: string;
   changes?: readonly string[];
   confirmLabel: string;
@@ -38,9 +38,10 @@ export function ConfirmDialog({
       placement="top"
       width="lg"
     >
-      {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
-      <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
-      <p className={`text-sm ${textSecondaryOnSurface}`}>{body}</p>
+      <h2 className={`text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
+        {title}
+      </h2>
+      <p className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}>{children}</p>
       {changes === undefined ? null : (
         <ul
           aria-label="Changes"

@@ -1185,7 +1185,7 @@ func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := before.Pool.Exec(ctx, view); err != nil {
+	if err := storetest.RunScript(ctx, before.Pool, view); err != nil {
 		t.Fatalf("make document_block_history in the database before the version form: %v", err)
 	}
 	for _, c := range []struct {

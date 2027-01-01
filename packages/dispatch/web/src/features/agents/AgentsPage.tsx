@@ -1,5 +1,12 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, Checkbox, CopyWordsButton } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  Chip,
+  CLEARANCE_FOR_32,
+  CopyWordsButton,
+  TextButton,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -63,7 +70,6 @@ import {
   linkHoverText,
   linkText,
   pressClearanceAroundMore,
-  pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -568,7 +574,7 @@ function lastPathSegment(dir: string): string {
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
  *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
  *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
-const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const machineLink = `dispatch-inline-link rounded max-md:any-pointer-coarse:pt-1! underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
  * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
@@ -684,7 +690,7 @@ function AgentRow({
     >
       <div
         // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${CLEARANCE_FOR_32}`}
       >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
@@ -710,22 +716,24 @@ function AgentRow({
           >
             {(name) => (
               <h2
-                className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
+                className={`flex min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
               >
-                <button
+                <TextButton
                   aria-controls={detailsId}
                   aria-expanded={expanded}
-                  className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
                   data-agent-toggle=""
                   onClick={() => onExpand(!expanded)}
                   title={label}
-                  type="button"
+                  tone="inherit"
+                  wrap
                 >
-                  <TruncatedText>{name}</TruncatedText>
-                  <span className={`shrink-0 ${disclosureButtonText}`}>
-                    <ChevronIcon expanded={expanded} />
+                  <span className="flex min-h-11 items-center gap-1 md:min-h-8">
+                    <TruncatedText>{name}</TruncatedText>
+                    <span className={`shrink-0 ${disclosureButtonText}`}>
+                      <ChevronIcon expanded={expanded} />
+                    </span>
                   </span>
-                </button>
+                </TextButton>
               </h2>
             )}
           </AgentName>
@@ -797,18 +805,19 @@ function AgentRow({
           {unreadReplies === 0 ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
-            <button
-              // The pill's own words first, so the name contains the visible text and a voice
+            <Chip
+              // The chip's own words first, so the name contains the visible text and a voice
               // user can press what they read (WCAG 2.5.3, axe's
               // `label-content-name-mismatch`); the session's name says whose replies they are.
               aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+              aria-description={
+                expanded ? "This conversation is open." : `Replies from ${label} you have not read`
+              }
               {...heldPress(expanded, () => onExpand(true))}
+              label={unreadRepliesLabel(unreadReplies)}
+              size="page"
               title={`Replies from ${label} you have not read`}
-              type="button"
-            >
-              <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-            </button>
+            />
           )}
           {needsYou === 0 ? null : (
             <AskCountPill
@@ -1147,11 +1156,13 @@ function SelectionHeader({
     () => null
   );
   return (
-    // Reserve 44 px for Clear selection on touch below 1280 px so selecting a row does not
-    // move the list. With a mouse alone, the header stays 32 px from 768 px.
+    // Reserve 44 px on touch: Clear selection does not move the list when a row is selected, and
+    // the press square of the box stays clear of the search field. With a mouse alone, the header
+    // stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
+      // biome-ignore lint/plugin/literal-style: 13 px is a row's edge of 1 px and its padding of 12 px, so this box stands right above the boxes of the rows
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}

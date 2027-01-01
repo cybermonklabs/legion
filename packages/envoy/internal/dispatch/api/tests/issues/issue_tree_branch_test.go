@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -640,7 +641,7 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 			handler, database := testserver.NewTestHandlerWithStore(t)
 			apitest.CreateTestProject(t, handler, "TRLC")
 			issue := apitest.CreateAtCutIssue(t, handler, "TRLC", "Long document checkpoint", nil)
-			name := strings.Repeat("d", core.MaxNewArtifactKeyBytesForTest-len(issue+"/-md")) + ".md"
+			name := strings.Repeat("d", documentkit.MaxNewArtifactKeyBytesForTest-len(issue+"/-md")) + ".md"
 			if fixture.legacy {
 				slug := strings.Repeat("d", 5000) + "-md"
 				name = strings.Repeat("d", 5000) + ".md"
@@ -650,8 +651,8 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 			}
 			document := testserver.CreateIssueDocument(t, handler, issue, name, "The long document.\n")
 			documentRef := apitest.QmArtifactRefKey(t, database, document.ID)
-			if !fixture.legacy && len(documentRef) != core.MaxNewArtifactKeyBytesForTest {
-				t.Fatalf("new document key has %d bytes, want %d", len(documentRef), core.MaxNewArtifactKeyBytesForTest)
+			if !fixture.legacy && len(documentRef) != documentkit.MaxNewArtifactKeyBytesForTest {
+				t.Fatalf("new document key has %d bytes, want %d", len(documentRef), documentkit.MaxNewArtifactKeyBytesForTest)
 			}
 			tail := testserver.CreateIssueDocument(t, handler, issue, "tail.md", "The remaining document.\n")
 			tailRef := apitest.QmArtifactRefKey(t, database, tail.ID)

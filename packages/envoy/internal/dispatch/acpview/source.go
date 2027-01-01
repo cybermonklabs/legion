@@ -18,6 +18,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/clock"
@@ -344,7 +345,7 @@ type view struct {
 	mu      sync.Mutex
 	pages   map[int]func(agentstream.Frame)
 	next    int
-	joining *joining
+	joining singleflight.Group
 	client  *client
 	fold    *fold
 	sent    int64
@@ -352,11 +353,6 @@ type view struct {
 	timer   clock.Timer
 	leave   context.CancelFunc
 	closed  bool
-}
-
-type joining struct {
-	done chan struct{}
-	err  error
 }
 
 func (v *view) addPage(deliver func(agentstream.Frame)) int {
@@ -384,27 +380,24 @@ func (v *view) joined() *client {
 }
 
 func (v *view) join(ctx context.Context) error {
-	v.mu.Lock()
-	if v.fold != nil {
-		v.mu.Unlock()
+	if v.joined() != nil {
 		return nil
 	}
-	j := v.joining
-	if j == nil {
-		j = &joining{done: make(chan struct{})}
-		v.joining = j
-		go v.connect(j)
-	}
-	v.mu.Unlock()
+	connected := v.joining.DoChan("", func() (any, error) { return nil, v.connect() })
 	select {
-	case <-j.done:
-		return j.err
+	case answer := <-connected:
+		return answer.Err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (v *view) connect(j *joining) {
+// connect looks for a connection again: a page that found none may start its flight just after the
+// one that made it.
+func (v *view) connect() error {
+	if v.joined() != nil {
+		return nil
+	}
 	ctx, cancel := context.WithCancel(v.source.ctx)
 	defer cancel()
 	v.mu.Lock()
@@ -413,11 +406,7 @@ func (v *view) connect(j *joining) {
 		cancel()
 	}
 	v.mu.Unlock()
-	err := v.start(ctx)
-	v.mu.Lock()
-	v.joining, j.err = nil, err
-	v.mu.Unlock()
-	close(j.done)
+	return v.start(ctx)
 }
 
 func (v *view) start(ctx context.Context) error {

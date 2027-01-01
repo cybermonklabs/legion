@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The listener honors `ENVOY_INTAKE_IN_HAND_CI` for Pub/Sub handlers. Both webhook queue lanes share a
+  64 MiB limit for decoded bodies, and the reader keeps a delivery leased while it waits for room.
+time: 2027-01-01T04:21:28Z
+custom:
+  Issue: INFRA-7056

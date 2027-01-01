@@ -20,10 +20,10 @@ A target below no named directory belongs to `rest`, so a new package needs no e
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
-that as one target where a package has a target of the name `all`, so a BUILD file that names one
-is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
-rules of the web, scripts and listener packages, and of each package of a runner-bound test, to separate
-their targets even on a full selection.
+that as one target where a package has a target of the name `all`, so a BUILD file that declares
+one with `name`, `exports_files` or `outs` is refused. One that a macro makes is not seen. Bazel
+lists the non-manual rules of the web, scripts and listener packages, and of each package of a
+runner-bound test, to separate their targets even on a full selection.
 """
 
 import json
@@ -64,6 +64,7 @@ PARTS = {
     'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
+ALL = r'\bname\s*=\s*[\'"]all[\'"]|\b(?:exports_files\s*\(|outs\s*=)\s*\[[^\]]*[\'"]all[\'"]'
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
 SCRIPTS = '//scripts:'
@@ -119,9 +120,11 @@ def targets(selection):
         tracked = subprocess.check_output(
             ['git', 'ls-files', '-z', '--', ':(glob)**/BUILD.bazel', ':(glob)**/BUILD'], text=True
         ).split('\0')[:-1]
-        if named := [path for path in tracked if re.search(r'\bname\s*=\s*[\'"]all[\'"]', Path(path).read_text())]:
-            sys.exit(f'::error::{named}: a target named all hides the rest of its package from //<package>:all')
         lines = [f'//{path.rpartition("/")[0]}:all' for path in tracked]
+    packages = {match[1] for line in lines if (match := re.fullmatch(r'(?:@@?)?//([^:]*):all', line))}
+    builds = [Path(package, name) for package in sorted(packages) for name in ('BUILD.bazel', 'BUILD')]
+    if named := [str(path) for path in builds if path.is_file() and re.search(ALL, path.read_text())]:
+        sys.exit(f'::error::{named}: a target named all hides the rest of its package from //<package>:all')
     selected = set()
     for line in lines:
         if not LABEL.fullmatch(line):

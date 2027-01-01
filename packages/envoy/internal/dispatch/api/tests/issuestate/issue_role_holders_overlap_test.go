@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,9 +36,9 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	owner := store.IssueOwner(issue)
-	first := core.IssueRoleHolderSetEntryForTest{Role: "architect", Session: "ses-first"}
-	second := core.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "ses-second"}
-	publish := func(handler http.Handler, holders ...core.IssueRoleHolderSetEntryForTest) *httptest.ResponseRecorder {
+	first := legionkit.IssueRoleHolderSetEntryForTest{Role: "architect", Session: "ses-first"}
+	second := legionkit.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "ses-second"}
+	publish := func(handler http.Handler, holders ...legionkit.IssueRoleHolderSetEntryForTest) *httptest.ResponseRecorder {
 		return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
 			map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))})
 	}
@@ -47,14 +48,8 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	firstDeps.Store = firstStore
 	firstHandler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(firstHandler, t.Context(), firstDeps).Wait)
-	conn, err := firstStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the first write's connection: %v", err)
-	}
-	_, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey())
-	conn.Release()
-	if err != nil {
-		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID, err)
+	if _, err := firstStore.Pool.Exec(ctx, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey()); err != nil {
+		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID(), err)
 	}
 	held := true
 	release := func() bool {
@@ -62,15 +57,9 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 			return true
 		}
 		held = false
-		conn, err := firstStore.Pool.Acquire(ctx)
-		if err != nil {
-			t.Errorf("acquire the first write's connection to let go of %s: %v", owner.LockKey(), err)
-			return false
-		}
-		defer conn.Release()
 		var freed bool
-		if err := conn.QueryRow(ctx, `select pg_catalog.pg_advisory_unlock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
-			t.Errorf("let go of %s on backend %d: freed %t, %v", owner.LockKey(), firstPID, freed, err)
+		if err := firstStore.Pool.QueryRow(ctx, `select pg_catalog.pg_advisory_unlock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
+			t.Errorf("let go of %s on backend %d: freed %t, %v", owner.LockKey(), firstPID(), freed, err)
 			return false
 		}
 		return true
@@ -86,7 +75,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 			return response, true
 		default:
 		}
-		return nil, waitsForIssueOwnerLock(t, database, issue, secondPID)
+		return nil, waitsForIssueOwnerLock(t, database, issue, secondPID())
 	}); early != nil {
 		t.Fatalf("the second write answered %d before it queued for %s: %s", early.Code, owner.LockKey(), early.Body.String())
 	}
@@ -101,7 +90,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 		t.Fatalf("the second write answered %d while the test held %s: %s", response.Code, owner.LockKey(), response.Body.String())
 	default:
 	}
-	if !waitsForIssueOwnerLock(t, database, issue, secondPID) {
+	if !waitsForIssueOwnerLock(t, database, issue, secondPID()) {
 		t.Fatalf("the second write no longer waits for %s once the first write committed, though the test holds it", owner.LockKey())
 	}
 
