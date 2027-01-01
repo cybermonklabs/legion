@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -773,11 +772,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 			t.Errorf("introspection answered %+v, want %+v: an entry naming no person mints a named token that names the account as its service and the session it fixes, and names no person, no project and no scope", answer, want)
 		}
 		caller, err := ciphertoken.SessionCaller(answer)
-		authority, unread := native.DecodeTokenAnswer(answer.Authority)
-		if unread != nil {
-			t.Fatalf("the introspection's authority %s: %v", answer.Authority, unread)
-		}
-		wantCaller := ciphertoken.Caller{Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, Authority: &authority}
+		wantCaller := ciphertoken.Caller{Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed}
 		if err != nil || !reflect.DeepEqual(caller, wantCaller) {
 			t.Errorf("the shared verifier rule read the broker's answer as %+v, %v; want %+v: every resource server must admit the token the broker mints for an entry naming no person", caller, err, wantCaller)
 		}
