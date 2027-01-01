@@ -23,7 +23,7 @@ type probeCopy struct {
 	calls   []string
 	onCall  func()
 	fill    func(ctx context.Context, tx pgx.Tx, place string) (next string, texts int, done bool, err error)
-	again   func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) error
+	again   func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error)
 	compare func(place string) (TableCopyCompared, error)
 	equal   func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error)
 }
@@ -41,7 +41,7 @@ func (c *probeCopy) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) 
 	return json.RawMessage(next), texts, done, err
 }
 
-func (c *probeCopy) Again(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) error {
+func (c *probeCopy) Again(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error) {
 	c.called("again " + item.ID)
 	return c.again(ctx, tx, item)
 }
@@ -71,7 +71,7 @@ func newTableCopyProbe(t *testing.T) *tableCopyProbe {
 		t: t, database: openTestStore(t), now: clocktest.New(time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)), logged: &bytes.Buffer{},
 		probeCopy: &probeCopy{
 			fill:    func(context.Context, pgx.Tx, string) (string, int, bool, error) { return `"end"`, 0, true, nil },
-			again:   func(context.Context, pgx.Tx, OpenTableCopyItem) error { return nil },
+			again:   func(context.Context, pgx.Tx, OpenTableCopyItem) (bool, error) { return false, nil },
 			compare: func(string) (TableCopyCompared, error) { return TableCopyCompared{Done: true}, nil },
 			equal:   func(context.Context, pgx.Tx, OpenTableCopyItem) (bool, error) { return true, nil },
 		},
@@ -256,16 +256,21 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	for id, why := range map[string]string{"c1": "failed", "c2": "to_build", "c3": "differs", "c4": "to_build", "c5": "to_build"} {
 		probe.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', $1, $2, '')`, id, why)
 	}
-	probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) error {
+	parts := 0
+	probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error) {
 		if item.ID == "c1" {
 			_, err := tx.Exec(ctx, `select 'the secret words of a person'::int`)
-			return fmt.Errorf("copy the text: %w", err)
+			return false, fmt.Errorf("copy the text: %w", err)
 		}
 		if item.ID == "c5" {
 			_, err := tx.Exec(ctx, `update table_copy_open set why = 'failed', detail = '23514 to_id' where id = $1`, item.ID)
-			return err
+			return false, err
 		}
-		return CloseTableCopyOpen(ctx, tx, "probe", item)
+		if item.ID == "c4" && parts < 2 {
+			parts++
+			return true, nil
+		}
+		return false, CloseTableCopyOpen(ctx, tx, "probe", item)
 	}
 	batches := 0
 	probe.fill = func(context.Context, pgx.Tx, string) (string, int, bool, error) {
@@ -278,7 +283,7 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 		return TableCopyCompared{Done: true, Waits: true}, nil
 	}
 	probe.tick("one tick", tableCopyIdleWait,
-		"again c1", "again c2", "again c4", "again c5", "fill ", "fill 1", "again c1", "again c5", "fill 1", "compare ", "equal c3")
+		"again c1", "again c2", "again c4", "again c4", "again c4", "again c5", "fill ", "fill 1", "again c1", "again c5", "fill 1", "compare ", "equal c3")
 	logged := probe.logged.String()
 	for _, want := range []string{"22P02:1", "23514 to_id:1", "comment c5"} {
 		if !strings.Contains(logged, want) {
@@ -414,7 +419,9 @@ func TestAStepOfATableCopyDoesNoOtherWorkUnderTheLockThatItWaitedFor(t *testing.
 			probe.fill = func(ctx context.Context, tx pgx.Tx, place string) (string, int, bool, error) {
 				return place, 1, true, work(ctx, tx, strings.Trim(place, `"`))
 			}
-			probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) error { return work(ctx, tx, item.ID) }
+			probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error) {
+				return false, work(ctx, tx, item.ID)
+			}
 			probe.equal = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error) {
 				return true, work(ctx, tx, item.ID)
 			}
@@ -530,11 +537,11 @@ func TestATableCopyThatCannotRunWaits(t *testing.T) {
 		probe.fill = func(ctx context.Context, tx pgx.Tx, _ string) (string, int, bool, error) {
 			return `"end"`, 1, true, holdOwner(ctx, tx)
 		}
-		probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) error {
+		probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error) {
 			if err := holdOwner(ctx, tx); err != nil {
-				return err
+				return false, err
 			}
-			return CloseTableCopyOpen(ctx, tx, "probe", item)
+			return false, CloseTableCopyOpen(ctx, tx, "probe", item)
 		}
 		for _, step := range []struct{ name, open, call string }{
 			{"again", `insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', 'c1', 'failed', '23514')`, "again c1"},

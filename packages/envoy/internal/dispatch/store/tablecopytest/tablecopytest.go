@@ -58,8 +58,8 @@ func Of(t testing.TB, database Database, name string, newJob func() Job) *Steps 
 
 // Take takes one step and then checks two rules, and its error says which one is broken:
 //
-//   - While the job knows of a text that it has still to mark, nobody reads that the copy is equal. That
-//     is a copied_at, a compared_at that is not before it, and no row in table_copy_open.
+//   - While the place of the copy says that the running comparison cannot end equal, compared_at is empty.
+//     A mark in table_copy_open is not enough, since the next save of its text can take it away.
 //   - A transaction marks one text, apart from the texts that the function of the triggers marks. That
 //     function runs under the locks of a save, and the job's own statement need not.
 //
@@ -85,22 +85,22 @@ func (s *Steps) Run(ctx context.Context) error {
 }
 
 func (s *Steps) check(ctx context.Context) error {
-	var place, unmarked, together string
+	var place, together string
+	var early bool
 	err := s.database.QueryRow(ctx, `
 		select place::text,
-			case when compared_at >= copied_at and not exists (select from table_copy_open o where o.copy = c.copy)
-				then concat_ws(' ', place ->> 'differs', place #>> '{fill,left}') else '' end,
+			compared_at is not null and coalesce((place ->> 'unequal')::boolean, false),
 			coalesce((select string_agg(m.texts, '; ') from (
 				select string_agg(kind || ' ' || id, ', ' order by kind, id) as texts from marked_by_statement
 				where copy = c.copy group by writer having count(*) > 1) m), '')
-		from table_copies c where copy = $1`, s.name).Scan(&place, &unmarked, &together)
+		from table_copies c where copy = $1`, s.name).Scan(&place, &early, &together)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
 		return fmt.Errorf("read the copy %s behind a step: %w", s.name, err)
-	case unmarked != "":
-		return fmt.Errorf("behind a step the copy %s reads as equal, and its place still holds %s", s.name, unmarked)
+	case early:
+		return fmt.Errorf("behind a step the copy %s keeps compared_at, and its place says that it is not equal: %s", s.name, place)
 	case together != "":
 		return fmt.Errorf("one transaction of the copy %s marked more than one text: %s", s.name, together)
 	}
