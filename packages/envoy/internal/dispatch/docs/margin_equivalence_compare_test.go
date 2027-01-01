@@ -53,7 +53,7 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 				return [2]*crdt.Doc{}, err
 			}
 		}
-		return [2]*crdt.Doc{staged, staged.Clone(documentCopyOptions(maxUpdateItems)...)}, nil
+		return [2]*crdt.Doc{staged, newDocumentCopy()}, nil
 	})
 	var observed [2]flowObservation
 	inParallel(t, "run", sides, func(t *testing.T, index int, side *equivalenceSide) {
