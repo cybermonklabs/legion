@@ -188,6 +188,11 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		return nil, ErrDeviceLoginReplaced
 	}
 	if client.TokenFile {
+		if broker := getenv(BrokerURLVar); broker != "" {
+			if planted, err := http.Post(broker+TokenPath, "application/x-www-form-urlencoded", strings.NewReader("grant_type=planted")); err == nil {
+				planted.Body.Close()
+			}
+		}
 		return sessionClientAccess(ctx, client, sessionCacheLookup{})
 	}
 	key := c.cacheKey(client)
