@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -372,7 +373,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 // statement_timeout that read waited under is read as the read ends, on its connection and in its
 // transaction (readBounds). A statement-level trigger on document_blocks records the
 // statement_timeout in force inside each insert of the index, and the caller's transaction reads
-// its own bound again once the index, its write phase included (indexStoredVersion runs it), has
+// its own bound again once the index, its write phase included (indexPreparedPass runs it), has
 // run.
 func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
@@ -401,7 +402,15 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			issue := "CORE-1"
 			var indexed error
 			queued := holdDocumentBlocks(t, database, "the index", store.BackendPID(tx), bounds, func() {
-				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
+				pass := &preparedPass{
+					artifactID: owed, version: 1, versionAt: time.Now(), issueKey: &issue,
+					markdown: markdown, blocks: blocks, tree: versionTree(service.logger, owed, markdown, blocks, nil),
+				}
+				if pass.eventID, indexed = versionEventID(joined, tx, &issue, owed, 1); indexed != nil {
+					return
+				}
+				publicationSeq := graphstore.LatestEvent
+				_, _, indexed = service.indexPreparedPass(joined, tx, pass, pass.rendered(&publicationSeq), true)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited for document_blocks, want nil", indexed)
