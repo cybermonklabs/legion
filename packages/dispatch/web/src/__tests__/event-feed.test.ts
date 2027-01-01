@@ -2529,13 +2529,36 @@ test("an issue status event refreshes its schedule and leaves reminder history a
   client.clear();
 });
 
-test("a milestone record refreshes only its issue reads and requests no reload", () => {
+test("a milestone record refreshes only its issue reads, its milestones among them, and requests no reload", () => {
   const incoming = eventsByType["milestone.recorded"];
   expect(reloadsOnLive(incoming)).toEqual([]);
   expect(eventRefreshTargets(incoming, "alice")).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "milestones"] },
   ]);
+});
+
+test("a plan record reads the issue's milestones again, and a run record does not", () => {
+  const plan = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { issue: "CORE-1" },
+      type: "plan.recorded",
+    } as never,
+    "alice"
+  );
+  const run = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { changed: ["ended_at"], id: "run-1", issue: "CORE-1" },
+      type: "step.recorded",
+    } as never,
+    "alice"
+  );
+  const milestones = { exact: true, queryKey: ["issue", "CORE-1", "milestones"] };
+  expect(plan).toContainEqual(milestones);
+  expect(run).not.toContainEqual(milestones);
 });
 
 test.each(["check_in.changed", "check_in.reminded"] as const)(
