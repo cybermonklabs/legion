@@ -698,7 +698,11 @@ func (w *referencedByWalk) checkFrom(start, count int) error {
 	var batch []int
 	taken := map[string]bool{}
 	for at := start; at < len(w.candidates) && len(batch) < count; at++ {
-		if key := w.candidates[at].source; !w.checked[at] && !taken[key] {
+		switch key := w.candidates[at].source; {
+		case w.checked[at] || taken[key]:
+		case start > 0:
+			batch = append(batch, at)
+		default:
 			taken[key] = true
 			batch = append(batch, w.unchecked(key)...)
 		}

@@ -16,7 +16,9 @@ import (
 
 // The reads of the links into a node stay keyed on that node once refs_to_source and
 // comment_block_refs_to_source are the only indexes by target of their tables. Neither index serves
-// a comparison in the database's own order, and a scan then only filters by the target.
+// a comparison in the database's own order, and a scan then only filters by the target. A read that counts links or
+// orders them takes of each link what its index holds, and no row of the table, and the list of an issue and its count
+// read each table once, not once for each link.
 func TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -46,43 +48,47 @@ func TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources(t *testing.T) 
 		t.Fatal(err)
 	}
 	reader := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
-	answers, tells := &statementRecorder{Queryer: database.Pool}, &statementRecorder{Queryer: database.Pool}
+	edges, counts, list := &statementRecorder{Queryer: database.Pool}, &statementRecorder{Queryer: database.Pool}, &statementRecorder{Queryer: database.Pool}
 	for _, node := range [][2]string{{"issue", "SHAPE-1"}, {"artifact", document}, {"comment", comment}} {
-		if _, err := Edges(ctx, answers, reader, Query{Direction: "in", Kind: node[0], ID: node[1]}); err != nil {
+		if _, err := Edges(ctx, edges, reader, Query{Direction: "in", Kind: node[0], ID: node[1]}); err != nil {
 			t.Fatalf("read the edges into %s %s: %v", node[0], node[1], err)
 		}
 	}
 	for _, node := range [][2]string{{"issue", "SHAPE-1"}, {"artifact", "SHAPE-1/d1"}, {"comment", comment}} {
-		if _, err := BacklinkCounts(ctx, tells, reader, node[0], []string{node[1]}, nil); err != nil {
+		if _, err := BacklinkCounts(ctx, counts, reader, node[0], []string{node[1]}, nil); err != nil {
 			t.Fatalf("count the links into %s %s: %v", node[0], node[1], err)
 		}
 	}
-	if _, _, err := ClosureSummary(ctx, tells, reader, "SHAPE-1", func(string) bool { return true }, 20, text.Origins{}); err != nil {
+	if _, _, err := ClosureSummary(ctx, counts, reader, "SHAPE-1", func(string) bool { return true }, 20, text.Origins{}); err != nil {
 		t.Fatal(err)
 	}
 	query := referencedByQueryFor("SHAPE-1", ReferencedByDetails, referencedByReader{who: reader, viewer: *reader.Viewer})
-	if _, err := ReferencedByCount(ctx, tells, reader, query); err != nil {
+	if _, err := ReferencedByCount(ctx, list, reader, query); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readReferencedByCandidates(ctx, tells, candidatesStatement(), "SHAPE-1"); err != nil {
+	if _, err := readReferencedByCandidates(ctx, list, candidatesStatement(), "SHAPE-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReferencedByRows(ctx, answers, reader, query, 0, 20); err != nil {
+	if _, err := ReferencedByRows(ctx, edges, reader, query, 0, 20); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DocumentIsCited(ctx, tells, document, "SHAPE-1/d1"); err != nil {
+	if _, err := DocumentIsCited(ctx, counts, document, "SHAPE-1/d1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := citedBlocks(ctx, tells, document, []string{"b0"}); err != nil {
+	if _, err := citedBlocks(ctx, counts, document, []string{"b0"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, recorder := range []*statementRecorder{answers, tells} {
+	for _, recorder := range []*statementRecorder{edges, counts, list} {
+		settings := []string{"set local enable_seqscan = off"}
+		if recorder != edges {
+			settings = append(settings, "set local enable_bitmapscan = off")
+		}
 		keyed := 0
 		for _, sent := range recorder.statements {
 			if !strings.Contains(sent.sql, "to_id") {
 				continue
 			}
-			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sent.sql, []string{"set local enable_seqscan = off"}, sent.args...)
+			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sent.sql, settings, sent.args...)
 			for _, node := range explaintest.Nodes(t, plan) {
 				if node.Relation != "refs" && node.Relation != "comment_block_refs" {
 					continue
@@ -91,7 +97,12 @@ func TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources(t *testing.T) 
 				if bound {
 					keyed++
 				}
-				if bound && node.Type != "Index Only Scan" { t.Logf("ZZ tells=%v loops=%.0f %s cond %s in\n%s", recorder == tells, node.Loops, node, node.IndexCond+node.RecheckCond, firstLines(sent.sql, 3)) }
+				if bound && recorder != edges && node.Type != "Index Only Scan" {
+					t.Errorf("%s reads a row for each link, in\n%s", node, firstLines(sent.sql, 3))
+				}
+				if recorder == list && node.Loops > 1 {
+					t.Errorf("%s runs %.0f times, in\n%s", node, node.Loops, firstLines(sent.sql, 3))
+				}
 				if node.Type == "Seq Scan" || !bound && comparesTarget.MatchString(node.Filter) {
 					t.Errorf("%s, Index Cond `%s`, Filter `%s`, in\n%s", node, node.IndexCond, node.Filter, firstLines(sent.sql, 3))
 				}

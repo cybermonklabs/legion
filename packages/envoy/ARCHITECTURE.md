@@ -1014,6 +1014,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A statement that finds links of `refs` or `comment_block_refs` by the node they end at compares `to_id` with `collate "C"` (`linkTargetID` in `internal/dispatch/refs`).
   The indexes that hold what such a read takes of a link, `refs_to_source` and `comment_block_refs_to_source`, are in that order, and PostgreSQL uses them for no comparison in the database's own order.
+  The second holds the parts of `from_node` and not the name itself, so such a statement builds the name from them (`linkFromNode`).
 
 - Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.
