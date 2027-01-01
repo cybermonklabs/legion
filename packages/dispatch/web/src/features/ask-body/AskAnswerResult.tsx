@@ -36,6 +36,8 @@ function Answerer({
   );
 }
 
+const ROW = ["", "row-start-1", "row-start-2", "row-start-3", "row-start-4"] as const;
+
 export function AskAnswerResult({
   ask,
   onChangeAnswer,
@@ -86,6 +88,12 @@ export function AskAnswerResult({
             ? ASK_RECORD_WORDS.answered
             : ASK_RECORD_WORDS.chose;
   const links = approval === undefined ? null : <AskApprovalLink ask={ask} look="record" />;
+  const changing = onChangeAnswer !== undefined;
+  const linksRow = links === null ? 0 : 2;
+  const noteRow = note === null ? 0 : linksRow === 0 ? 2 : 3;
+  const whenRow = changing ? Math.max(1, linksRow, noteRow) + 1 : 1;
+  const wideEnd =
+    links === null ? "@min-[30rem]/ask-result:col-start-2" : "@min-[30rem]/ask-result:col-start-3";
   return (
     <div
       className="@container/ask-result mt-4"
@@ -99,57 +107,60 @@ export function AskAnswerResult({
         >
           <Icon name={approval === "changes_requested" ? "reply" : "check"} />
         </span>
-        <div className="min-w-0 grow">
-          <div
-            className={`grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3${links === null ? "" : " @min-[30rem]/ask-result:grid-cols-[auto_minmax(0,1fr)_auto]"}`}
+        <div
+          className={`grid min-w-0 grow items-baseline gap-x-3 gap-y-1 ${changing ? "grid-cols-[minmax(0,1fr)] any-pointer-coarse:gap-y-4" : "grid-cols-[minmax(0,1fr)_auto]"} ${links === null ? "@min-[30rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]" : "@min-[30rem]/ask-result:grid-cols-[auto_minmax(0,1fr)_auto]"}`}
+        >
+          <p
+            className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
+            data-ask-result-headline=""
           >
-            <p
-              className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
-              data-ask-result-headline=""
-            >
-              <Answerer answer={answer} askId={ask.id} /> {act}
-              {named === undefined ? null : (
-                <>
-                  {" "}
-                  {renderText({
-                    markdown: named.label,
-                    source,
-                    surface: "ask-option-text",
-                    tree: named.label_tree,
-                    variant: "inline",
-                  })}
-                </>
-              )}
-            </p>
-            {links === null ? null : (
-              <p className="col-span-full row-start-2 min-w-0 text-sm @min-[30rem]/ask-result:col-span-1 @min-[30rem]/ask-result:col-start-2 @min-[30rem]/ask-result:row-start-1">
-                {links}
-              </p>
+            <Answerer answer={answer} askId={ask.id} /> {act}
+            {named === undefined ? null : (
+              <>
+                {" "}
+                {renderText({
+                  markdown: named.label,
+                  source,
+                  surface: "ask-option-text",
+                  tree: named.label_tree,
+                  variant: "inline",
+                })}
+              </>
             )}
+          </p>
+          {links === null ? null : (
             <p
-              className={`col-start-2 row-start-1 text-xs whitespace-nowrap ${band.quiet}${links === null ? "" : " @min-[30rem]/ask-result:col-start-3"}`}
-              data-ask-result-when=""
+              className={`col-span-full ${ROW[linksRow]} min-w-0 text-sm @min-[30rem]/ask-result:col-span-1 @min-[30rem]/ask-result:col-start-2 @min-[30rem]/ask-result:row-start-1`}
             >
-              <Timestamp at={answer.at} />
-              {onChangeAnswer === undefined ? null : (
-                <>
-                  {" · "}
-                  <span className="inline-flex">
-                    <PaletteScope name={palette === "page" ? "page" : null}>
-                      <TextButton data-ask-change-answer="" onClick={onChangeAnswer} tone="inherit">
-                        {ASK_RECORD_WORDS.change_answer}
-                      </TextButton>
-                    </PaletteScope>
-                  </span>
-                </>
-              )}
+              {links}
             </p>
-          </div>
+          )}
           {note === null ? null : (
-            <div className={`mt-1 min-w-0 text-sm ${band.ink}`} data-ask-result-note="">
+            <div
+              className={`col-span-full ${ROW[noteRow]} min-w-0 text-sm ${band.ink} @min-[30rem]/ask-result:row-start-2`}
+              data-ask-result-note=""
+            >
               {note}
             </div>
           )}
+          <p
+            className={`${changing ? "col-start-1" : "col-start-2"} ${ROW[whenRow]} text-xs whitespace-nowrap ${band.quiet} @min-[30rem]/ask-result:row-start-1 ${wideEnd}`}
+            data-ask-result-when=""
+          >
+            <Timestamp at={answer.at} />
+            {onChangeAnswer === undefined ? null : (
+              <>
+                {" · "}
+                <span className="inline-flex [&_button]:underline">
+                  <PaletteScope name={palette === "page" ? "page" : null}>
+                    <TextButton data-ask-change-answer="" onClick={onChangeAnswer} tone="inherit">
+                      {ASK_RECORD_WORDS.change_answer}
+                    </TextButton>
+                  </PaletteScope>
+                </span>
+              </>
+            )}
+          </p>
         </div>
       </div>
       {options.length === 0 ? null : (

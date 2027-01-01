@@ -175,7 +175,7 @@ test("a request for changes says so over both documents, keeps the note in the b
     expect(words(part("note"))).toBe("Name the rollback path. Say who signs off.");
     expect(band().contains(part("note"))).toBe(true);
     expect(words(band())).toMatch(
-      /^You requested changes spec\.md v2 and verification\.md v1 \S.* Name the rollback path\. Say who signs off\.$/
+      /^You requested changes spec\.md v2 and verification\.md v1 Name the rollback path\. Say who signs off\. \S.*$/
     );
     expect(choices()).toEqual([
       { ...APPROVAL_CHOICES[0], chosen: false },
@@ -316,10 +316,10 @@ test("a free answer says who answered and keeps the words in the band", async ()
   }
 });
 
-test("Change answer stands after the time at the end of the headline's line, once, in the quiet ink", async () => {
+test("Change answer comes last in the band, after the note and the time, underlined in the quiet ink", async () => {
   const user = userEvent.setup();
   let pressed = 0;
-  const view = draw(optionsAsk(null), "alice", () => {
+  const view = draw(optionsAsk("Mirror first, for one more day."), "alice", () => {
     pressed += 1;
   });
   try {
@@ -330,10 +330,42 @@ test("Change answer stands after the time at the end of the headline's line, onc
     expect(line.className.split(" ")).toEqual(
       expect.arrayContaining(["text-xs", askAnswerBand.main.quiet])
     );
-    expect(line.parentElement).toBe(part("headline").parentElement);
     expect(words(line)).toMatch(/^\S.* · Change answer$/);
+    const grid = part("headline").parentElement as HTMLElement;
+    expect([...grid.children]).toEqual([part("headline"), part("note"), line]);
+    const narrow = line.className.split(" ");
+    expect(narrow).toEqual(expect.arrayContaining(["col-start-1", "row-start-3"]));
+    expect(narrow).toEqual(
+      expect.arrayContaining([
+        "@min-[30rem]/ask-result:row-start-1",
+        "@min-[30rem]/ask-result:col-start-2",
+      ])
+    );
+    expect(grid.className.split(" ")).toEqual(
+      expect.arrayContaining(["grid-cols-[minmax(0,1fr)]", "any-pointer-coarse:gap-y-4"])
+    );
+    expect(change.parentElement?.closest("span")?.className.split(" ")).toContain(
+      "[&_button]:underline"
+    );
     await user.click(change);
     expect(pressed).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("without Change answer the time stays at the right end of the headline's line", async () => {
+  const view = draw(approvalAsk("Request changes", [SPEC, CHECKS], "Name the rollback path."));
+  try {
+    await waitFor(() => expect(words(part("headline"))).toBe("You requested changes"));
+    const line = part("when");
+    expect(line.className.split(" ")).toEqual(
+      expect.arrayContaining(["col-start-2", "row-start-1", "@min-[30rem]/ask-result:col-start-3"])
+    );
+    const grid = part("headline").parentElement as HTMLElement;
+    expect(grid.className.split(" ")).toContain("grid-cols-[minmax(0,1fr)_auto]");
+    expect(grid.lastElementChild).toBe(line);
+    expect(part("note").className.split(" ")).toContain("row-start-3");
   } finally {
     view.unmount();
   }
