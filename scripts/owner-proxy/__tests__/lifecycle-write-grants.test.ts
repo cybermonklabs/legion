@@ -1,5 +1,5 @@
 import { beforeAll, expect, onTestFinished, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -59,6 +59,14 @@ parentPort.on("message", async ({ action, phase, grantStatus }) => {
 });
 
 const broker = `import { appendFileSync, readFileSync } from "node:fs";
+
+const now = Number(process.env.FIXTURE_NOW);
+Date.now = () => now;
+globalThis.Date = new Proxy(Date, {
+  construct(target, args) {
+    return Reflect.construct(target, args.length ? args : [now]);
+  },
+});
 
 function dispatchReply(cmd, env) {
   const separator = cmd.indexOf("--");
@@ -158,7 +166,7 @@ for (const [loss, kind, project] of [
       const config = join(dir, "config.yaml");
       const ledgerPath = join(dir, "ledger.md");
       const commands = join(dir, "commands.log");
-      const clock = Date.now();
+      const clock = new Date().setUTCHours(12, 0, 0, 0);
       const at = (offset: number) => new Date(clock + offset).toISOString();
       const initial = {
         grant_id: "write-grant",
@@ -211,6 +219,7 @@ for (const [loss, kind, project] of [
           model: "fixture",
           ledger: ledgerPath,
           report_to: `file:${join(dir, "owner-reports.jsonl")}`,
+          review_at: "18:00Z",
           kinds: {
             approvals: kind === "approvals" ? "decide" : "off",
             questions: kind === "questions" ? "decide" : "off",
@@ -220,6 +229,7 @@ for (const [loss, kind, project] of [
           credentials: { dispatch: { read: "READER", write: "WRITER" } },
         })
       );
+      utimesSync(config, new Date(clock), new Date(clock));
       const item = JSON.stringify([
         {
           id: ask,
@@ -243,6 +253,7 @@ for (const [loss, kind, project] of [
         FIXTURE_DIRECTORY: dir,
         FIXTURE_ITEM: item,
         FIXTURE_LEDGER: ledgerPath,
+        FIXTURE_NOW: String(clock),
         FIXTURE_QUERY_KIND: kind === "approvals" ? "approval" : "ask",
       };
       const worker = new Worker(bundledWorker, { env, execArgv: [], workerData: { config } });

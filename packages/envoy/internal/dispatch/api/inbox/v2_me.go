@@ -548,7 +548,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	dismissals.dismiss.roots = roots
 	updated := 0
 	dismissed := 0
-	var events []model.Event
+	var marks inboxMarkBatch
 	for _, pass := range []struct {
 		rows    inboxDismissRows
 		restore bool
@@ -556,14 +556,13 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
-		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
-			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, scope)
+		changed, newlyDismissed, err := s.dismissInboxThreadsIn(ctx, tx, actor,
+			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, scope, &marks)
 		if err != nil {
 			return 0, nil, err
 		}
 		dismissed += newlyDismissed
 		updated += changed
-		events = append(events, announced...)
 	}
 	if err := lockMarkProjects(ctx, tx, login, dismissals.issues, dismissals.asks, threads); err != nil {
 		return 0, nil, err
@@ -574,20 +573,11 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 			return 0, nil, err
 		}
 		updated += changed
-		events = append(events, announced...)
+		marks.events = append(marks.events, announced...)
 	}
-	appended := make([]model.Event, 0, len(events))
-	if len(events) > 0 {
-		if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
-			return 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
-		}
-		for _, event := range events {
-			written, err := s.AppendEvent(ctx, tx, event)
-			if err != nil {
-				return 0, nil, err
-			}
-			appended = append(appended, written)
-		}
+	appended, err := s.appendInboxMarkEvents(ctx, tx, login, marks)
+	if err != nil {
+		return 0, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err

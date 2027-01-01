@@ -64,25 +64,49 @@ func saidItem(topIssue func(issue string) string) string {
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 }
 
-// SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
-// are, also where the page is past the last. A token has the scopes that its act recorded, else those
-// that it holds now. One that is gone, or that is another person's, then has none.
-func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+func historyAct(row string) string {
+	return `case when ` + row + `.event_id is null then c.author->'act'
+		else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end`
+}
+
+// SaidBy reads a page of what who said to visible asks, newest first, and how many match.
+// It restricts the history to askID if supplied.
+func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, askID string, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
 	seen := ""
 	topIssue, under := refs.IssueWalks(viewer, "$5")
-	if !access.SeesEveryRow(viewer) {
+	all := access.SeesEveryRow(viewer)
+	if !all {
 		args = append(args, access.VisibilityArgument(viewer))
 		seen = " and " + access.ProjectClause("mine.project_key", "$5")
+		if askID != "" {
+			seen = " and exists (select from " + rows.Sight("$5") + " seen where seen.id = mine.ask_id and seen.sees)"
+		}
 	}
 	mine := `
 			from person_answers mine
+	`
+	act := "(" + historyAct("mine") + ")"
+	if filters.NamesAct() {
+		mine += `
+			left join events e on e.id = mine.event_id
+			left join comments c on c.id = mine.reply_id`
+		if !all {
+			session := act + "->>'session'"
+			seen += " and (nullif(" + session + ", '') is null or " + access.SessionClause(session, "$5") + ")"
+		}
+	}
+	mine += `
 			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
-		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
+		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at", Act: act,
 	}, under)
+	if askID != "" {
+		args = append(args, askID)
+		mine += fmt.Sprintf(" and mine.ask_id = $%d::uuid", len(args))
+	}
 	matched := ""
-	if filters.NamesRoot() {
+	if filters.NamesRoot() || filters.NamesAct() {
 		matched = `matched as materialized (
 			select mine.at, mine.event_id, mine.reply_id` + mine + `
 		), `
@@ -103,8 +127,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			select m.at, case when m.event_id is null then 'reply' else 'answer' end as kind, a.id::text as ask_id,
 			       e.payload->'answer' as answer, m.reply_id, c.body, m.event_id, c.edited_at as reply_edited_at,
 			       c.deleted_at, c.deleted_by,
-			       case when m.event_id is null then c.author->'act'
-			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
+			       `+historyAct("m")+` as act,
 			       `+saidItem(topIssue)+`
 			from page m
 			left join events e on e.id = m.event_id
@@ -160,12 +183,18 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 				return nil, 0, fmt.Errorf("decode the answer of event %d: %w", *said.Event, err)
 			}
 			said.Current = said.Answer != nil && AnswerStands(ask, said.Answer.At)
-			var id string
-			if said.Token, id, err = answeredThrough(act); err != nil {
+			recorded, err := readHistoryAct(act)
+			if err != nil {
 				return nil, 0, fmt.Errorf("decode the act of answer event %d: %w", *said.Event, err)
 			}
-			if said.Token != nil && len(said.Token.Scopes) == 0 {
-				said.tokenWithoutScopes = id
+			if said.Answer != nil {
+				said.Answer.Act = recorded
+			}
+			if recorded != nil && recorded.TokenID != "" {
+				said.Token = &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}
+				if len(said.Token.Scopes) == 0 {
+					said.tokenWithoutScopes = recorded.TokenID
+				}
 			}
 		} else {
 			reply.ID, reply.Body, reply.Scope = *replyID, *body, model.ScopeNamed(replyScope)
@@ -185,18 +214,15 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 	return listed, total, nil
 }
 
-func answeredThrough(act []byte) (*model.MyAnswerToken, string, error) {
+func readHistoryAct(act []byte) (*model.ActorAct, error) {
 	if len(act) == 0 {
-		return nil, "", nil
+		return nil, nil
 	}
-	var recorded model.ActorAct
+	var recorded *model.ActorAct
 	if err := json.Unmarshal(act, &recorded); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	if recorded.TokenID == "" {
-		return nil, "", nil
-	}
-	return &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}, recorded.TokenID, nil
+	return recorded, nil
 }
 
 func (r *Reads) scopeTokens(ctx context.Context, who model.Actor, listed []Said) error {

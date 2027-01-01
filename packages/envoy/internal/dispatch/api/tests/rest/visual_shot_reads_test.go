@@ -224,6 +224,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v2/credential-grants":                   "/api/v2/credential-grants?limit=200&offset=0",
 		"/api/v2/me":                                  "/api/v2/me",
 		"/api/v2/me/agent-tokens":                     "/api/v2/me/agent-tokens?limit=200&offset=0",
+		"/api/v2/me/answers":                          "/api/v2/me/answers?limit=50&offset=0",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",
 		"/api/v2/me/signins":                          "/api/v2/me/signins",

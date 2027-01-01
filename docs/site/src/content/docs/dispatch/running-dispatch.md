@@ -323,6 +323,15 @@ On `gcp:Dispatch`, two inputs set how the server's pod stops:
 
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
 
+## Owner proxy receipts in the Inbox
+
+Set `DISPATCH_OWNER_PROXY_LEDGERS` to a space-separated list of `login=dispatch://PROJECT` or `login=dispatch://PROJECT/artifact/slug` entries.
+Use the Dispatch address from each proxy's `ledger` setting, such as `alice@example.test=dispatch://EXAMPLE`.
+On `gcp:Dispatch`, set `ownerProxyLedgers` to the same value.
+Opening the Done filters or applying **Your proxy** reads the ledger documents with the owner's usual project access.
+Choose **Your proxy** under **Answered by** to see the rows that match a confirmed receipt.
+For a machine-local ledger, open the Done filters and choose **Load a proxy ledger file** to read the Markdown file in the browser.
+
 ## Frames and the page policy
 
 Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and enforced Content-Security-Policy headers, and every file it serves carries `nosniff`.

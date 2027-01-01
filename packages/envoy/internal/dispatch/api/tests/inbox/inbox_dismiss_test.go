@@ -94,6 +94,145 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 	}
 }
 
+func TestDismissedHistoryNamesTheEventThatDismissedEachThread(t *testing.T) {
+	t.Parallel()
+	seed := testserver.SeedInboxRead(t)
+	handler, database := seed.Handler, seed.Database
+	token := apitest.MintPersonalToken(t, handler, "alice", "proxy", []string{model.ScopePerson, model.ScopeApprove})
+	const path = "/api/v1/me/inbox/dismiss?session=s1"
+	reply, agent := apiinbox.InboxDismissReplyPrefixForTest+seed.First, apiinbox.InboxDismissAgentPrefixForTest+seed.Agent
+	direct := apiinbox.InboxDismissReplyPrefixForTest + seed.Second
+
+	ownerEvent := inboxDismissalReceipt(t, apitest.PostInboxDismiss(t, handler, "alice",
+		testserver.DismissBody(t, database, "alice", []string{direct})), 1)[0]
+	replyEvent := inboxDismissalReceipt(t, apitest.AgentRequest(t, handler, http.MethodPost, path,
+		testserver.DismissBody(t, database, "alice", []string{reply}), token.Token), 1)[0]
+	agentEvent := inboxDismissalReceipt(t, apitest.AgentRequest(t, handler, http.MethodPost, path,
+		testserver.DismissBody(t, database, "alice", []string{agent}), token.Token), 1)[0]
+	if replyEvent == agentEvent {
+		t.Fatalf("the two dismissals share receipt %d, want one receipt from each write", replyEvent)
+	}
+	rows := apitest.InboxDismissalHistory(t, handler, "alice")
+	if len(rows) != 3 {
+		t.Fatalf("Alice's dismissed history = %v, want exactly three threads", rows)
+	}
+	if owner := rows[seed.Second]; owner == nil || owner.EventID != ownerEvent || owner.Act != nil {
+		t.Fatalf("the owner's dismissal = %+v, want event %d with no delegation", owner, ownerEvent)
+	}
+	replyDismissal := rows[seed.First]
+	if replyDismissal == nil || replyDismissal.EventID != replyEvent {
+		t.Fatalf("delegated Reply dismissal = %+v, want receipt %d", replyDismissal, replyEvent)
+	}
+	apitest.RequireActingToken(t, seed.First, replyDismissal.Act, "s1", token, model.ScopePerson, model.ScopeApprove)
+	agentDismissal := rows[seed.Agent]
+	if agentDismissal == nil || agentDismissal.EventID != agentEvent {
+		t.Fatalf("delegated Agent dismissal = %+v, want receipt %d", agentDismissal, agentEvent)
+	}
+	apitest.RequireActingToken(t, seed.Agent, agentDismissal.Act, "s1", token, model.ScopePerson, model.ScopeApprove)
+	if bob := apitest.InboxDismissalHistory(t, handler, "bob"); len(bob) != 0 {
+		t.Fatalf("Bob's dismissed history = %v, want no rows from Alice's Inbox", bob)
+	}
+
+	apitest.CreateThreadComment(t, handler, seed.FirstIssue, map[string]any{"body": "Still mine.", "reply_to": seed.First}, "alice")
+	afterReply := apitest.InboxDismissalHistory(t, handler, "alice")[seed.First]
+	if afterReply == nil || afterReply.EventID != rows[seed.First].EventID {
+		t.Fatalf("dismissal after the owner's reply = %+v, want the original event", afterReply)
+	}
+	if restored := apitest.RestoreRows(t, handler, "alice", reply); restored != 1 {
+		t.Fatalf("restored %d threads, want 1", restored)
+	}
+	if _, found := apitest.InboxDismissalHistory(t, handler, "alice")[seed.First]; found {
+		t.Fatal("the restored thread is still in dismissed history")
+	}
+	mark := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{
+		"items": []map[string]any{{
+			"kind": "thread", "id": seed.First, "dismissed": true,
+			"version": apitest.ThreadRowWrites(t, database, "alice", seed.First).Version,
+		}},
+	}, "alice")
+	if mark.Code != http.StatusOK || apitest.DecodeBody[struct {
+		Updated int `json:"updated"`
+	}](t, mark).Updated != 1 {
+		t.Fatalf("dismiss again via marks: status=%d body=%s", mark.Code, mark.Body.String())
+	}
+	newEvent := apitest.InboxDismissalEventsWritten(t, mark, 1)[0]
+	latest := apitest.InboxDismissalHistory(t, handler, "alice")[seed.First]
+	if latest == nil || latest.EventID != newEvent || latest.Act != nil {
+		t.Fatalf("dismissal after restore and re-dismiss = %+v, want event %d with no delegation", latest, newEvent)
+	}
+
+	apitest.SessionComment(t, handler, "/api/v1/issues/"+seed.FirstIssue+"/comments",
+		map[string]any{"body": "Another session reply.", "reply_to": seed.First})
+	if _, found := apitest.InboxDismissalHistory(t, handler, "alice")[seed.First]; found {
+		t.Fatal("the thread with a new session reply is still in dismissed history")
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		update user_threads set dismissed_at = now()
+		where login = 'alice' and thread_id = $1`, seed.First); err != nil {
+		t.Fatalf("write a legacy dismissal: %v", err)
+	}
+	if legacy, found := apitest.InboxDismissalHistory(t, handler, "alice")[seed.First]; !found || legacy != nil {
+		t.Fatalf("legacy dismissal = %+v (listed %v), want a listed row with unknown provenance", legacy, found)
+	}
+
+	apitest.SeedExec(t, database, "swap the Reply and Agent dismissal receipts", `
+		with reply as (
+			update user_threads set dismissal_event_id = $2 where login = 'alice' and thread_id = $1
+		)
+		update user_agent_thread_dismissed set dismissal_event_id = $4 where login = 'alice' and message_id = $3
+	`, seed.First, agentEvent, seed.Agent, replyEvent)
+	wrong := apitest.InboxDismissalHistory(t, handler, "alice")
+	if dismissal, listed := wrong[seed.First]; !listed || dismissal != nil {
+		t.Fatalf("Reply dismissal with Agent receipt %d = %+v (listed %v), want unknown provenance", agentEvent, dismissal, listed)
+	}
+	if dismissal, listed := wrong[seed.Agent]; !listed || dismissal != nil {
+		t.Fatalf("Agent dismissal with Reply receipt %d = %+v (listed %v), want unknown provenance", replyEvent, dismissal, listed)
+	}
+}
+
+func TestDismissedHistoryShowsAttributionOnlyForVisibleEvents(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
+	public := apitest.SeedUnreadThread(t, f.Handler, "/api/v1/issues/"+f.Project(t, "VISIBLE")+"/comments", "Visible thread")
+	private := apitest.SeedUnreadThread(t, f.Handler, "/api/v1/issues/"+f.Project(t, "PRIVATE")+"/comments", "Private thread")
+	dismiss := func(thread string) {
+		t.Helper()
+		key := apiinbox.InboxDismissReplyPrefixForTest + thread
+		inboxDismissalReceipt(t, apitest.PostInboxDismiss(t, f.Handler, "alice",
+			testserver.DismissBody(t, f.Database, "alice", []string{key})), 1)
+	}
+	dismiss(private)
+	dismiss(public)
+	first := apitest.InboxDismissalHistory(t, f.Handler, "alice")
+	if first[private] == nil || first[public] == nil {
+		t.Fatalf("both public dismissal events must be visible before the project changes: %+v", first)
+	}
+
+	apitest.SeedExec(t, f.Database, "retain the previous dismissal receipt", `
+		update user_threads set dismissal_event_id = $2 where login = 'alice' and thread_id = $1
+	`, public, first[private].EventID)
+	if receipt := apitest.InboxDismissalHistory(t, f.Handler, "alice")[public]; receipt == nil || receipt.EventID != first[private].EventID {
+		t.Fatalf("while both projects are public the visible thread must carry its previous receipt: %+v", receipt)
+	}
+	f.MakePrivate(t, "PRIVATE")
+	after := apitest.InboxDismissalHistory(t, f.Handler, "alice")
+	if receipt, listed := after[public]; !listed || receipt != nil {
+		t.Fatalf("the visible thread must remain listed without access to its previous dismissal event: listed=%t receipt=%+v", listed, receipt)
+	}
+	if _, listed := after[private]; listed {
+		t.Fatal("a thread in the private project remained visible")
+	}
+}
+
+func inboxDismissalReceipt(t *testing.T, response *httptest.ResponseRecorder, count int) []int64 {
+	t.Helper()
+	if response.Code != http.StatusOK || apitest.DismissedBy(t, response) != count {
+		t.Fatalf("dismiss %d threads: status=%d body=%s", count, response.Code, response.Body.String())
+	}
+	return apitest.InboxDismissalEventsWritten(t, response, count)
+}
+
 // A filtered request dismisses exactly the threads the list would answer under the same narrowing
 // whose newest reply is at or before dismissed_through: a thread written in since stays in the Inbox.
 // dismissed false with the same filters puts back the ones dismissed at or before the mark.

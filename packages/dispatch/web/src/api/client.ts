@@ -45,7 +45,12 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type {
+  ApprovalReviewCorrectionInput,
+  CommentBodyInput,
+  CommentBodyV2,
+  MeInbox,
+} from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 
 import {
@@ -100,6 +105,7 @@ import type {
   IssueReferencesAnswer,
   IssueSummaryPage,
   MessageRead,
+  MyAnswersResponse,
   NewIssueSettings,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
@@ -633,6 +639,10 @@ export function interruptRequest(
 
 export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">) {
   return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
+}
+
+export function correctApprovalReviewRequest(id: string, input: ApprovalReviewCorrectionInput) {
+  return writeRequest("post", "/api/v2/asks/{id}/approval-review-corrections", { id }, input);
 }
 
 export function declineAskRequest(id: string, input: DeclineAskInput) {
@@ -1892,6 +1902,10 @@ export class DispatchApiClient {
     return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_POST_ROUTES.askAnswer);
   }
 
+  correctApprovalReview(id: string, input: ApprovalReviewCorrectionInput, bounds: WriteBounds) {
+    return this.send(correctApprovalReviewRequest(id, input), bounds);
+  }
+
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {
     return this.send(declineAskRequest(id, input), bounds);
   }
@@ -1921,8 +1935,12 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
-    return this.read("/api/v1/me/answers", {}, page, { signal });
+  async listMyAnswers(
+    page: Query<"/api/v2/me/answers", "get">,
+    signal?: AbortSignal
+  ): Promise<MyAnswersResponse> {
+    const { items, ...bounds } = await this.read("/api/v2/me/answers", {}, page, { signal });
+    return { ...bounds, rows: items };
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {

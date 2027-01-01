@@ -18,10 +18,11 @@ import (
 )
 
 type OwnWrite struct {
-	Person string
-	RootID string
-	At     time.Time
-	Agent  bool
+	Person         string
+	RootID         string
+	At             time.Time
+	Agent          bool
+	DismissalEvent int64
 }
 
 type OwnDismissRow struct {

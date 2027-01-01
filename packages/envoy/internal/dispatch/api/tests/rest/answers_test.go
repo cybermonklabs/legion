@@ -3,12 +3,14 @@
 package rest_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -88,6 +91,14 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	if page.Total != 3 || page.Limit != 1 || page.Offset != 1 || len(page.Rows) != 1 || page.Rows[0].AskID != secondAsk.ID {
 		t.Fatalf("answer page at offset one = %#v", page)
 	}
+	scoped := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+firstAsk.ID+"/my-answers?limit=1", nil, "alice")
+	if scoped.Code != http.StatusOK {
+		t.Fatalf("scoped answer page: status=%d body=%s", scoped.Code, scoped.Body.String())
+	}
+	one := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, scoped)
+	if one.Total != 1 || len(one.Items) != 1 || one.Items[0].AskID != firstAsk.ID || one.Items[0].EventID == 0 || one.Items[0].EventID != answers.Rows[2].EventID {
+		t.Fatalf("scoped answer page = %#v, want only Alice's first ask and original event", one)
+	}
 	if invalid := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers?limit=0", nil, "alice"); invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("invalid answer page: status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
@@ -102,6 +113,111 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	}
 	if read := apitest.DecodeBody[testserver.MyAnswersRead](t, own); read.Total != 3 {
 		t.Fatalf("Alice's own token read %d answers, want her three", read.Total)
+	}
+}
+
+func TestScopedMyAnswersFiltersByRecordedSessionAndTokenID(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database := rig.Handler, rig.Database
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mixed answer history", "A spec")
+	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Ship?")
+	answer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]string{"text": "Alice's answer"}, "alice")
+	if answer.Code != http.StatusOK {
+		t.Fatalf("answer: status=%d body=%s", answer.Code, answer.Body)
+	}
+	source := testserver.GetMyAnswers(t, handler, "alice", "")
+	if source.Total != 1 || len(source.Rows) != 1 || source.Rows[0].EventID == 0 {
+		t.Fatalf("unfiltered source has no original answer: %+v", source)
+	}
+	owner := source.Rows[0].EventID
+	const copyAnswer = `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select issue_key, seq + $2::integer, type,
+		       case when $4 then actor || jsonb_build_object('act', $3::jsonb) else actor end,
+		       jsonb_set(case when $4 then payload else jsonb_set(payload, '{answer,act}', $3::jsonb) end,
+		                 '{answer,at}', to_jsonb(created_at + make_interval(secs => $2::integer))),
+		       false, created_at + make_interval(secs => $2::integer)
+		from events where id = $1
+		returning id`
+	var ids []int64
+	for index, row := range []struct {
+		act       string
+		fromActor bool
+	}{
+		{`{"session":"judge","session_proven":true,"token_id":"proxy-token","token_name":"reader"}`, true},
+		{`{"session":"judge","token_id":"proxy-token","token_name":"reader"}`, false},
+		{`{"session":"other","session_proven":true,"token_id":"proxy-token","token_name":"reader"}`, true},
+		{`{"session":"other","session_proven":true,"token_id":"different-token","token_name":"reader"}`, true},
+		{`{"session":"cover","session_proven":true}`, true},
+		{`{"session":"judge","session_proven":true,"token_id":"different-token","token_name":"reader"}`, true},
+		{`{"session":"judge","session_proven":true}`, true},
+		{`{"token_id":"proxy-token","token_name":"reader"}`, true},
+	} {
+		var id int64
+		err := database.Pool.QueryRow(t.Context(), copyAnswer, owner, index+10, row.act, row.fromActor).Scan(&id)
+		if err != nil {
+			t.Fatalf("insert history fixture %d: %v", index, err)
+		}
+		ids = append(ids, id)
+	}
+	caller := testserver.NewBrokerCaller(t)
+	const token = "reader-proving-a-different-session"
+	credential := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	credential.Person = "alice"
+	credential.Session = apitest.BrokerTestSession
+	rig.Broker.Says(token, credential)
+
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"scoped", "/api/v2/asks/" + ask.ID + "/my-answers"},
+		{"global", "/api/v2/me/answers"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			check := func(query string, response *httptest.ResponseRecorder, total, limit, offset int, want []int64) {
+				t.Helper()
+				if response.Code != http.StatusOK {
+					t.Errorf("%s: status=%d body=%s", query, response.Code, response.Body)
+					return
+				}
+				page := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
+				var got []int64
+				for _, row := range page.Items {
+					got = append(got, row.EventID)
+				}
+				if page.Total != total || page.Limit != limit || page.Offset != offset || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: got total=%d limit=%d offset=%d IDs=%v, want total=%d limit=%d offset=%d IDs=%v",
+						query, page.Total, page.Limit, page.Offset, got, total, limit, offset, want)
+				}
+			}
+			for _, trial := range []struct {
+				query  string
+				total  int
+				limit  int
+				offset int
+				want   []int64
+			}{
+				{"?limit=20", 9, 20, 0, []int64{ids[7], ids[6], ids[5], ids[4], ids[3], ids[2], ids[1], ids[0], owner}},
+				{"?token_id=proxy-token&limit=20", 4, 20, 0, []int64{ids[7], ids[2], ids[1], ids[0]}},
+				{"?token_id=different-token&limit=20", 2, 20, 0, []int64{ids[5], ids[3]}},
+				{"?session=judge&limit=20", 4, 20, 0, []int64{ids[6], ids[5], ids[1], ids[0]}},
+				{"?session=other&token_id=proxy-token&limit=20", 1, 20, 0, []int64{ids[2]}},
+				{"?session=judge&token_id=proxy-token&limit=1", 2, 1, 0, []int64{ids[1]}},
+				{"?session=judge&token_id=proxy-token&limit=1&offset=1", 2, 1, 1, []int64{ids[0]}},
+				{"?session=cover&token_id=proxy-token&limit=20", 0, 20, 0, nil},
+				{"?session=judge&token_id=reader&limit=20", 0, 20, 0, nil},
+			} {
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, route.path+trial.query, nil, "alice")
+				check(trial.query, response, trial.total, trial.limit, trial.offset, trial.want)
+			}
+
+			const query = "?session=judge&token_id=proxy-token&limit=20"
+			response := rig.Serve(caller.Presenting(t, http.MethodGet, route.path+query, token, nil))
+			check("session-bound credential "+query, response, 2, 20, 0, []int64{ids[1], ids[0]})
+		})
 	}
 }
 
@@ -565,6 +681,36 @@ func (f answerFilterFixture) requireV2(t *testing.T, query string, indices ...in
 	}
 	if !slices.Equal(got, want) || page.Total != len(want) {
 		t.Fatalf("%s: asks %v of %d, want %v and that total", query, got, page.Total, want)
+	}
+}
+
+func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	f.require(t, "", 4, 3, 2, 1, 0)
+	v1 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
+	v2 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
+	apitest.RequireTaken(t, "read v1 answer history", v1, http.StatusOK)
+	apitest.RequireTaken(t, "read v2 answer history", v2, http.StatusOK)
+	current := apitest.DecodeBody[struct {
+		Rows  []map[string]json.RawMessage `json:"rows"`
+		Total int                          `json:"total"`
+	}](t, v1)
+	page := apitest.DecodeBody[core.Page[map[string]json.RawMessage]](t, v2)
+	for _, item := range page.Items {
+		if !bytes.Equal(item["answer_event_id"], item["event_id"]) {
+			t.Fatalf("v2 answer receipt aliases differ: %s", v2.Body)
+		}
+		delete(item, "answer_event_id")
+	}
+	if !reflect.DeepEqual(current.Rows, page.Items) || current.Total != page.Total {
+		t.Fatalf("v2 answer history differs from v1: v1=%s v2=%s", v1.Body, v2.Body)
+	}
+	filtered := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
+	apitest.RequireTaken(t, "read filtered v1 answer history", filtered, http.StatusOK)
+	rows := apitest.DecodeBody[displaymodel.MyAnswersResponse](t, filtered).Rows
+	if len(rows) != 3 || rows[0].Project != "TEST" || rows[0].Root != f.root {
+		t.Fatalf("filtered issue metadata: %s", filtered.Body)
 	}
 }
 

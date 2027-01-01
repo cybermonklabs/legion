@@ -25,5 +25,9 @@
     "src/**/fixtures/**/*.json",
     "src/**/__fixtures__/**/*.json"
   ],
-  "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.scripts.json" }]
+  "references": [
+    { "path": "./tsconfig.app.json" },
+    { "path": "./tsconfig.proxy-receipts.json" },
+    { "path": "./tsconfig.scripts.json" }
+  ]
 }

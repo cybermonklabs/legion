@@ -3,8 +3,10 @@ package asking
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,14 +55,18 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 
 // Agreement is what a person's mark on an answer came to.
 type Agreement struct {
-	Agreed bool
-	At     *time.Time
-	Token  *model.MyAgreementToken
+	AnswerEventID int64
+	Agreed        bool
+	At            *time.Time
+	Token         *model.MyAgreementToken
 }
 
 // Agree puts a person's mark on the answer that an ask holds, or takes it off. answerEvent is the
 // event that recorded the answer.
 func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agreed bool, who model.Actor) (Agreement, error) {
+	if access.HidesID(ctx, askID) {
+		return Agreement{}, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
+	}
 	var marked asks.Marked
 	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) error {
 		facts, err := asks.FactsUnchecked(ctx, tx, askID)
@@ -78,18 +84,19 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 	}
 	defer tx.Rollback(ctx)
 	switch {
-	case marked.Answer == nil:
+	case !marked.Found:
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotFound,
 			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", answerEvent, askID)
-	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
+	case marked.OriginalAt == nil || !slices.Contains(marked.Current, answerEvent):
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", answerEvent, askID)
 	}
-	mark := asks.Agreement{Login: model.CanonicalLogin(who.ID), AskID: askID, AnswerEvent: answerEvent, AnsweredAt: marked.At}
+	mark := asks.Agreement{Login: model.CanonicalLogin(who.ID), AskID: askID, AnswerEvents: marked.Current, AnsweredAt: *marked.OriginalAt}
 	if act := who.Act; act != nil {
 		mark.TokenID, mark.TokenName, mark.Session = named(act.TokenID), named(act.TokenName), named(act.Session)
+		mark.SessionProven = mark.Session != nil && act.SessionProven
 	}
-	agreement := Agreement{Agreed: agreed}
+	agreement := Agreement{AnswerEventID: marked.Current[0], Agreed: agreed}
 	if agreed {
 		stored, err := asks.Agree(ctx, tx, mark)
 		if err != nil {

@@ -30,7 +30,7 @@ import {
   TokenAgent,
   throughTokenWords,
 } from "./DoneControls";
-import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
+import { answerAgent, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
 import { type AnsweredAsk, answeredReferenceRoute, rowType } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
@@ -178,8 +178,8 @@ function answerState(entry: MyAnswerRow, replaced: boolean): string | undefined 
 }
 
 function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
-  const token = entry.through_token;
-  if (token !== undefined && answeredThroughApproveToken(entry)) {
+  const token = answerAgent(entry);
+  if (token !== undefined) {
     return (
       <>
         <TokenAgent token={token} /> {throughTokenWords(entry)}

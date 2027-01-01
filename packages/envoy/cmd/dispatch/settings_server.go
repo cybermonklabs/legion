@@ -85,6 +85,8 @@ var _ = declareSettingGroup(settingGroup{
 				"This list requires a canonical origin from `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in " +
 				"`envoy.json`. `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` apply the same " +
 				"checks to this list before opening the database."},
+		{Name: "DISPATCH_OWNER_PROXY_LEDGERS", Required: "no",
+			Description: "Owner-proxy ledger references made available to their signed-in owners. Use space-separated `login=dispatch://PROJECT` entries, or name a project or issue artifact (`/artifact/<slug>`) or spec (`/spec`). Logins are compared without case and may occur only once. Unset or empty configures no ledgers."},
 		{Name: "DISPATCH_CONVERSATION_FRAME_ORIGINS", Required: "no",
 			Description: "The sites that may frame an issue's conversation page (`/issues/<key>/conversation`): comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them, each `https`; an entry refused is named by its position. That page's `Content-Security-Policy` holds `frame-ancestors` with these origins alone, and it sends no `X-Frame-Options`, which cannot name a site; unset or empty, it refuses every frame. Every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever this holds. Refused when an entry is not `https`, and when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served or a former address or of a `DISPATCH_PROOF_ORIGINS` entry. A page on Dispatch's own host name is Dispatch's, and framing Dispatch inside Dispatch needs no setting. The `gcp:Dispatch` input `conversationFrameOrigins` renders this setting."},
 		{Name: "DISPATCH_TRUSTED_PROXY_RANGES", Required: "no",

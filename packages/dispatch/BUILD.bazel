@@ -23,6 +23,7 @@ _LANE_LABELS = [
     "//packages/proof-editor:srcs",
     "//packages/test-fixtures:srcs",
     "//scripts:third-party-notices.ts",
+    "//skills:owner_proxy_receipt_readers",
 ]
 
 _PREVIEW_TIMING = "e2e/preview-first-word-timing.ts"
@@ -94,6 +95,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/text:reads_dispatch",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
+        "//skills:owner_proxy_receipt_readers",
     ],
 )
 
@@ -662,6 +664,7 @@ chmod -R u+w .tsbuild
 bun_script_test(
     name = "typecheck_app",
     size = "small",
+    before = _WITH_DECLARATIONS,
     command = [
         "bun",
         "x",
@@ -671,7 +674,7 @@ bun_script_test(
         "web/tsconfig.app.json",
         "--noEmit",
     ],
-    data = _TYPECHECK_WEB_DATA,
+    data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:2700"],
     tools = ["node"],
@@ -774,6 +777,7 @@ _BUILD_LABELS = [
     "//packages/proof-editor:LICENSE",
     "//packages/proof-editor:srcs",
     "//scripts:third-party-notices.ts",
+    "//skills:owner_proxy_receipt_readers",
 ]
 
 _BUILD_DATA = _LOCAL_BUILD_DATA + _BUILD_LABELS

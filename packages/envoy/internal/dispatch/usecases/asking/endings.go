@@ -233,22 +233,23 @@ func (a *Asks) closeOnce(
 func (a *Asks) settle(
 	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string, ending asks.Ending, who model.Actor, mention func(asks.Ask) error,
 ) (asks.Ask, *model.Event, error) {
+	var appended *model.Event
 	settled, event, err := asks.Settle(ctx, ledger.Asks, lock, askID, ending.Beside(func(settled asks.Ask) error {
 		if mention != nil {
 			if err := mention(settled); err != nil {
 				return err
 			}
 		}
-		return dismissOwnReply(ctx, ledger, settled, who)
+		return dismissOwnReply(ctx, ledger, settled, who, func() int64 { return appended.ID })
 	}))
 	if err != nil {
 		return asks.Ask{}, nil, err
 	}
-	appended, err := a.appendAskEvent(ledger, event)
+	appended, err = a.appendAskEvent(ledger, event)
 	return settled, appended, err
 }
 
-func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask, who model.Actor) error {
+func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask, who model.Actor, eventID func() int64) error {
 	login := threads.DirectLogin(who)
 	if login == "" {
 		return nil
@@ -262,8 +263,20 @@ func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask,
 	default:
 		return nil
 	}
-	return ledger.Queue(func(b *store.WriteBatch) error {
-		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { accesslog.NoteInboxDismissed(ctx, count) })
+	var dismissalWritten bool
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(updated bool, dismissed int) {
+			dismissalWritten = updated
+			accesslog.NoteInboxDismissed(ctx, dismissed)
+		})
+		return nil
+	}); err != nil {
+		return err
+	}
+	return ledger.AfterWrites(func(b *store.WriteBatch) error {
+		if dismissalWritten {
+			threads.LinkOwnReplyDismissal(b, login, settled.ID, endedAt, eventID())
+		}
 		return nil
 	})
 }

@@ -1361,6 +1361,7 @@ function apiPathProblem(value: unknown): string | undefined {
     return `path ${named} requires method POST.`;
   const readOnly =
     path === "/auth/whoami" ||
+    route === "/api/v2/me/answers" ||
     /^\/api\/v2\/events\/[1-9]\d*$/.test(route) ||
     /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/my-answers$/.test(route);
   if (readOnly && method !== undefined) return `path ${named} requires a GET.`;

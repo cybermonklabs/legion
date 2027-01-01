@@ -34,6 +34,9 @@
         "string"
       ]
     },
+    "event_id": {
+      "type": "integer"
+    },
     "kind": {
       "type": "string"
     },

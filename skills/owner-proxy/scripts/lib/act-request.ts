@@ -1,0 +1,113 @@
+import { createHash } from "node:crypto";
+import type { ActWrite } from "./act-types.ts";
+import type { ProxyConfig } from "./config.ts";
+import { asObject, field, stringField } from "./json.ts";
+
+export const credentialEnv = "OWNER_PROXY_ACT_CREDENTIAL";
+
+export class ActAuthError extends Error {
+  override name = "ActAuthError";
+}
+
+export function dispatchOrigin(value = process.env.DISPATCH_URL): string {
+  const url = URL.parse(value ?? "");
+  if (
+    !url ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/" ||
+    (url.protocol !== "https:" &&
+      !(url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)))
+  ) {
+    throw new ActAuthError("DISPATCH_URL must be an HTTPS origin or a loopback HTTP origin");
+  }
+  return url.origin;
+}
+
+export async function authenticatedAct(
+  config: ProxyConfig,
+  service: "dispatch" | "github",
+  token: string,
+  judgeSession: string,
+  send = fetch
+) {
+  if (!token || (service === "github" && token.startsWith("agent-secrets-placeholder-")))
+    throw new ActAuthError("The broker did not release a usable write credential");
+  const origin = service === "dispatch" ? dispatchOrigin() : "https://api.github.com";
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: service === "github" ? "application/vnd.github+json" : "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": "owner-proxy",
+    "X-Owner-Proxy-Judge-Session": judgeSession,
+    ...(service === "github" ? { "X-GitHub-Api-Version": "2022-11-28" } : {}),
+  };
+  function request(path: string, write?: ActWrite) {
+    const target = new URL(path, origin);
+    if (
+      !path.startsWith("/") ||
+      target.origin !== origin ||
+      target.hash ||
+      target.username ||
+      target.password
+    )
+      throw new Error("Act requests must stay on the configured source origin");
+    return send(target, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(45_000),
+      ...(write ? { method: write.method, body: JSON.stringify(write.body) } : {}),
+    });
+  }
+  const identity = await request(service === "github" ? "/user" : "/auth/whoami");
+  if (!identity.ok)
+    throw new ActAuthError(`The act credential identity read returned ${identity.status}`);
+  const who: unknown = await identity.json();
+  const expected = service === "github" ? config.owner.github : config.owner.email;
+  const owner = stringField(who, "login");
+  if (owner.toLowerCase() !== expected.toLowerCase())
+    throw new ActAuthError("The released act credential belongs to a different owner");
+  const tokenId =
+    service === "dispatch"
+      ? stringField(who, "token_id")
+      : `sha256:${createHash("sha256").update(token).digest("hex")}`;
+  if (!tokenId)
+    throw new ActAuthError("Dispatch did not identify the authenticated personal token");
+  if (
+    service === "dispatch" &&
+    stringField(who, "session") &&
+    stringField(who, "session") !== judgeSession
+  )
+    throw new ActAuthError("The Dispatch credential is bound to a different session");
+  const eventHead = stringField(who, "event_head");
+  const cursor = Number(eventHead);
+  const safeHead = /^\d+$/.test(eventHead) && Number.isSafeInteger(cursor) ? cursor : undefined;
+  return { request, tokenId, eventHead: safeHead };
+}
+
+export async function decodeActRead(response: Response): Promise<unknown> {
+  if (!response.ok) throw new Error(`Act source read returned HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function writeRefusal(response: Response): Promise<string | undefined> {
+  if (response.status !== 409) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const body: unknown = await response.json().catch(() => null);
+  const code = stringField(asObject(field(body, "error")) ?? body, "code");
+  if (
+    [
+      "ASK_EDITED",
+      "ASK_CLOSED",
+      "ASK_NOT_OPEN",
+      "ASK_ALREADY_ANSWERED",
+      "REVIEW_VERSION_MOVED",
+      "APPROVAL_REQUEST_MOVED",
+    ].includes(code)
+  )
+    return code;
+}

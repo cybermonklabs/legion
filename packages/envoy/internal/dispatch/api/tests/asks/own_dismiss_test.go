@@ -33,6 +33,7 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 				switch {
 				case row.Dismisses:
 					testserver.RequireOwnDismissal(t, f, written)
+					requireOwnDismissalReceipt(t, f, written)
 					written.Person = "bob"
 				case row.Keeps:
 					testserver.RequireOwnReplyKeeps(t, f, written)
@@ -63,6 +64,50 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 	t.Run("the census reads zero differences", func(t *testing.T) {
 		apitest.RequireStoreCensusZero(t, f.Database, "after own answers, declines and replies")
 	})
+}
+
+func TestNativeAnswerDismissalRejectsAnotherAsksReceipt(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewOwnDismissFixture(t)
+	earlier := f.Answer("v1")(t)
+	answered := f.Answer("v1")(t)
+	if earlier.RootID == answered.RootID || earlier.DismissalEvent == answered.DismissalEvent {
+		t.Fatalf("the two answer writes must name distinct asks and events: earlier %+v, target %+v", earlier, answered)
+	}
+	requireOwnDismissalReceipt(t, f, answered)
+
+	replacement := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/asks/"+answered.RootID+"/answer", map[string]any{
+		"selected": []string{"Hold"}, "expected_edited_at": nil, "expected_answer_at": answered.At,
+	}, "alice")
+	apitest.RequireOwnWriteStatus(t, replacement, http.StatusOK)
+	replacementEvent := apitest.InboxDismissalEventsWritten(t, replacement, 1)[0]
+	if replacementEvent == answered.DismissalEvent {
+		t.Fatalf("the replacement reused the original receipt %d", replacementEvent)
+	}
+	answered.DismissalEvent = replacementEvent
+	requireOwnDismissalReceipt(t, f, answered)
+
+	apitest.SeedExec(t, f.Database, "point the dismissal at Alice's earlier answer on the same issue", `
+		update user_threads set dismissal_event_id = $1
+		where login = 'alice' and thread_id = $2`, earlier.DismissalEvent, answered.RootID)
+	if dismissal, listed := apitest.InboxDismissalHistory(t, f.Handler, "alice")[answered.RootID]; !listed || dismissal != nil {
+		t.Fatalf("dismissal with another ask's receipt %d = %+v (listed %v), want unknown provenance", earlier.DismissalEvent, dismissal, listed)
+	}
+
+	apitest.SeedExec(t, f.Database, "leave the dismissed ask without a receipt like a legacy mark", `
+		update user_threads set dismissal_event_id = null
+		where login = 'alice' and thread_id = $1`, answered.RootID)
+	if dismissal, listed := apitest.InboxDismissalHistory(t, f.Handler, "alice")[answered.RootID]; !listed || dismissal != nil {
+		t.Fatalf("dismissal without a receipt = %+v (listed %v), want unknown provenance", dismissal, listed)
+	}
+}
+
+func requireOwnDismissalReceipt(t *testing.T, f *testserver.OwnDismissFixture, written apitest.OwnWrite) {
+	t.Helper()
+	dismissal := apitest.InboxDismissalHistory(t, f.Handler, written.Person)[written.RootID]
+	if written.DismissalEvent <= 0 || dismissal == nil || dismissal.EventID != written.DismissalEvent || dismissal.Act != nil {
+		t.Errorf("%s's native dismissal of %s = %+v, want receipt %d with no delegation", written.Person, written.RootID, dismissal, written.DismissalEvent)
+	}
 }
 
 func requireOwnAgentReplyReadMarks(t *testing.T, f *testserver.OwnDismissFixture) {

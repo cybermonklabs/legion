@@ -91,6 +91,15 @@ func asksTourSteps() []TourStep {
 			Setup: onAsk(url.Values{"include": {"thread,mark"}}, nil), Missing: askMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/asks/{id}/my-answers", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				asked := tour.Ask(t, tour.Issue(t))
+				tour.Answer(t, asked, "A decision on this ask.")
+				return TourRequest{Path: map[string]string{"id": asked}, As: alice}
+			},
+			Missing: askMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/asks/{id}", Name: "a reword", Status: http.StatusOK,
 			Setup: onAsk(nil, map[string]any{"question": "Which way does the tour go now?", "urgency": "high"}), Missing: askMissing,
 		},

@@ -74,6 +74,7 @@ type bootConfig struct {
 	OIDCDiscoveryRetry       time.Duration
 	ServedOrigins            []string
 	FormerOrigins            []string
+	OwnerProxyLedgers        map[string]string
 	ConversationFrameOrigins []string
 	TrustedProxyRanges       []netip.Prefix
 	FileStoreBucket          string

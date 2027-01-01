@@ -81,11 +81,11 @@ const (
 	from unnest($3::uuid[], $4::bigint[]) as seen(thread_id, version)
 	where t.login = $1 and t.thread_id = seen.thread_id and t.dismissed_at is null
 	  and t.version = seen.version
-	returning t.project_key`
+	returning t.project_key, t.thread_id::text`
 	inboxRestoreThreads = `
 	update user_threads set dismissed_at = null
 	where login = $1 and thread_id = any($2::uuid[]) and dismissed_at is not null
-	returning project_key`
+	returning project_key, thread_id::text`
 )
 
 const (
@@ -212,11 +212,12 @@ func (s *Server) dismissInboxThreads(
 	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksBesideTheInbox); err != nil {
 		return 0, nil, err
 	}
-	changed, dismissed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, rows, scope)
+	var marks inboxMarkBatch
+	changed, dismissed, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, rows, scope, &marks)
 	if err != nil {
 		return 0, nil, err
 	}
-	answered, appended, err := s.commitInboxMarks(ctx, tx, changed, events)
+	answered, appended, err := s.commitInboxMarks(ctx, tx, model.CanonicalLogin(actor.ID), changed, marks)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -225,55 +226,54 @@ func (s *Server) dismissInboxThreads(
 }
 
 func (s *Server) dismissInboxThreadsIn(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
-) (int, int, []model.Event, error) {
+	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope, marks *inboxMarkBatch,
+) (int, int, error) {
 	login := model.CanonicalLogin(actor.ID)
 	read, err := readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
 	if err != nil {
-		return 0, 0, nil, err
+		return 0, 0, err
 	}
 	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
-		return 0, 0, nil, err
+		return 0, 0, err
 	}
 	if !plan.restore && len(read.agentRoots) > 0 {
 		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
-			return 0, 0, nil, err
+			return 0, 0, err
 		}
 		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read, scope.credential); err != nil {
-			return 0, 0, nil, err
+			return 0, 0, err
 		}
 	}
 
-	events := []model.Event{}
 	changed, dismissed := 0, 0
 	if len(read.threads) > 0 {
 		moved, err := writeInboxThreadMarks(
 			ctx, tx, login, read.threads, plan.markThreads, plan.writeMark(), plan.seenReplies(read)...)
 		if err != nil {
-			return 0, 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
+			return 0, 0, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
 		changed += moved.marked
 		if !plan.restore {
 			dismissed += moved.marked
 		}
 		for _, project := range moved.keys {
-			events = append(events, model.UserThreadStateUpdated.New(
+			marks.addDismissal(model.UserThreadStateUpdated.New(
 				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
-			))
+			), moved.rows[project], plan.restore)
 		}
 	}
 	if len(read.agentRoots) > 0 {
 		sessions, roots, inserted, err := s.dismissInboxAgentThreads(ctx, tx, login, plan, read)
 		if err != nil {
-			return 0, 0, nil, err
+			return 0, 0, err
 		}
 		changed += roots
 		dismissed += inserted
-		for _, session := range sessions {
-			events = append(events, userAgentStateEvent(actor, session))
+		for _, session := range slices.Sorted(maps.Keys(sessions)) {
+			marks.addDismissal(userAgentStateEvent(actor, session), sessions[session], plan.restore)
 		}
 	}
-	return changed, dismissed, events, nil
+	return changed, dismissed, nil
 }
 
 func readInboxDismissThreads(
@@ -361,7 +361,7 @@ func (read *inboxReadThreads) keepAgentRoots(keep map[string]struct{}) {
 
 func (s *Server) dismissInboxAgentThreads(
 	ctx context.Context, tx pgx.Tx, login string, plan inboxDismissPlan, read inboxReadThreads,
-) ([]string, int, int, error) {
+) (map[string][]string, int, int, error) {
 	if err := lockInboxAgentThreads(ctx, tx, login, read.agentRoots); err != nil {
 		return nil, 0, 0, err
 	}
@@ -371,15 +371,17 @@ func (s *Server) dismissInboxAgentThreads(
 		return nil, 0, 0, fmt.Errorf("dismiss the inbox's agent threads: %w", err)
 	}
 	defer rows.Close()
-	changed := map[string]struct{}{}
-	dismissed := 0
+	sessions := make(map[string][]string)
+	changed, dismissed := 0, 0
 	for rows.Next() {
 		var root string
 		var inserted bool
 		if err := rows.Scan(&root, &inserted); err != nil {
 			return nil, 0, 0, fmt.Errorf("scan a dismissed agent thread: %w", err)
 		}
-		changed[root] = struct{}{}
+		session := read.rootSessions[root]
+		sessions[session] = append(sessions[session], root)
+		changed++
 		if inserted {
 			dismissed++
 		}
@@ -387,18 +389,16 @@ func (s *Server) dismissInboxAgentThreads(
 	if err := rows.Err(); err != nil {
 		return nil, 0, 0, fmt.Errorf("dismiss the inbox's agent threads: %w", err)
 	}
-	sessions := map[string]struct{}{}
-	for root := range changed {
-		sessions[read.rootSessions[root]] = struct{}{}
-	}
 	if len(read.replies) > 0 {
 		marked, _, err := s.markInboxReadAgentReplies(ctx, tx, login, read)
 		if err != nil {
 			return nil, 0, 0, err
 		}
 		for _, session := range marked {
-			sessions[session] = struct{}{}
+			if _, exists := sessions[session]; !exists {
+				sessions[session] = nil
+			}
 		}
 	}
-	return slices.Sorted(maps.Keys(sessions)), len(changed), dismissed, nil
+	return sessions, changed, dismissed, nil
 }

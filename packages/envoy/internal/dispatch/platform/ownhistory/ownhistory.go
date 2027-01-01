@@ -41,16 +41,26 @@ func Page(r *http.Request) (limit, offset int, err error) {
 
 // Filters narrow a history. The zero value keeps every row.
 type Filters struct {
-	projects     []string
-	root         string
-	throughToken *bool
-	tokenName    string
+	projects         []string
+	root             string
+	throughToken     *bool
+	tokenName        string
+	session, tokenID *string
 
 	since, until, before *time.Time
 }
 
 // NamesRoot reports whether the filters keep only what stands under one issue.
 func (filters Filters) NamesRoot() bool { return filters.root != "" }
+
+// WithRecordedAct matches only the session and stable token ID recorded on a row, for each supplied filter.
+func (filters Filters) WithRecordedAct(session, tokenID *string) Filters {
+	filters.session, filters.tokenID = session, tokenID
+	return filters
+}
+
+// NamesAct reports whether the filters need the recorded act.
+func (filters Filters) NamesAct() bool { return filters.session != nil || filters.tokenID != nil }
 
 // V2Query names a page of a person's own history on /api/v2, and the filters that narrow it.
 type V2Query struct {
@@ -148,6 +158,7 @@ func (filters Filters) ByPlace() bool { return len(filters.projects) != 0 || fil
 // ActRecorded is true where the person acted through a token.
 type Columns struct {
 	Project, Issue, ActRecorded, TokenName, At string
+	Act                                        string
 }
 
 // Where is the condition that the filters make over a row of a history. under selects the keys of
@@ -172,6 +183,12 @@ func (filters Filters) Where(args *[]any, columns Columns, under func(root strin
 	}
 	if filters.tokenName != "" {
 		predicates = append(predicates, columns.TokenName+" = "+bind(filters.tokenName))
+	}
+	if filters.session != nil {
+		predicates = append(predicates, columns.Act+"->>'session' = "+bind(*filters.session))
+	}
+	if filters.tokenID != nil {
+		predicates = append(predicates, columns.Act+"->>'token_id' = "+bind(*filters.tokenID))
 	}
 	if filters.since != nil {
 		predicates = append(predicates, columns.At+" >= "+bind(store.MicrosecondCeiling(filters.since)))

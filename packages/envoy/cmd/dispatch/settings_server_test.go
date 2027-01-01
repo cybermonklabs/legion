@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,6 +138,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("a value of whitespace: TrustedProxyRanges = %s, want none", unset.TrustedProxyRanges)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "192.0.2.0/24,example.com"}, "DISPATCH_TRUSTED_PROXY_RANGES entry 2 of 2 must be a CIDR")
+	},
+	"DISPATCH_OWNER_PROXY_LEDGERS": func(t *testing.T) {
+		const name = "DISPATCH_OWNER_PROXY_LEDGERS"
+		boot := resolveWith(t, map[string]string{name: "ALICE=dispatch://TEST bob=dispatch://TEST-1/artifact/proxy-ledger"})
+		want := map[string]string{"alice": "dispatch://TEST", "bob": "dispatch://TEST-1/artifact/proxy-ledger"}
+		if !maps.Equal(boot.OwnerProxyLedgers, want) {
+			t.Errorf("boot ledgers = %v, want %v", boot.OwnerProxyLedgers, want)
+		}
+		if got := appContextOptions(boot, routes.AppContextOptions{}).OwnerProxyLedgers; !maps.Equal(got, want) {
+			t.Errorf("app context ledgers = %v, want %v", got, want)
+		}
+		unset := resolveWith(t, nil)
+		if len(unset.OwnerProxyLedgers) != 0 {
+			t.Errorf("unset boot ledgers = %v, want none", unset.OwnerProxyLedgers)
+		}
+		if got := appContextOptions(unset, routes.AppContextOptions{}).OwnerProxyLedgers; len(got) != 0 {
+			t.Errorf("unset app context ledgers = %v, want none", got)
+		}
+		for _, value := range []string{"alice=https://example.com/ledger", "Alice=dispatch://TEST alice=dispatch://OTHER"} {
+			refusedWith(t, map[string]string{name: value}, name)
+		}
 	},
 	"XDG_CONFIG_HOME": func(t *testing.T) {
 		configHome := filepath.Dir(filepath.Dir(writeFile(t, filepath.Join("legion", "envoy.json"),

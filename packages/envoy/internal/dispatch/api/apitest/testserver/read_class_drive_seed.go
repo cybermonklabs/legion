@@ -486,6 +486,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	}, http.StatusCreated)
 	answered := OpenAskAs(t, w.Rig.Handler, issue.Key, session, "Shall the session go on?")
 	w.Values["followedAsk"] = answered
+	w.Values["answeredAsk"] = answered
 	w.As(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
 	w.Values["ask"] = apitest.OpenAnchoredAsk(t, w.Rig.Handler, issue.Key, "spec", "after it", "Is the cut in the right place?")
 	var definition string

@@ -568,8 +568,9 @@ test("a filtered Done whose answers read failed shows that failure and does not 
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/me/answers**", (route) =>
-      route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
+    await page.route(
+      (url) => url.pathname === "/api/v2/me/answers",
+      (route) => route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
     );
     await page.goto("/?show=done&project=KEEP");
     await expect(page.getByRole("alert")).toContainText("Could not load your answers");
@@ -586,8 +587,10 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
   try {
     const page = await context.newPage();
     let refuse = true;
-    await page.route("**/api/v1/me/answers**", (route) =>
-      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+    await page.route(
+      (url) => url.pathname === "/api/v2/me/answers",
+      (route) =>
+        refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
     );
     await page.goto("/?show=done");
     const failure = page.getByRole("alert").filter({ hasText: "Could not load your answers" });
@@ -595,7 +598,7 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
     await expect(retry).toBeVisible();
     refuse = false;
     const reread = page.waitForResponse(
-      (response) => response.url().includes("/api/v1/me/answers") && response.ok()
+      (response) => new URL(response.url()).pathname === "/api/v2/me/answers" && response.ok()
     );
     await retry.focus();
     await page.keyboard.press("Enter");

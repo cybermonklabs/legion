@@ -426,7 +426,7 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
-	"POST /api/v2/asks/{id}/approval-review-corrections":                                                                "needs a closed approval with its current review receipt; TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt compares hidden and missing approvals, and TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck supplies the admitted write",
+	"POST /api/v2/asks/{id}/approval-review-corrections":                                                                "the browser correction, hidden-row and keyed-success tests use a closed approval and its current review receipt",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/machine-lookup":                                                                   "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",

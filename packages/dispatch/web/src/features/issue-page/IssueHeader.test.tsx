@@ -3577,11 +3577,34 @@ function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
   readonly restore: () => void;
 } {
   let chipReads = 0;
+  let laid: Map<Element, DOMRect> | undefined;
+  let width = room.width;
+  let narrowing = room.narrowWhenDrawn;
+  const changes = new MutationObserver(() => {
+    laid = undefined;
+  });
+  changes.observe(document.body, {
+    attributes: true,
+    attributeFilter: ["class", "style", "data-testid", "data-header-label"],
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
     if (this.matches("[data-header-label]")) chipReads += 1;
-    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
+    if (
+      changes.takeRecords().length > 0 ||
+      width !== room.width ||
+      narrowing !== room.narrowWhenDrawn
+    ) {
+      laid = undefined;
+      width = room.width;
+      narrowing = room.narrowWhenDrawn;
+    }
+    laid ??= labelsLaidOut(width, narrowing);
+    return laid.get(this) ?? new DOMRect();
   });
   const computed = window.getComputedStyle;
   const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
@@ -3602,6 +3625,7 @@ function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
   return {
     chipReads: () => chipReads,
     restore: () => {
+      changes.disconnect();
       boxes.mockRestore();
       styles.mockRestore();
     },
@@ -3615,12 +3639,22 @@ interface DrawnLabels {
 }
 
 function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
-  const laid = labelsLaidOut(room, narrowWhenDrawn);
-  const box = screen.getByTestId("issue-header-labels");
+  return drawnLabels(
+    labelsLaidOut(room, narrowWhenDrawn),
+    screen.getByTestId("issue-header-labels"),
+    screen.queryByTestId("issue-labels-left")
+  );
+}
+
+function drawnLabels(
+  laid: Map<Element, DOMRect>,
+  box: HTMLElement,
+  count: HTMLElement | null
+): DrawnLabels {
   const outer = laid.get(box) ?? new DOMRect();
   const chips = [...box.querySelectorAll("[data-header-label]")];
   return {
-    count: screen.queryByTestId("issue-labels-left")?.textContent ?? null,
+    count: count?.textContent ?? null,
     hidden: chips
       .filter((chip) => {
         const drawn = laid.get(chip);
@@ -3779,14 +3813,13 @@ interface LabelGridLine extends DrawnLabels {
 }
 
 function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number): LabelGridLine {
-  const drawn = labelsDrawn(room, narrowWhenDrawn);
   const laid = labelsLaidOut(room, narrowWhenDrawn);
   const count = screen.queryByTestId("issue-labels-left");
   const outer = laid.get(box) ?? new DOMRect();
   const counter = count === null ? undefined : laid.get(count);
   const place = counter === undefined ? "none" : counter.top > outer.bottom ? "below" : "beside";
   return {
-    ...drawn,
+    ...drawnLabels(laid, box, count),
     place,
     boxRow: outer.top > LINE.row ? 1 : 0,
     boxInvisible: box.classList.contains("invisible"),

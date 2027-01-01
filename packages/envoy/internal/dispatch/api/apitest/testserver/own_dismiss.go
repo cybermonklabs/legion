@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -312,15 +313,17 @@ func (f *OwnDismissFixture) Answer(version string) func(*testing.T) apitest.OwnW
 	return func(t *testing.T) apitest.OwnWrite {
 		ask := f.CreateAsk(t, "bob", "v1")
 		f.SeedAskWithReaderThread(t, f.Issue, ask.ID)
-		if version == "v1" {
-			apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
-		} else {
-			response := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
-				"state": "answered", "selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt,
-			}, "alice")
-			apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
+		method, path := http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer"
+		body := map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}
+		if version == "v2" {
+			method, path = http.MethodPut, "/api/v2/asks/"+ask.ID+"/state"
+			body["state"] = "answered"
 		}
-		return f.AnsweredWrite(t, ask.ID)
+		response := apitest.DispatchRequest(t, f.Handler, method, path, body, "alice")
+		apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
+		written := f.AnsweredWrite(t, ask.ID)
+		written.DismissalEvent = apitest.InboxDismissalEventsWritten(t, response, 1)[0]
+		return written
 	}
 }
 
@@ -334,17 +337,27 @@ func (f *OwnDismissFixture) Review(project, version, state string) func(*testing
 		apitest.AssignIssue(t, f.Handler, issue.Key, "bob")
 		request := apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID)
 		f.SeedAskWithReaderThread(t, issue.Key, request.ID)
-		if version == "v1" {
-			apitest.ReviewDocument(t, f.Handler, issue.PrimaryArtifactID, "alice", state, reason)
-		} else {
-			body := map[string]any{"state": state, "version": 1}
-			if reason != "" {
-				body["reason"] = reason
-			}
-			response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", body, "alice")
-			apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
+		body := map[string]any{"state": state}
+		if reason != "" {
+			body["reason"] = reason
 		}
-		return f.AnsweredWrite(t, request.ID)
+		if version == "v2" {
+			body["version"] = 1
+		}
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/"+version+"/artifacts/"+issue.PrimaryArtifactID+"/reviews", body, "alice")
+		apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
+		receipts := apitest.InboxDismissalEventsWritten(t, response, 2)
+		answers := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/asks/"+request.ID+"/my-answers", nil, "alice")
+		apitest.RequireOwnWriteStatus(t, answers, http.StatusOK)
+		written := f.AnsweredWrite(t, request.ID)
+		for _, row := range apitest.DecodeBody[core.Page[MyAnswerRowRead]](t, answers).Items {
+			if row.Current && row.AskID == request.ID && row.EventID > 0 && slices.Contains(receipts, row.EventID) {
+				written.DismissalEvent = row.EventID
+				return written
+			}
+		}
+		t.Fatalf("review of approval ask %s named events %v, want the receipt for its current answer", request.ID, receipts)
+		return apitest.OwnWrite{}
 	}
 }
 
@@ -365,7 +378,10 @@ func (f *OwnDismissFixture) Decline(version string) func(*testing.T) apitest.Own
 		if declined.State != "resolved" || declined.Resolution == nil || declined.Resolution.Kind != model.AskResolutionDeclined {
 			t.Fatalf("ask %s = state %q resolution %#v, want alice's decline", ask.ID, declined.State, declined.Resolution)
 		}
-		return apitest.OwnWrite{Person: "alice", RootID: ask.ID, At: declined.Resolution.At.Truncate(time.Microsecond)}
+		return apitest.OwnWrite{
+			Person: "alice", RootID: ask.ID, At: declined.Resolution.At.Truncate(time.Microsecond),
+			DismissalEvent: apitest.InboxDismissalEventsWritten(t, response, 1)[0],
+		}
 	}
 }
 

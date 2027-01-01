@@ -1502,7 +1502,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (done) {
       return (
-        sent.pathname === `${api}/me/answers` ||
+        sent.pathname === "/api/v2/me/answers" ||
         sent.pathname === `${api}/me/agreements` ||
         askReads.has(path) ||
         path === issueRead ||

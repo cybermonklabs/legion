@@ -14,11 +14,6 @@ export const DONE_WORDS = {
     dismissed: "Dismissed",
     replied: "Replied",
   },
-  forYou: {
-    answered: "answered through your token",
-    approved: "approved through your token",
-    changes: "requested changes through your token",
-  },
   anAgent: "An agent",
   agree: "Agree",
   agreed: "Agreed",
@@ -32,7 +27,7 @@ export const DONE_WORDS = {
   },
   answeredBy: {
     label: "Answered by",
-    agent: "An agent, through your token",
+    agent: "An agent",
     you: "You",
     chip: { agent: "an agent", you: "you" },
   },

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -533,6 +534,29 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	}
 	if answers[0] != answers[1] {
 		t.Errorf("one request was answered %s at /api/v1 and %s at /api/v2, want one answer", answers[0], answers[1])
+	}
+}
+
+func TestTheRegisteredEventDetailRefusesAnUndeclaredKey(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An ask event in the log", "A spec")
+	ask := apitest.CreateAskForEventRead(t, handler, issue.Key, "Which path should we take?", "alice")
+	testserver.SettleServed(t, served)
+	target := "/api/v2/events/" + strconv.FormatInt(*ask.OpenedEventID, 10) + "?assignee=me&kind=ask&project=TEST"
+
+	control := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	apitest.RequireTaken(t, "read the seeded event", control, http.StatusOK)
+	if event := apitest.DecodeBody[model.Event](t, control); event.ID != *ask.OpenedEventID {
+		t.Fatalf("%s returned event %d, want %d", target, event.ID, *ask.OpenedEventID)
+	}
+
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target+"&zz_undeclared=1", nil, "alice")
+	refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+	want := []string{"assignee", "exclude_project", "exclude_question_prefix", "kind", "project", "session"}
+	if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
+		refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
+		t.Fatalf("%s with an undeclared key: %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", target, response.Code, response.Body, want)
 	}
 }
 

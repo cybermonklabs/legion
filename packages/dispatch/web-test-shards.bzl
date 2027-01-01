@@ -14,7 +14,7 @@ _CONFIG = [
     "web/tsconfig.test.json",
 ]
 
-def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = []):
+def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [], timings = None):
     """Run only the named files, with the closure copied at its workspace paths."""
     closure = name + "_closure"
     e2e_import_closure(
@@ -39,12 +39,14 @@ def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [])
         dynamic_readers = WEB_DYNAMIC_READERS,
         unit_reads = WEB_READS,
     )
+    timing_args = [] if timings == None else ["--timings=" + timings]
+    timing_data = [] if timings == None else [timings]
     bun_test(
         name = name,
         size = size,
         srcs = files,
-        bun_args = bun_args + files,
-        data = _CONFIG,
+        bun_args = timing_args + bun_args + files,
+        data = _CONFIG + timing_data,
         overlay = ":" + closure,
         script = "test:web",
         tags = tags,
@@ -74,6 +76,7 @@ def web_test_shards(name, files, srcs, small = []):
             srcs = srcs,
             tags = ["cpu:4", "resources:memory:2800"],
             size = "small" if directory in small else "medium",
+            timings = "web/issue-page-test-timings.json" if directory == "web/src/features/issue-page" else None,
         )
         labels.append(":" + target)
     web_test_shard(

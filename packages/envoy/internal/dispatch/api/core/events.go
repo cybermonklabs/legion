@@ -33,12 +33,20 @@ const (
 	MaxEventReplay = 1000
 )
 
-const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+// EventProjectSQL gives the project of an event joined to its issue and document.
+const EventProjectSQL = `coalesce(e.project_key, i.project_key, ar.project_key)`
+
+const eventHeaderColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(` + EventProjectSQL + `, ''), e.seq, e.type, e.actor, e.notify, e.created_at`
+
+const eventColumns = eventHeaderColumns + `, e.payload`
 
 const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+// EventOwnersSQL joins each event to its issue and document.
+const EventOwnersSQL = eventFrom
 
 const EventSelect = eventColumns + eventFrom
 

@@ -26,6 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
+const (
+	sightAskEventRead  = "GET /api/v2/events/{id}"
+	sightAskEventQuery = "assignee=me&kind=ask"
+)
+
 var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
@@ -418,6 +423,13 @@ func holdSightWalkPart(t *testing.T) {
 			continue
 		}
 		w.reads(route)
+		if name == sightAskEventRead {
+			target := "/api/v2/events/" + f.WalkValues[name+" {id}"] + "?" + sightAskEventQuery
+			for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
+				apitest.RequireRefused(t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login),
+					http.StatusNotFound, apicode.NotFound.Name())
+			}
+		}
 		switch strings.TrimPrefix(sightVersionless(name), "GET /api/v1") {
 		case "/agents/{session_id}/stream/history":
 			w.histories(route)
@@ -465,23 +477,37 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	w.walked, w.last = walked+hooks, "its writes"
 	w.walkWrites(part, seenHub)
-	const eventDetail = "GET /api/v2/events/{id}"
-	if mine[eventDetail] {
-		if len(f.WalkCalls[eventDetail]) != 1 {
-			t.Fatalf("sight walk has %d planted event requests, want one", len(f.WalkCalls[eventDetail]))
+	if mine[sightAskEventRead] {
+		if len(f.WalkCalls[sightAskEventRead]) != 1 {
+			t.Fatalf("sight walk has %d planted event requests, want one", len(f.WalkCalls[sightAskEventRead]))
 		}
-		call := f.WalkCalls[eventDetail][0]
+		id := f.WalkValues[sightAskEventRead+" {id}"]
+		if id == "" {
+			t.Fatal("sight walk has no Inbox question opening event")
+		}
+		calls := []apitest.SightCall{
+			f.WalkCalls[sightAskEventRead][0],
+			{Target: "/api/v2/events/" + id + "?" + sightAskEventQuery, Held: id, Sent: []string{id}},
+		}
 		read := func(call apitest.SightCall) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, call.Target, nil, apitest.SightControl)
 		}
-		apitest.RequireTaken(t, "read the hidden event as its listed assignee", read(call), http.StatusOK)
+		for _, call := range calls {
+			apitest.RequireTaken(t, "read the private event as its listed assignee", read(call), http.StatusOK)
+		}
 		apitest.RequireTaken(t, "remove the assignee's project access", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete,
 			"/api/v2/projects/"+apitest.SightHidden+"/access/persons/"+apitest.SightControl, nil, "alice"), http.StatusOK)
-		hidden, missing := read(call), read(f.NobodysCall(call))
-		apitest.RequireRefused(t, hidden, http.StatusNotFound, apicode.NotFound.Name())
-		if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
-			t.Errorf("the unlisted assignee reads %d %s at the hidden event and %d %s at a missing event",
-				hidden.Code, hidden.Body, missing.Code, missing.Body)
+		for _, call := range calls {
+			missingCall := f.NobodysCall(call)
+			if missingCall.Target == call.Target {
+				t.Fatalf("missing event control still names the planted event at %s", call.Target)
+			}
+			hidden, missing := read(call), read(missingCall)
+			apitest.RequireRefused(t, hidden, http.StatusNotFound, apicode.NotFound.Name())
+			if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+				t.Errorf("the unlisted assignee reads %d %s at the hidden event and %d %s at a missing event",
+					hidden.Code, hidden.Body, missing.Code, missing.Body)
+			}
 		}
 	}
 	w.sound("its last requests")

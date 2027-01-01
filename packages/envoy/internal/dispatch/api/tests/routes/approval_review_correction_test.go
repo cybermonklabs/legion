@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -91,6 +92,91 @@ func TestClosedApprovalCorrectionWritesAnswerAndAllNamedReviews(t *testing.T) {
 	}
 }
 
+func TestClosedApprovalCorrectionByBrowserAfterSessionlessDelegation(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "VER", "Correct a sessionless approval", "A spec\n")
+	requested := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.PrimaryArtifactID), nil, "bob")
+	apitest.RequireTaken(t, "open approval request in the browser", requested, http.StatusCreated)
+	request := apitest.DecodeBody[apitest.ApprovalRequestAsk](t, requested)
+	if request.Ask == nil {
+		t.Fatal("no approval request")
+	}
+	askID := request.Ask.ID
+	token := apitest.MintPersonalToken(t, handler, "alice", "sessionless-approval", []string{model.ScopePerson, model.ScopeApprove})
+	answered := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
+		map[string]any{"selected": []string{"Approve"}, "expected_edited_at": nil}, token.Token)
+	apitest.RequireTaken(t, "approve with the sessionless token", answered, http.StatusOK)
+	ask := testserver.ReadBlockAsk(t, handler, askID)
+	if ask.Author.Kind != "user" || ask.Author.ID != "bob" || ask.Author.Act != nil || ask.Answer == nil {
+		t.Fatalf("ask = %+v, want a browser author and an answer", ask)
+	}
+	apitest.RequireActingToken(t, "original answer", ask.Answer.Act, "", token, model.ScopePerson, model.ScopeApprove)
+	id := issue.PrimaryArtifactID
+	reviews := apitest.ListReviews(t, handler, id)
+	if len(reviews) != 1 || reviews[0].AskID == nil || *reviews[0].AskID != askID {
+		t.Fatalf("reviews = %+v, want one review for %s", reviews, askID)
+	}
+	apitest.RequireActingToken(t, "original review", reviews[0].Actor.Act, "", token, model.ScopePerson, model.ScopeApprove)
+	body := map[string]any{
+		"expected_answer_at": ask.Answer.At, "expected_edited_at": ask.EditedAt,
+		"documents": []map[string]any{{"artifact_id": id, "version": reviews[0].Version, "expected_review_id": reviews[0].ID}},
+		"state":     "changes_requested", "reason": "Please clarify the condition.",
+	}
+	f := testserver.ApprovalCorrectionFixture{Handler: handler, Issue: issue.Key, Ask: ask,
+		Path: "/api/v2/asks/" + askID + "/approval-review-corrections", Body: body}
+	requireUnwritten(f, t, body, "bob", http.StatusForbidden, "NOT_ANSWERER")
+	before := reviewEvents(t, f)
+	for _, tc := range []struct {
+		query string
+		body  map[string]any
+		code  string
+		want  int
+	}{
+		{body: body, code: "INVALID_REVIEW", want: http.StatusBadRequest},
+		{query: "?session=" + apitest.ActingSession, body: body, code: "INVALID_REVIEW", want: http.StatusBadRequest},
+		{query: "?session=" + apitest.ActingSession, body: maps.Clone(body), code: "ACTOR_SESSION_MISMATCH", want: http.StatusForbidden},
+	} {
+		if tc.code == "ACTOR_SESSION_MISMATCH" {
+			tc.body["actor"] = map[string]string{"kind": "session", "id": "another-worker"}
+		}
+		refused := apitest.AgentRequest(t, handler, http.MethodPost, f.Path+tc.query, tc.body, token.Token)
+		code, _ := testserver.RefusalOf(t, refused)
+		if refused.Code != tc.want || code != tc.code {
+			t.Fatalf("token correction = %d %s, want %d %s", refused.Code, refused.Body.String(), tc.want, tc.code)
+		}
+	}
+	if after := reviewEvents(t, f); !slices.Equal(after, before) {
+		t.Fatalf("refused token corrections wrote events: before %v, after %v", before, after)
+	}
+
+	corrected := apitest.DispatchRequest(t, handler, http.MethodPost, f.Path, body, "alice")
+	apitest.RequireTaken(t, "correct as the browser without a worker session", corrected, http.StatusCreated)
+	latest := testserver.ReadBlockAsk(t, handler, askID)
+	if latest.Answer == nil || latest.Answer.User != "alice" || latest.Answer.Act != nil ||
+		!latest.Answer.At.After(ask.Answer.At) || !slices.Equal(latest.Answer.Selected, []string{"Request changes"}) {
+		t.Fatalf("corrected answer = %+v, want alice's browser correction", latest.Answer)
+	}
+	updated := apitest.ListReviews(t, handler, id)
+	if len(updated) != 2 || updated[0].Actor.Kind != "user" || updated[0].Actor.ID != "alice" ||
+		!updated[0].Actor.Proven || updated[0].Actor.Act != nil || updated[0].State != "changes_requested" ||
+		updated[1].ID != reviews[0].ID {
+		t.Fatalf("reviews = %+v, want alice's browser review followed by the original delegated review", updated)
+	}
+	after := reviewEvents(t, f)
+	var history model.AskAnsweredEventPayload
+	if len(after) != len(before)+2 {
+		t.Fatalf("events before = %d, after = %d, want a correction and a replacement review", len(before), len(after))
+	}
+	if err := json.Unmarshal([]byte(after[len(before)]), &history); err != nil {
+		t.Fatal(err)
+	}
+	if history.PreviousAnswer == nil || !history.PreviousAnswer.At.Equal(ask.Answer.At) {
+		t.Fatalf("correction history = %+v, want the original answer", history)
+	}
+	apitest.RequireActingToken(t, "previous answer in correction history", history.PreviousAnswer.Act, "", token, model.ScopePerson, model.ScopeApprove)
+}
+
 func TestClosedApprovalCorrectionRejectsStaleReceipts(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -163,8 +249,8 @@ func requireUnwritten(f testserver.ApprovalCorrectionFixture, t *testing.T, body
 	}
 	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, f.Path, body, login)
 	got, _ := testserver.RefusalOf(t, response)
-	if response.Code != status || got != code {
-		t.Fatalf("correction = %d %s, want %d %s", response.Code, response.Body.String(), status, code)
+	if response.Code != status || got != code || response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		t.Fatalf("correction = %d %s %s, want a %d %s problem", response.Code, response.Header().Get("Content-Type"), response.Body.String(), status, code)
 	}
 	after := reviewEvents(t, f)
 	if !slices.Equal(before, after) {

@@ -186,6 +186,11 @@ const READS = {
   projectDefaultAssignees: { key: projectDefaultAssigneesQuery().queryKey },
   projectList: { key: projectIssuesQuery("CORE", []).queryKey },
   projects: { key: projectsQuery().queryKey },
+  proxyLedger: { key: ["me", "proxy-receipts", "alice", "dispatch://CORE"] },
+  proxyLedgerDoc: {
+    key: ["me", "proxy-receipts", "alice", "dispatch://CORE-1/artifact/proxy-record"],
+  },
+  proxyLedgerElsewhere: { key: ["me", "proxy-receipts", "alice", "dispatch://OTHER"] },
   referenceTargets: {
     key: ["reference-targets", ["dispatch://CORE-1/comment/comment-1", "dispatch://CORE-1/spec"]],
   },
@@ -1307,7 +1312,29 @@ const rules: Record<string, Rule> = {
   "a version of a project document refreshes that document's summary and page alone": {
     event: event("artifact.version", { artifact_id: "artifact-1", name: "Plan" }, documentOwner),
     refreshes: ["docSummary", "documentPage"],
-    spares: ["otherDocSummary", "otherDocumentPage", "projects", "inbox", "detail", "summary"],
+    spares: [
+      "otherDocSummary",
+      "otherDocumentPage",
+      "projects",
+      "inbox",
+      "detail",
+      "summary",
+      "proxyLedger",
+    ],
+  },
+  "a receipt appended to a project ledger refreshes the open proxy filter": {
+    event: event(
+      "artifact.version",
+      { artifact_id: "artifact-1", name: "owner-proxy-record-2026-10-08.md" },
+      documentOwner
+    ),
+    refreshes: ["proxyLedger"],
+    spares: ["proxyLedgerDoc", "proxyLedgerElsewhere"],
+  },
+  "a version of an issue's ledger refreshes the filter using that issue document": {
+    event: event("artifact.version", { artifact_id: "artifact-3", name: "proxy record" }),
+    refreshes: ["proxyLedgerDoc"],
+    spares: ["proxyLedger", "proxyLedgerElsewhere"],
   },
   "a comment anchored in a project document refreshes that document's panel": {
     event: event(
