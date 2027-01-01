@@ -489,24 +489,25 @@ export function OpenAgentsColumn({
       </>
     );
     body = compact ? (
-      <AppDialog
-        backdrop={50}
-        className={`flex flex-col p-2 ${railBorder} ${railBg} ${railText}`}
-        data-testid="open-agents-sheet"
-        initialFocusRef={toggle}
-        label="Open agents"
-        onClose={onSheetClose}
-        padded={false}
-        placement="right"
-        restoreFocusTo={() =>
-          !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null
-        }
-        surface={false}
-        width="xs"
-        {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
-      >
-        {contents}
-      </AppDialog>
+      <PaletteScope name="rail">
+        <AppDialog
+          backdrop={50}
+          className="flex flex-col p-2"
+          data-testid="open-agents-sheet"
+          initialFocusRef={toggle}
+          label="Open agents"
+          onClose={onSheetClose}
+          padded={false}
+          placement="right"
+          restoreFocusTo={() =>
+            !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null
+          }
+          width="xs"
+          {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
+        >
+          {contents}
+        </AppDialog>
+      </PaletteScope>
     ) : (
       <aside
         aria-label="Open agents"
