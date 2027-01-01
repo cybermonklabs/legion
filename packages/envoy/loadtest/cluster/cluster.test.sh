@@ -2861,8 +2861,7 @@ case $verb in
           exec {log_fd}< <(printf '%s\n' 'time=2026-12-22T10:00:00Z level=INFO msg="http: GET /readyz 200"' \
             'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meaning vector partitions"' \
             'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
-            'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"' \
-            ${FAKE_NO_FAST_BATCH:+'{"time":"2026-12-22T10:00:04Z","severity":"WARNING","message":"dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"}'})
+            'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"')
         fi
         log_lines=(awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v positions="$positions" -v from="$from" -v how="$how" -v most="$most" -v per="$per_second" '
           !live { second = int(NR / per); $0 = sprintf("2026-12-22T10:%02d:%02d.%09dZ ", second / 60, second % 60, NR % per) $0 }
@@ -2914,6 +2913,8 @@ case $verb in
       # each of meaning_vectors_p0_hnsw and meaning_vectors_p1_hnsw, or none with
       # FAKE_GRAPH_BUILT_NONE, among its other lines.
       *" -c envoy-dispatch ")
+        [ -z "${FAKE_NO_FAST_BATCH:-}" ] ||
+          echo '{"time":"2026-12-22T10:00:04Z","severity":"WARNING","message":"dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"}'
         echo 'time=2026-12-22T09:00:00Z level=INFO msg="http: GET /readyz 200"'
         [ -n "${FAKE_GRAPH_BUILT_NONE:-}" ] ||
           printf '%s\n' 'time=2026-12-22T09:10:00Z level=INFO msg="dispatch: built a meaning vector index" index=meaning_vectors_p0_hnsw took=12m30.25s' \
