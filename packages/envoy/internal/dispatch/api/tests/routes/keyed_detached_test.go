@@ -56,7 +56,7 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 			case <-r.Context().Done():
 			}
 			if r.Context().Err() != nil {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: "CUT_OFF", Error: "the run was cut off with its client"})
+				core.WriteJSON(w, http.StatusServiceUnavailable, apitest.RefusalAnswer{Code: "CUT_OFF", Error: "the run was cut off with its client"})
 				return
 			}
 		}

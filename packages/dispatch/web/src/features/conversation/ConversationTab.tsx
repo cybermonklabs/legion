@@ -321,15 +321,14 @@ export const ConversationTab = memo(function ConversationTab({
         <DraftOffer
           body={phone.parked.body}
           drop={{ label: "Discard my draft", press: phone.dropParked }}
-          lead={
-            <GoneReply
-              actor={phone.replyTo.actor}
-              deleted={parkedFor === "deleted"}
-              parentKind={phone.replyTo.parentKind}
-            />
-          }
           replacement={phone.parked.replacement}
-        />
+        >
+          <GoneReply
+            actor={phone.replyTo.actor}
+            deleted={parkedFor === "deleted"}
+            parentKind={phone.replyTo.parentKind}
+          />
+        </DraftOffer>
       );
   }
   const newestShown = loading ? undefined : shown.at(0);

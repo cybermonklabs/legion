@@ -41,6 +41,7 @@ import { issueQuery } from "../../api/queries";
 import type { Comment, DisplayTree, IssueDetails } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { commentDeliveries } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -1763,17 +1764,33 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
     onToggle: () => {
       toggled = true;
     },
-    renderDeliveries: (comment) =>
-      comment.id === root.id ? (
-        <button
-          onClick={() => {
-            retried = true;
-          }}
-          type="button"
-        >
-          Retry
-        </button>
-      ) : null,
+    deliveries: {
+      of: (commentId) =>
+        commentId === root.id
+          ? commentDeliveries([
+              {
+                attempt: 1,
+                comment_id: root.id,
+                created_at: new Date().toISOString(),
+                delivery: "steer",
+                duplicate: false,
+                envelope_id: null,
+                error: null,
+                reply_id: null,
+                resolve_error: null,
+                session_id: "worker-session",
+                state: "failed",
+                target: "session:worker-session",
+              },
+            ])
+          : [],
+      retry: {
+        press: () => {
+          retried = true;
+        },
+        retrying: false,
+      },
+    },
   });
 
   try {

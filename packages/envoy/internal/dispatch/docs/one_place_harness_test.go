@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -358,7 +359,7 @@ func (d *onePlaceDocument) requireRefusedAccept(t *testing.T, actor model.Actor)
 	t.Helper()
 	document := func() (tree *pmdoc.Node, encoded string) {
 		tree = liveTree(t, d.service, d.artifactID)
-		raw, err := pmdoc.EncodeTokenJSON(tree, nil)
+		raw, err := pmdoctest.EncodeTokenJSON(tree, nil)
 		if err != nil {
 			t.Fatalf("encode the document: %v", err)
 		}

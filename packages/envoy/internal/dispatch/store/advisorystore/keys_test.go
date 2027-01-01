@@ -217,7 +217,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &WorkflowTaskAttemptKeysFill:
 		return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 	case &DeliveryChangeLog:
-		return LockDeliveryChangeLog()
+		return TakeOf(&DeliveryChangeLog, Exclusive, Transaction)
 	case &LegionObservations:
 		return LockLegionObservations()
 	case &SearchItems:

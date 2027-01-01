@@ -270,7 +270,11 @@ function answerFor(
       }
     }
     if (rest === "" && (method === "GET" || method === "PATCH")) {
-      return response(issueBody(segments[3]));
+      return response(
+        query.get("include") === "check_in"
+          ? { ...issueBody(segments[3]), check_in: null }
+          : issueBody(segments[3])
+      );
     }
     if (rest === "claim") {
       return response({

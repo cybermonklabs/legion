@@ -16,14 +16,15 @@ type Program string
 
 // The programs that call /api/internal.
 const (
-	AnyProgram   Program = "any program"
-	LegionDaemon Program = "the Legion daemon"
-	WebPage      Program = "the web page"
-	LegionWorker Program = "the dispatch command of a Legion worker"
-	Launcher     Program = "the worker's launcher"
-	Worker       Program = "the worker of the launch"
-	LegionTool   Program = "the plugins' legion tool"
-	PrivacyStore Program = "a store that holds a copy"
+	AnyProgram    Program = "any program"
+	LegionDaemon  Program = "the Legion daemon"
+	WebPage       Program = "the web page"
+	LegionWorker  Program = "the dispatch command of a Legion worker"
+	Launcher      Program = "the worker's launcher"
+	Worker        Program = "the worker of the launch"
+	LegionTool    Program = "the plugins' legion tool"
+	PrivacyStore  Program = "a store that holds a copy"
+	MergeBotCheck Program = "merge-bot-check"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the
