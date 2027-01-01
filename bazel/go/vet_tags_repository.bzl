@@ -63,15 +63,24 @@ def _directive_tags(ctx, build_file, not_vet_tags):
                 out.append(tag)
     return out
 
-def _prefetch_go_files(ctx, path, names):
-    """Prime Bazel's per-file watches in parallel on large, fixed CI checkouts."""
-    if len([name for name in names if name.endswith(".go")]) < 32:
-        return
-    special = ["!", "-type", "f", "!", "-type", "d"]
-    ignored = ["-name", "node_modules", "-o", "-name", ".git"]
-    unsafe = ctx.execute(["find", str(path), "("] + special + ["-o"] + ignored + [")", "-print", "-quit"], quiet = True)
-    if unsafe.return_code == 0 and not unsafe.stdout:
-        ctx.watch_tree(path)
+def _unsafe_trees(ctx, root):
+    """The directories, relative to root, whose trees ctx.watch_tree must not read; None if find fails.
+
+    One `find` lists each symlink, other special file, `.git` and `node_modules`: watch_tree fails on
+    a symlink cycle, and a `.git` or `node_modules` holds far more than the walk reads."""
+    unsafe = ["!", "-type", "f", "!", "-type", "d", "-o", "-name", "node_modules", "-o", "-name", ".git"]
+    found = ctx.execute(["find", str(root), "("] + unsafe + [")", "-prune", "-print"], quiet = True)
+    if found.return_code != 0:
+        return None
+    prefix = str(root) + "/"
+    out = {}
+    for line in found.stdout.splitlines():
+        if not line.startswith(prefix):
+            return None
+        parts = line[len(prefix):].split("/")
+        for end in range(len(parts)):
+            out["/".join(parts[:end])] = True
+    return out
 
 def _walk(ctx, not_vet_tags):
     """(tags, files) of each Go module of the main repository, keyed by the module's directory.
@@ -87,7 +96,15 @@ def _walk(ctx, not_vet_tags):
         "cybermonklabs/legion/.github/workflows/ci.yaml",
         "cybermonklabs/legion/.github/workflows/main-cache.yaml",
     ]
-    level = [(ctx.workspace_root.realpath, "", "")]
+    root = ctx.workspace_root.realpath
+
+    # On a large, fixed CI checkout, one ctx.watch_tree per tree without an unsafe entry reads each
+    # directory and file below it in parallel, so the per-entry watches below find Bazel's values
+    # ready instead of waiting for them one at a time. Local builds keep the plain walk.
+    unsafe = _unsafe_trees(ctx, root) if prefetch else None
+
+    # (directory, its path relative to the root, its module, whether a watched tree holds it)
+    level = [(root, "", "", False)]
     level_breaks = ctx.path(Label("@bazel_tools//tools:BUILD")).dirname
     for depth in range(128):
         if not level:
@@ -95,7 +112,10 @@ def _walk(ctx, not_vet_tags):
         if depth:
             ctx.watch(level_breaks.get_child("legion-vet-tags-level-%d" % depth))  # keep: bazelbuild/bazel#30883, as in workspace_packages_repository.bzl. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
         below = []
-        for path, relative, module in level:
+        for path, relative, module, watched in level:
+            if unsafe != None and not watched and relative not in unsafe:
+                ctx.watch_tree(path)
+                watched = True
             entries = path.readdir(watch = "yes")
             names = {entry.basename: True for entry in entries}
             if "go.mod" in names:
@@ -105,19 +125,17 @@ def _walk(ctx, not_vet_tags):
             if module:
                 build_file = "BUILD.bazel" if "BUILD.bazel" in names else ("BUILD" if "BUILD" in names else None)
                 if build_file:
-                    tags[module] = tags[module] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
-                if prefetch:
-                    _prefetch_go_files(ctx, path, names)
+                    tags[module].extend(_directive_tags(ctx, path.get_child(build_file), not_vet_tags))
             for entry in entries:
                 name = entry.basename
                 if entry.is_dir:
                     if (name.startswith((".", "_")) or name in _SKIP or entry != entry.realpath):
                         continue
                     ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
-                    below.append((entry, relative + "/" + name if relative else name, module))
+                    below.append((entry, relative + "/" + name if relative else name, module, watched))
                 elif module and name.endswith(".go") and not name.startswith((".", "_")):
                     ctx.watch(entry)
-                    files[module] = files[module] + [str(entry)]
+                    files[module].append(str(entry))
         level = below
     if level:
         fail("could not walk the main repository's Go modules")
