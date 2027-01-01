@@ -342,42 +342,45 @@ test.each<[string, ClaimHolderLiveness]>([
     "live, read before",
     { holder_state: "live", last_seen: new Date(OLD_HOLDER_SEEN - 60_000).toISOString() },
   ],
-])("while an absence cannot be known, a holder the listener's list calls unresponsive reads as unknown with the time it was last seen, and its claim is not takeable, where the issue says %s", async (_, liveness) => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf(
-      [
-        runningAgent({
-          session_id: "session-one",
-          title: "Implementer",
-          last_seen: OLD_HOLDER_SEEN,
-          state: "unresponsive",
-        }),
-      ],
-      () => true
-    )
-  );
-  const view = header({ ...base, claim }, liveness);
-  try {
-    const chip = await screen.findByTestId("issue-claim");
-    expect(await within(chip).findByRole("link", { name: "Implementer" })).toBeDefined();
-    expect(
-      chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
-    ).toBe("unknown");
-    expect(within(chip).queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
-    expect(within(chip).queryByTestId("issue-claim-unresponsive")).not.toBeInTheDocument();
-    expect(within(chip).queryByTestId("issue-claim-takeable")).not.toBeInTheDocument();
-    const seen = within(chip).getByTestId("issue-claim-last-seen");
-    expect(seen).toHaveTextContent("last seen 21m ago");
-    expect(seen.querySelector("time")?.getAttribute("datetime")).toBe(
-      new Date(OLD_HOLDER_SEEN).toISOString()
+])(
+  "while an absence cannot be known, a holder the listener's list calls unresponsive reads as unknown with the time it was last seen, and its claim is not takeable, where the issue says %s",
+  async (_, liveness) => {
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const agents = spyOn(api, "listAgentStates").mockImplementation(
+      statesOf(
+        [
+          runningAgent({
+            session_id: "session-one",
+            title: "Implementer",
+            last_seen: OLD_HOLDER_SEEN,
+            state: "unresponsive",
+          }),
+        ],
+        () => true
+      )
     );
-  } finally {
-    view.unmount();
-    agents.mockRestore();
-    subscribers.mockRestore();
+    const view = header({ ...base, claim }, liveness);
+    try {
+      const chip = await screen.findByTestId("issue-claim");
+      expect(await within(chip).findByRole("link", { name: "Implementer" })).toBeDefined();
+      expect(
+        chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
+      ).toBe("unknown");
+      expect(within(chip).queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
+      expect(within(chip).queryByTestId("issue-claim-unresponsive")).not.toBeInTheDocument();
+      expect(within(chip).queryByTestId("issue-claim-takeable")).not.toBeInTheDocument();
+      const seen = within(chip).getByTestId("issue-claim-last-seen");
+      expect(seen).toHaveTextContent("last seen 21m ago");
+      expect(seen.querySelector("time")?.getAttribute("datetime")).toBe(
+        new Date(OLD_HOLDER_SEEN).toISOString()
+      );
+    } finally {
+      view.unmount();
+      agents.mockRestore();
+      subscribers.mockRestore();
+    }
   }
-});
+);
 
 function stalledRegistry(sessionID: string, lastSeen: number | undefined) {
   return {
