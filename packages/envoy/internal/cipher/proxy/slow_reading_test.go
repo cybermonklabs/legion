@@ -230,6 +230,13 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 				testwait.Until(t, "the reading to end", func() (struct{}, bool) {
 					return struct{}{}, left < watchInterval || read()
 				})
+				if reading.ended == "" && reading.want != "" {
+					// A command that has not read its answer closeBound after the cut loses it with its
+					// connection, so the clock waits for the answers.
+					awaitEnds("at the reading whose values read is refused", func(i int, call openCall) bool {
+						return i < len(dependency.open) && call.carries
+					}, read)
+				}
 				for _, what := range []string{"at the next reading", "one interval after it"} {
 					fake.Advance(left)
 					left = watchInterval
@@ -332,6 +339,9 @@ func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 			standingCall(t, r, workerPlaceholder, requests.AirlockConnection{GrantID: testGrantID}, fake.Now().Add(-age), func(*cutCall) {})
 		}
 		forward := first.Add(2 * time.Second)
+		if due := nextReadings(r.proxy)[testGrantID]; !due.Equal(forward) {
+			t.Fatalf("the next reading is due at %v once the calls have joined; want %v", due, forward)
+		}
 		fake.Set(forward)
 		awaitWatchesArmed(t, r, forward.Add(watchInterval))
 		ends(t, r, call, watchInterval)
