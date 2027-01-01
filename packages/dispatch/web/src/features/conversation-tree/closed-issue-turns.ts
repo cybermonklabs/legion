@@ -107,8 +107,9 @@ export function closedIssueTurns(
 
   const look = () => {
     clearTimeout(pause);
-    if (isAsking || left.signal.aborted) return;
+    if (left.signal.aborted) return;
     const lines = waiting();
+    if (isAsking) return;
     const due = lines.filter((line) => pauseLeft(line) <= 0);
     if (due.length > 0) {
       for (const { key } of due) heldBack.add(key);

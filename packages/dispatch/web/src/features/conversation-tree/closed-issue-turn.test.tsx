@@ -11,7 +11,7 @@ import { assembleTree } from "./assemble";
 import { keptLinesEntry } from "./kept-lines";
 import { conversationPage, KEY } from "./tree-fixtures";
 import * as stores from "./tree-line-store";
-import { keepLines, type Line, readLines } from "./tree-lines";
+import { keepLines, type Line, readLines, unsaved } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import { useClosedIssueLines } from "./useClosedIssueLines";
 import { NEW_POST_PAUSE_MS, useTreeLines } from "./useTreeLines";
@@ -345,6 +345,64 @@ for (const [state, happenings] of Object.entries(SENT_AT_THE_TURN)) {
           expect(tab.now().live, "the line stays open").toBe(IT);
         }
         other?.close();
+      });
+    });
+  }
+}
+
+const WHILE_OUT: Readonly<Record<string, readonly boolean[]>> = {
+  "closes again": [true],
+  "closes and opens again": [true, false],
+  "closes, opens and closes again": [true, false, true],
+  "stays open": [],
+};
+
+const ONCE = { keys: 1, sends: 1 };
+const REPEATED_BY_THE_STORE = { keys: 1, sends: 2 };
+const AGAIN = { keys: 2, sends: 2 };
+
+const SENT_IN_ALL: Readonly<Record<string, Readonly<Record<Answer, typeof ONCE>>>> = {
+  "closes again": { closed: ONCE, lost: REPEATED_BY_THE_STORE, refused: ONCE, stored: ONCE },
+  "closes and opens again": {
+    closed: AGAIN,
+    lost: REPEATED_BY_THE_STORE,
+    refused: ONCE,
+    stored: ONCE,
+  },
+  "closes, opens and closes again": {
+    closed: ONCE,
+    lost: REPEATED_BY_THE_STORE,
+    refused: ONCE,
+    stored: ONCE,
+  },
+  "stays open": { closed: ONCE, lost: REPEATED_BY_THE_STORE, refused: ONCE, stored: ONCE },
+};
+
+for (const [what, answers] of Object.entries(SENT_IN_ALL)) {
+  for (const [how, { keys, sends }] of Object.entries(answers)) {
+    test(`a question is out after its issue opened, the issue ${what}, and the answer is "${how}": ${sends} sent under ${keys} key(s)`, async () => {
+      await onIssue([refusedByClosing], async ({ answerAll, grant, out }) => {
+        const tab = openTab(true);
+        tab.setClosed(false);
+        await grant();
+        expect(out).toHaveLength(1);
+        for (const isClosed of WHILE_OUT[what] ?? []) {
+          tab.setClosed(isClosed);
+          await tick(0);
+        }
+        expect(out, "one request is out at a time").toHaveLength(1);
+        await answerAll(how as Answer);
+        await tick(NO_ANSWER_MS);
+        await answerAll();
+        await tick(NO_ANSWER_MS);
+        expect({ keys: new Set(out.map(({ key }) => key)).size, sends: out.length }).toEqual({
+          keys,
+          sends,
+        });
+        const isLeft = tab.now().lines.some((each) => each.key === IT && unsaved(each));
+        expect(isLeft, "the words are stored, or stand as not saved").toBe(
+          how === "refused" || (how === "closed" && sends === 1)
+        );
       });
     });
   }
