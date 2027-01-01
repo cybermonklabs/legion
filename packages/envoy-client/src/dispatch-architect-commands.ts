@@ -252,7 +252,15 @@ async function askDaemon(
         : `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags.issue} in Dispatch before you run the command again.`
     );
   let nonce: string | undefined;
+  let late = "did not answer in time";
   for (;;) {
+    const proof = await key.proof({ method: request.method, url, ...(nonce && { nonce }) });
+    // Every path to the next request comes past here, and nothing so far has changed the daemon.
+    if (now() >= deadline) {
+      throw new NotDone(
+        `the Legion daemon ${late}. Nothing was done. Run the command again later.`
+      );
+    }
     let response: Response;
     try {
       response = await fetchImpl(url, {
@@ -260,7 +268,7 @@ async function askDaemon(
         redirect: "error",
         signal: AbortSignal.timeout(ANSWER_MS),
         headers: {
-          DPoP: await key.proof({ method: request.method, url, ...(nonce && { nonce }) }),
+          DPoP: proof,
           ...(request.body && { "Content-Type": "application/json" }),
         },
         ...(request.body && { body: JSON.stringify(request.body) }),
@@ -268,10 +276,8 @@ async function askDaemon(
     } catch (error) {
       if (!neverSent(error)) throw uncertain(error);
       await sleep(Math.max(0, Math.min(RETRY_MS, deadline - now())));
-      if (now() < deadline) continue;
-      throw new NotDone(
-        `the Legion daemon takes no connection: ${messageFor(error)}. Nothing was done. Run the command again later.`
-      );
+      late = `takes no connection: ${messageFor(error)}`;
+      continue;
     }
     let text: string;
     try {

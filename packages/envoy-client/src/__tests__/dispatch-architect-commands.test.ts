@@ -271,8 +271,8 @@ describe("the architect's commands at the Legion daemon", () => {
       { code: "USE_DPOP_NONCE", error: "sign the request again" },
       { status: 401, headers: { "DPoP-Nonce": nonce } }
     );
-  /** Closes ACME-1 at a daemon that gives `answers` in turn. Time passes only while the command sleeps. */
-  async function close(answers: readonly (() => Response)[]) {
+  /** Closes ACME-1 at a daemon that gives `answers` in turn. Time passes while the command sleeps, and by what an answer takes. */
+  async function close(answers: readonly ((takes: (ms: number) => void) => Response)[]) {
     let at = 0;
     let err = "";
     let out = "";
@@ -298,7 +298,9 @@ describe("the architect's commands at the Legion daemon", () => {
           sent.push({ at, nonce: proof.nonce });
           const answer = answers[Math.min(sent.length, answers.length) - 1];
           if (answer === undefined) throw new Error("no answer is left");
-          return answer();
+          return answer((ms) => {
+            at += ms;
+          });
         },
       }
     );
@@ -316,6 +318,25 @@ describe("the architect's commands at the Legion daemon", () => {
     expect(sent.length).toBeGreaterThan(10);
     expect(Math.max(...sent.map(({ at }) => at))).toBeLessThan(50_000);
   });
+
+  for (const [answered, requests] of [
+    [49_999, 2],
+    [50_000, 1],
+    [50_001, 1],
+  ] as const) {
+    test(`a challenge that comes after ${answered} ms is answered: ${requests === 2}`, async () => {
+      const { code, err, sent } = await close([
+        (takes) => {
+          takes(answered);
+          return challenge("n-1");
+        },
+        () => Response.json({}),
+      ]);
+      expect(sent).toHaveLength(requests);
+      expect(code).toBe(requests === 2 ? 0 : 1);
+      if (requests === 1) expect(err).toContain("Nothing was done. Run the command again later.");
+    });
+  }
 
   test("a connection refused after the daemon's challenge sends the same nonce again", async () => {
     const { code, sent } = await close([
