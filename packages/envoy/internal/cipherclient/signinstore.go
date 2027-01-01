@@ -289,12 +289,12 @@ func (s SignInStore) Read(path string) (SignInRecord, error) {
 }
 
 func (s signInDirectory) read(name string) (SignInRecord, error) {
-	file, err := s.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := s.root.Open(name)
 	if err != nil {
 		return SignInRecord{}, fmt.Errorf("open a sign-in in %s: %w", SignInStoreName, redact.File(err))
 	}
 	defer file.Close()
-	raw, info, err := readOpenedFile(file, dispatchCredentialFileLimit)
+	raw, info, err := readOpenedFile(file, 1<<40)
 	switch {
 	case errors.Is(err, errDispatchFileNotRegular) || errors.Is(err, syscall.EISDIR):
 		return SignInRecord{}, fmt.Errorf("a sign-in in %s is not a regular file", SignInStoreName)
