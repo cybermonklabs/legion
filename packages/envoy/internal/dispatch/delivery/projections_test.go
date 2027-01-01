@@ -74,8 +74,8 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 // A webhook that stores a pull request's head row, and a settlement that marks its issues' check
 // states owed, each add one sample, from the stream's store of the webhook to the commit. A copy
 // older than the stored head writes no row and adds none, and neither does a message whose store
-// time the intake does not know. A settlement handed back because its mark was not written adds
-// its one sample on its redelivery.
+// time the intake does not know. A settlement of the merged pull request that is handed back
+// because its mark was not written adds its one sample on its redelivery.
 func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -128,6 +128,9 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 		}
 	}
 
+	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
+		t.Fatalf("merge the pull request: %v", err)
+	}
 	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
 	settled.SourceEventID = "the settlement"
 	failing.failMatching(settled.SourceEventID, writesOwedMark)

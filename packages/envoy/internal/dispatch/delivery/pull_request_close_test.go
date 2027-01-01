@@ -114,22 +114,22 @@ func TestAMergeAndASettledCheckStoreNoCIRuns(t *testing.T) {
 			t.Errorf("after the merge of #%d: its delivery for %s, with the key its title names, is stored %t, %v; want it stored", number, marksIssue, delivered, err)
 		}
 	}
-	publish := func(number int, changes map[string]string) {
+	publish := func(delivery string, number int, changes map[string]string) {
 		t.Helper()
 		envelope := withTestIDs(mergeEnvelope(number, heads[number]), marksRepo, number)
 		envelope["head_repo"] = marksRepo
 		maps.Copy(envelope, changes)
-		publishDelivery(t, client, toolsPullRequest(number), testID(t), envelope)
+		publishDelivery(t, client, toolsPullRequest(number), delivery, envelope)
 		awaitAcknowledged(t, client)
 	}
 	open := func(number int) {
 		t.Helper()
-		publish(number, map[string]string{"action": "opened", "state": "open", "merged": "false", "updated_at": "2026-12-01T09:00:00Z"})
+		publish(testID(t), number, map[string]string{"action": "opened", "state": "open", "merged": "false", "updated_at": "2026-12-01T09:00:00Z"})
 		clearMarks(t, r.ctx, r.pool)
 	}
-	merge := func(number int) {
+	merge := func(delivery string, number int) {
 		t.Helper()
-		publish(number, nil)
+		publish(delivery, number, nil)
 		if state, head := headState(t, r.ctx, r.pool, number); state != "merged" || head != heads[number] {
 			t.Errorf("the merge of #%d stored it %s at %.7s, want merged at %.7s", number, state, head, heads[number])
 		}
@@ -139,15 +139,26 @@ func TestAMergeAndASettledCheckStoreNoCIRuns(t *testing.T) {
 	open(first)
 	settleChecks(t, client, first, heads[first])
 	wantMarked("the settled check of the open #101")
-	merge(first)
+	firstMerge := testID(t)
+	merge(firstMerge, first)
 	wantMarked("the merge of #101")
 	wantNoRuns("the merge of #101")
 	settleChecks(t, client, first, heads[first])
 	wantNoRuns("the settled check of the merged #101")
+	for _, delivery := range []string{firstMerge, testID(t)} {
+		merge(delivery, first)
+		wantNoRuns("the repeated merge of #101 in delivery " + delivery)
+	}
+	if kept := owedCount(t, r.ctx, r.pool); kept != 0 {
+		t.Errorf("after the repeated merges of #101: %d events are kept, want none", kept)
+	}
 
 	open(second)
+	if reads := recordReads.Sent(); reads != 0 {
+		t.Errorf("the intake read the listener's CI record %d times for the events of #101, want none", reads)
+	}
 	recordReads.Arm(1)
-	merge(second)
+	merge(testID(t), second)
 	wantMarked("the merge of #102 while a read of the listener's CI record is not answered")
 	wantNoRuns("the merge of #102")
 	if back := messagesOf(logs(), eventHandedBackLine); len(back) != 0 {

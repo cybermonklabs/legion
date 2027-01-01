@@ -344,12 +344,27 @@ func TestAKeptMergeWhoseHeadCannotBeStoredIsGivenUp(t *testing.T) {
 	oweEnvelope(t, ctx, pool, eventGUID(firstEventNumber), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "the database was away")
 	refuseHeadValues(t, pool, 42)
 
+	var pullRefused atomic.Bool
+	gitHub := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if pullRefused.Load() && req.URL.Path == "/repos/acme/widgets/pulls/42" {
+			http.Error(w, "the test refuses the read", http.StatusBadGateway)
+			return
+		}
+		fake.mux.ServeHTTP(w, req)
+	}})
 	var logs logtest.Buffer
 	outcomes := NewEventOutcomes(metrics.New())
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).CountOutcomes(outcomes)
+	reconcile := NewReconcile(pool, gitHub, events.NewBroker(), NewAttributor()).CountOutcomes(outcomes)
 	reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
+	pullRefused.Store(true)
 	reconcile.runOnce(ctx)
+	if saved, counted := owedCount(t, ctx, pool), outcomes.counts(); saved != 1 || len(counted) != 0 {
+		t.Fatalf("while GitHub refuses the read of the merge, %d events are kept and the counts of what was not applied are %v; want the merge kept and no count\n%s", saved, counted, logs.String())
+	}
 
+	pullRefused.Store(false)
+	replayAtOnce(t, pool)
+	reconcile.runOnce(ctx)
 	if saved := owedCount(t, ctx, pool); saved != 0 {
 		t.Errorf("%d events are kept, want none", saved)
 	}
