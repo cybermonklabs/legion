@@ -1039,6 +1039,10 @@ The four share one module, which pins their dependency versions, and one image; 
   This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
 
+- A write that removes a block of a comment, a message or an ask deletes the links that the block held, in the same transaction.
+  The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
+  The rule does not cover `block_refs`, the links of a document's blocks.
+
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
   An edit also records, under a negative `place`, a session that left the thread, or that only a document credits on a claimed issue, where an earlier mention of its comment has not reached that session.
   A mention of a role counts for a session from the first attempt that names that session.
@@ -1908,7 +1912,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  One read runs on a server's request pool: which events of a page the reader of a live socket may see, for a reader who does not see every row (`hiddenEvents`).
+  The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
+  What decides about a row, and what all views share, stays with the owner.
+  The document socket reads all as the owner, because all sockets of a document share its text.
   Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   The two pools divide the shared pool between them (`store.divideShared`).
   Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).
@@ -3753,7 +3759,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only `message.created`, `message.answered`, `message.edited` and `message.deleted` say what the message is; every other event of a message says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
   One that says what became of a delivery to a role (`contracts.DispatchReceiptEventTypes`) needs a reader who sees each project that the role's name gives (`access.ReadsDelivery`), because it tells whether anybody holds the role; the session that the delivery reached reads its own.
   A read that answers with something visible because of a message goes by the same rule: `GET /agents/{session_id}/answers?after=` names an item only for an event that the reader may read, and an agent's conversations stand in the order of the newest answer that they may read.
-  A person's mark on an agent goes by whether the reader sees the agent (`access.SessionClause`).
+  A person's mark on an agent goes, for a full member, by whether the reader sees the agent (`access.SessionClause`), and a limited member gets only their own, because the row policies give an event without a project to full members.
   The person who made a mark always gets it at their own sign-in, also for an agent that is hidden from them or does not exist, so that their own pages agree and the two cases look the same.
   An agent of that person gets the mark as every other reader does, whatever scope its credential holds.
   A limited member gets a person's mark on an issue or a thread (`user_state.updated`, `user_thread_state.updated`) only if it is their own, because it tells what that person reads.
@@ -3765,9 +3771,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One statement answers for all events of a page that need it (`hiddenEvents`, `internal/dispatch/api/access/live_events.go`), and a view that gets no answer ends, so no event is left out in silence.
   The one exception is a `plan.recorded` that does not decode: a reader who may not see every row does not get it, and only the server's log says so.
   The server cannot take out of such a plan what that reader may not see, and a view that ended there would meet the same event again each time its page subscribed again.
-  For a reader who does not see every row that statement runs on the request pool, where the row policies can leave an event out of the answer: an event without an answer there counts as hidden.
+
+- For a reader who does not see every row, an events view reads which events that reader may see, each event (`ReadEventRowsFor`) and what its events name (`ReadEventNames`) on the request pool, where the row policies can leave an event out: one without an answer there, or gone from the log, counts as hidden.
+  The events that arrive come from the relay, which all views share, so such a reader's view reads their content again, one page for all that wait.
+  A page's events come from one snapshot, with which event opened a question and whether a post was edited or deleted.
+  Other statements read whom `thread_logins` may name, the events that the server reads, which events the reader may see and what the events name.
+  A reader who sees every row gets the events as the relay and the log have them, with no statement on the request pool.
   On the system pool an event without an answer ends the view.
-  The replay and the catch-up read and count their events as the server, and leave out what the reader may not see only after that, so a hidden newest event costs a reader none of the older ones.
+  The replay and the catch-up take the positions of their events, and the events that change access, as the server, so a hidden event leaves no gap and a hidden newest event costs a reader none of the older ones.
+  The view keeps a few more answers of the server, because the policies would turn them round or take them from a reader who gets them:
+  the agents that the reader may not see (`HiddenAgents`), the issues that a recorded plan names, whom an event's `thread_logins` may name to a limited member, which event opened a question, whether a post was edited or deleted, a `github_repository.invalidated`, and a person's own mark on an agent.
+  A limited member's page gets the `thread_logins` that the lists of events give them (`filterEventThreadLogins`): only people whom an item of the event's project names.
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 
@@ -3782,6 +3796,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A subscriber whose sight changed otherwise goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
   Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
   The log of the deliveries has the changes of every project, so a subscriber who misses one is told `0` for its position and no time for its last change.
+  For a reader who does not see every row, the build of a view reads its cards, titles and waits on the request pool, as that reader (`contentPool`).
+  Which issue keys a view may name, what places a card, how many facts an issue's runs have and the priority of an issue, which can come from a hidden one, are read as the tables' owner, because a hidden row would change these answers for a row that the reader sees.
+  A view of a reader who sees every row takes no connection of the request pool.
 
 - The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
@@ -3801,6 +3818,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An open document's socket reads every six seconds whether its credential still reads the document's project (`roomReadInterval`, `internal/dispatch/api/core/requestkit/server.go`), and waits three seconds for the answer.
   It closes on a refusal and on no answer, so it sends nothing more ten seconds after its reader lost the project, and a database that does not answer for three seconds closes documents that nobody lost; their pages connect again.
+  One statement reads the credential's access and judges the project by it (`socketProjectAccessSQL`, `internal/dispatch/api/documents/document_socket.go`), because no row policy holds the pool that it runs on.
 
 - Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
   A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.
@@ -4665,6 +4683,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only a definite answer ends that, and no new connection does, or a connection that breaks again and again would begin the 30 seconds anew.
   An answer that names the lookup and cannot be read is a definite one, since a single event that no release can read would else look like a store that is silent.
   A copy that is not for the session is settled alone: where another mailbox of the session holds the event too, the library asks for that copy next.
+  It does so also where the first copy's text has ended, since the other copy can still have it.
   An event whose copies are all not for the session never reaches the host, and no receipt names it as handled: a later session compares its conversation with the last message that the host was given.
 
 - Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
@@ -4674,11 +4693,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A sign-in of the old session that the service stores after the new one's first list takes the mail back too, and no library can call it back.
   So the old connection stays for up to 30 seconds while such a sign-in or an end has no answer, and ends the list that it makes.
   It ends no list that an answer names only after the host's word, since that can be one of another program of the same session.
-  A message can lie in a replaced session's mailbox and in the own one, so a handled one stays known and passes on until the own mailbox is read to its end.
+  A message can lie in a replaced session's mailbox and in the own one, so a handled one stays known and passes on until the own mailbox is read to its end and an answered receipt covers the message there.
 
 - The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
-  So `ErrOldPath` from it ends the session's connections, and each other error is a path that is not known, which the session asks for again.
-  A connection that stands goes on in both cases, since the service serves it until it ends.
+  So `ErrOldPath` from it ends the session's connections.
+  `ErrPathUnknown` stands for an answer that names no path and says why: the session asks again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer.
+  After any other error it asks again with the shorter pauses of a lost connection.
+  A connection that stands goes on in each of these cases, since the service serves it until it ends.
   A session that has left the path is not used again: what its agent changes on the old side would stand beside the changes that this session still holds, and the next start gives only what still waits.
 
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
@@ -4703,13 +4724,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
 
-- The confirmations of removals (`saved`) of a session of `nativeclient` have a count of their own: a list that goes only for them waits longer after each such call that did not settle them, until a `stored` names no removal and adds no topic.
+- The confirmations of removals (`saved`) of a session of `nativeclient` have a count of their own: a list that goes only for them waits longer after each such call that did not settle them, until a `stored` under the log that the session is on names no removal and adds no topic.
   They go beside each change of the agent and hold none back, also where a list that was too long is split.
   That count belongs to those calls and to no topic or answer, since a service that is wrong can name another topic each time, or name it in the answer to another list in between.
   A follow that is too long by itself while a confirmation waits is not refused: the removed topic still takes up room at the service, so the follow goes again after the confirmation.
   The parts of too many confirmations count as one: a right service answers each of them with the removals that are still open, and only a removal that a part had confirmed, or a new one, counts.
-  A `stored` that names no removal ends the row, so a wrong service that sends one in turn with a `changed` is still asked as fast as it answers in two cases: the `changed` names two removals at once, or it names another one each time and the `stored` is that of a sign-in under a new log.
-  In a third case the calls double: a `stored` puts off a topic nobody follows, another one each time, in turn with a `changed` that names a removal, and each topic waits the time that the service names and brings two more.
+  A `stored` that ends the count leaves no pause behind, so a wrong service that sends one in turn with a `changed` that names two removals at once is still asked as fast as it answers.
+  In another case the calls double: a `stored` puts off a topic nobody follows, another one each time, in turn with a `changed` that names a removal, and each topic waits the time that the service names and brings two more.
 
 - That the list of a session of `nativeclient` was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
@@ -4973,7 +4994,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It has no stream or consumer API right and subscribes to no notification.
 
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it at the containment cut.
-  Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store, the listeners' and Dispatch's two of the records of moves and the listeners' reads of the role service's stores.
+  Every other crossing of a store into `CLIENTS` is the declaration's own, such as the listeners' and Dispatch's two reads of the records of moves and the listeners' reads of the role service's stores.
   `topology`'s table adds only the stores that have no row of their own.
   `native` gives its stores the accounts of these rows, and names one by hand only for the four numbered streams of role mail, which no other server holds.
   A bucket's keys cross into `CLIENTS` by a wildcard and never by one literal key, since an answer that a client aims at that key would cross too.
@@ -5001,10 +5022,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It judges those direct calls alone.
   At the first hold a client of `CLIENTS` that may configure a stream in `JETSTREAM` can aim the stream's republish at a key of the two stores, or set one of the log's readers back, and one that may create a consumer there can aim its deliveries at such a key.
   A login of the auth service gets the denies of the readers from the owner of its kind (`natsgrant.ProtectedConsumers`), and no grant but those of fan-out, topology and the operator reaches a store.
-
-- ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
-  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
-  No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
 - The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, and the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`.
   No consumer call on it crosses there, since the create of a consumer under a free name could change another reader of the bucket, so `presence` lists the sessions with no consumer.
