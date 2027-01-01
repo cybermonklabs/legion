@@ -60,6 +60,7 @@ _ONE_SOURCE = [
     "TestOneSourceFactsPassWhereBothSidesAgree",
     "TestOneSourceFactsReadTheFactsOfOneItemAlone",
     "TestOneSourceFactsRefuseAnItemWhereOneSideChangesAlone",
+    "TestOneSourceFactsRefuseTruncate",
     "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
     "TestOneSourceFactsStartNoFunctionForAnotherItem",
     "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",

@@ -887,6 +887,31 @@ func TestOneSourceFactsWaitForNoWriterOfAnItemOrItsNode(t *testing.T) {
 	}
 }
 
+func TestOneSourceFactsRefuseTruncate(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	before := itemsOf(t, database)
+	for _, test := range []struct{ name, write, code, want string }{
+		{"the nodes, which other tables name", `truncate graph_nodes`, pgerrcode.FeatureNotSupported, "foreign key"},
+		{"the nodes and every table that names them", `truncate graph_nodes cascade`, pgerrcode.ObjectNotInPrerequisiteState, "cannot truncate graph_nodes"},
+		{"the facts", `truncate graph_tuples`, pgerrcode.ObjectNotInPrerequisiteState, "cannot truncate graph_tuples"},
+		{"the nodes as a replica", `set local session_replication_role = replica; truncate graph_nodes cascade`, pgerrcode.ObjectNotInPrerequisiteState, "cannot truncate graph_nodes"},
+		{"the facts as a replica", `set local session_replication_role = replica; truncate graph_tuples`, pgerrcode.ObjectNotInPrerequisiteState, "cannot truncate graph_tuples"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var refused *pgconn.PgError
+			if err := commitOf(t.Context(), database, test.write); !errors.As(err, &refused) || refused.Code != test.code || !strings.Contains(refused.Message, test.want) {
+				t.Errorf("the commit answered %v, want %s and %q", err, test.code, test.want)
+			}
+		})
+	}
+	if after := itemsOf(t, database); after != before {
+		t.Errorf("the refused commits left\n%s\nwant\n%s", after, before)
+	}
+}
+
 func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 	t.Parallel()
 	comparison, err := fs.ReadFile(migrationFiles, "migrations/20261230193001_command_bar_compared.up.sql")

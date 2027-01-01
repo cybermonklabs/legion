@@ -4,6 +4,9 @@ lock table public.asks, public.comments, public.graph_nodes, public.graph_tuples
   in access exclusive mode nowait;
 drop view if exists public.ask_follows;
 drop view if exists public.ask_answers;
+drop trigger if exists item_guard_truncate on public.graph_tuples;
+drop trigger if exists item_guard_truncate on public.graph_nodes;
+drop function if exists public.graph_truncate_refused();
 drop trigger if exists item_guard_delete on public.graph_tuples;
 drop trigger if exists item_guard_update on public.graph_tuples;
 drop trigger if exists item_guard_insert on public.graph_tuples;

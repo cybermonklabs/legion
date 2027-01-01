@@ -25,6 +25,10 @@
 --
 -- ask_copies gives the state too, which nothing here compares.
 --
+-- TRUNCATE runs no trigger of a row, so it would leave rows that differ from the graph. The two tables of
+-- the graph refuse it, also in a session whose session_replication_role is replica. The tables that
+-- repeat the graph need no such trigger: without a row nothing differs.
+--
 -- The views read with the rights of whoever asks. A role that reads them needs to read asks.id, the
 -- columns kind and id of graph_nodes, and seq, from_kind, from_id, kind, to_kind, to_id, at and
 -- asserted of graph_tuples.
@@ -275,6 +279,22 @@ create constraint trigger item_guard_delete after delete on public.graph_tuples
   when (old.from_kind in ('ask', 'comment') and old.to_kind = 'artifact'
     and old.kind in ('anchored_to', 'owned_by', 'part_of'))
   execute function public.graph_tuples_item_guard();
+
+create function public.graph_truncate_refused() returns trigger
+language plpgsql set search_path = pg_catalog as $$
+begin
+  raise exception 'cannot truncate %: delete its rows, so that each row that repeats one of them is compared', tg_table_name
+    using errcode = 'object_not_in_prerequisite_state', table = tg_table_name;
+end
+$$;
+revoke all on function public.graph_truncate_refused() from public;
+
+create trigger item_guard_truncate before truncate on public.graph_nodes
+  for each statement execute function public.graph_truncate_refused();
+alter table public.graph_nodes enable always trigger item_guard_truncate;
+create trigger item_guard_truncate before truncate on public.graph_tuples
+  for each statement execute function public.graph_truncate_refused();
+alter table public.graph_tuples enable always trigger item_guard_truncate;
 
 create view public.ask_answers (ask_id, answer, resolution) with (security_invoker = true) as
 select asked.id,
