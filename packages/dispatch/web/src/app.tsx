@@ -72,6 +72,7 @@ import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
+import { IssuePageFrame } from "./features/issue-page/IssuePageFrame";
 import {
   type MarginDrawer,
   MarginSlotProvider,
@@ -160,7 +161,6 @@ import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
   badgeBlocking,
-  borderDefault,
   calloutDangerBg,
   calloutDangerBorder,
   calloutWarningBorder,
@@ -251,22 +251,7 @@ function PageFallback(): ReactNode {
 
 function IssueFrameFallback(): ReactNode {
   usePageReadsPending(true);
-  return (
-    <div aria-busy="true" className="px-3 pt-2 min-[761px]:px-6">
-      <Skeleton className="w-16" />
-      <Skeleton className="mt-2 w-2/3" line="title" />
-      <div
-        className={`mt-4 mb-4 flex min-w-0 gap-2 overflow-hidden border-b pb-2 ${borderDefault}`}
-      >
-        {[0, 1, 2, 3, 4].map((box) => (
-          <Skeleton className="w-16 shrink-0" key={box} />
-        ))}
-      </div>
-      <div className="space-y-3">
-        <LoadingLines rows={[0, 1, 2, 3]} />
-      </div>
-    </div>
-  );
+  return <IssuePageFrame />;
 }
 
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {

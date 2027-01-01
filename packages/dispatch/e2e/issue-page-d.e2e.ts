@@ -1207,6 +1207,87 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
   });
 });
 
+async function seedLoadingFrame(): Promise<{ key: string }> {
+  await createProject({ key: "LDF", name: "Loading frame" });
+  const issue = await createIssue({
+    project: "LDF",
+    spec: SPEC,
+    title: "The page keeps its places while it loads",
+  });
+  return { key: issue.key };
+}
+
+// SLOW(>=2s): three loads of the page, each with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("the loading frame stands where the issue page comes, through both of its waits", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const main = page.getByTestId("main-content");
+    const frame = main.locator('[aria-busy="true"]');
+    const parts = frame.locator("> div > div");
+    const places = (all: Locator) =>
+      all.evaluateAll((boxes) =>
+        boxes.map((one) => {
+          const { bottom, left, right } = one.getBoundingClientRect();
+          return { bottom, left, right };
+        })
+      );
+    for (const width of [1440, 768, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      const script = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<void>();
+      const holdScript = async (route: Route) => {
+        await script.promise;
+        await route.continue();
+      };
+      const holdRead = async (route: Route) => {
+        await read.promise;
+        await route.fallback();
+      };
+      const issueAddress = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
+      await page.route("**/assets/IssuePage-*.js", holdScript);
+      await page.route(issueAddress, holdRead);
+      const arrival = page.goto(`/issues/${key}/conversation`).catch(() => undefined);
+
+      const words = main.getByRole("status").filter({ hasText: /^Loading issue…$/ });
+      await expect(words, `a screen reader hears no loading at ${width} px`).toHaveCount(1);
+      const first = await places(parts);
+      expect(first, `the frame draws other parts at ${width} px`).toHaveLength(4);
+
+      script.resolve();
+      await expect(issuePage(page), "the page's script did not run").toBeAttached();
+      await expect(words, `the wait for the issue says nothing at ${width} px`).toHaveCount(1);
+      expect(await places(parts), `the frame moved between its waits at ${width} px`).toEqual(
+        first
+      );
+
+      read.resolve();
+      await arrival;
+      await expect(presetRow(page)).toBeVisible();
+      await expect(frame).toHaveCount(0);
+      const block = main.locator("[data-identity-block]");
+      const header = main.locator("[data-issue-header]");
+      const real = [
+        ...(await places(block)),
+        ...(await places(header.locator("> :nth-child(2)"))),
+        ...(await places(header.locator("+ *"))),
+      ];
+      for (const [part, place] of real.entries()) {
+        for (const side of ["bottom", "left", "right"] as const) {
+          expect(
+            Math.abs(place[side] - (first[part]?.[side] ?? Number.NaN)),
+            `part ${part} of the frame at ${width} px: ${JSON.stringify(first[part])}, the page's: ${JSON.stringify(place)}`
+          ).toBeLessThanOrEqual(4);
+        }
+      }
+      await page.unroute("**/assets/IssuePage-*.js", holdScript);
+      await page.unroute(issueAddress, holdRead);
+    }
+  });
+});
+
 // SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
 // If this test fails because it is brittle, delete it.
 test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({

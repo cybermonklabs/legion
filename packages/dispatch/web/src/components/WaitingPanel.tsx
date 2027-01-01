@@ -3,11 +3,10 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
 import { WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { LOADING_HOLD_MS } from "../hooks/useLoadingHold";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
 import { useWaitingPanel, type WaitingPlace } from "./useWaitingPanel";
-
-const WORDS_AFTER_MS = 300;
 
 const WAITING_MARK = { [WAITING_PANEL_ATTRIBUTE]: "" };
 
@@ -34,7 +33,7 @@ export function WaitingPanel({
   const [failure, setFailure] = useState<Failure>();
   useEffect(() => {
     let waiting = true;
-    const timer = setTimeout(() => setLate(true), WORDS_AFTER_MS);
+    const timer = setTimeout(() => setLate(true), LOADING_HOLD_MS);
     loadPanelParts().catch((error: unknown) => {
       if (waiting) setFailure({ error });
     });

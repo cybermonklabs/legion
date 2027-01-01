@@ -61,7 +61,7 @@ index 56342ae282c..e451a6fd1d6 100644
 +import { putOffNextRun } from "../../api/notify-scheduler";
  import { issueQuery } from "../../api/queries";
  import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
- import { textMutedOnCanvas } from "../../theme/classes";
+ import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 @@ -55,6 +56,36 @@ export function IssueOutlinePage(): ReactNode {
   */
  function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
