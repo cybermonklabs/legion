@@ -329,3 +329,29 @@ export async function standingValue<Value>(
   if (last === undefined || last === null) throw new Error(failure);
   return last;
 }
+
+export async function atRest(
+  what: string,
+  places: () => Promise<readonly number[]>
+): Promise<readonly number[]> {
+  let last: readonly number[] = [];
+  await expect
+    .poll(
+      async () => {
+        const before = last;
+        last = await places();
+        return before.length > 0 && last.every((place, at) => place === before[at]);
+      },
+      { intervals: [100], message: `${what} did not come to rest` }
+    )
+    .toBe(true);
+  return last;
+}
+
+export function topsOf(...elements: readonly Locator[]): Promise<readonly number[]> {
+  return Promise.all(
+    elements.map((element) =>
+      element.evaluate((drawn) => Math.round(drawn.getBoundingClientRect().top))
+    )
+  );
+}

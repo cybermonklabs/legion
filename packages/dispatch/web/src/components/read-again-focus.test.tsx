@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
@@ -107,6 +107,9 @@ const ACTS = {
   "Space key": async (user: UserEvent) => {
     await user.keyboard(" ");
   },
+  wheel: async () => {
+    act(() => void document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true })));
+  },
   "leave and come back to the holder": async () => {
     act(() => button("Elsewhere").focus());
     act(() => holder().focus());
@@ -127,6 +130,7 @@ const CASES: readonly (readonly [keyof typeof BEFORE, keyof typeof ACTS, string,
   ["in a row", "press on the holder", "Rows", "Rows"],
   ["in a row", "moving key", "Rows", "Rows"],
   ["in a row", "Space key", "Rows", "Rows"],
+  ["in a row", "wheel", "Rows", "Rows"],
   ["in a row", "leave and come back to the holder", "Rows", "Rows"],
   ["in a row", "blur to body and come back to the holder", "Rows", "Rows"],
   ["on body", "nothing", "body", "body"],
@@ -309,6 +313,31 @@ test("a row read again with no control takes the focus itself", async () => {
     );
   } finally {
     view.unmount();
+  }
+});
+
+test("a list read again without the row that held the focus leaves the page where it was", async () => {
+  const own = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const scrolledTo = (value: number) =>
+    Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
+  const scrollTo = spyOn(window, "scrollTo").mockImplementation(() => undefined);
+  const view = render(<Part again={false} drawn={0} kind="rows" />);
+  try {
+    act(() => button("Open b").focus());
+    scrolledTo(900);
+    document.dispatchEvent(new Event("scroll"));
+    view.rerender(<Part again drawn={0} kind="rows" />);
+    await settle();
+    scrolledTo(100);
+    view.rerender(<Part again={false} drawn={0} gone kind="rows" />);
+    await settle();
+    expect(focused()).toBe("Rows");
+    expect(scrollTo.mock.calls).toEqual([[{ top: 900 }]]);
+  } finally {
+    view.unmount();
+    scrollTo.mockRestore();
+    if (own === undefined) Reflect.deleteProperty(window, "scrollY");
+    else Object.defineProperty(window, "scrollY", own);
   }
 });
 
