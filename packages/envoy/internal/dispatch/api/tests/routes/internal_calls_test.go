@@ -33,7 +33,7 @@ const (
 // the limit.
 func TestTheInternalCallsAreFewAndEachNamesItsPrograms(t *testing.T) {
 	t.Parallel()
-	listed, served := listedRoutes(t, internalRoutesDir), servedRoutes(t, core.InternalPrefix)
+	listed, served := listedRoutes(t, routeList{dir: internalRoutesDir, root: core.InternalPrefix}), servedRoutes(t, core.InternalPrefix)
 	for _, name := range served {
 		if !slices.Contains(listed, name) {
 			t.Errorf("%s is served and no file lists it: add the empty file testdata/internal-routes/%s", name, url.PathEscape(name))
