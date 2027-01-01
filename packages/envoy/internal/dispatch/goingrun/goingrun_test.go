@@ -390,7 +390,7 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		turns, err := EarlierTurns(t.Context(), pool, next.ID, login, 8)
+		turns, err := EarlierTurns(t.Context(), pool, next.ID, atSignIn(login), 8)
 		if err != nil || len(turns) != 1 || turns[0].Changed != tc.changed || turns[0].Dropped != tc.dropped {
 			t.Errorf("%s: earlier turns = %+v, %v; want changed %t and dropped %t", tc.name, turns, err, tc.changed, tc.dropped)
 		}

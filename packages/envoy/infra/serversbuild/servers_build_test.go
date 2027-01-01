@@ -170,7 +170,7 @@ func saidOfEach(refusal string) map[string]string {
 func TestLiveAccountsPinnedServerIsComparedWithTheFile(t *testing.T) {
 	t.Parallel()
 	_, given := os.LookupEnv(programVariable)
-	require.False(t, given, "this test runs the nats-server of go.mod: give %s to serversbuild_natslive_test", programVariable)
+	require.False(t, given, "this test runs the nats-server of go.mod: give %s to serversbuild_natslive", programVariable)
 	requireComparedWithTheFile(t, cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: filepath.Join("..", ".."), Target: "github.com/nats-io/nats-server/v2"}))
 }
 

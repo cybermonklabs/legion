@@ -182,7 +182,7 @@ const server = Bun.serve({
         offset: Number(searchParams.get("offset")),
       });
     }
-    const issue = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
+    const issue = pathname.match(/^\/api\/v[12]\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
     if (issue !== null && issue[1] !== undefined && issue[1] in ISSUES) {
       const [, key, part] = issue;
       if (part === undefined) return Response.json(issueBody(key));

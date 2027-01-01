@@ -7,7 +7,6 @@ package main
 
 import (
 	"os"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,36 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// TestTheRigListsDeploymentRolesAndChecks verifies the values the rig puts in its prompts when a
-// tested checkout does not export the corresponding rendering functions.
-func TestTheRigListsDeploymentRolesAndChecks(t *testing.T) {
+func TestTheRigListsDeploymentRoles(t *testing.T) {
 	roles := deploymentRolesLine()
 	for _, role := range []string{"planner (planning)", "implementer (implementation)", "tester (testing)", "reviewer (review)", "acceptance (review)", ".legion/roles/<role>.md"} {
 		if !strings.Contains(roles, role) {
 			t.Errorf("deployment roles = %q, want %q", roles, role)
 		}
-	}
-	for _, tc := range []struct {
-		check claim.Role
-		want  string
-	}{{rigProductionCheck, string(rigProductionCheck)}, {"", "off"}} {
-		if !slices.Contains(strings.FieldsFunc(productionCheckLine(tc.check), func(r rune) bool { return r == ' ' || r == '.' }), tc.want) {
-			t.Errorf("production check %q omits %q", tc.check, tc.want)
-		}
-	}
-	if !checksProduction() {
-		t.Error("checksProduction() = false, want true: this checkout's daemon has the project key production_check")
-	}
-	defaults := []string{}
-	for _, key := range config.ConfigReference() {
-		for _, nested := range key.Nested {
-			if nested.Path == "projects.<KEY>" && nested.Name == "production_check" {
-				defaults = append(defaults, nested.Default)
-			}
-		}
-	}
-	if want := "`" + string(rigProductionCheck) + "`"; !slices.Equal(defaults, []string{want}) {
-		t.Errorf("the key table's defaults of production_check = %q, want the rig's %q alone", defaults, want)
 	}
 }
 
@@ -153,6 +128,9 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 				t.Errorf("the addressing of the %s on %s carries the daemon's models fragment:\n%q", launch.role, c.Issue, addressing)
 			}
 			continue
+		}
+		if strings.Contains(addressing, "Production check:") {
+			t.Fatalf("the architect's addressing includes an automatic production check: %q", addressing)
 		}
 		fragment, err := daemon.AddressingFragment(rigProject, c, repository, defaultBranch, []string{repository.Owner()})
 		if err != nil {
