@@ -26,7 +26,7 @@ import (
 // Not parallel: the credential uses the shared HTTP client transport.
 func TestSessionCacheAuditRotatingMachineIdentity(t *testing.T) {
 	requireSessionCacheOS(t)
-	for _, kind := range []string{"projected", "pane", "enrolled"} {
+	for _, kind := range []string{"projected", "pane", "enrolled", "oidc"} {
 		t.Run(kind, func(t *testing.T) {
 			broker, trades := cacheAuditBroker(t, nil)
 			env := sessionPodEnv(t, broker)
@@ -36,6 +36,8 @@ func TestSessionCacheAuditRotatingMachineIdentity(t *testing.T) {
 			switch kind {
 			case "pane":
 				env[IdentityVar], env[PaneRegistrarVar] = "pane", "account:system:serviceaccount:example-ns:legion-daemon"
+			case "oidc":
+				env[IdentityVar] = IdentityOIDC
 			case "enrolled":
 				const account, audience = "fixture-box@example.iam.gserviceaccount.com", "https://broker.example"
 				env[IdentityVar], env[MachineAudienceVar] = "metadata", audience
