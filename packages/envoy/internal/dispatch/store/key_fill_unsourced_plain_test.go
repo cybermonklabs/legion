@@ -83,11 +83,10 @@ func rolledBack(t *testing.T, on txBeginner, step func(tx pgx.Tx) error) error {
 	return step(tx)
 }
 
-// TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed: the answer of the command bar about an issue that an agent holds
-// waits for good where no source names that agent. The fill ends all the same, leaves the answer without second projects
-// and counts it in each table that waits. In the control nobody holds the issue, and the same rows are complete and not
-// counted, although going_requests is filled before the sources for which its row waits. A second walk is tried on its own
-// first, because a fill that finds a row to fill in each walk never ends.
+// TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed: nobody can place the answer of the command bar about an issue that an
+// agent holds where no source names that agent. The fill closes the answer, ends, and counts it in each table. In the control
+// nobody holds the issue, and the same rows are open and not counted, although going_requests is filled before the sources for
+// which its row waits. A second walk is tried on its own first, because a fill that finds a row to fill in each walk never ends.
 func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 	t.Parallel()
 	const request = "9e000000-0000-4000-8000-000000000001"
@@ -128,20 +127,24 @@ func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 			}
 
 			if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-				t.Fatalf("fill the keys beside an answer that waits: %v", err)
+				t.Fatalf("fill the keys beside an answer that nobody can place: %v", err)
 			}
 			if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
 				t.Errorf("KeyFillsDone answers %t (%v), want true", done, err)
 			}
+			targets := []string{"HOME"}
+			if held {
+				targets = []string{NobodyTarget, "HOME"}
+			}
 			var want []string
 			for _, table := range slices.Sorted(maps.Keys(tables)) {
 				var home string
-				var targets []string
-				if err := database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from `+table+` where `+tables[table]+` = $1`, request).Scan(&home, &targets); err != nil {
+				var stored []string
+				if err := database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from `+table+` where `+tables[table]+` = $1`, request).Scan(&home, &stored); err != nil {
 					t.Fatal(err)
 				}
-				if home != "HOME" || held != (targets == nil) || !held && !slices.Equal(targets, []string{"HOME"}) {
-					t.Errorf("%s belongs to %q and to %v too, want HOME, and as second project nothing yet: %t", table, home, targets, held)
+				if home != "HOME" || !slices.Equal(stored, targets) {
+					t.Errorf("%s belongs to %q and to %v too, want HOME and %v", table, home, stored, targets)
 				}
 				if held {
 					want = append(want, "1 rows of "+table)

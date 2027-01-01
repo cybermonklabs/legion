@@ -48,7 +48,7 @@ func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 	var event *model.Event
 	var at time.Time
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) error {
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) error {
 		if err := a.holding(run.Run.AskID, ToRewordInRun, &lock)(ctx, tx); err != nil {
 			return &EditRefused{err}
 		}
@@ -90,9 +90,10 @@ func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 			run.Record(b, at)
 			return nil
 		})
-	}); err != nil {
+	})
+	if err != nil {
 		return Reworded{}, time.Time{}, err
 	}
-	reworded.Events = stored([]*model.Event{event})
+	reworded.Events, reworded.CommittedAt = stored([]*model.Event{event}), committed
 	return reworded, at, nil
 }

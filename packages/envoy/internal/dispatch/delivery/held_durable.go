@@ -284,7 +284,7 @@ const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold change
 
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	holdName := intakeHoldName(d.name)
-	bounded, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, intakeHoldRenew)
+	bounded, cancel := d.tuning.aroundTake(d.holdClock).WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
 	token, left, err := duty.HoldToken(bounded, d.leases, holdName)
 	switch {

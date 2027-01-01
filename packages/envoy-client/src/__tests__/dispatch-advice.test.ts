@@ -20,7 +20,8 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
-const decisionSupportLine = "Before asking a person, run skill://dispatch-decision-support.";
+const decisionSupportLine =
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.";
 
 const config = {
   enabled: true,
@@ -105,7 +106,8 @@ async function executeWrite(
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
     if (
       check !== undefined &&
-      target.pathname === "/api/v1/projects/DSP/related" &&
+      `${target.pathname}${target.search}` ===
+        "/api/v2/projects/DSP/related-searches?include=other_projects" &&
       method === "POST"
     ) {
       check.asked.push(body);
@@ -918,13 +920,9 @@ describe("the related-item check", () => {
         advice({ suggestions: { outcome: "none", related: [] } }),
       ]) {
         const result = await executeWrite(tool, args, serverAdvice);
-        expect(
-          result.text
-            .split("\n")
-            .filter(
-              (line) => line === "Before asking a person, run skill://dispatch-decision-support."
-            )
-        ).toHaveLength(1);
+        expect(result.text.split("\n").filter((line) => line === decisionSupportLine)).toHaveLength(
+          1
+        );
       }
     }
   });
@@ -2000,7 +1998,7 @@ describe("dispatch_related", () => {
       const target = new URL(String(url));
       requests.push({
         method: init?.method ?? "GET",
-        path: target.pathname,
+        path: `${target.pathname}${target.search}`,
         body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
       });
       return response(answer);
@@ -2040,7 +2038,7 @@ describe("dispatch_related", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects/DSP/related",
+        path: "/api/v2/projects/DSP/related-searches?include=other_projects",
         body: {
           title: "Retry failed webhook deliveries",
           text: "Back off exponentially.",

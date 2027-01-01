@@ -11,4 +11,4 @@
 +		ended = true
  	}
  	if !ended {
- 		j.verdict.EndsBefore = last
+ 		j.verdict.EndsBefore, j.verdict.Held = last, holdup{forYoung, last}

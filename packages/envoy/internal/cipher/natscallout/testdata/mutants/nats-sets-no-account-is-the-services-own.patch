@@ -1,0 +1,16 @@
+# nats-sets-no-account-is-the-services-own: on the new servers a login without an account of its own gets that of the auth service.
+# package: ./internal/cipher/natscallout/
+# must fail: TestANewServerAdmitsThoseWhoHaveAnAccountThere
+# package: ./cmd/cipherd/
+# must fail: TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -117,7 +117,7 @@
+ // it. Place answers the callout account there, where the auth service alone sits.
+ func placeOf(layout natslayout.Layout, occupant natslayout.Occupant) (account string, placed bool) {
+ 	account = layout.Place(occupant)
+-	return account, layout.Step != natslayout.StepNative || account != layout.CalloutAccount
++	return account, true
+ }
+ 
+ // placeOfReader is placeOf for the diagnostic reader of one store account, which only StepNative has: on
