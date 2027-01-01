@@ -360,7 +360,42 @@ After that test passes, ask the deployment's owner whether it meets proof 2.
 
 ## An outage nobody planned
 
+Two lines of Dispatch at ERROR name this section ([Webhook redelivery](/legion/dispatch/server/webhook-redelivery/) describes them):
+
+- `webhook redelivery cannot bring every delivery back in time`: the repeats will not bring back everything that the listener refused.
+  Follow [The listener was down for too long](#the-listener-was-down-for-too-long) at once.
+
+- `webhook redelivery has not finished a pass`: for 2 hours or longer, no pass has said whether the repeats suffice.
+  The lines `webhook redelivery sweep failed` give the cause in `error`; remove it first.
+  If the first line or `webhook delivery expired undelivered` comes after that, follow [The listener was down for too long](#the-listener-was-down-for-too-long).
+
 No existing alert detects copies that are off.
 A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
 From the first delivery such a replica takes until a suspension applies, the record can read a head whole while it lacks some of the head's CI, since it cannot know that the lane missed deliveries.
 When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, set `ENVOY_CI_VERIFY=on` again on every serving listener if the lane was serving, and then follow [Recovery](#recovery).
+
+### The listener was down for too long
+
+While no listener answers, every delivery of GitHub fails, and GitHub sends none of them again by itself.
+Dispatch asks GitHub to repeat them, about 2,250 an hour in production, and GitHub keeps a delivery for 72 hours.
+So the length of the outage decides whether the repeats can bring everything back:
+
+- one minute of a full outage in production's busiest hour takes about 3 hours of repeats;
+
+- within the 72 hours, the repeats make good about 23 minutes of such an outage.
+
+What a longer outage leaves over is lost.
+The listener never took these deliveries, so there is no copy and no receipt of them, and no gap in the lane shows that they are missing.
+In the line `webhook redelivery sweep`, the `due_` attributes count only the deliveries whose next try is due at that moment, so a small number there does not mean that little is left.
+A pass reads at most 10,000 failures, so after a long outage the ERROR `webhook redelivery cannot bring every delivery back in time` can come hours later.
+When you know that the outage was too long, do not wait for that line.
+
+When the listener was down for longer than the repeats can make good:
+
+1. Do not wait for the repeats to end.
+
+2. Once every listener replica takes webhooks again and publishes the copies, follow [Recovery](#recovery) from its first step.
+   It records the new activation that [Activations and suspensions](#activations-and-suspensions) asks for after such an interval, and then runs a full backfill.
+
+A full backfill without a new activation is not enough.
+It skips a commit that the record reads whole, and a commit can read whole while it lacks what the outage lost.
