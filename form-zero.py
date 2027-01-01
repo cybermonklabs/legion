@@ -36,7 +36,7 @@ def body(negative, rank=True, nodes=True, deleted=True):
       from public.search_text_versions v cross join lateral (select {searched} as search offset 0) s
      where v.started_at <= cut and v.ended_at > cut and {'true' if negative else 'v.search @@ found'} and (kinds is null or v.kind = any(kinds))
        and (project = '' or v.issue_key is null or v.project_key = project) and (v.kind <> 'comment' or v.id <> all(status_ids))
-       and case when plain and v.spec_version is null then true else s.search @@ asked end
+       and case when plain and (v.spec_version is null or v.ended_at = 'infinity') then true else s.search @@ asked end
        and case v.kind when 'comment' then v.issue_key is null or {may} and {gone('comment')} and {clear}
                        when 'ask' then v.issue_key is null or {may} and {clear}
                        when 'message' then (project = '' or v.project_key = project) and {may} and {gone('message')} and {clear}
@@ -113,11 +113,12 @@ if opt['do'] == 'answers':
     if not pairs_: stop('no two common words stand side by side')
     many = sure("select id, project_key from public.search_text_versions where kind = 'issue' group by 1, 2 order by count(*) desc, 1 limit 1")[0]; title = sure(f"select l.lexeme from (select search from public.search_text_versions where kind = 'issue' and id = {lit(many[0])} order by started_at desc limit 1) v cross join lateral unnest(v.search) l where 'A' = any(l.weights) and l.lexeme ~ '^[a-z]+$' order by 1 limit 1")
     C = [dict(name='P', words=word(P))] + [dict(name=f'A{n}', words=A_(n)) for n in (1, 2, 4, 16)] + [dict(name='the least common of the list', words=word(found[-1]))]
-    C += [dict(name='two common words', words=f'{A_(2)} {A_(4)}'), dict(name='two common words, one project', words=f'{A_(2)} {A_(4)}', project=projects[0]), dict(name='five common words', words=' '.join(A_(n) for n in (1, 3, 5, 8, 13))), dict(name='one word or another', words=f'{word(P)} or {A_(3)}'), dict(name='a word without another', words=f'{A_(1)} -{A_(2)}'), dict(name='only a word left out', words=f'-{A_(1)}', project=projects[min(2, len(projects) - 1)])]
+    C += [dict(name='two common words', words=f'{A_(2)} {A_(4)}'), dict(name='two common words, one project', words=f'{A_(2)} {A_(4)}', project=projects[0]), dict(name='five common words', words=' '.join(A_(n) for n in (1, 3, 5, 8, 13))), dict(name='one word or another', words=f'{word(P)} OR {A_(3)}'), dict(name='a word without another', words=f'{A_(1)} -{A_(2)}'), dict(name='only a word left out', words=f'-{A_(1)}', project=projects[min(2, len(projects) - 1)])]
     C += [dict(name='a phrase', words=f'"{pairs_[0][0]} {pairs_[0][1]}"'), dict(name='a phrase, one project', words=f'"{pairs_[-1][0]} {pairs_[-1][1]}"', project=projects[0]), dict(name='a phrase, comments alone', words=f'"{pairs_[0][0]} {pairs_[0][1]}"', kinds='comment'), dict(name='a phrase and a word', words=f'"{pairs_[min(1, len(pairs_) - 1)][0]} {pairs_[min(1, len(pairs_) - 1)][1]}" {A_(1)}'), dict(name='P, comments alone', words=word(P), kinds='comment'), dict(name='P, issues alone', words=word(P), kinds='issue')]
     if wide: C += [dict(name='a phrase with a small word between', words=f'"{wide[0][0]} the {wide[0][1]}"')]
-    C += [dict(name='a number that names an issue', words=many[0].split('-')[-1] + ' or ' + A_(4), own='{' + many[0] + '}')] + ([dict(name='a title word of the issue with the most versions', words=title[0][0])] if title else [])
-    TIMES = (0.25, 24, 720, 4320); cuts = {h: back(h) for h in TIMES}; todo = [(i, x, v, TIMES[(i + j) % 4]) for i, x in enumerate(C) for j, v in enumerate(VIEWERS)] + [(0, C[0], 'sees all', h) for h in TIMES] + [(1, C[1], 'all but the largest project', h) for h in TIMES]
+    C += [dict(name='a number that names an issue', words=many[0].split('-')[-1] + ' OR ' + A_(4), own='{' + many[0] + '}')] + ([dict(name='a title word of the issue with the most versions', words=title[0][0])] if title else [])
+    if 'only' in opt: C = [x for x in C if opt['only'] in x['name']]
+    TIMES = (0.25, 24, 720, 4320); cuts = {h: back(h) for h in TIMES}; todo = [(i, x, v, TIMES[(i + j) % 4]) for i, x in enumerate(C) for j, v in enumerate(VIEWERS)] + [(0, C[0], 'sees all', h) for h in TIMES] + [(1, C[min(1, len(C) - 1)], 'all but the largest project', h) for h in TIMES]
     random.Random(7377).shuffle(todo); LANES = int(opt.get('beside', 4)); lock = threading.Lock(); results = []; rest = list(enumerate(todo)); wrong = []
     def parts(text):
         got, name = {}, None
@@ -176,16 +177,17 @@ def measured(sql):
 def count_(f, text): return f"begin;\n{PRE}explain (analyze, buffers, timing off, format json) select * from z_places.{f}(websearch_to_tsquery('english', {lit(text)}), '{CUT}'::timestamptz, '', {lit(json.dumps(VIEWERS['sees all']))}, {lit(ASKER)}, '{{}}', '{{}}', 100, null);\nrollback;\n"
 def whole_(f, text): return f"begin;\n{PRE}prepare z_s{TYPES} as {text_of(f, SHORT, CUT)};\nexplain (analyze, buffers, timing off, format json) {call(dict(words=text), VIEWERS['sees all'])}rollback;\n"
 TARGET = float(opt.get('target', 169000)); texts = [('P', word(P)), ('A1', A_(1))]; have = {n: standing_of(t) for n, t in texts}; wide_, n_ = word(P), have['P'][1]
-for x in [x for x in found if x[0] not in (word(P),)][::-1] if n_ < TARGET else []:
+for x in [x for x in found if x[0] != word(P)] if n_ < TARGET else []:  # the most common ones that still fit, so that few words are needed
     guess = float(x[1]) / few * 100
-    if n_ + guess * .8 <= TARGET * 1.05: wide_ += ' or ' + x[0]; n_ += guess * .8
+    if n_ + guess * .8 <= TARGET * 1.05: wide_ += ' OR ' + x[0]; n_ += guess * .8
     if n_ >= TARGET * .97: break
 if wide_ != word(P): texts.append(('an OR of common words', wide_)); have['an OR of common words'] = standing_of(wide_)
-for n, _ in texts: print(f"TEXTS of {n}: the word index brings {have[n][0]:,} versions, {have[n][1]:,} stand at that time, {have[n][2]:,} of them replaced issue versions whose spec is read for the rank{'' if n[0] in 'PA' else ', ' + str(wide_.count(' or ') + 1) + ' words'}", flush=True)
+for n, _ in texts: print(f"TEXTS of {n}: the word index brings {have[n][0]:,} versions, {have[n][1]:,} stand at that time, {have[n][2]:,} of them replaced issue versions whose spec is read for the rank{'' if n[0] in 'PA' else ', ' + str(wide_.count(' OR ') + 1) + ' words'}", flush=True)
 at = lambda v, p: sorted(v)[max(0, -(-int(len(v) * p * 1000) // 1000) - 1)]; show = lambda v: 'over the limit' if v is None else f'{v:,.0f}'
 def five(make, f, text, rounds):
     got = []
     for _ in range(rounds): T = [threading.Thread(target=lambda: got.append(measured(make(f, text)))) for _ in range(5)]; [t.start() for t in T]; [t.join() for t in T]
+    if len(got) != 5 * rounds: stop('a timed search failed')
     return got
 def line(what, got, before, after):
     v = [float('inf') if x[0] is None else x[0] for x in got]; m, h = S.median(v), at(v, .95); g = [x[1] or 0 for x in got]; print(f"{what}: middle {m:,.0f} ms, 95 of 100 within {h:,.0f}, largest {max(v):,.0f} | blocks from disk in the middle {S.median(g):,.0f} of {S.median(x[2] or 0 for x in got):,.0f} | helpers asked {after[0] - before[0]}, started {after[1] - before[1]} for {len(got)} searches | {'KEEPS' if m <= 450 and h <= 600 else 'MISSES'} 450 and 600 ms", flush=True); keep.write(json.dumps(dict(what=what, got=got)) + '\n'); keep.flush()

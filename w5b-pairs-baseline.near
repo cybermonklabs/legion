@@ -1,0 +1,8 @@
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file pairs-build.py d9a6dfe2008adbddda44498d86bea06207fa700256a52b04e099146c5a7f8a20
+file pairs-save-first.py 5a5832e0b76bb5e56a10b5490dde90b3dfb89eb118f401a769803ba5f9883cc7
+file pairs.sql f437accff6ac26946291736b97968f01ab17d3663369d5baac0dbf513545f4f0
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 full_page_writes=on autovacuum=off checkpoint_timeout=3600 max_wal_size=65536
+step script server187.py is is=18.7 db=z_own_ends
+step script pairs-build.py drop1 db=z_own_ends make=drop
+step script pairs-save-first.py before db=z_own_ends when=before saves=3000 edits=1000

@@ -40,6 +40,21 @@ for i, r in enumerate(asked):
     if a is None or b is None: answers['cut'] = answers.get('cut', 0) + 1; continue
     differ += a != b; rows__ += a.count('\n') > 0 or bool(a.strip()); answers['both'] = answers.get('both', 0) + 1
 print(f"THE SAME ANSWERS: {answers.get('both', 0) - differ} of {answers.get('both', 0)}, {rows__} of them with a row, {answers.get('cut', 0)} cut for their time", flush=True); bad += differ
+if opt.get('either') != 'no':  # a small "or" is an ordinary word to the program; only OR is the sign, and the made searches of words2.py were written with the small one
+    last_ = psql("select to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') from z_places.documents").strip(); most_ = psql("select project_key from z_places.documents group by 1 order by count(*) desc limit 1").strip()
+    some_ = [l.split('\t') for l in psql("""select (array_agg(a.w order by md5(a.w)))[1], (array_agg(a.w order by md5(a.w)))[2], (array_agg(a.w order by md5(a.w)))[3], (select x.lexeme || ' ' || y.lexeme from unnest(d.search) x, unnest(x.positions) p, unnest(d.search) y where p + 1 = any(y.positions) and x.lexeme ~ '^[a-z]{3,}$' and y.lexeme ~ '^[a-z]{3,}$' order by md5(x.lexeme || y.lexeme) limit 1)
+ from (select artifact_id, search from z_places.documents where length(search) > 50 order by md5(artifact_id::text || 'either') limit 24) d cross join lateral (select lexeme as w from unnest(d.search) where lexeme ~ '^[a-z]{3,}$') a group by d.artifact_id, d.search""").splitlines() if l.count('\t') == 3]
+    tally = collections.Counter(); wrong_ = 0
+    for i, (x, y, z, pair) in enumerate(some_):
+        other = some_[(i + 1) % len(some_)]
+        for text in (f'{x} OR {other[0]}', f'"{pair}" OR {other[1]}', f'{y} OR "{other[3]}"', f'{x} {y} OR {other[2]} -{z}', f'{other[0]} OR {y} OR {z}', f'{x} OR -{z}' if i < 2 else f'{x} or {other[0]}'):
+            for project in ('', most_):
+                r = dict(query=text, target='/x?q=x' + ('&project=' + U.quote(project) if project else ''), as_of=last_); r['T'] = psql(BEGIN + f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\nselect querytree(q.tsq) = 'T' from q;\nexecute z_d({args(r)[1]});\nrollback;\n").strip() == 't'
+                a, b = listed('A', r), listed(NEW, r)
+                if a is None or b is None: tally['cut'] += 1; continue
+                sort_ = 'with OR' if ' OR ' in text else 'with a small or'; tally[sort_] += 1; tally[sort_ + ', with a row'] += bool(a.strip()); wrong_ += a != b
+    print('MADE SEARCHES WITH OR, rows, ranks and order as today in', tally['with OR'] + tally['with a small or'] - wrong_, 'of', tally['with OR'] + tally['with a small or'], '|', dict(tally), flush=True); bad += wrong_
+    if tally['with OR, with a row'] < 20: print('THE SEARCHES WITH OR PROVE LITTLE: too few with a row')
 mid = {f: S.median(first[f][0]) for f in first}; top_ = {f: at_(first[f][0], .95) for f in first}; enough = {f: sum(d >= 100 for d in first[f][1]) for f in first}
 ok_ = mid[NEW] <= mid['B'] and top_[NEW] <= top_['B']
 print(f"{NEW} FROM EMPTIED MEMORY: {'NOT SLOWER' if ok_ else 'SLOWER'} | middle {mid[NEW]:.0f} ms against {mid['B']:.0f}, 95 of 100 within {top_[NEW]:.0f} against {top_['B']:.0f}", '| IT SAYS NOTHING: fewer than a quarter of the searches read 100 blocks or more from disk in both forms' if max(enough.values()) * 4 < len(asked) else '', flush=True)
