@@ -12,7 +12,6 @@ export const CLOSE_CONTROL = '[data-issue-action="close"]';
 
 export function HeaderActs({
   closing,
-  held,
   isClosed,
   onClose,
   onPin,
@@ -20,7 +19,6 @@ export function HeaderActs({
   pinning,
 }: {
   readonly closing: boolean;
-  readonly held: boolean;
   readonly isClosed: boolean;
   readonly onClose: () => void;
   readonly onPin: () => void;
@@ -32,7 +30,10 @@ export function HeaderActs({
   const closeWords = closing ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue;
   return (
     <PaletteScope name="page">
-      <span className="flex shrink-0 items-center gap-1" data-issue-acts="">
+      <span
+        className="ml-auto flex shrink-0 items-center gap-1 any-pointer-coarse:gap-2"
+        data-issue-acts=""
+      >
         {phone ? (
           <IconButton
             data-issue-action="pin"
@@ -60,14 +61,14 @@ export function HeaderActs({
             icon="close-issue"
             label={closeWords}
             onClick={onClose}
-            pending={held}
+            pending={closing}
             {...pageChrome}
           />
         ) : (
           <Button
             data-issue-action="close"
             onClick={onClose}
-            pending={held}
+            pending={closing}
             variant="ghost"
             {...pageChrome}
           >

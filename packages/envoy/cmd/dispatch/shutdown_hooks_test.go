@@ -630,9 +630,19 @@ func seedStopDocument(t *testing.T, database *store.Store, documents *docs.Servi
 		returning id::text`).Scan(&artifactID); err != nil {
 		t.Fatalf("seed the document: %v", err)
 	}
-	backfillJoinedWrite(t, database, documents, func(ctx context.Context, _ pgx.Tx) error {
-		_, err := documents.SeedText(ctx, artifactID, "Notes.", model.Actor{Kind: "user", ID: "alice"})
-		return err
-	})
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the document's first text: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documents.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, err := documents.SeedText(joined, artifactID, "Notes.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("write the document's first text: %v", err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the document's first text: %v", err)
+	}
 	return artifactID
 }
