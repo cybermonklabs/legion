@@ -12,36 +12,32 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestAnIssueEventReachesEachFollowerOnce(t *testing.T) {
 	t.Parallel()
-	broker := ciphertokentest.NewStubBroker(t)
-	listener := listenerservertest.Start(t, listenerservertest.WithBroker(broker.Server.URL))
+	listener := listenerservertest.Start(t)
 	client := envoybustest.TestClient(t, listener.NATSURL())
 	dispatch, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Relay: true, OutboxPublisher: client})
 	issue := apitest.CreateInteractionIssue(t, dispatch, "TEST", "Each follower hears a comment once", "before")
 	const comments, text = "comment.created", "Each follower reads this comment once"
 	canonical := contracts.DispatchIssueSubject("TEST", issue.Key, comments)
 
-	sessions := &dispatchListenerReplyRig{
-		dispatchSendRig: &dispatchSendRig{server: listener}, broker: broker, caller: ciphertokentest.NewCaller(t),
-	}
 	followers := map[string]*listenerservertest.Session{}
 	for id, topic := range map[string]string{
 		"ses_follows_the_old_name":      contracts.LegacyDispatchIssueSubject(issue.Key, ">"),
 		"ses_follows_the_projects_name": contracts.DispatchIssueSubject("TEST", issue.Key, ">"),
 	} {
-		session, token := sessions.receiver(t, id, "alice")
-		listener.Follow(t, sessions.present(t, token), session, topic)
-		followers[id] = session
+		followers[id] = listener.RegisterRequest(t, listenerwire.SubscribeRequest{
+			SessionID: id, Dir: "/test/" + id, Title: id, Topics: []string{topic}, Capabilities: []string{"btw", "steer", "aside"},
+		})
 	}
 	const durable, everyIssue = "every-issue-event", contracts.DispatchIssueTopicPrefix + ">"
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{

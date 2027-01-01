@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,7 +79,10 @@ type settings struct {
 	ciLane        bool
 	brokerURL     string
 	messageIDKey  string
+	retryWindow   time.Duration
 	flags         []string
+
+	dispatchEndpoints bool
 }
 
 // WithKeysFailing has the issuer answer every read of its key set with status from before the
@@ -118,6 +120,12 @@ func WithBroker(url string) Option {
 // path.
 func WithMessageIDKeyFile(path string) Option {
 	return func(s *settings) { s.messageIDKey = path }
+}
+
+// WithRetryWindow has the listener wait this long, and not a minute, for a session that has no record
+// before it stores a wake for a message to it.
+func WithRetryWindow(window time.Duration) Option {
+	return func(s *settings) { s.retryWindow = window }
 }
 
 // WithLongWaits runs a build of the listener that waits for hours, not seconds, for NATS to confirm or
@@ -194,12 +202,19 @@ func Start(t *testing.T, options ...Option) *Server {
 	if set.messageIDKey != "" {
 		cmd.Env = append(cmd.Env, bus.MessageIDKeyFileEnvVar+"="+set.messageIDKey)
 	}
+	if set.retryWindow != 0 {
+		cmd.Env = append(cmd.Env, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+set.retryWindow.String())
+	}
 	if set.brokerURL != "" {
 		account := filepath.Join(t.TempDir(), "listener-account-token")
 		if err := os.WriteFile(account, []byte("listener-account-token\n"), 0o600); err != nil {
 			t.Fatalf("write the listener's own account token: %v", err)
 		}
 		cmd.Env = append(cmd.Env, "ENVOY_AGENT_SECRETS_URL="+set.brokerURL, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+account, "ENVOY_PUBLIC_URL="+origin)
+	}
+	if set.dispatchEndpoints {
+		provisionDispatchEndpoints(t, natsURL)
+		cmd.Env = append(cmd.Env, "ENVOY_DISPATCH_ENDPOINTS=on")
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	transport := &http.Transport{}
@@ -362,31 +377,38 @@ func (s *Server) Register(t *testing.T, sessionID, title string, capabilities ..
 // place of the shared token.
 func (s *Server) RegisterAs(t *testing.T, present func(*http.Request), sessionID, title string, capabilities ...string) *Session {
 	t.Helper()
-	session := s.standIn(t, sessionID)
-	session.epoch = "listenerservertest-" + id.New()
-	s.subscribe(t, present, session, map[string]any{"topics": []string{}, "title": title, "capabilities": capabilities})
+	return s.register(t, present, listenerwire.SubscribeRequest{SessionID: sessionID, Dir: "/test/" + sessionID, Title: title, Topics: []string{}, Capabilities: capabilities})
+}
+
+// RegisterRequest is Register for a session that says more of itself than its title, such as the topics
+// it follows. Each request registers on consumer delivery, whatever it says of its delivery.
+func (s *Server) RegisterRequest(t *testing.T, request listenerwire.SubscribeRequest) *Session {
+	t.Helper()
+	return s.register(t, presentSharedToken, request)
+}
+
+func (s *Server) register(t *testing.T, present func(*http.Request), request listenerwire.SubscribeRequest) *Session {
+	t.Helper()
+	session := s.standIn(t, request.SessionID)
+	request.SelfSubscribed = true
+	request.Delivery = &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "listenerservertest-" + id.New()}
+	status, answer, err := s.callAs(testwait.Context(t), present, http.MethodPost, "/v1/interests/subscribe", request)
+	if err != nil {
+		t.Fatalf("register %s on consumer delivery: %v", request.SessionID, err)
+	}
+	if status != http.StatusOK || !strings.Contains(string(answer), `"mode":"consumer"`) {
+		t.Fatalf("register %s on consumer delivery: status %d %s", request.SessionID, status, answer)
+	}
 	return session
 }
 
-// Follow has session follow topics beside what it follows already, each in the form given, under the
-// credential that present puts on the request.
-func (s *Server) Follow(t *testing.T, present func(*http.Request), session *Session, topics ...string) {
+// Deregister ends sessionID's registration through the listener's DELETE /v1/sessions, as its plugin does
+// at a clean stop. The session still answers the listener's probe until its stand-in closes (Session.Close).
+func (s *Server) Deregister(t testing.TB, sessionID string) {
 	t.Helper()
-	s.subscribe(t, present, session, map[string]any{"topics": topics})
-}
-
-func (s *Server) subscribe(t *testing.T, present func(*http.Request), session *Session, fields map[string]any) {
-	t.Helper()
-	maps.Copy(fields, map[string]any{
-		"session_id": session.ID, "self_subscribed": true, "dir": "/test/" + session.ID,
-		"delivery": map[string]any{"consumer": true, "epoch": session.epoch},
-	})
-	status, answer, err := s.callAs(testwait.Context(t), present, http.MethodPost, "/v1/interests/subscribe", fields)
-	if err != nil {
-		t.Fatalf("register %s on consumer delivery: %v", session.ID, err)
-	}
-	if status != http.StatusOK || !strings.Contains(string(answer), `"mode":"consumer"`) {
-		t.Fatalf("register %s on consumer delivery: status %d %s", session.ID, status, answer)
+	status, answer, err := s.call(testwait.Context(t), http.MethodDelete, "/v1/sessions/"+url.PathEscape(sessionID), nil)
+	if err != nil || status/100 != 2 {
+		t.Fatalf("deregister %s: status %d %s (%v)", sessionID, status, answer, err)
 	}
 }
 
@@ -434,8 +456,7 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	delete(s.stands, sessionID)
 	s.standMu.Unlock()
 	for _, stand := range stands {
-		stand.closed.Store(true)
-		stand.conn.Close()
+		stand.Close()
 	}
 	s.RemoveRegistration(t, sessionID)
 }
@@ -468,8 +489,7 @@ func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
 // names it.
 func (s *Server) Crash(t testing.TB, stand *Session) {
 	t.Helper()
-	stand.closed.Store(true)
-	stand.conn.Close()
+	stand.Close()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
@@ -571,7 +591,6 @@ type Frame struct {
 type Session struct {
 	ID     string
 	server *Server
-	epoch  string
 	frames chan Frame
 	conn   *natsgo.Conn
 	closed atomic.Bool
@@ -585,10 +604,7 @@ const (
 func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 	t.Helper()
 	stand := &Session{ID: sessionID, server: s, frames: make(chan Frame, 256), conn: testnats.Connect(t, s.natsURL)}
-	t.Cleanup(func() {
-		stand.closed.Store(true)
-		stand.conn.Close()
-	})
+	t.Cleanup(stand.Close)
 	s.standMu.Lock()
 	s.stands[sessionID] = append(s.stands[sessionID], stand)
 	s.standMu.Unlock()
@@ -614,6 +630,13 @@ func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 	return stand
 }
 
+// Close stops the session's process: nothing answers the listener's probe of the session, and no frame
+// reaches it.
+func (stand *Session) Close() {
+	stand.closed.Store(true)
+	stand.conn.Close()
+}
+
 func (stand *Session) reply(t *testing.T, subject, word string) {
 	if subject == "" {
 		return
@@ -626,7 +649,7 @@ func (stand *Session) reply(t *testing.T, subject, word string) {
 // Heard waits through the shared wait until a copy of each of texts has reached the session, then
 // reads what else reached it by a later action rather than a window: the frames that reach it
 // before a marker stored on its own agent subject. Its one consumer follows that subject and every
-// topic Follow gave it, and the listener relays a session's consumer in stream order,
+// topic the session registered with, and the listener relays a session's consumer in stream order,
 // so every copy the stream held for the session when the marker was stored reaches it before the
 // marker. It answers the frames read that carry each of texts and of watched, by the text each
 // carries; a frame that carries none of them is passed over.

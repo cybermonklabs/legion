@@ -8,6 +8,8 @@ import {
 } from "@tanstack/react-query";
 
 import { continuingRead } from "../api/continued-read";
+import { lastReadContext } from "../api/query-client";
+import { promote } from "../api/read-purpose";
 
 export type PagingQuery = "idle" | "fetching" | "paused";
 
@@ -144,6 +146,10 @@ export function pagingWants(state: PagingState): boolean {
   );
 }
 
+export function pagingHeld(state: PagingState): boolean {
+  return state.query !== "idle" && pagingWants({ ...state, query: "idle" });
+}
+
 export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
   const next = absorb(state, event);
   if (!pagingWants(next) || next.cursor === undefined) {
@@ -220,6 +226,7 @@ export interface QueryContinuation {
     of: string | undefined,
     continues?: boolean
   ) => Promise<PagingOutcome>;
+  readonly hurry: () => void;
 }
 
 export function queryContinuation<Page, Param, Key extends QueryKey>(
@@ -302,6 +309,10 @@ export function queryContinuation<Page, Param, Key extends QueryKey>(
         unsubscribe();
         observer.destroy();
       }
+    },
+    hurry: () => {
+      const query = cache.get(key);
+      if (query !== undefined) promote(lastReadContext(query));
     },
     query: rendered.fetchStatus,
   };
