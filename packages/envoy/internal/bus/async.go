@@ -552,8 +552,6 @@ func (w *window) definitely(msg *nats.Msg, heard error, deadline time.Time) (*na
 		return nil, err
 	case errors.Is(err, ErrPublishUncertain):
 		return nil, uncertain
-	case errors.Is(err, nats.ErrNoResponders):
-		return nil, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
 	case err != nil:
 		return nil, fmt.Errorf("bus: %w: %w: %w", ErrNotAcknowledged, heard, err)
 	}

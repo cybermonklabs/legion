@@ -9,4 +9,4 @@
 +		}
  		return none, false, nil
  	}
- 	if errors.Is(verdict, ErrPublishDenied) {
+ 	if errors.Is(verdict, nats.ErrNoResponders) {

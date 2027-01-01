@@ -80,6 +80,8 @@ func (*clientTestHooks) definiteEndForTest(context.Context) {}
 
 func (*clientTestHooks) beforeDefiniteFlushForTest(*nats.Conn) {}
 
+func (*clientTestHooks) beforeDefiniteStatusForTest(*nats.Conn) {}
+
 func (*clientTestHooks) closeDefiniteForTest(nc *nats.Conn) { nc.Close() }
 
 func (*clientTestHooks) closedHookForTest() {}

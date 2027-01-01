@@ -580,6 +580,9 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 	if errors.Is(verdict, errNoDefiniteAnswer) || onlyRepliesRefused(verdict) {
 		return none, false, nil
 	}
+	if errors.Is(verdict, nats.ErrNoResponders) {
+		return none, true, uncertainOver(err, verdict)
+	}
 	if errors.Is(verdict, ErrPublishDenied) {
 		owner.backOffBucketRefusal(verdict)
 	}
@@ -700,6 +703,7 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 	type flush struct {
 		denial    error
 		connected bool
+		received  uint64
 	}
 	answered := make(chan answer, 1)
 	go func() {
@@ -713,7 +717,10 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 				flushed <- flush{denial: denial}
 				return
 			}
-			flushed <- flush{connected: nc.IsConnected()}
+			if owner != nil {
+				owner.beforeDefiniteStatusForTest(nc)
+			}
+			flushed <- flush{connected: nc.IsConnected(), received: nc.Stats().InMsgs}
 		}()
 	})
 	var got *answer
@@ -764,7 +771,7 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			return noAnswer(fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer))
 		case errors.Is(got.err, errNoDefiniteAnswer):
 			return noAnswer(got.err)
-		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected:
+		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected && after.received == 0:
 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err))
 		default:
 			return got.value, got.err

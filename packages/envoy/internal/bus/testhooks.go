@@ -152,6 +152,7 @@ type clientTestHooks struct {
 	definiteDialIn         atomic.Pointer[func(context.Context)]
 	definiteClose          atomic.Pointer[func(*nats.Conn)]
 	definiteFlush          atomic.Pointer[func(*nats.Conn)]
+	definiteStatus         atomic.Pointer[func(*nats.Conn)]
 	definiteEnd            atomic.Pointer[func(context.Context)]
 	forwardWaitBound       atomic.Pointer[func(bounded context.Context)]
 }
@@ -306,6 +307,12 @@ func (h *clientTestHooks) definiteEndForTest(ctx context.Context) {
 
 func (h *clientTestHooks) beforeDefiniteFlushForTest(nc *nats.Conn) {
 	if hook := h.definiteFlush.Load(); hook != nil {
+		(*hook)(nc)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteStatusForTest(nc *nats.Conn) {
+	if hook := h.definiteStatus.Load(); hook != nil {
 		(*hook)(nc)
 	}
 }
