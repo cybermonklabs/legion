@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -653,6 +654,8 @@ const SearchStepAsksAtCutForTest = searchStepAsksAtCut
 
 const SearchStepDisplayForTest = searchStepDisplay
 
+var ServerRunMeaningSearchWithFallbackForTest = (*Server).runMeaningSearchWithFallback
+
 var ServerSearchAsksAtTheCutForTest = (*Server).searchAsksAtTheCut
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
@@ -925,7 +928,7 @@ var MeaningQueueStopForTest = (*meaningQueue).stop
 
 var MeaningQueueTimingHoldForTest = (*meaningQueue).timingHold
 
-func MeaningQueueWaitForTest(v *meaningQueue) *sync.WaitGroup { return &v.wait }
+func MeaningQueueWaitForTest(v *meaningQueue) *duty.Work { return &v.wait }
 
 var MeaningQueueWalkDepthForTest = (*meaningQueue).walkDepth
 

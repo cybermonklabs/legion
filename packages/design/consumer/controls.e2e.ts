@@ -151,6 +151,8 @@ const FOCUSABLE = [
   "More",
   "Approve",
   "Decline",
+  "Approve v3",
+  "Request changes",
   "Title",
   "Key",
   "Summary",
@@ -222,6 +224,25 @@ for (const width of [1440, 390]) {
         )
         .map((ring) => `${ring.name}: ${ring.style} ${ring.width} ${ring.offset} ${ring.color}`)
     ).toEqual([]);
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`a compact button has words of 12 px and sides of 8 px at ${width} px`, async ({ page }) => {
+    await open(page, width);
+    const drawn = await page
+      .locator('[data-row="compact"]')
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { fontSize, fontWeight, paddingLeft, paddingRight } = getComputedStyle(button);
+          return [button.textContent, fontSize, fontWeight, paddingLeft, paddingRight];
+        })
+      );
+    expect(drawn).toEqual([
+      ["Approve v3", "12px", "500", "8px", "8px"],
+      ["Request changes", "12px", "500", "8px", "8px"],
+    ]);
   });
 }
 
@@ -769,10 +790,15 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   );
 });
 
-const fill = (button: HTMLElement) => getComputedStyle(button).backgroundColor;
+const fill = (button: HTMLElement) => {
+  const { backgroundColor, color } = getComputedStyle(button);
+  return `${backgroundColor} ${color}`;
+};
 
 for (const scheme of SCHEMES) {
-  test(`a held button takes no fill under the pointer in ${scheme}`, async ({ page }) => {
+  test(`a held button takes no fill and no other words under the pointer in ${scheme}`, async ({
+    page,
+  }) => {
     await open(page, 1440, scheme);
     const acts = page.getByRole("button", { exact: true, name: "Edit" });
     const resting = await acts.evaluate(fill);
@@ -785,7 +811,7 @@ for (const scheme of SCHEMES) {
       "aria-busy",
       "true"
     );
-    for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
+    for (const name of ["Merge", "Discard", "Publish", "Revert", "Postpone", "Rebuild"]) {
       const button = page.getByRole("button", { exact: true, name });
       await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
       await expect(button, `${name} is drawn as faint as a held button`).toHaveCSS(
@@ -1090,6 +1116,34 @@ for (const scheme of SCHEMES) {
       ).toBeGreaterThanOrEqual(3);
     });
   }
+}
+
+const THEME = ":root {}";
+const ISSUE_PAGE = {
+  light:
+    ":root { --color-success: #15803d; --color-danger: #b91c1c; --color-surface-hover: #efedea; }",
+  dark: ":root { --color-success: #05df72; --color-danger: #ff6467; --color-surface-hover: #1d293d; }",
+} as const;
+
+for (const [colours, sheet, scheme] of [
+  ["the theme's colours", THEME, "light"],
+  ["the theme's colours", THEME, "dark"],
+  ["the issue page's colours", ISSUE_PAGE.light, "light"],
+  ["the issue page's colours", ISSUE_PAGE.dark, "dark"],
+] as const) {
+  test(`a green and a red button are readable under the pointer in ${colours} in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    await page.addStyleTag({ content: sheet });
+    for (const name of ["Approve", "Decline"]) {
+      const button = page.getByRole("button", { exact: true, name });
+      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await button.hover();
+      await expect(button).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      expect(await renderedContrast(button, "text"), name).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 }
 
 const PAST_TOOLTIP_DELAY_MS = 800;

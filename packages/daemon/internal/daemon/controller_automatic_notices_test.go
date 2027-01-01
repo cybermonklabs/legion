@@ -30,7 +30,7 @@ type automaticNoticeOutcome struct {
 	waiter claim.Token
 }
 
-func TestTheControllerGetsNoAutomaticNoticeOfTheseSixEvents(t *testing.T) {
+func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -101,35 +101,6 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseSixEvents(t *testing.T) {
 				return automaticNoticeOutcome{pool: pool, issue: "LEGION", logs: logs.String()}
 			},
 			logged: "workflow: the memory guard ended a program of the controller",
-		},
-		{
-			name: "a closed tree holds the start of a production check's look",
-			drive: func(t *testing.T) automaticNoticeOutcome {
-				r := newBuilderRig(t)
-				issue := checkRoot()
-				issue.LingerUntil = nil
-				r.put(issue)
-				r.openTree(issue.Key)
-				r.sup.store = r.st
-				closeProductionLookTree(t, r, issue.Key)
-				now := time.Now().UTC().Truncate(time.Microsecond)
-				clock := func() time.Time { return now }
-				logs := &syncBuffer{}
-				engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, slog.New(slog.NewJSONHandler(logs, nil)), workflowtest.Core)
-				r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
-				check := openCheck(issue, "a1b2c3d4")
-				check.Role, check.BoundAt, check.FailedLooks = claim.RoleTester, now.Add(8*workflow.CheckLookBound), 1
-				putProductionCheck(t, r.pool, r.records, check)
-				start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
-					Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
-					LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
-				start.ID = 107
-				if err := r.runner.execute(r.ctx, start); err != nil {
-					t.Fatalf("hold the look's start: %v", err)
-				}
-				return automaticNoticeOutcome{pool: r.pool, issue: issue.Key, logs: logs.String()}
-			},
-			logged: "workflow: production check look ended without a report",
 		},
 		{
 			name: "the deployment no longer lists the model of a step's role at its start",

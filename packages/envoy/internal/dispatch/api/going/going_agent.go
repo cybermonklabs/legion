@@ -36,6 +36,11 @@ func (s *Server) ListenAgentAtItsDirectory(runtime string) (*core.AgentListener,
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
 	a := &core.AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
 		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots)}
-	go a.Accept()
+	if !s.AgentListeners.Go(a.Accept) {
+		cancel()
+		_ = listener.Close()
+		_ = os.Remove(dir)
+		return nil, core.ErrShuttingDown
+	}
 	return a, nil
 }
