@@ -1280,6 +1280,8 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	show(childKey, "todo", parentKey, tc.labelled, seq)
 	if liveFormer || cold {
 		show(oldRoot, "in_progress", "", true, 2)
+	} else if tc.row == "moved" {
+		show(oldRoot, record.DoneStatus, "", true, 2)
 	}
 	show(rootKey, "in_progress", rootParent, true, 5)
 	if middleKey == "" {
@@ -1400,6 +1402,11 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		}
 		view := dispatch.WorkflowSnapshot{Issue: key, Project: project, Status: row.Status, Open: row.Status != record.DoneStatus, Revision: row.LastSeq,
 			Labeled: row.HandedOver, Admission: dispatch.WorkflowAdmission{Eligible: row.HandedOver}}
+		if key != childKey {
+			// A positional root plan makes admission use the local design gate. The child still has
+			// a task binding and can take a slot if the daemon incorrectly queues it as its own root.
+			view.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "spec"}}}
+		}
 		if row.Parent != nil && (tc.root != "linkedroot" || key != rootKey) {
 			view.Parent = &dispatch.WorkflowTaskReference{Issue: *row.Parent, TaskKey: "default/child"}
 		}
