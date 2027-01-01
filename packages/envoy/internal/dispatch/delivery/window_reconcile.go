@@ -65,6 +65,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	rulesCache          map[string]windowRulesRead
 	approvalCheck       mergewindow.ApprovalCheck
+	readinessWaitMu     sync.Mutex
+	readinessWaitWarned map[string]time.Time
 	selection           string
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
@@ -199,6 +201,7 @@ type windowPassCost struct {
 type windowUnreadCause struct {
 	message string
 	fields  []any
+	err     error
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
@@ -207,7 +210,7 @@ func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts
 
 func (c *windowPassCost) leftUnreadError(repo string, number int, cause string, err error, fact string) {
 	fields := append(apirefusal.LogFields(err), "cause", cause)
-	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields}, fact)
+	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields, err: err}, fact)
 }
 
 func init() {
@@ -386,12 +389,11 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 
 // Refresh first applies each force push owed, when it starts, to one of its repositories
 // (markOwedBaseMoves), which needs no GitHub read, so the branch's saved file lists stop counting at
-// the next wake and no failed read keeps them in use. It waits at most two seconds for each such
-// repository's base lock, so a lock another session holds keeps no other repository from its
-// reads; a failure is logged and leaves the push owed. It then repairs stale mergeability across
-// its repositories: at most windowMergeableReads candidates, the stalest of their last read and
-// last repair attempt first (readStaleMergeability). It then reads what events and issue links left
-// due between complete passes, in this order:
+// the next wake and no failed read keeps them in use. It waits for locks as Sweep does, and a
+// failure is logged and leaves the push owed. It then repairs stale mergeability across its
+// repositories: at most windowMergeableReads candidates, the stalest of their last read and last
+// repair attempt first (readStaleMergeability). It then reads what events and issue links left due
+// between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -433,7 +435,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	var errs []error
@@ -1268,6 +1270,7 @@ type windowDirectRepository struct {
 	Pulls         map[string]*windowGitHubPull
 	refusals      map[string]string
 	failures      map[string]error
+	stackFailures map[string]error
 }
 
 // UnmarshalJSON reads the repository's nameWithOwner and every other field as an aliased pull
@@ -1708,9 +1711,9 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
 		windowReviewPageVariables{Owner: repo.owner, Name: repo.name, Number: number, Cursor: cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
+			return nil, windowReadFailure{fmt.Errorf("read reviews of #%d: %w", number, err)}
 		}
-		return nil, err
+		return nil, windowReadFailure{err}
 	}
 	if data.Repository == nil {
 		return nil, nil
@@ -1866,7 +1869,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	if refreshQueue {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo.full); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 			return false, err
 		}
 	}
@@ -1959,7 +1962,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 		}
 		_, err = r.pool.Exec(ctx, `
 			select pg_notify($6, ''), (
-				select pg_notify($7, lower($1)) from pull_request_link_reads
+				select pg_notify($7, '') from pull_request_link_reads
 				where repo = lower($1) and number = $2 and due_at <= clock_timestamp()
 			) where exists (
 				select from pull_request_heads
@@ -2106,7 +2109,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		return nil
 	}
 	_, err = r.pool.Exec(ctx, `
-		select pg_notify($3, lower($1))
+		select pg_notify($3, '')
 		where exists (
 			select from pull_request_link_reads l where l.repo = lower($1) and l.due_at <= $2
 				and exists (select from pull_request_heads h where lower(h.repo) = l.repo
@@ -2289,7 +2292,7 @@ func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number 
 
 func notifyFencedReviewRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
 	_, err := tx.Exec(ctx, `
-		select pg_notify($3, $1)
+		select pg_notify($3, '')
 		where exists (select from pull_request_reviews r where r.repo = $1 and r.number = $2 and `+unconfirmedReview+`)
 			and not exists (select from pull_request_window_facts where repo = $1 and number = $2 and $4 = any(unread))`,
 		repo.full, number, MergeWindowRefreshChannel, mergewindow.UnreadReviews)
@@ -2301,8 +2304,8 @@ func askFencedApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo windowRepo,
 		with asked as (
 			update pull_request_window_facts set approval_check_asked_at = clock_timestamp()
 			where repo = $1 and number = $2 and approval_check_asked_at is not null
-			returning repo)
-		select pg_notify($3, repo) from asked`,
+			returning number)
+		select pg_notify($3, '') from asked`,
 		repo.full, number, MergeWindowRefreshChannel)
 	return err
 }
@@ -2392,6 +2395,9 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			case data.Repository.failures[alias] != nil:
 				continue
 			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
+				if refused == "stack" && e.Type != "NOT_FOUND" {
+					data.Repository.refuseStack(alias, windowGraphQLRefusal(e))
+				}
 			case len(e.Path) == 2 && pull == nil:
 				var failure error
 				if e.Type != "NOT_FOUND" {
@@ -2430,4 +2436,11 @@ func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
 		}
 		d.failures[alias] = failure
 	}
+}
+
+func (d *windowDirectRepository) refuseStack(alias string, failure error) {
+	if d.stackFailures == nil {
+		d.stackFailures = map[string]error{}
+	}
+	d.stackFailures[alias] = failure
 }

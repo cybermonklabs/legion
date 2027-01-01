@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -281,7 +282,10 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			untouched := asof.IssueUnchangedAfter("present_issue", cut.Literal())
 			sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+asked(nil).Encode(), cut), cut.String(),
-				"statements that take an untouched issue from its row", func(sql string) bool { return strings.Contains(sql, untouched) },
+				"page statements that take an untouched issue from its row",
+				func(sql string) bool {
+					return strings.Contains(sql, untouched) && !strings.Contains(sql, wordsStatement)
+				},
 				func(displaymodel.SearchResponse) string { return "" })
 			sent.SQL = strings.ReplaceAll(sent.SQL, untouched, "true")
 			owners := map[string]string{}
@@ -344,10 +348,10 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	}
 	ranked := func(at time.Time, project string, change func(string) string) []string {
 		t.Helper()
-		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: core.SearchDefaultLimitForTest,
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-		var words []byte
-		if err := w.database.Pool.QueryRow(t.Context(), change(core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), core.SearchAsOfWordsArgumentsForTest(parameters)...).Scan(&words); err != nil {
+		words, err := searchkit.SearchAsOfHeldWordsForTest(t.Context(), w.database.Pool, change(searchkit.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), parameters)
+		if err != nil {
 			t.Fatalf("rank the texts of %q at %v: %v", project, at, err)
 		}
 		var answer struct{ Standing []struct{ Kind, ID string } }

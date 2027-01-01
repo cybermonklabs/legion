@@ -9,9 +9,9 @@ import (
 
 // The stop property of the retired stale_task_after_stop_test.go, on the native task route: a
 // stopped task's pending delivery never reaches its worker, and the replacement's does. The old test
-// gave plans through intake.PlanGiven, whose engine case TREE a9bb9389f18 and 4106d478523 removed
-// (workflow.Engine.apply now drops it at its default case); no production code builds a PlanGiven,
-// and its lines 120-137 asserted a local plan version that owner plans no longer have.
+// gave plans through intake.PlanGiven, whose engine case TREE a9bb9389f18 and 4106d478523 removed; no
+// production code builds a PlanGiven, and its lines 120-137 asserted a local plan version that owner
+// plans no longer have.
 func TestAStoppedTasksPendingDeliveryIsNotDeliveredAfterItsReplacement(t *testing.T) {
 	for _, stopped := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unstopped", true: "stopped"}[stopped], func(t *testing.T) {
