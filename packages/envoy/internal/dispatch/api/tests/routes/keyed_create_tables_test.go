@@ -97,6 +97,9 @@ var createProofAuxiliary = []createProofTables{
 		"delivery_rank_order_wakes", "machine_login_revocations", "artifact_version_pass_owed",
 		"broker.ended_rights",
 	}},
+	{"who an event goes to, written at its commit or when it is sent", []string{
+		"event_recipients", "event_recipients_written",
+	}},
 	{"what a document's room and its settlement still hold", []string{
 		"doc_settlements_pending", "doc_pending_authors", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_guarded_ranges",
 		"doc_conditional_edit_queue", "doc_retired_clients",
