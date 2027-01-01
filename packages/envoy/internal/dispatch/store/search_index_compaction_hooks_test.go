@@ -229,6 +229,55 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	}
 }
 
+// storeWithItsReach is a store with nothing left to fill, so a search at a past time is answered for
+// each time before the oldest open writer began.
+func storeWithItsReach(t *testing.T) *Store {
+	t.Helper()
+	s := openTestStore(t)
+	s.TextVersionsReachMargin = 10 * time.Millisecond
+	seedSearchItemsExec(t, s, "a fill with nothing left to write", `
+		insert into search_text_versions_fill (id, event_id, reach, rules)
+		select 1, coalesce(max(id), 0), now() - interval '1 hour', $1 from events`, TextVersionsRules)
+	return s
+}
+
+// beginEventWriter opens a transaction that has written an event, and answers when it began.
+func beginEventWriter(t *testing.T, ctx context.Context, s *Store) (writer pgx.Tx, began time.Time) {
+	t.Helper()
+	writer, err := connectForTest(t, ctx, s).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.QueryRow(ctx, `insert into events (type, actor, payload, notify, seq)
+		values ('session.updated', '{"kind":"session","id":"writer"}', '{}', false, 1) returning now()`).Scan(&began); err != nil {
+		t.Fatal(err)
+	}
+	return writer, began
+}
+
+// requireTheReachPasses reads the reach until it passes start, when the statement that sends its error
+// to ended began. requireTheReachStaysBehind reads it once, where an open writer began at start.
+func requireTheReachPasses(t *testing.T, ctx context.Context, s *Store, statement string, start time.Time, ended <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the reach to pass the start of "+statement, statement, ended, func() (time.Time, bool) {
+		reach, ok, err := s.TextVersionsReach(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reach, ok && reach.After(start)
+	})
+}
+
+func requireTheReachStaysBehind(t *testing.T, ctx context.Context, s *Store, writer string, start time.Time) {
+	t.Helper()
+	testwait.Eventually(t, "the database's clock to pass the writer's start and the margin", func() bool {
+		return databaseNow(t, s.Pool).After(start.Add(10 * s.TextVersionsReachMargin))
+	})
+	if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.After(start) {
+		t.Errorf("beside %s that began at %s the reach is %s (%v, %v), want a time no later than that start", writer, start, reach, ok, err)
+	}
+}
+
 // A search at a past time is answered for a time after a VACUUM began, while the VACUUM still runs.
 // A transaction that wrote an event still holds the search back where its latest statement is a VACUUM
 // that PostgreSQL refused: what counts is that PostgreSQL shows a VACUUM of the session in progress,
@@ -236,11 +285,7 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 func TestAVacuumDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	s := openTestStore(t)
-	s.TextVersionsReachMargin = 10 * time.Millisecond
-	seedSearchItemsExec(t, s, "a fill with nothing left to write", `
-		insert into search_text_versions_fill (id, event_id, reach, rules)
-		select 1, coalesce(max(id), 0), now() - interval '1 hour', $1 from events`, TextVersionsRules)
+	s := storeWithItsReach(t)
 	seedSearchItemsExec(t, s, "a table of 200 pages", `create table slow_vacuum with (autovacuum_enabled = false)
 		as select repeat(md5(i::text), 60) as words from generate_series(1, 800) i`)
 	conn := connectForTest(t, ctx, s)
@@ -267,24 +312,9 @@ func TestAVacuumDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 		return *start, true
 	}
 	start := testwait.UntilBeforeAnswer(t, "the VACUUM to run", "the VACUUM", ended, running)
-	testwait.UntilBeforeAnswer(t, "the reach to pass the VACUUM's start", "the VACUUM", ended, func() (time.Time, bool) {
-		reach, ok, err := s.TextVersionsReach(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return reach, ok && reach.After(start)
-	})
+	requireTheReachPasses(t, ctx, s, "the VACUUM", start, ended)
 
-	writer, err := connectForTest(t, ctx, s).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var event int64
-	var began time.Time
-	if err := writer.QueryRow(ctx, `insert into events (type, actor, payload, notify, seq)
-		values ('session.updated', '{"kind":"session","id":"writer"}', '{}', false, 1) returning id, now()`).Scan(&event, &began); err != nil {
-		t.Fatal(err)
-	}
+	writer, began := beginEventWriter(t, ctx, s)
 	refused, err := writer.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -292,17 +322,11 @@ func TestAVacuumDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	if _, err := refused.Exec(ctx, `vacuum slow_vacuum`); !ReadSQLState(err).Is(pgerrcode.ActiveSQLTransaction) {
 		t.Fatalf("a VACUUM in a transaction: %v, want %s", err, pgerrcode.ActiveSQLTransaction)
 	}
-	testwait.Eventually(t, "the database's clock to pass the writer's start and the margin", func() bool {
-		return databaseNow(t, s.Pool).After(began.Add(10 * s.TextVersionsReachMargin))
-	})
 	var text string
 	if err := s.Pool.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`, writer.Conn().PgConn().PID()).Scan(&text); err != nil || text != `vacuum slow_vacuum` {
 		t.Fatalf("control: the writer's latest statement reads %q (%v), want the refused VACUUM", text, err)
 	}
-	if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.After(began) {
-		t.Errorf("beside an open writer that began at %s and sent a VACUUM, the reach is %s (%v, %v), want a time no later than that start", began, reach, ok, err)
-	}
-
+	requireTheReachStaysBehind(t, ctx, s, "a writer whose VACUUM was refused", began)
 	if still, ok := running(); !ok || !still.Equal(start) {
 		t.Errorf("control: after the last read of the reach the VACUUM of %s runs: %t (since %s), want it still in progress", start, ok, still)
 	}
@@ -314,11 +338,70 @@ func TestAVacuumDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := writer.Commit(ctx); err != nil {
+		t.Errorf("control: the writer ends with %v, want its event committed", err)
+	}
+}
+
+// A search at a past time is answered for a time after a concurrent index build of any session began,
+// while the build still runs: each build waits at its first row for a session's lock, so no other
+// transaction is open. A transaction that wrote an event and then builds an index, not concurrently,
+// still holds the search back.
+func TestAConcurrentIndexBuildDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := storeWithItsReach(t)
+	seedSearchItemsExec(t, s, "a key that waits for a session's lock", `create function held_key(n integer) returns integer language plpgsql immutable
+		as $$ begin perform pg_advisory_xact_lock_shared(4242); return n; end $$`)
+	seedSearchItemsExec(t, s, "the concurrent build's table", `create table built_concurrently as select 1 as n`)
+	seedSearchItemsExec(t, s, "the writer's table", `create table built_in_a_transaction as select 1 as n`)
+	release := holdSessionLock(t, ctx, s, `select pg_advisory_lock(4242)`, false)
+	held := func(pid uint32, command string) func() (time.Time, bool) {
+		return func() (time.Time, bool) {
+			t.Helper()
+			var start *time.Time
+			if err := s.Pool.QueryRow(ctx, `select (select a.xact_start from pg_stat_activity a join pg_stat_progress_create_index i using (pid)
+				where a.pid = $1 and i.command = $2
+				and exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and not l.granted))`, pid, command).Scan(&start); err != nil {
+				t.Fatal(err)
+			}
+			if start == nil {
+				return time.Time{}, false
+			}
+			return *start, true
+		}
+	}
+
+	builder := connectForTest(t, ctx, s)
+	concurrent := held(builder.PgConn().PID(), "CREATE INDEX CONCURRENTLY")
+	built := make(chan error, 1)
+	go func() {
+		_, err := builder.Exec(ctx, `create index concurrently on built_concurrently (held_key(n))`)
+		built <- err
+	}()
+	start := testwait.UntilBeforeAnswer(t, "the concurrent build to wait at its first row", "the concurrent build", built, concurrent)
+	requireTheReachPasses(t, ctx, s, "the concurrent build", start, built)
+
+	writer, began := beginEventWriter(t, ctx, s)
+	plain := held(writer.Conn().PgConn().PID(), "CREATE INDEX")
+	builtInside := make(chan error, 1)
+	go func() {
+		_, err := writer.Exec(ctx, `create index on built_in_a_transaction (held_key(n))`)
+		builtInside <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the writer's build to wait at its first row", "the writer's build", builtInside, plain)
+	requireTheReachStaysBehind(t, ctx, s, "a writer that builds an index in its transaction", began)
+	if still, ok := concurrent(); !ok || !still.Equal(start) {
+		t.Errorf("control: after the last read of the reach the concurrent build of %s is held: %t (since %s), want it still in progress", start, ok, still)
+	}
+	release()
+	if err := testwait.Receive(t, "the writer's build", builtInside); err != nil {
 		t.Fatal(err)
 	}
-	var written bool
-	if err := s.Pool.QueryRow(ctx, `select exists (select from events where id = $1)`, event).Scan(&written); err != nil || !written {
-		t.Errorf("control: the writer's event stands: %t (%v), want it written after the refused VACUUM", written, err)
+	if err := writer.Commit(ctx); err != nil {
+		t.Errorf("control: the writer ends with %v, want its event committed", err)
+	}
+	if err := testwait.Receive(t, "the concurrent build", built); err != nil {
+		t.Errorf("the concurrent build: %v", err)
 	}
 }
 

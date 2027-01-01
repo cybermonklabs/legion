@@ -1137,7 +1137,7 @@ The partition pass sets both on each partition that lacks one of them, so a valu
 In a smaller partition 5% of the rows can take weeks to die, and 150 of them are enough for a trap.
 So the hourly HNSW freeze pass also vacuums each partition that holds 150 dead rows or more and has had no vacuum for 20 hours, and it freezes a partition only together with its graphs (`hnswfreeze/clean.go`).
 It also vacuums a partition for which the statistics hold no vacuum, because a crash of the database takes the count of dead rows away too.
-The reads that wait for the open transactions of all clients pass over a VACUUM (`store.WritingClientBackend`), so one that runs for an hour holds back no search at a past time.
+The reads that wait for the open transactions of all clients pass over a VACUUM and a concurrent index build (`store.WritingClientBackend`), so one that runs for an hour holds back no search at a past time.
 PostgreSQL does not cancel that VACUUM for another session's lock: a step of the partition pass that meets it gives up, and a later pass goes on.
 Until a vacuum's index pass, such a group of deletes costs every reader alike the meaning hits near its topic, because no part of the server rebuilds a valid graph.
 
