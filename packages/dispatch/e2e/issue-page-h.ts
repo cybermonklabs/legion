@@ -8,7 +8,6 @@ import {
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
-import { COUNT_THEM } from "../web/src/features/issue-page/sidebar/people-lists";
 import { setLiveSessions } from "./agents";
 import {
   claimIssue,
@@ -84,7 +83,7 @@ export function footReferences(page: Page): Locator {
 export function countControl(page: Page, label: "collaborators"): Locator {
   const words = PROPERTY_LABELS[label];
   return detailsRow(page, words).getByRole("button", {
-    name: new RegExp(`^(${COUNT_THEM}|${words} \\d+)$`),
+    name: new RegExp(`^(${CONTROL_LABELS.count_them}|${words} \\d+)$`),
   });
 }
 

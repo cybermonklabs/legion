@@ -454,6 +454,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   control_name_to: "to",
   count_of: "of",
   count_done: "done",
+  count_them: "Count them",
   close: "Close",
   close_document: "Back to the conversation",
   close_issue: "Close issue",

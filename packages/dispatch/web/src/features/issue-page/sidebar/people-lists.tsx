@@ -9,11 +9,10 @@ import type { IssueDetails } from "../../../api/types";
 import { parseIssuePath } from "../../refs/page-routes";
 import { IssueCollaboratorList } from "../IssueCollaboratorList";
 import { authorText, pageChrome } from "../page-structure";
+import { CONTROL_LABELS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { useFollowing } from "../slots/following";
 import { rowMarks } from "./group-parts";
-
-export const COUNT_THEM = "Count them";
 
 export function PeopleLists({ issue }: { readonly issue: IssueDetails }): ReactNode {
   const { pathname } = useLocation();
@@ -48,7 +47,7 @@ function CountControl({
           wrap
           {...pageChrome}
         >
-          {count === undefined ? COUNT_THEM : <span {...authorText}>{count}</span>}
+          {count === undefined ? CONTROL_LABELS.count_them : <span {...authorText}>{count}</span>}
         </TextButton>
       </span>
     </PaletteScope>
