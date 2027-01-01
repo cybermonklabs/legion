@@ -84,8 +84,9 @@ func join(parts ...string) string { return strings.Join(parts, "") }
 // gitleaks' (a Google OAuth client secret and access token, a Tailscale key, a Google service
 // account key's private_key_id, an Azure SAS signature, a Basic or Bearer Authorization header, a
 // password in a URL and in a connection string); the credentials Dispatch and the broker issue;
-// the other shapes the line and the broker named before; and the tokens of vendors gitleaks' rules
-// do not name (Docker, Groq, Replicate, Supabase).
+// the other shapes the line and the broker named before; the tokens of vendors gitleaks' rules
+// do not name (Docker, Groq, Replicate, Supabase); and a Telegram bot token in a URL, which
+// gitleaks' Telegram rule reads only after a name and an assignment.
 func Shapes() []Shape {
 	github := join("gh", "p_", noise(alnum, 36, 3))
 	password := noise(alnum, 20, 5)
@@ -410,11 +411,14 @@ func vendorShapes() []Shape {
 	groq := join("gs", "k_", noise(alnum, 52, 5))
 	replicate := join("r8", "_", noise(alnum, 37, 7))
 	supabase := join("sb", "p_", noise(hex, 40, 9))
+	telegram := join(noise(digits, 10, 3), ":AA", noise(base64URL, 33, 5))
+	bot := "GET https://api.telegram.org/bot"
 	return []Shape{
 		{"a Docker access token", "token " + docker, []string{docker}, "token " + docker[:len(docker)-1]},
 		{"a Groq API key", "key " + groq, []string{groq}, "key " + groq[:len(groq)-1]},
 		{"a Replicate API token", "token " + replicate, []string{replicate}, "token " + replicate[:len(replicate)-1]},
 		{"a Supabase access token", "token " + supabase, []string{supabase}, "token " + supabase[:len(supabase)-1]},
+		{"a Telegram bot token in a URL", bot + telegram + "/getMe", []string{telegram}, bot + telegram[:len(telegram)-1] + "/getMe"},
 	}
 }
 
