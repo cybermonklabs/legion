@@ -217,11 +217,12 @@ func (p *laneRecordingPublisher) PublishAutomaticEnvelope(ctx context.Context, h
 }
 
 func (p *laneRecordingPublisher) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
-	item.Topic = subject
-	if p.refusesToWrite(item) {
+	recorded := item
+	recorded.Topic = subject
+	if p.refusesToWrite(recorded) {
 		return envoybustest.StoredAck{}, errNeverWritten
 	}
-	finish := p.startSingle(item)
+	finish := p.startSingle(recorded)
 	ack, err := p.Publisher.(interface {
 		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep, func() time.Time) (envoybustest.StoredAck, error)
 	}).PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
