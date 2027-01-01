@@ -83,7 +83,7 @@ func newReceiptRig(t *testing.T, switched bool) *receiptRig {
 		t.Fatalf("link a project to %s, so a deploy write has a known recipient: %v", receiptRepo, err)
 	}
 	if switched {
-		if _, err := delivery.SwitchDeployPointer(t.Context(), rig.Database.Pool, true, true); err != nil {
+		if _, err := delivery.SwitchDeployPointer(t.Context(), rig.Database.Pool, true, true, "receipt-test-build"); err != nil {
 			t.Fatalf("admit Apply receipts: %v", err)
 		}
 	}

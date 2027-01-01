@@ -28,7 +28,7 @@ func newLiveReceiptRig(t *testing.T) (*receiptRig, string) {
 	answer := apitest.DeploysOnlyToken(caller.Jkt)
 	answer.Service, answer.Session = receiptService, receiptSession
 	served.Broker.Says(receiptSession, answer)
-	if _, err := delivery.SwitchDeployPointer(t.Context(), served.Database.Pool, true, true); err != nil {
+	if _, err := delivery.SwitchDeployPointer(t.Context(), served.Database.Pool, true, true, "receipt-test-build"); err != nil {
 		t.Fatalf("admit Apply receipts: %v", err)
 	}
 	issue := testserver.IssueInRepository(t, served.Handler, apitest.AfterMergeProject, receiptRepo, "A live check of a receipt-backed build").Key

@@ -14,9 +14,9 @@ import (
 
 const deployPointerUsage = `usage:
   envoy-dispatch deploy-pointer check
-      Compare each program's stored current pointer with the greatest (deployed_at, id) of its
-      deploys, the row a build before the pointer reads as current, and write what disagrees.
-      Writes nothing.
+      Compare each program's stored current pointer, its row of deploys marked current, with the
+      greatest (deployed_at, id) of its deploys, the row a build before the pointer reads as
+      current, and write what disagrees. Writes nothing.
   envoy-dispatch deploy-pointer check --reconcile
       Set the pointer of each disagreeing pair to that row first, then compare again.
   envoy-dispatch deploy-pointer switch [--reconcile]
@@ -27,7 +27,8 @@ const deployPointerUsage = `usage:
 Each mode refuses a database that has a migration still to apply, and applies none: boot a server
 of this build, which applies them, first. Each mode holds every repository's deploy writer lock
 while it runs, so no deploy write of either build commits between the comparison and the switch.
-The switch is thrown once; a second switch changes nothing.
+The switch is thrown once, as the row of release_pass_receipts under the pass
+deploy-pointer-switch that names this build; a second switch changes nothing.
 `
 
 func deployPointerCommand(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
@@ -59,7 +60,7 @@ func deployPointerCommand(ctx context.Context, args []string, databaseURL string
 		return 1
 	}
 	defer database.Pool.Close()
-	done, err := delivery.SwitchDeployPointer(ctx, database.Pool, *reconcile, switchReads)
+	done, err := delivery.SwitchDeployPointer(ctx, database.Pool, *reconcile, switchReads, processBuild())
 	if refused := (*delivery.DeployPointerNotReconciled)(nil); errors.As(err, &refused) {
 		fmt.Fprintf(errOut, "deploy-pointer: %d of %d pairs disagree with their latest deploy; nothing was written\n", len(refused.Disagreements), done.Pairs)
 		for _, pair := range refused.Disagreements {

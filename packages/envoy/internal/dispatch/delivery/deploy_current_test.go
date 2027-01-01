@@ -5,12 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const testArchiveDigest = "sha256:1100000000000000000000000000000000000000000000000000000000000000"
@@ -24,7 +31,7 @@ func receiptOfRun(key string, attempt int64) ApplyReceipt {
 
 func admitReceipts(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := SwitchDeployPointer(ctx, pool, true, true); err != nil {
+	if _, err := SwitchDeployPointer(ctx, pool, true, true, "build-a"); err != nil {
 		t.Fatalf("admit Apply receipts: %v", err)
 	}
 }
@@ -36,6 +43,15 @@ func pointerOf(t *testing.T, ctx context.Context, pool *store.Pool, program stri
 		t.Fatalf("read the pointer of %s: %v", program, err)
 	}
 	return deploy.ID
+}
+
+func currentRowsOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int {
+	t.Helper()
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where repo = 'acme/widgets' and program = $1 and current`, program).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
 }
 
 func deployRowsOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int {
@@ -65,7 +81,7 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 		t.Fatalf("a refused receipt left %d rows, want only the first deploy", rows)
 	}
 	var receipts int
-	if err := pool.QueryRow(ctx, `select count(*) from deploy_receipts`).Scan(&receipts); err != nil || receipts != 0 {
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where receipt_run_id is not null`).Scan(&receipts); err != nil || receipts != 0 {
 		t.Fatalf("a refused receipt stored %d receipt rows, %v; want none", receipts, err)
 	}
 	switch switched, err := DeployPointerSwitched(ctx, pool); {
@@ -104,7 +120,7 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	silent, err := SwitchDeployPointer(ctx, pool, true, false)
+	silent, err := SwitchDeployPointer(ctx, pool, true, false, "build-a")
 	if err != nil || len(silent.Reconciled) != 0 || silent.Pairs != 1 {
 		t.Fatalf("a reconcile with nothing planted answered %+v, %v; want one pair and no correction", silent, err)
 	}
@@ -119,7 +135,7 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	if pointerOf(t, ctx, pool, "renderer") != kept.ID {
 		t.Fatalf("the old server's write moved the pointer to %d; want it left at %d", pointerOf(t, ctx, pool, "renderer"), kept.ID)
 	}
-	refused, err := SwitchDeployPointer(ctx, pool, false, true)
+	refused, err := SwitchDeployPointer(ctx, pool, false, true, "build-a")
 	disagree := (*DeployPointerNotReconciled)(nil)
 	if !errors.As(err, &disagree) || len(disagree.Disagreements) != 1 ||
 		disagree.Disagreements[0].Pointer != kept.ID || disagree.Disagreements[0].Latest != plantedID {
@@ -132,7 +148,7 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 		t.Fatal("a refused switch admitted receipts")
 	}
 
-	done, err := SwitchDeployPointer(ctx, pool, true, true)
+	done, err := SwitchDeployPointer(ctx, pool, true, true, "build-a")
 	if err != nil || !done.Switched || len(done.Reconciled) != 1 || done.Reconciled[0].Latest != plantedID {
 		t.Fatalf("the switch with a reconcile answered %+v, %v; want the planted pair corrected and the switch thrown", done, err)
 	}
@@ -216,6 +232,11 @@ func TestOrderingAtAPairThatHoldsAReceipt(t *testing.T) {
 	if unresolved.Outcome != OrderUnresolved || pointerOf(t, ctx, pool, "worker") != legacy.ID || owesFanOut(unresolved.Deploy.ID) {
 		t.Fatalf("an Apply against a server-stamped row answered %s and left the pointer at %d; want order_unresolved and row %d",
 			unresolved.Outcome, pointerOf(t, ctx, pool, "worker"), legacy.ID)
+	}
+	for _, program := range []string{"renderer", "worker"} {
+		if rows := currentRowsOf(t, ctx, pool, program); rows != 1 {
+			t.Errorf("after its posts %s has %d rows marked current; want 1", program, rows)
+		}
 	}
 }
 
@@ -302,9 +323,9 @@ func TestAReRunThatMovesItsRowBehindARunnerUpKeepsThePointer(t *testing.T) {
 	if !moved.Equal(base.Add(2 * time.Hour)) {
 		t.Fatalf("the rerun left run 100's row at %s; this case needs it moved back to %s", moved, base.Add(2*time.Hour))
 	}
-	if pointerOf(t, ctx, pool, "delivery") != runner(200) {
-		t.Fatalf("after the backward move the pointer names %d; want run 200's row %d, which today's selection names",
-			pointerOf(t, ctx, pool, "delivery"), runner(200))
+	if pointerOf(t, ctx, pool, "delivery") != runner(200) || currentRowsOf(t, ctx, pool, "delivery") != 1 {
+		t.Fatalf("after the backward move the pointer names %d of %d current rows; want run 200's row %d alone, which today's selection names",
+			pointerOf(t, ctx, pool, "delivery"), currentRowsOf(t, ctx, pool, "delivery"), runner(200))
 	}
 	after := deployWrittenSelections(t, ctx, pool)[len(before):]
 	demoted, promoted := 0, 0
@@ -352,4 +373,154 @@ func deployWrittenSelections(t *testing.T, ctx context.Context, pool *store.Pool
 		t.Log("no deploy.written event is stored yet")
 	}
 	return written
+}
+
+const deploysCurrentMigration = "20270101022739_deploys_current_and_receipts"
+
+func wantConstraint(t *testing.T, what string, err error, code, constraint string) {
+	t.Helper()
+	refused := (*pgconn.PgError)(nil)
+	if !errors.As(err, &refused) || refused.Code != code || refused.ConstraintName != constraint {
+		t.Fatalf("%s answered %v; want SQLSTATE %s from %s", what, err, code, constraint)
+	}
+}
+
+// TestTheIndexKeepsOneCurrentRowToAPair: every write leaves one row of its pair marked current, and
+// deploys_current_pair refuses a second, while each pair keeps its own. On the schema with the
+// separate pointer table there is no such column, and the test fails.
+func TestTheIndexKeepsOneCurrentRowToAPair(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	broker := events.NewBroker()
+	var renderer []int64
+	for _, deploy := range []model.Deploy{routeDeploy("renderer", 1), routeDeploy("renderer", 2), routeDeploy("worker", 3)} {
+		written, _, err := RecordDeploy(ctx, pool, broker, deploy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deploy.Program == "renderer" {
+			renderer = append(renderer, written.ID)
+		}
+	}
+	for _, program := range []string{"renderer", "worker"} {
+		if rows := currentRowsOf(t, ctx, pool, program); rows != 1 {
+			t.Fatalf("after its writes %s has %d rows marked current; want 1", program, rows)
+		}
+	}
+	if pointerOf(t, ctx, pool, "renderer") != renderer[1] {
+		t.Fatalf("renderer's current row is %d; want its later row %d", pointerOf(t, ctx, pool, "renderer"), renderer[1])
+	}
+	_, err := pool.Exec(ctx, `update deploys set current = true where id = $1`, renderer[0])
+	wantConstraint(t, "a second current row of renderer", err, pgerrcode.UniqueViolation, "deploys_current_pair")
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := pointDeploy(ctx, tx, "acme/widgets", "worker", renderer[0]); err == nil {
+		t.Fatalf("pointDeploy made renderer's row %d current for worker; want a refusal", renderer[0])
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows := currentRowsOf(t, ctx, pool, "worker"); rows != 1 {
+		t.Fatalf("a refused pointDeploy left worker with %d current rows; want 1", rows)
+	}
+}
+
+// TestAReceiptIsWholeAndItsKeyNamesOneRow: deploys_receipt_key refuses a second row of a stored
+// durable key at the same pair, and deploys_receipt_whole refuses a row that holds part of a
+// receipt.
+func TestAReceiptIsWholeAndItsKeyNamesOneRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	broker := events.NewBroker()
+	legacy, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("worker", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitReceipts(t, ctx, pool)
+	stored, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 1), receiptOfRun("keyed", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyTo := func(program string) error {
+		_, err := pool.Exec(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at,
+				receipt_repository_id, receipt_run_id, receipt_run_attempt, record_key, archive_digest, order_outcome, receipt_stored_at)
+			select repo, $2, commit_sha, deployed_at, source, url, recorded_by, now(),
+				receipt_repository_id, receipt_run_id, receipt_run_attempt, record_key, archive_digest, 'superseded', now()
+			from deploys where id = $1`, stored.Deploy.ID, program)
+		return err
+	}
+	wantConstraint(t, "a second row of renderer's stored key", copyTo("renderer"), pgerrcode.UniqueViolation, "deploys_receipt_key")
+	if err := copyTo("indexer"); err != nil {
+		t.Fatalf("the same receipt at another program answered %v; want a row of its own, since the key holds the program", err)
+	}
+	_, err = pool.Exec(ctx, `update deploys set receipt_run_id = 5 where id = $1`, legacy.ID)
+	wantConstraint(t, "a row with part of a receipt", err, pgerrcode.CheckViolation, "deploys_receipt_whole")
+}
+
+// TestTheSwitchIsOneReleasePassReceiptOfTheBuildThatRanIt: the switch is the row of
+// release_pass_receipts under DeployPointerSwitchPass, and it names the build that threw it; a
+// check writes none, a later switch by another build keeps the first, and the down file refuses
+// while it stands. With the row gone the down file drops the columns, the control that the
+// refusal comes from the row.
+func TestTheSwitchIsOneReleasePassReceiptOfTheBuildThatRanIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	down, err := fs.ReadFile(store.Migrations(), "migrations/"+deploysCurrentMigration+".down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select build from release_pass_receipts where pass = $1 order by build`, DeployPointerSwitchPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return named
+	}
+	columns := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from information_schema.columns
+			where table_schema = 'public' and table_name = 'deploys' and column_name = 'current'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if _, err := SwitchDeployPointer(ctx, pool, true, false, "build-check"); err != nil {
+		t.Fatal(err)
+	}
+	if named := builds(); len(named) != 0 {
+		t.Fatalf("a reconcile without the switch wrote the switch rows %v; want none", named)
+	}
+	for _, build := range []string{"build-a", "build-b"} {
+		if _, err := SwitchDeployPointer(ctx, pool, true, true, build); err != nil {
+			t.Fatalf("the switch by %s: %v", build, err)
+		}
+		if named := builds(); len(named) != 1 || named[0] != "build-a" {
+			t.Fatalf("after the switch by %s the switch rows name %v; want build-a alone", build, named)
+		}
+	}
+	if err := storetest.RunScript(ctx, pool, string(down)); err == nil || !strings.Contains(err.Error(), "Nothing was dropped") {
+		t.Fatalf("the down file after the switch answered %v; want a refusal that drops nothing", err)
+	}
+	if columns() != 1 {
+		t.Fatal("the refused down file dropped deploys.current")
+	}
+	if _, err := pool.Exec(ctx, `delete from release_pass_receipts where pass = $1`, DeployPointerSwitchPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := storetest.RunScript(ctx, pool, string(down)); err != nil {
+		t.Fatalf("control: the down file with no switch row answered %v; want it to drop the columns", err)
+	}
+	if columns() != 0 {
+		t.Fatal("control: the down file with no switch row left deploys.current")
+	}
 }

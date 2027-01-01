@@ -214,7 +214,7 @@ func TestAnotherWritersRowIsNotAdopted(t *testing.T) {
 		}
 	}
 	var receipts int
-	if err := pool.QueryRow(ctx, `select count(*) from deploy_receipts`).Scan(&receipts); err != nil || receipts != 0 || deployRowsOf(t, ctx, pool, "renderer") != 1 {
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where receipt_run_id is not null`).Scan(&receipts); err != nil || receipts != 0 || deployRowsOf(t, ctx, pool, "renderer") != 1 {
 		t.Fatalf("refused adoptions left %d receipts, %v", receipts, err)
 	}
 	receipt := receiptOfRun("adopt", 1)

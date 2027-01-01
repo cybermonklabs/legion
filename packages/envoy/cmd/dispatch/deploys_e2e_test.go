@@ -204,7 +204,7 @@ func TestDeploysByGeneration(t *testing.T) {
 	}
 }
 
-const deployReceiptsMigration = "20261229064715_deploy_receipts"
+const deployReceiptsMigration = "20270101022739_deploys_current_and_receipts"
 
 func TestDeployPointerRefusesADatabaseWithAMigrationStillToApplyAndAppliesNone(t *testing.T) {
 	t.Parallel()
@@ -227,7 +227,7 @@ func TestDeployPointerRefusesADatabaseWithAMigrationStillToApplyAndAppliesNone(t
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := storetest.Open(t)
-			if _, err := database.Pool.Exec(ctx, string(down)); err != nil {
+			if err := storetest.RunScript(ctx, database.Pool, string(down)); err != nil {
 				t.Fatalf("run %s.down.sql: %v", deployReceiptsMigration, err)
 			}
 			databaseURL := databaseURLOf(t, database)
@@ -246,12 +246,13 @@ func TestDeployPointerRefusesADatabaseWithAMigrationStillToApplyAndAppliesNone(t
 			if owed := migrationsStillToApply(t, databaseURL); !slices.Equal(owed, pending) {
 				t.Errorf("after deploy-pointer %s the database has %v still to apply, want %v", mode, owed, pending)
 			}
-			var table *string
-			if err := database.Pool.QueryRow(ctx, `select to_regclass('deploy_current')::text`).Scan(&table); err != nil {
-				t.Fatalf("look up deploy_current: %v", err)
+			var columns int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from information_schema.columns
+				where table_schema = 'public' and table_name = 'deploys' and column_name = 'current'`).Scan(&columns); err != nil {
+				t.Fatalf("look up deploys.current: %v", err)
 			}
-			if table != nil {
-				t.Errorf("after deploy-pointer %s the table %s stands, which only %s creates", mode, *table, pending[0])
+			if columns != 0 {
+				t.Errorf("after deploy-pointer %s the column deploys.current stands, which only %s adds", mode, pending[0])
 			}
 		})
 	}

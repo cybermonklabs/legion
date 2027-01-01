@@ -127,9 +127,6 @@ delivery_runs link repositories
 delivery_session_group_members owned repositories
 delivery_session_groups server repositories
 delivery_settings server repositories
-deploy_current link repositories
-deploy_current_switch none repositories
-deploy_receipts link repositories
 deploys link repositories
 design_gate_changes project content
 design_gate_publications project content

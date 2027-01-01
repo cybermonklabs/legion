@@ -144,11 +144,11 @@ func TestALinearHistoryWithNoDeployShipsNothing(t *testing.T) {
 	deliverytest.ShipAsALinearHistory(t, pool)
 	var deploys, attributed, pointers int
 	if err := pool.QueryRow(ctx, `select (select count(*) from deploys), (select count(*) from pull_request_deploys),
-		(select count(*) from deploy_current where repo = 'acme/widgets' and program = 'delivery')`).Scan(&deploys, &attributed, &pointers); err != nil {
+		(select count(*) from deploys where repo = 'acme/widgets' and program = 'delivery' and current)`).Scan(&deploys, &attributed, &pointers); err != nil {
 		t.Fatal(err)
 	}
 	if deploys != 0 || attributed != 0 || pointers != 0 {
-		t.Fatalf("a history with no deploy shipped %d deploys, %d attributions and %d current pointers; want none", deploys, attributed, pointers)
+		t.Fatalf("a history with no deploy shipped %d deploys, %d attributions and %d current rows; want none", deploys, attributed, pointers)
 	}
 }
 
