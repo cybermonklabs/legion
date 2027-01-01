@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
-// Not parallel: the Google clients read their emulator endpoints from the environment.
+// Not parallel: the Google clients read their emulator endpoints from the environment. The
+// termination message is the Job's error, which, like a run reason, holds no storage client text
+// (ruling 145).
 func TestBuildRefusesProductionMarkerBeforeWritesAndRecordsTermination(t *testing.T) {
 	for _, tc := range []struct {
 		name, marker, buckets string
@@ -78,6 +80,9 @@ func TestBuildRefusesProductionMarkerBeforeWritesAndRecordsTermination(t *testin
 				text, readErr := os.ReadFile(termination)
 				if readErr != nil || strings.TrimSpace(string(text)) != strings.TrimSpace(err.Error()) || !strings.Contains(string(text), "east-test") || !strings.Contains(string(text), "v1/bucket-role.json") || !strings.Contains(string(text), "decision 33") {
 					t.Fatalf("termination message = %q, %v, refusal error = %v", text, readErr, err)
+				}
+				if strings.Contains(string(text), "googleapi") {
+					t.Errorf("termination message %q holds the storage client's text", text)
 				}
 			}
 		})
