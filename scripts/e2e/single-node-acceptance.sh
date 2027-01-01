@@ -1329,10 +1329,13 @@ run_two_merges() {
       [[ $answer == *"tasks that merge"* ]] || fail "register_plan refused the plan for another reason than its merges: $answer"
       jq -e '(.tasks | type) == "array" and all(.tasks[]; .document == null)' \
         "$run_dir/snapshots/end/steps.json" >/dev/null || fail "no readable evidence that the refused plan stayed unselected"
-      jq -e '(.branches | type == "array" and length > 0) and .pulls == []' \
-        "$run_dir/snapshots/end/inventory.json" >/dev/null ||
-        fail "the refused plan has a pull request or the run's GitHub inventory is incomplete"
-      note "the rejected plan stayed unselected, and GitHub lists no pull requests for the run's branches"
+      jq -es --arg repo "$repo" --arg issue "$issue" \
+        --slurpfile github "$evidence/counter/two-merges/github-raw.json" \
+        'length == 1 and (.[0] | .repo == $repo and .issues == [$issue] and .githubError == null)
+          and ($github | length == 1 and .[0].pulls == [])' \
+        "$evidence/counter/two-merges/input.json" >/dev/null ||
+        fail "the refused plan has a pull request or the run's GitHub read is incomplete"
+      note "the rejected plan stayed unselected, and GitHub lists no pull requests for the run's issue"
       ;;
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
