@@ -276,6 +276,16 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	}
 }
 
+// Flush waits for the connection's server to process the messages sent before it. It returns ctx's
+// error once ctx ends, also while nats.go holds its connection lock through a reconnect's dial and
+// handshake, since the flush runs on a goroutine of its own and is waited for within ctx (Bounded).
+// ctx must carry a deadline: nats.go refuses a flush under a ctx with none
+// (nats.ErrNoDeadlineContext), and Flush then answers that error.
+func (s *SessionConsumers) Flush(ctx context.Context) error {
+	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.client.Connection().FlushWithContext(ctx) })
+	return err
+}
+
 // SessionConsumerStart is where a restart left a session's consumer. HandedOut is the last sequence that an earlier
 // consumer of the same name can have handed out, and 0 where this one has no word of any. So it is after a clamped start
 // too: the stream then holds other messages at those sequences.
@@ -787,9 +797,10 @@ func (state sessionStreamState) firstStart() uint64 {
 
 // SessionConsumerDelete is what Delete did to a session's consumer, in either naming mode.
 type SessionConsumerDelete struct {
-	Floor   uint64
-	Deleted bool
-	Owed    uint64
+	Floor     uint64
+	CreatedAt time.Time
+	Deleted   bool
+	Owed      uint64
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
@@ -805,7 +816,8 @@ type SessionConsumerDelete struct {
 // The floor answered is the one this call recorded on the session's resume lane, and it is the one
 // floor anyone holds for the session from here on: the consumer it was read from is gone, so
 // nothing moves it again, and the caller that gives the consumer back to a session that registered
-// meanwhile creates it at the sequence after this floor (cmd/listener repairRegistered). It is the
+// meanwhile creates it at the sequence after this floor where that session's record names CreatedAt,
+// the consumer the floor was read from (cmd/listener registeredTarget). It is the
 // consumer's ack floor (ackFloor) for a consumer this call deleted, and the sequence before the
 // pending start for a missing consumer whose start this call dropped (recordDroppedStart); and
 // where that floor is past the stream's end, which a consumer an earlier build created there holds
@@ -889,7 +901,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	s.setPendingStart(name, 0)
 	s.forgetRestartRecord(name)
 	deleted, err := s.delete(ctx, name)
-	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
+	answer := SessionConsumerDelete{Floor: floor, CreatedAt: info.Created, Deleted: deleted}
 	if deleted {
 		answer.Owed = info.NumPending + uint64(info.NumAckPending)
 		s.forgetEnd(endOf{sessionID: sessionID})

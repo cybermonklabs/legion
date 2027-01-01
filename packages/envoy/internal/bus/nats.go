@@ -323,8 +323,8 @@ func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
 }
 
-func WithPublishRefusalsUnlogged() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
+func WithPublishRefusalsUnlogged() DialOption {
+	return func(o *connectOpts) { o.publishRefusalsUnlogged = true }
 }
 
 func withLossAtOnce() ConnectOption {
@@ -609,6 +609,9 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	if opts.publishRefusalsUnlogged {
+		settings = allOf(settings, unloggedPublishRefusals(func(*nats.Conn, error) {}))
+	}
 	lines := newCallbackLines(opts.logger, name)
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
@@ -1741,8 +1744,7 @@ func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error 
 	c.subscriptionsMu.Lock()
 	if subscription.active == sub {
 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
-			subscription.refused = late != nil
+			subscription.refused = heard.refused(conn, attempt.refusedBy) != nil
 		}
 	}
 	c.subscriptionsMu.Unlock()
@@ -1782,6 +1784,9 @@ func (c *Client) sendCore(registration recoverableSubscription, heard *errorWatc
 	ctx, cancel := context.WithTimeout(context.Background(), coreSendAnswerWait)
 	defer cancel()
 	refusal = heard.subscriptionRefusal(ctx, conn, reconnects, registration.refusedBy)
+	if errors.Is(refusal, context.DeadlineExceeded) {
+		refusal = fmt.Errorf("the server's answer was not clear within %s: %w", coreSendAnswerWait, refusal)
+	}
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		c.releaseAttempt(conn, sub)
 		return nil, nil, errSendSuperseded
@@ -2705,6 +2710,8 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
+// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
+// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2715,7 +2722,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", msgID)))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {

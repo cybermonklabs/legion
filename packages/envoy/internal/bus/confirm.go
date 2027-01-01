@@ -60,7 +60,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 		}
 		return c.refused(err, msg)
 	}
-	return confirmFlushed(ctx, c.ownFlushClock(), conn, msg.Subject, before, deadline)
+	return c.confirmFlushed(ctx, c.ownFlushClock(), conn, msg.Subject, before, deadline)
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
@@ -106,7 +106,7 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-func confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+func (c *Client) confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return maybeSent{errWindowElapsed(subject)}
