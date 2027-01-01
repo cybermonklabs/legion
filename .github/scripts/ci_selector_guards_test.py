@@ -586,7 +586,7 @@ class ApiDocumentTest(RequiredFixture):
         for documents, other, changed in (('b', 'a', True), ('a', 'b', False)):
             with self.subTest(documents=documents, other=other), contextlib.chdir(self.root):
                 head = self.change(self.contracts + '/BUILD.bazel', build.format(documents, other))
-                self.assertEqual(changed, inputs(self.base, head)[-2])
+                self.assertEqual(changed, inputs(self.base, head)[-3])
 
     def test_a_rename_of_a_test_that_the_document_rules_name_is_refused(self):
         for label in (*self.readers, self.checkout):

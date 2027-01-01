@@ -80,7 +80,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
 			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
 			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
-			"which stays the whole time less bm25_read, words_read and embed_wait. Add neither the parts nor the maxima to statement. " +
+			"which stays the whole time less bm25_read, words_read, second_connection and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same page step, " +
 			"and the same count step where it sent a count, but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
 			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
@@ -94,7 +94,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"search embeds beside its bm25_read step, or at a past time beside its words_read step, so the two " +
 			"overlap, and its embed_wait step is how long it then waited for the embedding; words_read ranks the " +
 			"texts by the query's words, and a search at a past time has it where it runs by meaning, names no " +
-			"status, author or start time, and holds a word to rank by), " +
+			"status, author or start time, and holds a word to rank by; second_connection is how long such a " +
+			"search took to get a second connection to share its reads with, timed_out where none was free at once " +
+			"and failed where its transaction did not open, and the search then reads on one; where it got one, " +
+			"words_read ranks every text but the documents: one of the two connections ranks those beside the " +
+			"other steps, and the statement step holds the rest of that time and a failure of that ranking), " +
 			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
 			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +
