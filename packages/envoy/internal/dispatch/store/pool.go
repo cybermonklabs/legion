@@ -1222,7 +1222,11 @@ func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pool.Acquire(ctx)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, unconnectedError{err}
+	}
+	return conn, nil
 }
 
 // StartLeasePass registers the session only for the callback, which does not use conn.
@@ -1282,11 +1286,11 @@ func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) (pgcon
 }
 
 func (p *RawLeasePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	pool, err := p.leases.Pool()
+	conn, err := p.Acquire(ctx)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return pool.QueryRow(ctx, sql, args...)
+	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
 }
 
 func (p *RawLeasePool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
