@@ -2260,8 +2260,9 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // failure on a column that the candidate adds but the untouched schema already has, and a column whose
 // subtest go test names as a subtest that ran on the untouched schema, or as that name followed by #.
 // It runs each subtest whose name is a left-out name followed by a number, whether go test or t.Run
-// gave it that number, and the subtest for a column whose name holds /, which no skip pattern matches.
-// Each expected subtest name comes from go test. It runs no old catalog assertion.
+// gave it that number, when no column the candidate adds has that numbered name, and the subtest for a
+// column whose name holds /, for which the replay makes no skip of its own. Each expected subtest name
+// comes from go test. It runs no old catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()

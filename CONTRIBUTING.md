@@ -314,9 +314,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   In that name `go test` writes white space as `_` and each other non-printing character as its Go escape.
   A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
   The subtest still runs when a subtest of that name ran on the untouched schema, also when the column's own name differs.
-  When a new column's subtest takes an untouched subtest's name that way, as `go test` names subtests for `"launch failures"` and `launch_failures` both `launch_failures`, the comparison refuses.
+  When a new column's subtest takes an untouched subtest's name that way, as `go test` names subtests for `"launch failures"` and `launch_failures` both `launch_failures`, the comparison judges it as that untouched subtest; when both subtests run, `go test` names the later one `launch_failures#01`, which has no untouched result, and the check refuses.
   The subtest also runs when its name is an untouched subtest's name followed by `#` and more, since `go test` names later subtests of one name `<name>#01`, `<name>#02` and so on, so a new column's subtest can move an untouched subtest to such a name.
-  When two new columns have one such name, `go test` names the later subtest `<name>#01`, which runs with no untouched result, and the check refuses.
+  When two new columns have one such name, `go test` gives the later subtest a number, as `<name>#01`; unless a new column also has that numbered name, that subtest runs with no untouched result, and the check refuses.
   `go test` also leaves out every subtest below one it leaves out, also one that `t.Run` names `<table>.<column>/<more>`, so the subtest still runs when, on the untouched schema, a subtest ran below one of that name.
   `go tool test2json` reads a line of 4096 bytes or more as output of the test that runs it, so a subtest whose name makes such a line has no result of its own, and the subtest also runs when such a line of the untouched run holds its name.
   A name that holds `/` makes no skip of its own, since the skip pattern matches one element of a subtest name.
