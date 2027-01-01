@@ -82,11 +82,8 @@ var callerKindMounts = map[string]string{
 
 var callerWholeMounts = []string{
 	// Another full member of the deployment is no owner of the project.
-	"PUT /api/v1/projects/{key}/access",
 	"PUT /api/v2/projects/{key}/access",
-	"PUT /api/v1/projects/{key}/access/persons/{email}",
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
-	"DELETE /api/v1/projects/{key}/access/persons/{email}",
 	"DELETE /api/v2/projects/{key}/access/persons/{email}",
 	// A full member who does not see the private project is told that it does not exist.
 	"PUT /api/v1/projects/{key}/default-repository",
@@ -122,6 +119,8 @@ var callerWholeMounts = []string{
 	"POST /api/v2/artifacts/{id}/reviews",
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
+	// On an issue, the rule asks besides whether the caller reads the project.
+	"DELETE /api/v2/issues/{key}/subscribers/{session_id}",
 	// Their handlers judge the caller by what the request names (callerValueChecks).
 	"POST /api/v1/issues/{key}/nodes/{id}/settle",
 	"PUT /api/v2/credential-requests/{id}/state",

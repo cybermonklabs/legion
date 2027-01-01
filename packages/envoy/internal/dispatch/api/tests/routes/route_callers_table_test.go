@@ -251,7 +251,7 @@ func (fragment callerFragment) module() string {
 
 func (fragment callerFragment) provenance() error {
 	if !callerCaptureCommit.MatchString(fragment.BaseCommit) || strings.Trim(fragment.BaseCommit, "0") == "" {
-		return fmt.Errorf("%s names the base commit %q, want the whole hash of the commit its answers were captured at", fragment.path, fragment.BaseCommit)
+		return fmt.Errorf("%s names the base commit %q, want a commit's whole hash", fragment.path, fragment.BaseCommit)
 	}
 	if ran := callerCaptureRun.FindStringSubmatch(fragment.Command); ran == nil || ran[1] != "" && ran[1] != fragment.module() {
 		return fmt.Errorf("%s names the command %q, want that of a capture of every file or of %s", fragment.path, fragment.Command, fragment.module())
@@ -352,12 +352,12 @@ func (table callerAnswers) divided(recording callerRecording, module string) (ca
 }
 
 func (table callerAnswers) recorded(recording callerRecording, owed callerAnswers) callerRecording {
-	captured, mounted := map[callerMounted]callerMountAnswers{}, map[callerMounted]bool{}
+	captured, mounted := map[callerMounted]callerMountAnswers{}, map[string]bool{}
 	for _, mount := range table.Mounts {
 		captured[mount.mounted()] = mount
 	}
 	for _, mount := range owed.Mounts {
-		mounted[mount.mounted()] = true
+		mounted[mount.mounted().mount] = true
 	}
 	var changed callerRecording
 	for _, fragment := range recording {
@@ -367,15 +367,16 @@ func (table callerAnswers) recorded(recording callerRecording, owed callerAnswer
 			if answers, ok := captured[mount.mounted()]; ok {
 				mount = answers
 			}
-			if mounted[mount.mounted()] {
+			if mounted[mount.mounted().mount] {
 				fragment.Mounts = append(fragment.Mounts, mount)
 			}
 		}
 		if reflect.DeepEqual(fragment.Mounts, held) {
 			continue
 		}
+		fragment.Callers = table.Callers
 		if fragment.BaseCommit == "" {
-			fragment.BaseCommit, fragment.Command, fragment.Callers = table.BaseCommit, table.Command, table.Callers
+			fragment.BaseCommit, fragment.Command = table.BaseCommit, table.Command
 		}
 		changed = append(changed, fragment)
 	}

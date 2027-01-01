@@ -215,8 +215,10 @@ func TestACaptureOfOneModuleWritesItsFileAlone(t *testing.T) {
 func TestACaptureOfNamedMountsWritesTheirRowsAlone(t *testing.T) {
 	t.Parallel()
 	asks, gone, posts, checks := callerRefusedMount("/api/v2/asks"), callerRefusedMount("/api/v1/asks"), callerRefusedMount("/api/v2/comments"), callerRefusedMount("/api/v2/checks")
+	unsent := asks
+	unsent.Projects = "public"
 	before := callerFragmentOf(posts)
-	folder := callerFragmentFolder(t, map[string]callerAnswers{"asks.json": callerFragmentOf(gone, asks)})
+	folder := callerFragmentFolder(t, map[string]callerAnswers{"asks.json": callerFragmentOf(gone, asks, unsent)})
 	kept, err := json.MarshalIndent(before, "", "\t")
 	if err != nil {
 		t.Fatal(err)
@@ -233,8 +235,9 @@ func TestACaptureOfNamedMountsWritesTheirRowsAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	asks.Answers = map[string]string{capturedCallers[0].id: "404"}
+	asks.Answers = map[string]string{capturedCallers[0].id: "404", capturedCallers[1].id: "403"}
 	table := callerFragmentOf(asks, checks)
+	table.Callers = callerEntries()[:2]
 	table.BaseCommit, table.Command = strings.Repeat("b2", 20), callerMountsCommand([]string{"GET /api/v2/asks", "GET /api/v2/checks"})
 	table.recorded(mustReadCallerFragments(t, folder), callerFragmentOf(asks, checks, posts)).Write(t)
 	if raw, err := os.ReadFile(postsPath); err != nil || !bytes.Equal(raw, kept) {
@@ -244,9 +247,10 @@ func TestACaptureOfNamedMountsWritesTheirRowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the answers are refused after a capture of two mounts: %v", err)
 	}
-	added := callerFragmentOf(checks)
+	changed, added := callerFragmentOf(asks, unsent), callerFragmentOf(checks)
+	changed.Callers, added.Callers = table.Callers, table.Callers
 	added.BaseCommit, added.Command = table.BaseCommit, table.Command
-	if want := (callerRecording{{asksPath, callerFragmentOf(asks)}, {checksPath, added}, {postsPath, before}}); !reflect.DeepEqual(recording, want) {
+	if want := (callerRecording{{asksPath, changed}, {checksPath, added}, {postsPath, before}}); !reflect.DeepEqual(recording, want) {
 		t.Errorf("after a capture of two mounts the folder holds %+v, want %+v", recording, want)
 	}
 }
