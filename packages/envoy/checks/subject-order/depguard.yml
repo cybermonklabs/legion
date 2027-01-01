@@ -776,6 +776,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "inbox stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "inbox stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "inbox stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "inbox stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "inbox stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent$", desc: "inbox stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent/", desc: "inbox stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "inbox stands below usecases"}
@@ -897,6 +899,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "graph stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "graph stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "graph stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "graph stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "graph stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent$", desc: "graph stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent/", desc: "graph stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "graph stands below usecases"}
@@ -1256,6 +1260,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "asks/rows stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "asks/rows stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "asks/rows stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "asks/rows stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "asks/rows stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent$", desc: "asks/rows stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent/", desc: "asks/rows stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "asks/rows stands below usecases"}
