@@ -630,6 +630,15 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	}
 }
 
+func goTestEvent(t *testing.T, pkg, name, action, output string) string {
+	t.Helper()
+	line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line) + "\n"
+}
+
 // TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise compares replay runs whose record package fails
 // on both schemas, and wants each case's refusal, output and counts in full. Each run holds a store
 // logger record in the store package, the same on both schemas, so the cases compare the record
@@ -641,13 +650,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
 	const test = "TestOutboxProjectReadsUseTheProjectIndex"
-	event := func(pkg, name, action, output string) string {
-		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(line) + "\n"
-	}
 	framed := func(name, report string) string {
 		line, err := json.Marshal(map[string]string{"Package": record, "Test": name, "Action": "output", "Output": report + "\n", "OutputType": "frame"})
 		if err != nil {
@@ -659,18 +661,18 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", cloneMarker+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", cloneMarker+"\n"))
 			}
 			if pkg == store {
-				stream.WriteString(event(store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
+				stream.WriteString(goTestEvent(t, store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
 			}
-			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
 		}
 		for _, output := range outputs {
 			stream.WriteString(output)
 		}
-		stream.WriteString(event(store, "", "pass", ""))
-		stream.WriteString(event(record, "", "fail", ""))
+		stream.WriteString(goTestEvent(t, store, "", "pass", ""))
+		stream.WriteString(goTestEvent(t, record, "", "fail", ""))
 		return stream.String()
 	}
 	output := func(name string, lines ...string) string {
@@ -678,15 +680,15 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		for _, line := range lines {
 			line += "\n"
 			for len(line) > 1024 {
-				events.WriteString(event(record, name, "output", line[:1024]))
+				events.WriteString(goTestEvent(t, record, name, "output", line[:1024]))
 				line = line[1024:]
 			}
-			events.WriteString(event(record, name, "output", line))
+			events.WriteString(goTestEvent(t, record, name, "output", line))
 		}
 		return events.String()
 	}
 	result := func(name, action string) string {
-		return event(record, name, action, "")
+		return goTestEvent(t, record, name, action, "")
 	}
 	finished := func(name, action, duration string) string {
 		elapsed, err := strconv.ParseFloat(strings.TrimSuffix(duration, "s"), 64)
@@ -938,7 +940,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return output(name, lines...) + finished(name, "pass", "0.01s")
 	}
 	unframed := func(line string) string {
-		return event(record, "", "output", line+"\n")
+		return goTestEvent(t, record, "", "output", line+"\n")
 	}
 	previousMessages := []string{
 		"2026/12/31 01:00:44 WARN store: a commit's reply was lost; the store says the transaction committed",
@@ -1321,9 +1323,9 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		{
 			name:       "an equal store logger record in the store package on one schema and in the record package on the other",
 			notCovered: []string{test},
-			baseline: run(false, event(store, "TestOutboxQueues", "output", "2026/12/31 01:00:44 "+notice2+"\n"), event(store, "TestOutboxQueues", "pass", ""),
+			baseline: run(false, goTestEvent(t, store, "TestOutboxQueues", "output", "2026/12/31 01:00:44 "+notice2+"\n"), goTestEvent(t, store, "TestOutboxQueues", "pass", ""),
 				passed("TestOutboxQueues"), measured("18.93s", captured)),
-			migrated: run(true, event(store, "TestOutboxQueues", "pass", ""), passed("TestOutboxQueues", "2026/12/31 01:14:17 "+notice2), measured("8.82s", captured)),
+			migrated: run(true, goTestEvent(t, store, "TestOutboxQueues", "pass", ""), passed("TestOutboxQueues", "2026/12/31 01:14:17 "+notice2), measured("8.82s", captured)),
 			wantError: store + " store logger records differ after the candidate migrations\non the untouched schema only: 2026/12/31 01:00:44 " + notice2 + "\n" +
 				recordsDiffer(nil, []string{"2026/12/31 01:14:17 " + notice2}),
 			wantCounts: counted(0, 1, 0, 0),
@@ -1387,9 +1389,9 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		},
 		{
 			name: "a database marker that is indented in the package output",
-			baseline: run(false, event(record, "", "output", "    rollback replay database legion_record_test_0123456789abcdef\n"),
+			baseline: run(false, goTestEvent(t, record, "", "output", "    rollback replay database legion_record_test_0123456789abcdef\n"),
 				measured("18.93s", "    connected to legion_record_test_0123456789abcdef", captured)),
-			migrated: run(true, event(record, "", "output", "    rollback replay database legion_record_test_fedcba9876543210\n"),
+			migrated: run(true, goTestEvent(t, record, "", "output", "    rollback replay database legion_record_test_fedcba9876543210\n"),
 				measured("8.82s", "    connected to legion_record_test_fedcba9876543210", captured)),
 			wantError: changed(test, compared("    connected to legion_record_test_0123456789abcdef", captured),
 				compared("    connected to legion_record_test_fedcba9876543210", captured)) + "\n" +
@@ -1741,29 +1743,22 @@ func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
 	const test = "TestOutboxProjectReadsUseTheProjectIndex"
-	event := func(pkg, name, action, output string) string {
-		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(line) + "\n"
-	}
 	run := func(migrated bool, outputs ...string) string {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", replayCloneLine+"\n"))
 			}
-			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
 		}
-		stream.WriteString(event(record, test, "output", "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18\n"))
-		stream.WriteString(event(record, test, "output", "--- FAIL: "+test+" (1.00s)\n"))
+		stream.WriteString(goTestEvent(t, record, test, "output", "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18\n"))
+		stream.WriteString(goTestEvent(t, record, test, "output", "--- FAIL: "+test+" (1.00s)\n"))
 		for _, output := range outputs {
-			stream.WriteString(event(record, test, "output", output))
+			stream.WriteString(goTestEvent(t, record, test, "output", output))
 		}
-		stream.WriteString(event(record, test, "fail", ""))
-		stream.WriteString(event(store, "", "pass", ""))
-		stream.WriteString(event(record, "", "fail", ""))
+		stream.WriteString(goTestEvent(t, record, test, "fail", ""))
+		stream.WriteString(goTestEvent(t, store, "", "pass", ""))
+		stream.WriteString(goTestEvent(t, record, "", "fail", ""))
 		return stream.String()
 	}
 	for _, tc := range []struct{ name, baseline, migrated string }{
@@ -1801,24 +1796,17 @@ func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
 	const unknown = "UNKNOWN: no store logger record was read on either schema in any replay package"
 	const notice = "2026/12/31 01:00:44 INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"
-	event := func(pkg, name, action, output string) string {
-		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(line) + "\n"
-	}
 	run := func(migrated bool, lines map[string][]string) string {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", replayCloneLine+"\n"))
 			}
 			for _, line := range lines[pkg] {
-				stream.WriteString(event(pkg, "TestOldRead", "output", line+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", line+"\n"))
 			}
-			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
-			stream.WriteString(event(pkg, "", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "", "pass", ""))
 		}
 		return stream.String()
 	}
@@ -2155,28 +2143,21 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
-	event := func(pkg, name, action, output string) string {
-		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(line) + "\n"
-	}
 	run := func(migrated, templates bool) string {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if templates {
 				test := map[string]string{store: "TestOldRead"}[pkg]
-				stream.WriteString(event(pkg, test, "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
+				stream.WriteString(goTestEvent(t, pkg, test, "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
 			}
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", replayCloneLine+"\n"))
 			}
 			if pkg == store {
-				stream.WriteString(event(store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
+				stream.WriteString(goTestEvent(t, store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
 			}
-			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
-			stream.WriteString(event(pkg, "", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "", "pass", ""))
 		}
 		return stream.String()
 	}
