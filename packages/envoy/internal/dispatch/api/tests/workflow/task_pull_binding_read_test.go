@@ -26,6 +26,7 @@ import (
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -625,7 +626,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 			payload["head"].(map[string]any)["repo"] = current
 			payload["base"].(map[string]any)["repo"] = current
 		}
-		core.WriteJSON(w, http.StatusOK, payload)
+		routing.WriteJSON(w, http.StatusOK, payload)
 	})
 	runLegacyPullReconcile(t, rig)
 	if got := refreshes.Load(); got != 1 {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type lateComment struct {
@@ -28,8 +29,8 @@ func TestAWriteAtASwitchWhoseBodyEndsAfterItsSignInIsRefusedAsANewRequest(t *tes
 	pair.CreateSpec(t)
 	entry := testserver.ServedRow(t, pair.B.Served, http.MethodPost, "/issues/{key}/comments")
 	handler := testserver.BesideRows(pair.B.Served, pair.B.Handler, core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, List: entry.List,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lateComment{}},
+		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: routing.OnlyV2, Shape: entry.Shape, List: entry.List,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: lateComment{}},
 		Cases: core.Cases{"comment": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	})
 	const comments = `select count(*) from comments`

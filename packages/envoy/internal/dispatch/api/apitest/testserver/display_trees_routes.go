@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -87,7 +88,7 @@ func storedTextReadings(route core.ApiRouteForTest, targets, atTheCut []string, 
 }
 
 func answersAtACut(route core.ApiRouteForTest) bool {
-	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
+	return route.Method == http.MethodGet && route.Read.AsOf == routing.AsOfAnswers
 }
 
 // DriveStoredText reads the route at each target, in every variant of it, and at the cut: at the

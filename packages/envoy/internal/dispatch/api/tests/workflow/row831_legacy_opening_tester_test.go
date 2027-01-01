@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -273,7 +274,7 @@ func checkSameUpdateDeletedHead(t *testing.T, window, directFirst, closeIssue, r
 	repository["name"], repository["owner"] = "widgets", map[string]string{"login": "acme"}
 	path := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
 	rig.Github.Answer(http.MethodGet, path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, []any{})
+		routing.WriteJSON(w, http.StatusOK, []any{})
 	})
 	var reads atomic.Int64
 	var hold atomic.Bool
@@ -290,7 +291,7 @@ func checkSameUpdateDeletedHead(t *testing.T, window, directFirst, closeIssue, r
 				return
 			}
 		}
-		core.WriteJSON(w, http.StatusOK, pull)
+		routing.WriteJSON(w, http.StatusOK, pull)
 	})
 
 	deps := api.ServerDepsForTest(rig.Served)

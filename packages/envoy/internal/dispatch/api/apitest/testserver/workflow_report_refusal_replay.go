@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -147,7 +148,7 @@ func (f *reportObservationReplayFixture) recordResultOn(t *testing.T, recorder T
 	repository := map[string]any{"id": pull.RepositoryID, "full_name": pull.Repository}
 	f.Github.Answer(http.MethodGet, commitPath+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		pullReads.Add(1)
-		core.WriteJSON(w, http.StatusOK, []any{map[string]any{
+		routing.WriteJSON(w, http.StatusOK, []any{map[string]any{
 			"id": pull.PullID, "number": pull.Number, "state": "open", "title": title,
 			"body": "Add support for a configurable widget.", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number),
 			"user": map[string]any{"login": "example-author"}, "updated_at": updatedAt,
@@ -156,7 +157,7 @@ func (f *reportObservationReplayFixture) recordResultOn(t *testing.T, recorder T
 		}})
 	})
 	f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d/commits", pull.Repository, pull.Number), func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, []any{map[string]any{
+		routing.WriteJSON(w, http.StatusOK, []any{map[string]any{
 			"sha": head, "commit": map[string]any{"message": "Add widget support"},
 		}})
 	})
@@ -209,7 +210,7 @@ func CheckTaskCheckResultDiscovery(t *testing.T, childRecords bool) {
 		})
 		f.Github.Answer(http.MethodGet, childCommit+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
 			childDiscovery.Add(1)
-			core.WriteJSON(w, http.StatusOK, []any{})
+			routing.WriteJSON(w, http.StatusOK, []any{})
 		})
 	}
 	checkTasks, err := legionkit.RunsTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
@@ -483,7 +484,7 @@ func (f *reportObservationReplayFixture) intakeGitHub(t *testing.T) *githubapp.C
 			githubtest.Unexpected(t, w, r)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, []any{map[string]any{
+		routing.WriteJSON(w, http.StatusOK, []any{map[string]any{
 			"sha": f.facts.Commit, "commit": map[string]any{"message": "Add widget support"},
 		}})
 	}})

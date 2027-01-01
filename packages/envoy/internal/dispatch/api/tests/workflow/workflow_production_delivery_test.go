@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -148,12 +149,12 @@ func TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks(t *testing.T) 
 					(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, false, now())`,
 					repository, tc.refusedMerge, tc.subject)
 				recordPassAt(t, f, "k1", tc.refusedMerge, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+					routing.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
 				})
 				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
 			}
 			recordPassAt(t, f, "k1", apitest.TaskWorkflowHead, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]any{"status": "diverged"})
+				routing.WriteJSON(w, http.StatusOK, map[string]any{"status": "diverged"})
 			})
 			testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
 			passAfterMerge(t, f, "k1", tc.subject)

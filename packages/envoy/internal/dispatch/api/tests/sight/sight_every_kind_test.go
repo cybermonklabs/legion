@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -225,7 +225,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 	readers, database, handler := sightReaders(t, f), f.Rig.Database, f.Rig.Handler
 	agents := sightAgents(t, f, apitest.SightOutsider)
 	f.Rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set("Prefer", core.RecipientPreference)
+		r.Header.Set("Prefer", routing.RecipientPreference)
 		handler.ServeHTTP(w, r)
 	})
 	now := time.Now().UTC().Format(time.RFC3339Nano)
