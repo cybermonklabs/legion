@@ -533,7 +533,13 @@ func closeWithWorkOwed(t *testing.T, route closeRoute) {
 
 func (r *closeRig) failToOpen(t *testing.T, name string) (release func()) {
 	t.Helper()
-	return r.parkAWrite(t, name, "Stored and not published.\n")
+	r.closing.SetWriterWaitForTest(2*time.Second, time.Second)
+	release, err := r.closing.HoldWriterForTest(r.cases[name])
+	if err != nil {
+		t.Fatalf("%s: keep the document's writer busy: %v", name, err)
+	}
+	testcleanup.Add(t, release)
+	return release
 }
 
 func (r *closeRig) parkAWrite(t *testing.T, name, markdown string) (release func()) {
