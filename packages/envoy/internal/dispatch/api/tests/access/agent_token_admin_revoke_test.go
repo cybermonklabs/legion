@@ -124,6 +124,7 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/tokens/"+id, token, nil))
 		}
 	}
+	administratorApproves := approveOnly(apitest.AccessAdmin)
 	personToken := func(person string, projects []string, scopes ...string) revoke {
 		return bearing(mint(t, person, projects, scopes...).Token)
 	}
@@ -187,7 +188,7 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 	}{
 		"a person with a token that lists a project":         {apitest.AccessFull, personToken(apitest.AccessFull, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove)},
 		"an administrator with a token that lists a project": {apitest.AccessAdmin, personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove)},
-		"an administrator with an approve-only token":        {apitest.AccessAdmin, approveOnly(apitest.AccessAdmin)},
+		"an administrator with an approve-only token":        {apitest.AccessAdmin, administratorApproves},
 	} {
 		t.Run(what+" revokes their own token for that project", func(t *testing.T) {
 			person, revokes := own.person, own.revokes
@@ -327,7 +328,7 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 		"an administrator's confirmed box sign-in that lists a project":            {boxSignIn(apitest.AccessAdmin, "LISTED"), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's confirmed box sign-in that lost the project it listed": {boxSignInThatLost(apitest.AccessAdmin, "LISTED"), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's token without approve":                                 {personToken(apitest.AccessAdmin, nil, model.ScopePerson), http.StatusForbidden, apicode.OAuthScopeRequired},
-		"an administrator's approve-only token":                                    {approveOnly(apitest.AccessAdmin), http.StatusNotFound, apicode.AgentTokenNotFound},
+		"an administrator's approve-only token":                                    {administratorApproves, http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's read-only token":                                       {personToken(apitest.AccessAdmin, nil, model.ScopeRead, model.ScopePerson), http.StatusForbidden, apicode.ReadOnlyToken},
 		"the shared token, which acts for nobody":                                  {bearing("agent-token"), http.StatusForbidden, apicode.OAuthScopeRequired},
 	} {
