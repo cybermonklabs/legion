@@ -293,6 +293,10 @@ func TestASideQuestionTheRoutineRouteCouldNotTakeStaysOwedForTheIntentDayAndWait
 	question := strandRoutineSideQuestion(t, url)
 	question.resume()
 	question.requireOwed(t, "after an earlier listener's 404 on the routine route")
+	if agent := question.rig.AgentOf(question.id); agent.State != core.DefinitionAgentWaiting || agent.Until == nil ||
+		!agent.Until.After(time.Now().Add(model.IntentMaxRetryAge/2)) {
+		t.Fatalf("within the 60 s wait, after the routine route could not take the first send, the definition's agent reads %+v, want waiting until the intent day after its creation", agent)
+	}
 	question.rig.EndSideQuestionWait(question.id)
 	question.sweep()
 	question.requireOwed(t, "after a sweep past the 60 s wait while the routine route is still missing")
