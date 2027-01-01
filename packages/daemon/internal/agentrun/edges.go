@@ -282,7 +282,7 @@ const (
 
 // IsNote says whether the runner put this text before a prompt.
 func IsNote(text string) bool {
-	return strings.HasPrefix(text, StoppedNote) || strings.HasPrefix(text, NewWorkspaceNote)
+	return strings.HasPrefix(text, StoppedNote)
 }
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
