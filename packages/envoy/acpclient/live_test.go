@@ -210,9 +210,8 @@ func TestLivePromptAndUpdates(t *testing.T) {
 	if agent.AgentInfo != nil {
 		name, version = agent.AgentInfo.Name, agent.AgentInfo.Version
 	}
-	t.Logf("agent %s %s, steering offered: %t, loadSession: %t, resume offered: %t",
-		name, version, c.steering, agent.AgentCapabilities.LoadSession,
-		agent.AgentCapabilities.SessionCapabilities.Resume != nil)
+	t.Logf("agent %s %s, steering offered: %t, loadSession: %t",
+		name, version, c.steering, agent.AgentCapabilities.LoadSession)
 
 	s := liveSession(t, c)
 	if s.ID() == "" {
@@ -309,10 +308,10 @@ func TestLiveSteerAndCancel(t *testing.T) {
 	t.Logf("after the cancel the session answered %q, %s", h.text(), answer.StopReason)
 }
 
-// A second connection resumes the first one's session and the agent still knows what it learned.
-// A resume of a session the agent does not hold is ErrNoSession, which is the control: it shows
+// A second connection loads the first one's session and the agent still knows what it learned.
+// A load of a session the agent does not hold is ErrNoSession, which is the control: it shows
 // the check can fail.
-func TestLiveResume(t *testing.T) {
+func TestLiveLoad(t *testing.T) {
 	first := &liveHandler{came: make(chan struct{}, 1024)}
 	c := connectLive(t, first)
 	s := liveSession(t, c)
@@ -329,29 +328,29 @@ func TestLiveResume(t *testing.T) {
 
 	second := &liveHandler{came: make(chan struct{}, 1024)}
 	c2 := connectLive(t, second)
-	if c2.agent.AgentCapabilities.SessionCapabilities.Resume == nil {
-		t.Skip("the live agent does not offer session/resume")
+	if !c2.agent.AgentCapabilities.LoadSession {
+		t.Skip("the live agent does not offer session/load")
 	}
 
 	// The control first: a session the agent does not hold.
-	_, err := c2.Resume(ctx, acp.SessionId("00000000-0000-4000-8000-000000000000"), ReopenRequest{Cwd: os.Getenv(liveCwdEnv)})
+	_, err := c2.Load(ctx, acp.SessionId("00000000-0000-4000-8000-000000000000"), ReopenRequest{Cwd: os.Getenv(liveCwdEnv)})
 	if !errors.Is(err, ErrNoSession) {
-		t.Fatalf("Resume of a session the agent does not hold = %v, want ErrNoSession", err)
+		t.Fatalf("Load of a session the agent does not hold = %v, want ErrNoSession", err)
 	}
 
-	resumed, err := c2.Resume(ctx, id, ReopenRequest{Cwd: os.Getenv(liveCwdEnv)})
+	loaded, err := c2.Load(ctx, id, ReopenRequest{Cwd: os.Getenv(liveCwdEnv)})
 	if err != nil {
-		t.Fatalf("Resume of %s = %v", id, err)
+		t.Fatalf("Load of %s = %v", id, err)
 	}
-	if _, err := resumed.Prompt(ctx, acp.PromptRequest{
+	if _, err := loaded.Prompt(ctx, acp.PromptRequest{
 		Prompt: []acp.ContentBlock{acp.TextBlock("What word did I ask you to remember? Reply with that word only.")},
 	}); err != nil {
-		t.Fatalf("the prompt after the resume = %v", err)
+		t.Fatalf("the prompt after the load = %v", err)
 	}
 	if got := second.text(); !strings.Contains(strings.ToUpper(got), "ZEBRA42") {
-		t.Fatalf("the resumed session answered %q; it lost the conversation", got)
+		t.Fatalf("the loaded session answered %q; it lost the conversation", got)
 	}
-	t.Logf("the resumed session answered %q", second.text())
+	t.Logf("the loaded session answered %q", second.text())
 }
 
 // The daemon needs the session to carry an ID it chose, because it registers the pod's session
@@ -361,7 +360,7 @@ func TestLiveResume(t *testing.T) {
 // internal names (/work/infra-8609/leadb-sessionid.mjs, run 2026-12-27).
 //
 // The route that works is to make the transcript first with the program itself, under our ID, and
-// then Resume it. This test is that route, end to end through this package.
+// then Load it. This test is that route, end to end through this package.
 func TestLiveSeededSessionID(t *testing.T) {
 	cli := os.Getenv(liveCLIEnv)
 	if cli == "" {
@@ -384,9 +383,9 @@ func TestLiveSeededSessionID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 
-	s, err := c.Resume(ctx, acp.SessionId(chosen), ReopenRequest{Cwd: os.Getenv(liveCwdEnv)})
+	s, err := c.Load(ctx, acp.SessionId(chosen), ReopenRequest{Cwd: os.Getenv(liveCwdEnv)})
 	if err != nil {
-		t.Fatalf("Resume of the ID we chose = %v", err)
+		t.Fatalf("Load of the ID we chose = %v", err)
 	}
 	if s.ID() != acp.SessionId(chosen) {
 		t.Fatalf("the session came back as %q, want the ID we chose, %q", s.ID(), chosen)
@@ -394,7 +393,7 @@ func TestLiveSeededSessionID(t *testing.T) {
 	if _, err := s.Prompt(ctx, acp.PromptRequest{
 		Prompt: []acp.ContentBlock{acp.TextBlock("What word did I ask you to remember? Reply with that word only.")},
 	}); err != nil {
-		t.Fatalf("the prompt after the resume = %v", err)
+		t.Fatalf("the prompt after the load = %v", err)
 	}
 	if got := h.text(); !strings.Contains(strings.ToUpper(got), "NARWHAL8") {
 		t.Fatalf("the session under our own ID answered %q; it is not the one the program seeded", got)

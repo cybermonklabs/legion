@@ -2,12 +2,17 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -15,20 +20,20 @@ type dedicatedRepairRig struct{ *repairRig }
 
 func newDedicatedRepairRig(t *testing.T) dedicatedRepairRig {
 	t.Helper()
-	r := dedicatedRepairRig{newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour})}
+	r := dedicatedRepairRig{newRepairRigWithOptions(t, ciRigOptions{})}
 	if err := envoybustest.ProvisionCIEvidence(r.js, 1); err != nil {
 		t.Fatal(err)
 	}
-	r.publisher.RawStream = cievidence.CopiesStream
 	return r
 }
 
 func (r dedicatedRepairRig) startDedicated() (stop func()) {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(r.t.Context())
-	ended, err := startDedicatedCIIntake(ctx, shortCIIntakeWaits, func(name string) (*envoybustest.Client, error) {
+	bound := metrics.New()
+	ended, err := startDedicatedCIIntake(ctx, func() *ciIntakeTuning { return r.tuning }, func(name string) (*envoybustest.Client, error) {
 		return envoybustest.Connect([]string{r.url}, envoybustest.WithName(name))
-	}, r.pool, storetest.RawLeases(r.t, r.pool), nil, CIWindow{})
+	}, r.pool, storetest.RawLeases(r.t, r.pool), bound, CIWindow{})
 	if err != nil {
 		cancel()
 		r.t.Fatal(err)
@@ -38,6 +43,10 @@ func (r dedicatedRepairRig) startDedicated() (stop func()) {
 		ended()
 	}
 	r.t.Cleanup(shutdown)
+	testwait.Until(r.t, "the copy lane's bind, whose watch records a lost prefix", func() (string, bool) {
+		text := strings.TrimSpace(string(bound.Text("envoy_dispatch_ci_intake_bound")))
+		return text, strings.HasSuffix(text, "envoy_dispatch_ci_intake_bound 1")
+	})
 	return func() {
 		shutdown()
 		r.awaitNoPull(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
@@ -47,13 +56,10 @@ func (r dedicatedRepairRig) startDedicated() (stop func()) {
 
 func (r dedicatedRepairRig) awaitFloor(stream, durable string, seq uint64) {
 	r.t.Helper()
-	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+	testwait.Until(r.t, fmt.Sprintf("%s.%s to acknowledge %d", stream, durable, seq), func() (string, bool) {
 		info, err := r.js.ConsumerInfo(stream, durable)
-		return err == nil && info.AckFloor.Stream >= seq
-	}) {
-		info, err := r.js.ConsumerInfo(stream, durable)
-		r.t.Fatalf("%s.%s did not acknowledge %d: %+v, %v\n%s", stream, durable, seq, info, err, r.logs.String())
-	}
+		return fmt.Sprintf("%+v, %v\n%s", info, err, r.logs.String()), err == nil && info.AckFloor.Stream >= seq
+	})
 }
 
 func (r dedicatedRepairRig) copyEpoch() int64 {
@@ -67,7 +73,12 @@ func (r dedicatedRepairRig) copyEpoch() int64 {
 
 func (r dedicatedRepairRig) expireCopies(last uint64) {
 	r.t.Helper()
-	stream, err := r.js.StreamInfo(cievidence.CopiesStream)
+	r.expireStream(cievidence.CopiesStream, last)
+}
+
+func (r dedicatedRepairRig) expireStream(name string, last uint64) {
+	r.t.Helper()
+	stream, err := r.js.StreamInfo(name)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -76,9 +87,47 @@ func (r dedicatedRepairRig) expireCopies(last uint64) {
 	if _, err := r.js.UpdateStream(&config); err != nil {
 		r.t.Fatal(err)
 	}
-	testwait.Eventually(r.t, "the real copy age limit to expire the unread prefix", func() bool {
-		info, err := r.js.StreamInfo(cievidence.CopiesStream)
+	testwait.Eventually(r.t, "the real age limit of "+name+" to expire the unread prefix", func() bool {
+		info, err := r.js.StreamInfo(name)
 		return err == nil && info.State.FirstSeq > last && info.Created.Equal(stream.Created)
+	})
+	if _, err := r.js.UpdateStream(&stream.Config); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r dedicatedRepairRig) copyWithReceipt(kind, guid, body string) (seq uint64, receipt contracts.Envelope) {
+	r.t.Helper()
+	raw := ciEnvelope(kind, guid, body)
+	if kind == contracts.GithubStatusKind {
+		raw.Topic = ciCopySubjectOf(kind, "failure")
+	}
+	input := contracts.GithubEnvelopeInput{Event: kind, Delivery: guid, EventID: raw.EventID, TraceID: raw.TraceID}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		r.t.Fatal(err)
+	}
+	seq = r.publish(raw)
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, seq, r.copyEpoch())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return seq, contracts.GitHubCIReceiptForDispatch(raw, receipt)
+}
+
+func (r dedicatedRepairRig) publishReceipt(receipt contracts.Envelope) uint64 {
+	r.t.Helper()
+	return r.publishWithID(receipt, receipt.DedupeKey)
+}
+
+func (r dedicatedRepairRig) awaitReceipts(seq uint64) {
+	r.t.Helper()
+	r.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, seq)
+	testwait.Until(r.t, fmt.Sprintf("the receipts position to reach %d", seq), func() (ciPosition, bool) {
+		position, err := readCIPosition(context.Background(), r.pool, cievidence.ReceiptsDurable, false)
+		if err != nil {
+			r.t.Fatalf("read the receipts position: %v", err)
+		}
+		return position, position.lastAppliedSeq >= seq
 	})
 }
 
@@ -89,14 +138,14 @@ func (r dedicatedRepairRig) runRepair() {
 
 func (r dedicatedRepairRig) repairUntilRead() {
 	r.t.Helper()
-	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+	testwait.Until(r.t, "the receipt-backed recovery to read from GitHub", func() (string, bool) {
 		r.runRepair()
-		return len(r.paths()) > 0
-	}) {
+		if len(r.paths()) > 0 {
+			return "", true
+		}
 		var receipts, ranges int
 		err := r.pool.QueryRow(r.t.Context(), `select (select count(*) from ci_receipt_debts),
 			(select count(*) from ci_loss_recovery)`).Scan(&receipts, &ranges)
-		r.t.Fatalf("receipt-backed recovery read nothing: receipt rows=%d, loss ranges=%d, query=%v\n%s\n%s",
-			receipts, ranges, err, r.logs.String(), r.stepLogs.String())
-	}
+		return fmt.Sprintf("receipt rows=%d, loss ranges=%d, query=%v\n%s\n%s", receipts, ranges, err, r.logs.String(), r.stepLogs.String()), false
+	})
 }

@@ -19,7 +19,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
-It proves the answers read by cursor (`listSessionAnswers` and `listSessionAnswerChanges` in `packages/envoy/internal/dispatch/api/session_answers.go`, and `sessionanswers.Changes`) on the wire:
+It proves the answers read by cursor (`ListSessionAnswers` and `listSessionAnswerChanges` in `packages/envoy/internal/dispatch/api/conversations/session_answers.go`, and `sessionanswers.Changes`) on the wire:
 `GET /api/v1/agents/{session_id}/answers` with no `max_chars` answers `{session_id, since, total, items, cursor}`, and with `?after=<cursor>` answers `{session_id, cursor, changed, removed}`, where `changed` holds each item a write since the cursor touched, exactly as a full read renders it then, `removed` names by kind and id each touched item the session reached that the full read no longer renders, and `cursor` is the next read's.
 
 Each item below names an input and its default, then what it means.
@@ -42,7 +42,8 @@ Every one of them serves on a port the kernel picks:
 NATS (`-p -1`) on a loopback address natsd claims for itself, read back with [`lib/rig.sh`](./lib/rig.md#librigsh)'s `report_address`;
 the fake listener on port 0 of 127.0.0.1, read back with `report_port`;
 and the server on a socket the script holds until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
-Dispatch makes no stream and no listener makes a bucket it copies, so the run's own server is provisioned as a deployment's is: natsd makes `ENVOY_NOTIFICATIONS` (`-envoy-stream`), which holds the session's topic `notifications.agent.<session>` the outbox publishes to, and `internal/testnats/cmd/fixturebuckets` makes the buckets a listener copies.
+The rig runs `natsd -envoy-stream` to create `ENVOY_NOTIFICATIONS`, which holds the session topic `notifications.agent.<session>` that the Dispatch outbox publishes to.
+`internal/testnats/cmd/fixturebuckets` provisions the operator-managed buckets on that server.
 The server writes one access-log line for each request to its log, which the driver reads.
 
 The driver, `answers-cursor.ts`, acts as the session `answers-cursor-e2e` with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`, and reads the session's answers with the agent token, as an agent host reads them.

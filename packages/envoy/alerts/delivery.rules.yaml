@@ -1,6 +1,7 @@
-# The rule of each alert on the listener's registration and consumer series and on the delivery
-# probe's series. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
-# each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
+# The rule of each alert on the listener's registration and consumer series, on the delivery
+# probe's series and on the read service's. packages/envoy/alerts/README.md describes the schema,
+# each rule and the reason of each production value; github.com/sjawhar/envoy/alertrules loads this
+# file and renders it.
 # A change here commits its render, delivery.rules.rendered.yaml, in the same change
 # (TestTheCommittedRenderIsAFreshRender).
 rules:
@@ -60,6 +61,65 @@ rules:
       seconds:
         value: 80
         reason: The rule fires at most 80 s, and one 30-second evaluation, after the first heartbeat with no answer, so within 110 s and inside 2 minutes. The 10-second scrape that first carries the send time comes inside the 80 s. The read service has about 70 s to answer one of the session's next tries, which are at most 40 s apart, before the alert, since the last scrape can be 10 s old. The 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker.
+  - name: envoy_catchup_away
+    owner: catchup
+    summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.
+    expr: 'time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}'
+    for: 0s
+    params:
+      seconds:
+        value: 90
+        reason: A record that is older than 90 seconds counts as a break (presence.ServiceRecord), and each replica writes one every 15 seconds. With a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation. After a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again. The 10-minute range keeps the samples from before a failed scrape. Without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away.
+      replicas:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. One that asks for none, or no Deployment, is no fault.
+
+  - name: envoy_catchup_lists_uncompared
+    owner: catchup
+    summary: For 10 minutes the read service has not been able to compare the lists of some sessions with the log, so the service can refuse these sessions a sign-in or a change of what they follow.
+    expr: max(envoy_catchup_lists_uncompared) > ${sessions}
+    for: 10m
+    params:
+      sessions:
+        value: 0
+        reason: The service tries such a list again every 5 seconds, so a store that was away for a moment does not show for 10 minutes. What is left then is a value that this build cannot read, and nothing repairs it by itself. Only the replica that holds the duty counts, and one that takes the duty over begins with the sessions that were left, so a change of the replica ends the count for a moment at most, and the 10 minutes can begin anew.
+
+  - name: envoy_catchup_renewal_late
+    owner: catchup
+    summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+    expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}'
+    for: 10m
+    params:
+      seconds:
+        value: 3600
+        reason: A pass comes every 5 minutes, and it has to come within the hour for which a presence stands. After that nobody can tell when a session left, and the last renewal of its list would be missing. The newest pass of all replicas counts, since one of them renews for all. The 10-minute range keeps the samples from before a failed scrape. Without any sample in it, a Deployment that is meant to run counts as one whose last pass is from the epoch. After a start of all replicas each one shows 0 until the first pass has ended, so the condition has to hold for 10 minutes.
+      replicas:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. One that asks for none, or no Deployment, is no fault.
+
+  - name: envoy_catchup_replaced_unread
+    owner: catchup
+    summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
+    expr: 'sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m])) > ${cases}'
+    for: 10m
+    params:
+      cases:
+        value: 5
+        reason: A session whose mail is unknown asks again after at most 38 seconds, so a fault that lasts is counted at least 7 times in 5 minutes. Single reads that fail stay below that, and a store that was away for 4 minutes shows for less than 10. What is left then is a value that this build cannot read, or a session that replaced more of them than can be read in 4 seconds, and nothing repairs either by itself.
+
+  - name: envoy_catchup_heartbeats_refused
+    owner: catchup
+    summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
+    expr: '(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > ${heartbeats}) > ${ratio}'
+    for: 0s
+    params:
+      ratio:
+        value: 0.05
+        reason: A session that hears nothing or unavailable asks again within seconds, so single refusals cost nothing. Above 5 percent the store is slow or full, the limit of writes at one time is too small, or a library sends what the service does not understand, and each of its sessions then looks gone. A library reaches the sessions one by one, so a higher ratio would hide the first of them.
+      heartbeats:
+        value: 19
+        reason: A ratio of fewer than 20 heartbeats would fire for one that failed.
+
   - name: envoy_waiting_items_near_full
     summary: The waiting-items store has used more than 70 percent of its byte limit.
     expr: max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > ${fraction}
@@ -86,3 +146,106 @@ rules:
       copies:
         value: 1
         reason: The stream leader alone reports values; five minutes without one exceeds an ordinary leader election.
+
+  - name: envoy_catchup_lists_failed
+    owner: catchup
+    summary: More than 5 percent of the list calls of 5 minutes were answered unavailable, or no answer reached the session.
+    expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list"}[5m]) unless envoy_catchup_calls_total{call="list"} offset 5m or increase(envoy_catchup_calls_total{call="list"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > ${calls}) > ${ratio}'
+    for: 0s
+    params:
+      ratio:
+        value: 0.05
+        reason: A session that hears unavailable or nothing asks again within seconds, so single failures cost nothing. Above 5 percent a store is slow or refuses, the service has no place for the calls, or the server refuses its answers. Until its list is stored, a session gets no message of a topic that it added.
+      calls:
+        value: 19
+        reason: A ratio of fewer than 20 calls would fire for one that failed. After a start many sessions sign in before the first scrape, so a series that is younger than 5 minutes counts from 0.
+
+  - name: envoy_catchup_list_foreign
+    owner: catchup
+    summary: The log holds a newer list of a session that the read service's copy of the list does not know.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_foreign"}[10m]) unless envoy_catchup_cases_total{case="list_foreign"} offset 10m or increase(envoy_catchup_cases_total{case="list_foreign"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: Only the read service writes these entries, and it writes its copy first, so one that the copy does not know is a fault. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_catchup_list_passed_over
+    owner: catchup
+    summary: Fan-out has passed over a session's list that stands in the log.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_passed_over"}[10m]) unless envoy_catchup_cases_total{case="list_passed_over"} offset 10m or increase(envoy_catchup_cases_total{case="list_passed_over"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: Fan-out notes each list before its place passes it, so one that it passed over is a fault, and that session's mail goes by an older list. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_catchup_list_number_too_high
+    owner: catchup
+    summary: A program named a list number more than a million above every number that Envoy knows.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_number_too_high"}[10m]) unless envoy_catchup_cases_total{case="list_number_too_high"} offset 10m or increase(envoy_catchup_cases_total{case="list_number_too_high"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: No loss of the log explains a million numbers, so the program or what its host saved is wrong. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_catchup_number_went_back
+    owner: catchup
+    summary: A store of the session mail shows a lower number than one that was already seen in it.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="number_went_back"}[10m]) unless envoy_catchup_cases_total{case="number_went_back"} offset 10m or increase(envoy_catchup_cases_total{case="number_went_back"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: Under one identity the numbers of a store only rise, so a lower one means that the store has lost messages. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_catchup_build_refused
+    owner: catchup
+    summary: For a minute the read service has refused the build of the NATS server, or could not read it, so it takes no list and answers for no mail.
+    expr: 'sum(increase(envoy_catchup_cases_total{case="build_refused"}[90s])) > ${cases}'
+    for: 1m
+    params:
+      cases:
+        value: 0
+        reason: One refusal can come from a reconnect. The service counts at each request, and a session that is refused asks again after at most 38 seconds, so a refusal that lasts is counted anew in at least every second scrape, and the 90 seconds show it at each evaluation. A single count shows for 30 seconds, less than the minute that the condition has to hold.
+
+  - name: envoy_catchup_store_settings
+    owner: catchup
+    summary: For a minute the bucket envoy_session_records has had other settings than the declared ones, so the read service takes no list and answers for no mail.
+    expr: 'sum(increase(envoy_catchup_cases_total{case="store_settings"}[90s])) > ${cases}'
+    for: 1m
+    params:
+      cases:
+        value: 0
+        reason: The topology step can be changing the bucket at that moment. The service counts at each request, and a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and the 90 seconds show it at each evaluation. A single count shows for 30 seconds, less than the minute that the condition has to hold.
+
+  - name: envoy_catchup_move_unknown
+    owner: catchup
+    summary: The record of a session's move between the mail paths says unknown, or is missing, so the session cannot sign in.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="move_unknown"}[10m]) unless envoy_catchup_cases_total{case="move_unknown"} offset 10m or increase(envoy_catchup_cases_total{case="move_unknown"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: Nothing repairs such a record by itself, so the session hears unavailable until an operator acts. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_catchup_value_too_large
+    owner: catchup
+    summary: A record of a session, or the names of the sessions that it replaced, no longer fits into one value, so it was not written.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="value_too_large"}[10m]) unless envoy_catchup_cases_total{case="value_too_large"} offset 10m or increase(envoy_catchup_cases_total{case="value_too_large"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: The lists in a record have bounds that keep it below the limit, so one that is too large is a fault, and the session's calls get no further. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_catchup_list_old
+    owner: catchup
+    summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m])) > ${cases}'
+    for: 10m
+    params:
+      cases:
+        value: 0
+        reason: A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right. A pass comes every 5 minutes and counts such a list each time. The 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes. A series that is younger than 8 minutes counts from 0, since its first sample can hold a case from before the first scrape.

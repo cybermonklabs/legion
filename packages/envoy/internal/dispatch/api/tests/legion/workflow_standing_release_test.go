@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -153,5 +154,32 @@ func TestTaskStoppedPassLosesStandingWhenTheSelectedPlanCancelsIt(t *testing.T) 
 	if got := apitest.TaskAttemptIn(t, cancelled, review); got.Current || got.PassStands || len(got.Independent) != 0 || got.Report == nil || got.Report.ID != receipt.ID ||
 		!apitest.TaskSlotIn(t, cancelled, "review").Cancelled {
 		t.Fatalf("cancellation kept the old pass in standing evidence or lost its historical receipt: %+v", cancelled)
+	}
+}
+
+// TestAStoppedTaskStaysClosedWhenItsIssueClosesBeforeTheOpen closes a held task, as a stop does, and the
+// issue closes before the executing daemon opens the task with the exact launch end. Dispatch refuses
+// the open as ISSUE_CLOSED and the task keeps its close: closed work needs no open task.
+func TestAStoppedTaskStaysClosedWhenItsIssueClosesBeforeTheOpen(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": false})
+	attempt := f.Take(t, "work", f.Team)
+	worker := f.Worker(t, "session-implementer")
+	binding := f.Confirm(t, attempt, f.Team, worker)
+	closed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "close the held task", f.Call(t, http.MethodPost,
+		"/tasks/work/release/close", f.Daemon, map[string]string{"team_run": f.Team, "attempt": attempt}), http.StatusOK))
+	if _, err := f.Database.Pool.Exec(t.Context(), `update issues set status = 'done', closed_at = now() where key = $1`, f.Issue.Key); err != nil {
+		t.Fatalf("close the issue between the read and the open: %v", err)
+	}
+	open := map[string]any{"team_run": f.Team, "release_id": closed.ReleaseID,
+		"ended": []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: binding}}}
+	apitest.AssertRefusedOnClosedIssue(t, "open the stopped task", f.Call(t, http.MethodPost, "/tasks/work/release/open", f.Daemon, open))
+	var closedAt *time.Time
+	var held string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select closed_at, coalesce(attempt::text, '') from workflow_task_slots
+		where issue_key = $1 and task_key = $2`, f.Issue.Key, closed.Task).Scan(&closedAt, &held); err != nil {
+		t.Fatal(err)
+	}
+	if closedAt == nil || held != attempt {
+		t.Fatalf("the refused open changed the closed task: closed at %v, attempt %q, want closed and held by %s", closedAt, held, attempt)
 	}
 }

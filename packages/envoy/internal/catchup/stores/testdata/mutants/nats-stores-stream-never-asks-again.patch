@@ -1,0 +1,14 @@
+# nats-stores-stream-never-asks-again: a stream whose leader answers again still takes the first answer.
+# package: ./internal/catchup/stores/
+# must fail: TestAStreamRemembersThatNoLeaderAnswersForItsState
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -227,8 +227,5 @@
+ 		}
+ 		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+ 	})
+-	if err == nil {
+-		state.asks.LeaderAnswered()
+-	}
+ 	return reply, err
+ }

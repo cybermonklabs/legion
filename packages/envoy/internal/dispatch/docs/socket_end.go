@@ -11,19 +11,18 @@ import (
 )
 
 type socketEnd struct {
-	own, request    context.Context
-	mu              sync.Mutex
-	ended           bool
-	upgraded        bool
-	header          []byte
-	left            int64
-	passing         bool
-	frames          int
-	framesBeforeEnd int
-	parts           [][]byte
-	closing         bool
-	finished        chan struct{}
-	finishOnce      sync.Once
+	frameCount
+	own, request context.Context
+	mu           sync.Mutex
+	ended        bool
+	upgraded     bool
+	header       []byte
+	left         int64
+	passing      bool
+	parts        [][]byte
+	closing      bool
+	finished     chan struct{}
+	finishOnce   sync.Once
 }
 
 func newSocketEnd(own, request context.Context) *socketEnd {
@@ -37,15 +36,8 @@ func (e *socketEnd) finish() {
 func (e *socketEnd) noteEnd() {
 	if !e.ended && (e.own.Err() != nil || e.request.Err() != nil) {
 		e.ended = true
-		e.framesBeforeEnd = e.frames
+		e.frameCount.keepAtEnd()
 	}
-}
-
-func (e *socketEnd) framesWrittenBeforeEnd() (int, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.noteEnd()
-	return e.framesBeforeEnd, e.ended
 }
 
 func (e *socketEnd) refusesMessage() bool {
@@ -94,7 +86,7 @@ func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 		if !e.passing {
 			whole = false
 		} else {
-			e.frames++
+			e.frameCount.admit()
 			if headerAt >= 0 {
 				e.parts = append(e.parts, p[headerAt:i])
 			} else {

@@ -35,6 +35,8 @@ import {
 } from "../../api/query-client";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
+import { sendMade } from "../shell/typing-hold";
+import { isConflict } from "./conflicts";
 import {
   refusedByDispatch,
   retriesUnderItsKey,
@@ -182,11 +184,17 @@ function endHold(context: MutationFunctionContext, refused = false): void {
   pressHolds.delete(context);
 }
 
-const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out: () => void }>();
+interface MadeUnder {
+  readonly out: () => void;
+  readonly press: WritePress;
+  readonly refused: () => void;
+}
+
+const madeUnder = new WeakMap<object, MadeUnder>();
 
 function madeNow(made: object): void {
   const press = pressOfWrite();
-  madeUnder.set(made, { out: pressWriteOut(press), press });
+  madeUnder.set(made, { out: pressWriteOut(press), press, refused: sendMade() });
 }
 
 const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();
@@ -392,6 +400,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         presentation: "indicator",
         press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        refused: madeUnder.get(press)?.refused,
         rereads: rereads?.(variables),
         stored,
         subject: subject?.(variables),
@@ -789,7 +798,7 @@ export function useSubjectWrites<TData>({
               setAlertedKeptId(outcome.write.id);
             } else if (outcome.kind === "refused" && retriesRef.current === undefined) {
               if (onKeptRefusal !== undefined) {
-                writes.supersede(outcome.write.id);
+                if (!isConflict(outcome.refusal)) writes.supersede(outcome.write.id);
                 onKeptRefusal(outcome.refusal, outcome.write);
               } else if (refusal !== undefined) {
                 const shown = { id: outcome.write.id, refusal, refused: outcome.refusal };

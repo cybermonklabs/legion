@@ -376,10 +376,10 @@ func TestExpectEmptyGuardKeepingItsReadReadsAgainAfterAWrongLastSequence(t *test
 		info = "$JS.API.STREAM.INFO." + stream
 		get  = "$JS.API.STREAM.MSG.GET." + stream
 
-		listed    = `{"total":1,"state":{"messages":1,"subjects":{"guard.kept.k1":1}},"cluster":{"leader":"n1"}}`
-		notListed = `{"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}}`
 		noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 	)
+	listed := InfoOf(stream, `"total":1,"state":{"messages":1,"subjects":{"guard.kept.k1":1}},"cluster":{"leader":"n1"}`)
+	notListed := InfoOf(stream, `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
 	value, err := json.Marshal(map[string]any{"message": map[string]any{"subject": subject, "seq": 7, "data": []byte("v1")}})
 	if err != nil {
 		t.Fatalf("encode a message answer: %v", err)
@@ -466,11 +466,9 @@ func TestExpectEmptyGuardKeepingItsReadWritesNothingOverAMarker(t *testing.T) {
 func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "GUARD_FAILED_READ", "guard.failed.read"
-	const (
-		absent = `{"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}}`
-		listed = `{"total":1,"state":{"messages":1,"subjects":{"guard.failed.read":1}},"cluster":{"leader":"n1"}}`
-		failed = `{"error":{"code":503,"err_code":10008,"description":"guard read unavailable"}}`
-	)
+	const failed = `{"error":{"code":503,"err_code":10008,"description":"guard read unavailable"}}`
+	absent := InfoOf(stream, `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
+	listed := InfoOf(stream, `"total":1,"state":{"messages":1,"subjects":{"guard.failed.read":1}},"cluster":{"leader":"n1"}`)
 	for _, row := range []struct {
 		name    string
 		answers []string

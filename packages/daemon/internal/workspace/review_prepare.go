@@ -499,7 +499,7 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	for _, id := range fetch.ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
-			if fetch.have == "" {
+			if fetch.have == "" || rejected.transport {
 				return err
 			}
 			fetch.have = ""
@@ -517,7 +517,14 @@ type reviewFetch struct {
 	deadline time.Time
 }
 
-type reviewNegotiatedFetchError struct{ err error }
+type reviewNegotiatedFetchError struct {
+	err       error
+	transport bool
+}
+
+func reviewTransportFailure(result Result) bool {
+	return transientCloneFailure(result) || statusFailure.MatchString(result.Stderr) || containsAny(result.Stderr, gitHubRefusals)
+}
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
 func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
@@ -578,7 +585,7 @@ func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin Rev
 			return Result{}, fetchErr
 		}
 		if fetch.have != "" && !result.TimedOut && result.ExitCode != 0 {
-			return result, &reviewNegotiatedFetchError{fetchErr}
+			return result, &reviewNegotiatedFetchError{err: fetchErr, transport: reviewTransportFailure(result)}
 		}
 		return result, fetchErr
 	}

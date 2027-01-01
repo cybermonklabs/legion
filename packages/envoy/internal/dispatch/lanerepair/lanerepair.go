@@ -1,8 +1,8 @@
 // Package lanerepair reads a repository's named CI objects from GitHub and publishes each answer
 // on notifications.github.<owner>.<repo>.ci.repair. Dispatch's CI intake applies each answer.
-// A read and its publish are two calls (Publisher.Read and Publisher.PublishRead), so a caller
-// sees the answers before the last message goes out; Publisher.Repair runs both. The package keeps
-// no store, queue or timer: a caller names each object and decides when to read it.
+// A read and its publish are two calls (Publisher.ReadInEpoch and Publisher.PublishRead), so a
+// caller sees the answers before the last message goes out. The package keeps no store, queue or
+// timer: a caller names each object and decides when to read it.
 //
 // Only publisher.go touches the hub; this file holds the read's types and its readers.
 package lanerepair
@@ -38,22 +38,13 @@ type Object struct {
 	Name                string
 }
 
-func (o Object) answerKind() string {
-	if o.Kind == SuiteRuns {
-		return "check_suite"
-	}
-	return o.Kind
-}
-
-// Answer is one answer of a read: its kind and id, GitHub's HTTP status, the phase it failed in
-// (contracts.RepairPhaseToken where minting the installation's token failed, else
-// contracts.RepairPhaseObject), whether GitHub's body was past what the hub or the client takes
-// (TooLarge), and GitHub's body, nil where GitHub answered none or the read failed.
+// Answer is one answer of a read: its kind and id, GitHub's HTTP status, whether GitHub's body was
+// past what the hub or the client takes (TooLarge), and GitHub's body, nil where GitHub answered
+// none or the read failed.
 type Answer struct {
 	Kind     string
 	ID       int64
 	Status   int
-	Phase    string
 	TooLarge bool
 	Body     json.RawMessage
 }
@@ -67,8 +58,10 @@ type Answer struct {
 // which publishes nothing.
 type Reader func(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error)
 
-// Read is one read of an object: the object, the notification stream's last sequence when the read
-// began and the stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers.
+// Read is one read of an object: the object, a stream's last sequence when the read began and that
+// stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers. The stream is
+// CopyStream for a read that ReadInEpoch makes, and the notification stream for a read that the
+// backfill fills itself, its lane start's cover among them.
 type Read struct {
 	Object        Object
 	Boundary      uint64
@@ -115,7 +108,7 @@ func (o Object) OwnerRepo() (owner, repo string, err error) {
 // TooLarge and no body where the body was past the client's limit; GitHub's status with no body
 // where it answered another. Any other err is a read GitHub gave no answer to, returned as it came.
 func AnswerOf(kind string, id int64, body []byte, status int, err error) (Answer, error) {
-	answer := Answer{Kind: kind, ID: id, Status: status, Phase: contracts.RepairPhaseObject}
+	answer := Answer{Kind: kind, ID: id, Status: status}
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
@@ -182,24 +175,16 @@ func withoutMember(object json.RawMessage, keep func(key string, value json.RawM
 func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 	inputs := make([]contracts.RepairInput, len(r.Answers))
 	for i, answer := range r.Answers {
-		kind := answer.Kind
-		if kind == "" {
-			kind = r.Object.answerKind()
-		}
 		reason := f.Reason
-		if answer.Status != http.StatusOK || answer.Phase == contracts.RepairPhaseToken {
+		if answer.Status != http.StatusOK {
 			reason = contracts.RepairReadFailed
-		}
-		phase := answer.Phase
-		if phase == "" {
-			phase = contracts.RepairPhaseObject
 		}
 		last := r.Object.Kind == SuiteRuns && i == len(r.Answers)-1
 		inputs[i] = contracts.RepairInput{
-			Kind: kind, Repo: r.Object.Repo, ObjectID: answer.ID, ObjectName: r.Object.Name,
+			Kind: answer.Kind, Repo: r.Object.Repo, ObjectID: answer.ID, ObjectName: r.Object.Name,
 			Attempt: r.Object.Attempt, Need: f.Need, HeadSHA: r.Object.HeadSHA, Reason: reason,
 			Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt,
-			Status: answer.Status, Phase: phase, TooLarge: answer.TooLarge,
+			Status: answer.Status, Phase: contracts.RepairPhaseObject, TooLarge: answer.TooLarge,
 			ListingLast: last, Delivery: f.Delivery, Cut: f.Cut,
 			BackfillStartedAt: r.ReadAt, Body: answer.Body,
 			EventID: newID(), TraceID: traceID,

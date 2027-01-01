@@ -228,6 +228,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. " +
         "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
@@ -559,7 +560,7 @@ const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
+  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -736,7 +737,11 @@ const READ_HISTORY_RULE = "For history, use ref to name one comment or issue mes
 const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
   "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+const READ_REFERENCE_DIRECTIONS = ["in", "out"] as const;
+const READ_MENTIONS_PAGE_LIMIT = 100;
+const READ_REFERENCES_RULE =
+  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, message, comment, history, view, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -760,20 +765,26 @@ function readProblem(value: unknown): string | undefined {
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
+    readonly references?: unknown;
+    readonly offset?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  const viewKept =
-    input.view === undefined ||
-    (typeof input.issue === "string" &&
-      input.project === undefined &&
-      input.artifact === undefined &&
-      input.ref === undefined &&
-      input.message === undefined &&
-      input.comment === undefined &&
-      input.history === undefined &&
-      input.events === undefined &&
-      input.all_events === undefined &&
-      input.as_of === undefined);
+  const issueAlone =
+    typeof input.issue === "string" &&
+    input.project === undefined &&
+    input.artifact === undefined &&
+    input.ref === undefined &&
+    input.message === undefined &&
+    input.comment === undefined &&
+    input.history === undefined &&
+    input.events === undefined &&
+    input.all_events === undefined &&
+    input.as_of === undefined;
+  const viewKept = input.view === undefined || issueAlone;
+  const referencesKept =
+    input.references === undefined
+      ? input.offset === undefined
+      : issueAlone && input.view === undefined;
   const conversation =
     typeof input.message === "string"
       ? { other: input.comment, rule: READ_MESSAGE_RULE }
@@ -785,6 +796,7 @@ function readProblem(value: unknown): string | undefined {
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [referencesKept, READ_REFERENCES_RULE],
     ]);
   }
   const alone =
@@ -797,6 +809,7 @@ function readProblem(value: unknown): string | undefined {
     [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [referencesKept, READ_REFERENCES_RULE],
   ]);
 }
 
@@ -891,7 +904,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
       `In the CLI, attach local PNG, JPEG, GIF or WebP files, each up to 25 MiB. The command checks the bytes, not the extension. ` +
         `The CLI uploads to ${owner} and appends a Markdown image reference per file, in order after a blank line. ` +
         "A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. " +
-        "Listing recent conversation uploads requires the person scope: dispatch api --path /api/v1/agents/<session>/artifacts. " +
+        "Listing conversation uploads requires the person scope: dispatch api --path '/api/v2/agents/<session>/artifacts?limit=200'. " +
+        "It lists the oldest first. If total is more than 200, read the newest with &offset=<total minus 200>. " +
         "To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. " +
         "If the post needs that picture, recover its reference before posting. " +
         "Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit."
@@ -1012,15 +1026,26 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
-const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
-    return (
+const reviewOwner = documentOwnerValidation(true);
+
+function reviewProblem(value: unknown): string | undefined {
+  const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
+  return brokenParts([
+    [reviewOwner.check(value), reviewOwner.message],
+    [
       input.verdict !== "changes_requested" ||
-      (typeof input.reason === "string" && goTrimSpace(input.reason) !== "")
-    );
-  },
-  message: REVIEW_REASON_RULE,
+        (typeof input.reason === "string" && goTrimSpace(input.reason) !== ""),
+      REVIEW_REASON_RULE,
+    ],
+  ]);
+}
+
+const REVIEW_RULE = `${reviewOwner.message} ${REVIEW_REASON_RULE}`;
+
+const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => reviewProblem(value) === undefined,
+  message: REVIEW_RULE,
+  refusal: (value) => reviewProblem(value) ?? REVIEW_RULE,
 };
 
 const ANSWER_RULE =
@@ -1050,6 +1075,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
 
@@ -1063,6 +1090,8 @@ const RESULT_CARRY_REFUSED = [
   ["failed", "--failed"],
   ["skipped", "--skipped"],
   ["excluded", "--excluded"],
+  ["request_id", "--request-id"],
+  ["ran", "--ran"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1188,6 +1217,9 @@ function resultProblem(value: unknown): string | undefined {
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
+  }
   if (reason !== undefined) {
     return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
@@ -1200,9 +1232,8 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "issue's Verification document. With project, it prints stored spec-file check results at " +
+  "the commit. Use reads to list the project's historical CI-results run receipts there.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1216,10 +1247,10 @@ function resultsProblem(value: unknown): string | undefined {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results or historical run receipts.`;
     }
     if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return "reads (--reads) lists historical CI-results run receipts and cannot be used with check (--check). Drop --check to read receipts or --reads to read that check's results.";
     }
     return undefined;
   }
@@ -1254,20 +1285,29 @@ const DELIVERY_RANK_INPUT_RULE =
 
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
+export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
+
+const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
 export function isSessionMoveAPIPath(path: string): boolean {
-  return path === "/api/v2/session-moves";
+  return path === SESSION_MOVE_API_PATH;
 }
 
-const API_ROUTE_REWRITTEN = /["<>^`{}]/;
+export function isSessionMoveRoute(route: string): boolean {
+  const decoded = route
+    .replace(/%[0-9a-f]{2}/gi, (octet) => String.fromCharCode(Number.parseInt(octet.slice(1), 16)))
+    .replace(/\/+/g, "/");
+  return decoded === SESSION_MOVE_API_PATH || decoded.startsWith(`${SESSION_MOVE_API_PATH}/`);
+}
+
+const API_ROUTE_REWRITTEN = /["<>^`{|}]/;
 
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1282,17 +1322,20 @@ function apiPathProblem(value: unknown): string | undefined {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
   if (!API_ROUTE_PATTERN.test(path)) {
-    return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
+    return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
   }
   const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
-    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`;
+    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`;
   }
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;
+  }
+  if (isSessionMoveRoute(route)) {
+    return `path ${named} is a session-move request this command does not send: it sends only ${SESSION_MOVE_API_PATH}, exactly so, with method POST.`;
   }
   return undefined;
 }
@@ -1323,6 +1366,7 @@ export const DOC_EDIT_OPS = [
 
 const RELATED_CHECK_RESULT =
   "After creating the item, Dispatch waits up to five seconds for the related-item check. " +
+  "If its search by meaning runs out of time, the dispatch command runs the check once more, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
   "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
 const BLOCK_INDEX_OWED_RULE =
@@ -1343,7 +1387,7 @@ const NODE_UNDER_ISSUE =
 
 const LENS_KIND_RULE =
   "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
+  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
   "does not hold is refused with 400 INVALID_POINTER";
 
 const REASONING_WRITE_RULE =
@@ -1632,6 +1676,8 @@ export {
   PRIORITY_SCHEDULING,
   preconditionArgument,
   projectKeyValidation,
+  READ_MENTIONS_PAGE_LIMIT,
+  READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
   REASONING_WRITE_RULE,
   RELATED_CHECK_RESULT,

@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -33,11 +36,21 @@ func agentOrder(t *testing.T) (*manager, shimwire.LauncherStart, []string, strin
 			Directory: state, RoleTextFile: text, Executable: trueCommand, SkillInstaller: trueCommand}}
 	active := &child{generation: 7, dir: dir, agentSpawned: make(chan struct{}),
 		runEnded: make(chan struct{}), done: make(chan struct{}), unproven: make(chan struct{})}
-	return m, command, append(os.Environ(), "XDG_STATE_HOME="+state), dir, active
+	return m, command, append(environmentIn(filepath.Join(state, "scratch")), "XDG_STATE_HOME="+state), dir, active
+}
+
+// environmentIn is the environment of the test with each directory that a start makes in dir, so that no start
+// makes one in the caches of the person who runs the test.
+func environmentIn(dir string) []string {
+	env := os.Environ()
+	for _, name := range podsafety.ScratchVariables {
+		env = append(env, name+"="+filepath.Join(dir, name))
+	}
+	return env
 }
 
 func heldRunner(m *manager, run func(context.Context, agentrun.Host, agentrun.Daemon) error) {
-	m.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
 		return run(ctx, host, daemon)
 	}
 }
@@ -81,6 +94,85 @@ func TestAStartIsAnsweredWhenTheAgentProgramRunsAndNotWhenItsConversationOpens(t
 	}
 	testwait.Receive(t, "the runner's started program", spawned)
 	cancel()
+	<-active.runEnded
+}
+
+func TestEveryCommandOfAnOrderedRoleFindsItsDirectoriesAndTheGhExtensionsOnANewVolume(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	root := t.TempDir()
+	m.cfg.roleFixedRoot = filepath.Join(root, "fixed")
+	token, keys, tools := podTokenFileOf(m.cfg), roleKeyDirOf(m.cfg, m.role), filepath.Join(root, "bin")
+	m.cfg.ghExtensions = filepath.Join(root, "gh-extensions")
+	stack := filepath.Join(m.cfg.ghExtensions, "gh-stack")
+	for _, made := range []string{filepath.Dir(token), keys, tools, stack} {
+		if err := os.MkdirAll(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(token, []byte(loginPodToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := execfile.Write(filepath.Join(stack, "gh-stack"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const look = `[ -d "$TMPDIR" ] && [ -d "$XDG_CACHE_HOME" ] && [ -d "$XDG_DATA_HOME" ] && [ -d "$GOCACHE" ] &&
+		[ -d "$GOMODCACHE" ] && [ -d "$BUN_INSTALL_CACHE_DIR" ] && mktemp -d >/dev/null &&
+		"$XDG_DATA_HOME/gh/extensions/gh-stack/gh-stack" && found=yes
+	echo "${found:-no}" >`
+	first, program := filepath.Join(root, "first"), filepath.Join(root, "program")
+	login := "#!/bin/sh\n" + look + `"` + first + `"` + "\necho " + loginThumbprint + "\n"
+	if err := execfile.Write(filepath.Join(tools, agentSecretsBinary), []byte(login), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	told := []string{"PATH=" + tools + ":/usr/bin:/bin", agentSecretsKeyDirVariable + "=" + keys}
+	for _, name := range podsafety.ScratchVariables {
+		told = append(told, name+"="+filepath.Join(root, "volume", "scratch", name))
+	}
+	env = mergeEnv(env, told)
+	command.Env = env
+	active.login = NewAgentLogin(m, command)
+	heldRunner(m, func(ctx context.Context, host agentrun.Host, _ agentrun.Daemon) error {
+		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", look + `"$0"`, program}, Environment: env})
+		if err != nil {
+			return err
+		}
+		return errors.Join(process.Wait(), process.Close())
+	})
+	if err := m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {
+		t.Fatal(err)
+	}
+	<-active.runEnded
+	for what, file := range map[string]string{"the first command of the role": first, "the program": program} {
+		found, err := os.ReadFile(file)
+		if err != nil {
+			t.Errorf("%s did not run: %v", what, err)
+		} else if string(found) != "yes\n" {
+			t.Errorf("%s does not find every directory that its environment names and the gh extension on a new volume, %q", what, told)
+		}
+	}
+}
+
+func TestAStartWhoseDirectoriesAreNotMadeInTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	m.cfg.volumeCommandBound = 300 * time.Millisecond
+	tools := t.TempDir()
+	if err := execfile.Write(filepath.Join(tools, "mkdir"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	heldRunner(m, func(context.Context, agentrun.Host, agentrun.Daemon) error {
+		t.Error("the runner ran without the directories of the role")
+		return nil
+	})
+	began := time.Now()
+	err := m.startAgentRun(t.Context(), command, mergeEnv(env, []string{"PATH=" + tools + ":/usr/bin:/bin"}), dir, active, startMark{stopped: make(chan struct{})})
+	if err == nil || !strings.Contains(err.Error(), "mkdir -p") || !strings.Contains(err.Error(), "did not end in 300ms") {
+		t.Errorf("the start answered %v, want a refusal that names the command and its limit", err)
+	}
+	if took := time.Since(began); took > 30*time.Second {
+		t.Errorf("the start was refused after %s", took)
+	}
 	<-active.runEnded
 }
 
@@ -387,11 +479,11 @@ func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
 	const told = envoySessionVariable + "=a-session-of-the-old-way"
 	const kept = "ENVOY_SESSION_ROLE=tester"
 	env = append(env, told, kept)
-	settings, claude, err := m.agentSettings(command, env, dir)
+	settings, program, err := m.agentSettings(command, env, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for what, given := range map[string][]string{"the runner's settings": settings.Environment, "the program's settings": claude.Environment} {
+	for what, given := range map[string][]string{"the runner's settings": settings.Environment, "the command of the program": program.Command().Environment} {
 		if slices.Contains(given, told) {
 			t.Errorf("%s carry %s: the agent would register under that session and report its turns under the ID of its conversation", what, told)
 		}

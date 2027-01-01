@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -164,7 +165,7 @@ func (p *silentProof) podReady(pod, uid string, roles map[string]string) {
 		return
 	}
 	issue := r.issues[at]
-	workspace, err := sandbox.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
+	workspace, err := rolestart.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
 	if err != nil {
 		p.t.Errorf("the workspace of %s: %v", issue.key, err)
 		return
@@ -176,7 +177,7 @@ func (p *silentProof) podReady(pod, uid string, roles map[string]string) {
 		}
 	}
 	root := launchAdapterPod{issue: issue.key, image: p.image, workspace: workspace, workspaceDir: r.pods.workspace}
-	r.pods.podReady(r.kube.prefix, pod, uid, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
+	r.pods.podReady(r.kube.prefix, pod, uid, issue.key, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
 		r.agents.setPrivate(issue.key, role, dir)
 		if err := p.adapter.record(root, role, dir); err != nil {
 			p.t.Errorf("record the pod root of %s/%s for the launch adapter: %v", pod, role, err)

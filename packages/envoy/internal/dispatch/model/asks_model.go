@@ -89,9 +89,6 @@ const (
 	RewriteFailed = "failed"
 )
 
-// RewriteStates are the states a rewrite may hold.
-var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
-
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
