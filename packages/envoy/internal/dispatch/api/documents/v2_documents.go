@@ -546,7 +546,9 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
+	routing.WriteJSON(w, http.StatusOK, conversationkit.SubscriberPage{
+		Page: core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }),
+	})
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {

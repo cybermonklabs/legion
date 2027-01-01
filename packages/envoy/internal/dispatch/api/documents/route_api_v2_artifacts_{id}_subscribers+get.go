@@ -20,14 +20,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"such a request, removable false where only a broader topic matches and no such request is open, and via the " +
 			"first broader topic that matches, also beside one of the document's own. A session the caller may not see " +
 			"is not listed. " + core.SessionOrderText +
-			"limit 1 to 200 (default 50) and offset. " +
+			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset, incomplete}. " + conversationkit.SubscriberListText +
 			"An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 " +
-			"ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a " +
+			"ENVOY_UNAVAILABLE or ENVOY_REFILLING when Envoy cannot answer; 404 ARTIFACT_NOT_FOUND for a " +
 			"document that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listArtifactSubscribersV2,
 		Resource: "subscribers", Kind: routing.KindCollection, Key: "{session_id}",
 		Query:       artifactSubscribersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: conversationkit.SubscriberPage{}},
 		IDs:         documentkit.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.EnvoyListenerRefusals(core.DocumentDeletedRefusal, core.SessionPositionRefusal)...)...),
 		RefusalForm: routing.RefusalProblem,

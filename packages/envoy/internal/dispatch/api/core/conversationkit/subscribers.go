@@ -35,6 +35,18 @@ type Subscriber struct {
 	UnsubscribeRequested bool     `json:"unsubscribe_requested,omitempty"`
 }
 
+// SubscriberPage is one page of who follows an issue or a document. Incomplete says of the whole list, and
+// not of this page, that a follower may be missing.
+type SubscriberPage struct {
+	core.Page[Subscriber] `dispatch:"private"`
+	Incomplete            bool `json:"incomplete,omitempty"`
+}
+
+// SubscriberListText tells the reader of a SubscriberPage what its items leave open.
+const SubscriberListText = "last_seen is 0 where nobody knows when the session was last seen. incomplete stands " +
+	"beside items, as true, while Envoy could not read what every agent follows, so that one may be missing from " +
+	"the list, and is left out otherwise. "
+
 // EventSubject builds the subject of an event of one issue or document from the event's type.
 type EventSubject func(typ string) string
 
