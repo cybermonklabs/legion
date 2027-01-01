@@ -32,7 +32,12 @@ func pushTo(p PullRequest, branch string) map[string]any {
 
 func answerPush(t testing.TB, l *Listener, branch string) {
 	t.Helper()
-	if err := l.Observe(t.Context(), "push", pushBody(branch)); err != nil {
+	answerPushTo(t, l, testPR, branch)
+}
+
+func answerPushTo(t testing.TB, l *Listener, p PullRequest, branch string) {
+	t.Helper()
+	if err := l.Observe(t.Context(), "push", pushTo(p, branch)); err != nil {
 		t.Fatalf("the push to %s was answered with %v", branch, err)
 	}
 }
@@ -637,57 +642,76 @@ func TestEachPushIsNotedUnderOneOfTheFixedKeys(t *testing.T) {
 
 func branchWithTheKeyOf(t testing.TB, branch string) string {
 	t.Helper()
+	return pushWithTheKeyOf(t, branch, func(other string) pushNote {
+		return pushNote{Owner: testPR.Owner, Repo: testPR.Repo, Branch: other}
+	}).Branch
+}
+
+func pushWithTheKeyOf(t testing.TB, branch string, push func(other string) pushNote) pushNote {
+	t.Helper()
 	key := pushNote{Owner: testPR.Owner, Repo: testPR.Repo, Branch: branch}.key()
 	for n := range 100 * pushKeys {
-		other := fmt.Sprintf("other-%d", n)
-		if (pushNote{Owner: testPR.Owner, Repo: testPR.Repo, Branch: other}).key() == key {
+		if other := push(fmt.Sprintf("other-%d", n)); other.key() == key {
 			return other
 		}
 	}
-	t.Fatalf("no branch shares the key of %s", branch)
-	return ""
+	t.Fatalf("no other push shares the key of %s", branch)
+	return pushNote{}
 }
 
 func TestPushesToTwoBranchesOfOneKeyKeepANoteEach(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		between bool
+		name string
+		push func(other string) pushNote
 	}{
-		{"one after the other", false},
-		{"both at once", true},
+		{"in one repository", func(other string) pushNote {
+			return pushNote{Owner: testPR.Owner, Repo: testPR.Repo, Branch: other}
+		}},
+		{"of one name in two repositories of one owner", func(other string) pushNote {
+			return pushNote{Owner: testPR.Owner, Repo: other, Branch: "main"}
+		}},
+		{"of one name in one repository name of two owners", func(other string) pushNote {
+			return pushNote{Owner: other, Repo: testPR.Repo, Branch: "main"}
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bucket := newMemBucket()
-			onMain, onOther, other := numberedPR(1), numberedPR(2), branchWithTheKeyOf(t, "main")
-			seedRecord(t, bucket, Record{PullRequest: onMain, Base: "main"})
-			seedRecord(t, bucket, Record{PullRequest: onOther, Base: other})
-			hooked := &hookedBucket{memBucket: bucket}
-			first, second := listenerOn(hooked, staticSubscribers{}), listenerOn(bucket, staticSubscribers{})
-			if tc.between {
-				noted := sync.OnceFunc(func() { answerPush(t, second, other) })
-				hooked.read = func(string) { noted() }
-			} else {
-				answerPush(t, second, other)
-			}
-			answerPush(t, first, "main")
-			if notes := notesIn(t, bucket); len(notes) != 2 {
-				t.Fatalf("the two pushes left the notes %v, want one each", notes)
-			}
-			if err := first.WorkPushes(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if notes := notesIn(t, bucket); len(notes) != 1 || notes[0].Branch != other {
-				t.Fatalf("the work on the push to main left the notes %v, want the one to %s", notes, other)
-			}
-			if r, _ := readRecord(t, bucket, onOther); r.Owed {
-				t.Error("the work on the push to main marked a pull request on the other branch")
-			}
-			if err := second.WorkPushes(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			requireMarked(t, bucket, map[PullRequest]bool{onMain: true, onOther: true})
-		})
+		for _, between := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, both at once %t", tc.name, between), func(t *testing.T) {
+				bucket, other := newMemBucket(), pushWithTheKeyOf(t, "main", tc.push)
+				onMain, onOther := numberedPR(1), PullRequest{Owner: other.Owner, Repo: other.Repo, Number: "2"}
+				seedRecord(t, bucket, Record{PullRequest: onMain, Base: "main"})
+				seedRecord(t, bucket, Record{PullRequest: onOther, Base: other.Branch})
+				hooked := &hookedBucket{memBucket: bucket}
+				first, second := listenerOn(hooked, staticSubscribers{}), listenerOn(bucket, staticSubscribers{})
+				if between {
+					noted := sync.OnceFunc(func() { answerPushTo(t, second, onOther, other.Branch) })
+					hooked.read = func(string) { noted() }
+				} else {
+					answerPushTo(t, second, onOther, other.Branch)
+				}
+				answerPush(t, first, "main")
+				if notes := notesIn(t, bucket); len(notes) != 2 {
+					t.Fatalf("the two pushes left the notes %v, want one each", notes)
+				}
+				if err := first.WorkPushes(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				left := notesIn(t, bucket)
+				for i := range left {
+					left[i].ID = ""
+				}
+				if !slices.Equal(left, []pushNote{other}) {
+					t.Fatalf("the work on the push to main left the notes %v, want the one of %v", left, other)
+				}
+				if r, _ := readRecord(t, bucket, onOther); r.Owed {
+					t.Error("the work on the push to main marked a pull request on the other branch")
+				}
+				if err := second.WorkPushes(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				requireMarked(t, bucket, map[PullRequest]bool{onMain: true, onOther: true})
+			})
+		}
 	}
 }
 
