@@ -107,7 +107,7 @@ func requireServesAndConnectsLater(t *testing.T, lose func(t *testing.T, srv *te
 		t.Fatalf("JetStream context: %v", err)
 	}
 	key, _ := process.createIssue(t)
-	issueTopic := "notifications.dispatch.issue." + key + "."
+	issueTopic := contracts.DispatchIssueSubject("STOP", key, "")
 	waitUntil(t, 30*time.Second, "the issue's event and the build's announcement on the stream", func() bool {
 		var issued, announced bool
 		for _, item := range readStreamFrom(t, js, 0) {
