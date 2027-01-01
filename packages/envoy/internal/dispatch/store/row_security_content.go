@@ -18,6 +18,11 @@ var contentMigrationRegistry RowSecurityList
 
 var contentInstalledRegistry RowSecurityList
 
+var droppedTables = RowSecurityList{
+	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+}
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
 	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
@@ -52,7 +57,7 @@ var contentRelations = []string{
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
-	"check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
+	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
 	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
@@ -73,9 +78,11 @@ var contentRelations = []string{
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
-	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
+	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
 	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
-	"dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"artifact_version_pass_owed", "artifact_version_pass_sweep", "dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"github_read_claims", "github_reader_proofs", "github_repository_generations", "github_repository_visibility",
+	"github_snippet_files", "github_snippet_refs", "server_process_session_recording",
 	"embedding_queue", "search_upkeep_counts", "search_upkeep_enqueues", "search_upkeep_issues", "search_upkeep_mark_texts",
 	"search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",
 	"search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill",
@@ -295,8 +302,10 @@ func init() {
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
+	maps.Copy(contentMigrationRegistry, droppedTables)
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
+	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
@@ -305,6 +314,7 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	maps.Copy(contentInstalledRegistry, droppedTables)
 	markOnePlan(RowSecurityClasses, true)
 	markPrimaryKeyRead(RowSecurityClasses)
 }
@@ -312,7 +322,7 @@ func init() {
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
-	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock, suggestions.OneArtifactSearch = "", false, false, true
+	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
 	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
 	for name, table := range classes {
 		for _, edges := range []from{table.Parents, table.Targets} {
@@ -328,7 +338,13 @@ func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 }
 
 func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
+	names := slices.Clone(contentRelations)
+	for name, table := range droppedTables {
+		if table.Surface == "content" {
+			names = append(names, name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
 		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
 	})
 }

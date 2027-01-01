@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -383,9 +382,6 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 		t.Fatalf("the later pass did not replace the failure marker: marker=%d run=%d err=%v", marked, supersedingRun, err)
 	}
 	apitest.WriteHead(t, database, repo, 71, apitest.HeadCommit, "closed", issue.Key)
-	if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, settledBridgeFixture("success"), "settlement"); err != nil {
-		t.Fatal(err)
-	}
 	rig.ActionsRun(repo, apitest.HeadCommit, job, 24, 24, "in_progress", "", later.Add(time.Hour).Format(time.RFC3339), "")
 	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block)
 	if check.CI == nil || check.CI.State != model.CIStateUnread || check.PassStands.Answer != model.PassStandsUnknown {

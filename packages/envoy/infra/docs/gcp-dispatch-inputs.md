@@ -165,6 +165,8 @@ dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-list
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>` alone, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
+Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
 Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
 A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
 With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
@@ -671,7 +673,7 @@ naming the input and never echoing the value. `clusterOnly` refuses all three in
 ### Database roles on an instance of your own
 
 A Dispatch release that holds the migration `20261225163000_request_roles` needs the roles `dispatch_app` and `dispatch_row_limited`.
-One that holds the migration `20261229080401_open_role` also needs `dispatch_open`.
+One that holds the migration `20261229080400_open_role` also needs `dispatch_open`.
 Where `databaseUser` holds `CREATEROLE`, each migration makes the role that is missing; where it doesn't, the start stops at that migration.
 When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_open`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app` and `dispatch_open`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
 
@@ -710,10 +712,33 @@ GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export l
 `REVOKE` stops new connections only.
 So end the ones that any other login already holds to each of these databases (`pg_stat_activity` lists them, `pg_terminate_backend` ends one) before a second database holds these roles.
 
-**A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, whose policies admit every row to such a login.
-`pg_dump` switches row security off by default and then fails on that table with `query would be affected by row-level security policy for table "issues"`.
-Pass `--enable-row-security`, and the dump holds every row.
+**A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, and from the release that holds `20261229080407_content_policy_other` on, so does every table of content and every table that no request uses.
+`pg_dump` switches row security off by default and then fails on the first such table, for example with `query would be affected by row-level security policy for table "issues"`.
+Pass `--enable-row-security`.
+While every project is public, the policies admit every row to such a login.
 A dump by the tables' owner needs no option.
+
+A login that inherits `dispatch_row_limited` alone and may not read `projects` and `project_privacy_preparations` gets `permission denied` on `going_request_sources`, `going_request_posts` and `going_events`, also while every project is public, because the policy of these three tables reads both.
+So give such a login `SELECT` on the two.
+
+While a project is private or is being made private, a dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`.
+Without it the dump lacks every row of `going_request_sources` and `going_request_posts` and each row of `going_events` whose `name` is `item`, and `pg_dump` still ends with exit code 0.
+No migration and no bootstrap makes the role, so a database administrator makes it and gives it to the dump login before anyone starts to make a project private:
+
+```sql
+CREATE ROLE dispatch_dump_reader NOLOGIN;
+GRANT dispatch_dump_reader TO <dump login> WITH INHERIT TRUE;
+```
+
+The migration `20261229080403_role_for_build_step_two` lets `dispatch_dump_reader` run `dispatch_privacy_active()`, which answers whether a project is private or is being made private.
+Only that function answers a login that sets `row_security = off`, since `projects` and `project_privacy_preparations` have row security too.
+Where the role is made after that migration ran, the owner of the tables gives it the right:
+
+```sql
+GRANT EXECUTE ON FUNCTION public.dispatch_privacy_active() TO dispatch_dump_reader;
+```
+
+A dump login that inherits neither of the two roles needs no `dispatch_dump_reader` for its rows.
 
 On AWS, the administrator bootstrap creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where they are missing and lets `databaseUser` take the first two.
 Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.

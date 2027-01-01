@@ -354,17 +354,13 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 }
 
 func attachTextTreePartition(ctx context.Context, tx pgx.Tx, name string, from, to int) error {
-	_, err := tx.Exec(ctx, attachTextTreePartitionSQL(name, from, to))
-	return err
-}
-
-func attachTextTreePartitionSQL(name string, from, to int) string {
 	lower := "minvalue"
 	if from != math.MinInt {
 		lower = strconv.Itoa(from)
 	}
-	return fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
-		pgx.Identifier{"public", name}.Sanitize(), lower, to)
+	_, err := tx.Exec(ctx, fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
+		pgx.Identifier{"public", name}.Sanitize(), lower, to))
+	return err
 }
 
 func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, name string) error {
@@ -377,26 +373,20 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		}
 		var held bool
 		if err := tx.QueryRow(ctx, `select exists(select from pg_class c join pg_namespace n on n.oid = c.relnamespace
-			where n.nspname = 'public' and c.relname = $1)`, name).Scan(&held); err != nil {
+				where n.nspname = 'public' and c.relname = $1)`, name).Scan(&held); err != nil {
 			return fmt.Errorf("read whether %s exists: %w", name, err)
 		}
 		if held {
 			return errTextTreeNameHeld
 		}
-		batch := &pgx.Batch{}
-		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
-		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))
-		results := tx.SendBatch(ctx, batch)
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
+		if _, err := tx.Exec(ctx, `create table `+pgx.Identifier{"public", name}.Sanitize()+` (like public.text_trees including all)`); err != nil {
 			return fmt.Errorf("create %s: %w", name, err)
 		}
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("attach %s: %w", name, err)
+		if err := protectPartition(ctx, tx, "text_trees", name); err != nil {
+			return err
 		}
-		if err := results.Close(); err != nil {
-			return fmt.Errorf("create and attach %s: %w", name, err)
+		if err := attachTextTreePartition(ctx, tx, name, version, version+1); err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
 		}
 		return nil
 	})
