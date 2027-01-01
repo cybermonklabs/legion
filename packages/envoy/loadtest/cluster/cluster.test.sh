@@ -2192,6 +2192,10 @@ case $verb in
               stand_in_served_answer "$served_host" 2>/dev/null || true
             done | jq -cs 'add // {}' >"$FAKE_DIR/runner$run_out/stand-ins-served-start.json"
           fi
+          if [[ $run_out == /work/steps/prewarm-* && ! -e $FAKE_DIR/runner$run_out/meta.json ]]; then
+            mkdir -p "$FAKE_DIR/runner$run_out"
+            jq -n '{window_start: (now - 240 | todateiso8601), window_end: (now + 3600 | todateiso8601)}' >"$FAKE_DIR/runner$run_out/meta.json"
+          fi
           if [ -n "$end_file" ]; then
             by=bound ended=2026-12-22T12:00:00Z
             [ ! -e "$FAKE_DIR/runner$end_file" ] || by=file ended=2026-12-22T10:41:00Z
@@ -12410,7 +12414,7 @@ shape_setup() {
     --hot-set-relations "$hot" --fault-delay 'GET /api/v1/search=2s' --headroom 1.2,1.5 --headroom-duration 1m
     --prewarm restart,restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3,stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank --prewarm-duration 4m --prewarm-at 33m --neighbour-profile "$nprofile"
     --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on --dispatch-env DISPATCH_ARMS_NOTE=a=b)
-  export FAKE_FAST_SLEEP='1980 70 30 10'
+  export FAKE_FAST_SLEEP='1800 70 30 10'
   scratch_env "$inst"
 }
 
@@ -12503,14 +12507,14 @@ for bad in "--drop-neighbours|--wave N is required" "--drop-neighbours --wave 0 
 done
 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#30m/29m}" --drop-neighbours
 { ((RC != 0)) && grep -qF -- "warm-up (--warmup 29m) must be at least 30 minutes and at most 2 hours" "$tmp/out"; } || fail "shape took a warm-up under 30 minutes: $(cat "$tmp/out")"
-for at in 1200s 1800s 1979s 3600s; do
+for at in 1200s 1800s 3600s; do
   run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#30m/1800s}" --drop-neighbours --prewarm restart --prewarm-duration 1800s --prewarm-at "$at"
   { ((RC != 0)) && grep -qF -- "--prewarm-at $at gives a restart outside its step's window" "$tmp/out" &&
     grep -qF -- "after --warmup 1800s" "$tmp/out" && grep -qF -- "lasts --prewarm-duration 1800s" "$tmp/out" &&
-    grep -qF -- "at least 1980s, 180 s past the warm-up, and less than 3600s" "$tmp/out"; } ||
+    grep -qF -- "more than 1800s and less than 3600s" "$tmp/out"; } ||
     fail "shape took a restart $at into a step of a 1800s warm-up and a 1800s window: $(cat "$tmp/out")"
 done
-for at in 1980s 2100s 3599s; do
+for at in 1801s 2100s 3599s; do
   taken=$({
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
@@ -15004,8 +15008,9 @@ pass "recall.json of a psql check records its outcome from the one verdict line,
 
 part_shape_window() {
 
-local open got
-for open in 1800 2460; do
+local open bound got
+for open in 1800/7200 2460/7200 1867/1800; do
+  bound=${open#*/} open=${open%/*}
   reset_fake
   rm -f -- "$tmp/window-kills" "$tmp/window-naps"
   mkdir -p "$fake/runner/work/steps/shape"
@@ -15032,9 +15037,10 @@ for open in 1800 2460; do
     replay_logs_follow() { :; }
     window_meta
     RUN_DIR=$tmp/root-window/lt-20261222t101010-beef
-    OPT=([kill-at]=31m [kill]=dispatch-pod [warmup]=7200s)
+    export FAKE_RC_UNTIL_STOP=1
+    OPT=([kill-at]=31m [kill]=dispatch-pod [warmup]=${bound}s)
     REPLAY_WARMUP_MIN=1800s REPLAY_WARMUP_END_FILE=/work/steps/shape/warmup-done PREWARM_STEP=""
-    REPLAY_START_S=$clock_start REPLAY_WINDOW_START_S=$((clock_start + 7200)) REPLAY_WINDOW_END_S=$((clock_start + 7200 + 3600))
+    REPLAY_START_S=$clock_start REPLAY_WINDOW_START_S=$((clock_start + bound)) REPLAY_WINDOW_END_S=$((clock_start + bound + 3600))
     replay_mix_arms_fire shape
     printf '%s %s\n' "$((REPLAY_WINDOW_START_S - clock_start))" "$((REPLAY_WINDOW_END_S - clock_start))"
   ) || fail "the measured replay's timed arms on a window that opened at $open s failed"
@@ -15043,7 +15049,55 @@ for open in 1800 2460; do
   [ "$(cat "$tmp/window-kills" 2>/dev/null)" = "$((clock_start + open + 60))" ] ||
     fail "the arm 60 s past --warmup did not fire once, 60 s into the window that opened at $open s: it fired at $(paste -sd' ' "$tmp/window-kills" 2>/dev/null) (the replay started at $clock_start), its naps $(paste -sd' ' "$tmp/window-naps" 2>/dev/null)"
 done
-pass "with a warm-up that ends at a file, the measured replay's timed arm past --warmup fires that far into the window loadgen run opened, as its meta.json gives it once written, early (the file there at the least warm-up) or later, not into the planned window, and the window's end that bounds a prewarm step's graph wait is that window's"
+pass "with a warm-up that ends at a file, the measured replay's timed arm past --warmup fires that far into the window loadgen run opened, as its meta.json gives it once written, early (the file there at the least warm-up) or later, a set-up of 67 s past the longest warm-up included, not into the planned window, and the window's end that bounds a prewarm step's graph wait is that window's"
+}
+
+part_shape_restart_window() {
+
+local kind open setup step=prewarm-restart want got wrong=""
+for kind in restart past-60 minute restart-late past-60-late yield ended; do
+  reset_fake
+  rm -f -- "$tmp/restarts"
+  mkdir -p "$fake/runner/work/steps/$step" "$fake/graph-jobs"
+  setup=67
+  [[ $kind != *-late && $kind != yield ]] || setup=1900
+  open=$((setup + 1800))
+  [ "$kind" != minute ] || open=$(((clock_start + open) / 60 * 60 + 60 - clock_start))
+  want=$((open + 60))
+  [[ $kind != yield && $kind != ended ]] || want=""
+  [ "$kind" != ended ] || echo 1 >"$fake/graph-jobs/replay-mix-$step.rc"
+  got=$(
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    export FAKE_RC_UNTIL_STOP=1
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-restart-window RUN_DIR=$tmp/root-restart-window CMD=shape STATE=$tmp/root-restart-window/state.json
+    mkdir -p "$RUN_DIR/steps/$step"
+    printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
+    copy_is_ours() { :; }
+    printf '%s\n' "$clock_start" >"$fake/clock"
+    now() { printf %s "$(<"$fake/clock")"; }
+    w_kind=$kind w_step=$step w_setup=$setup w_open=$open
+    sleep() {
+      local t=$(($(<"$fake/clock") + $1)) dir=$fake/runner/work/steps/$w_step
+      printf '%s\n' "$t" >"$fake/clock"
+      [ "$w_kind" != yield ] || ((t < clock_start + 1850)) || : >"$dir/yield"
+      [ "$w_kind" = ended ] || [ -e "$dir/meta.json" ] || ((t < clock_start + w_setup)) ||
+        jq -n --argjson s "$((clock_start + w_open))" '{window_start: ($s | todateiso8601), window_end: ($s + 1800 | todateiso8601)}' >"$dir/meta.json"
+    }
+    replay_arm_prewarm() { printf '%s\n' "$(($(now) - clock_start))" >>"$tmp/restarts"; }
+    replay_logs_follow() { :; }
+    OPT=([warmup]=1800s) PREWARM_STEP=restart PREWARM_AT=1860 SHAPE_PAST_60="" SHAPE_PREWARM_POLL_SECONDS=120
+    [[ $kind != past-60* ]] || SHAPE_PAST_60=restart
+    REPLAY_START_S=$clock_start REPLAY_WINDOW_START_S=$((clock_start + 1800)) REPLAY_WINDOW_END_S=$((clock_start + 3600))
+    replay_mix_arms_fire "$step"
+    printf '%s\n' "$(($(now) - clock_start))"
+  ) || fail "the restart step whose window opened $open s after its start ($kind) failed: $got"
+  [ "$(paste -sd' ' "$tmp/restarts" 2>/dev/null)" = "$want" ] ||
+    wrong+="; $kind, whose window opened $open s after its start, restarted at '$(paste -sd' ' "$tmp/restarts" 2>/dev/null)' s, want '$want'"
+  [ -n "$want" ] || (($(tail -n1 <<<"$got") < 1900)) || wrong+="; $kind, with no window to wait for, went on to $(tail -n1 <<<"$got") s"
+done
+[ -z "$wrong" ] || fail "a restart given 60 s past the warm-up came at another time than 60 s into its step's window: ${wrong#; }"
+pass "a restart step's restart comes as far into the window that loadgen run opened as --prewarm-at is past the warm-up, and so does the step's past 60 minutes, where the load's set-up is longer than that, longer than the warm-up, or the window waits for a full minute; a yield during the set-up and a replay that ended before its window fire no restart"
 }
 
 part_shape_past_60() {
@@ -15070,6 +15124,7 @@ for kind in before graph replay; do
   mkdir -p "$run_dir/steps/$ustep" "$fake/runner/work/steps/$ustep"
   uat=2400
   [ "$kind" != before ] || uat=600
+  jq -n --argjson s "$((clock_start + 1800))" '{window_start: ($s | todateiso8601), window_end: ($s + 3600 | todateiso8601)}' >"$fake/runner/work/steps/$ustep/meta.json"
   got=$(
     export FAKE_GRAPH_HOLD=$ustep FAKE_RC_UNTIL_STOP=1
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh

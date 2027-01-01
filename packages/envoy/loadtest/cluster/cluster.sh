@@ -1359,11 +1359,10 @@
 #       between its stop and that connection. A malformed step or setting, a NAME twice in a step
 #       and a step twice (but the step --prewarm-past-60 names, below, which may repeat an earlier
 #       one) are refused, naming
-#       it. At --prewarm-at, counted from the start of the step's replay, its warm-up included, and
-#       refused unless it is at least 3 minutes past --warmup (the load's set-up takes about a minute
-#       before the window opens, and a window beside a neighbour load waits for the next full minute)
-#       and less than --warmup and --prewarm-duration together, the run calls the tool, restart for a
-#       restart, and stop then start for stop, which
+#       it. At --prewarm-at, counted from the start of the step's warm-up and refused unless it is
+#       more than --warmup and less than --warmup and --prewarm-duration together, the run calls the
+#       tool as far into the window that loadgen run opened, as its meta.json gives it, as the value
+#       is past --warmup: restart for a restart, and stop then start for stop, which
 #       empties Enterprise Plus's data cache, recording the request and the tool's return; from the
 #       request on the runner tries a fresh connection to dispatch once a second, and the first one
 #       accepted after one refused is when the instance accepts connections again (restart_at,
@@ -2441,7 +2440,6 @@ RECALL_READY_MAX_DEFAULT=30m
 PREWARM_KINDS=" restart stop "
 PREWARM_READY_SECONDS=1800
 SHAPE_PREWARM_POLL_SECONDS=10
-SHAPE_RESTART_LEAD_SECONDS=180
 SHAPE_PAST_60_LIFE_MARGIN_SECONDS=1800
 SHAPE_GRAPH_INTERVAL=5s
 SHAPE_GRAPH_STALL_AFTER=30m
@@ -9202,12 +9200,16 @@ replay_mix_arms_fire() {
   [ -z "${OPT[drain-at]:-}" ] || lines+=("$(duration_seconds "${OPT[drain-at]}") drain")
   [ -z "$PREWARM_STEP" ] || lines+=("$PREWARM_AT prewarm")
   [ ${#lines[@]} -gt 0 ] || return 0
-  [ -z "$REPLAY_WARMUP_END_FILE" ] || least=$(duration_seconds "$REPLAY_WARMUP_MIN")
+  if [ -n "$REPLAY_WARMUP_END_FILE" ]; then
+    least=$(duration_seconds "$REPLAY_WARMUP_MIN")
+  elif [ -n "$PREWARM_STEP" ]; then
+    least=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
+  fi
   while IFS=' ' read -r sec kind; do
     [ -n "$kind" ] || continue
     if ((least >= 0 && sec >= least)); then
       if ((least > elapsed)); then
-        sleep $((least - elapsed))
+        replay_arms_sleep "$name" $((least - elapsed)) || return 0
         elapsed=$least
       fi
       replay_window_wait "$name" || {
@@ -9215,15 +9217,9 @@ replay_mix_arms_fire() {
         return 0
       }
       wait=$((REPLAY_WINDOW_START_S + sec - least - $(now)))
-      ((wait <= 0)) || sleep "$wait"
+      ((wait <= 0)) || replay_arms_sleep "$name" "$wait" || return 0
     elif ((sec > elapsed)); then
-      if [ -n "$unjudged" ]; then
-        prewarm_watch "$name" "" $((sec - elapsed)) || return 0
-      elif [ "$name" = "$SWAP_STEP" ]; then
-        swap_watch "$name" $((sec - elapsed)) || return 0
-      else
-        sleep $((sec - elapsed))
-      fi
+      replay_arms_sleep "$name" $((sec - elapsed)) || return 0
       elapsed=$sec
     fi
     case $kind in
@@ -9238,6 +9234,16 @@ replay_mix_arms_fire() {
   [ "$name" != "$SWAP_STEP" ] || swap_watch "$name" || :
 }
 
+replay_arms_sleep() {
+  if [ -n "$PREWARM_STEP" ] && [ "$PREWARM_STEP" != "$SHAPE_PAST_60" ]; then
+    prewarm_watch "$1" "" "$2"
+  elif [ "$1" = "$SWAP_STEP" ]; then
+    swap_watch "$1" "$2"
+  else
+    sleep "$2"
+  fi
+}
+
 replay_window_read() {
   local start="" end="" s e
   { IFS= read -r start && IFS= read -r end; } < <(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$1/meta.json" 2>/dev/null |
@@ -9248,13 +9254,17 @@ replay_window_read() {
 }
 
 replay_window_wait() {
-  local latest=$((REPLAY_START_S + $(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}") + REPLAY_WINDOW_POLL_SECONDS))
+  local rc
   until replay_window_read "$1"; do
-    (($(now) < latest)) || {
-      note "replay-mix $1: the replay's meta.json holds no window $((latest - REPLAY_START_S)) s after its start"
+    if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/replay-mix-$1.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
+      note "replay-mix $1: the replay ended with exit $rc before its meta.json held a window"
+      return 1
+    fi
+    (($(now) < REPLAY_WINDOW_END_S)) || {
+      note "replay-mix $1: the replay's meta.json holds no window $((REPLAY_WINDOW_END_S - REPLAY_START_S)) s after its start, when its planned window ended"
       return 1
     }
-    sleep "$REPLAY_WINDOW_POLL_SECONDS"
+    replay_arms_sleep "$1" "$REPLAY_WINDOW_POLL_SECONDS" || return 1
   done
 }
 

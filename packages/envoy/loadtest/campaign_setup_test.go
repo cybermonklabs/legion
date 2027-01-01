@@ -362,7 +362,7 @@ func TestCampaignTakesARestartOnlyInsideItsStepsWindow(t *testing.T) {
 	for _, tc := range []struct {
 		at    string
 		taken bool
-	}{{"1200s", false}, {"1800s", false}, {"1979s", false}, {"1980s", true}, {"2100s", true}, {"3599s", true}, {"3600s", false}} {
+	}{{"1200s", false}, {"1800s", false}, {"1801s", true}, {"2100s", true}, {"3599s", true}, {"3600s", false}} {
 		t.Run(tc.at, func(t *testing.T) {
 			t.Parallel()
 			c := newTestCampaign(t, nil)
@@ -381,7 +381,7 @@ func TestCampaignTakesARestartOnlyInsideItsStepsWindow(t *testing.T) {
 			if parseErr != nil {
 				t.Fatal(parseErr)
 			}
-			for _, names := range []string{"-prewarm-at " + at.String(), "-warmup 30m0s", "-prewarm-duration 30m0s", "at least 33m0s, 3m0s past the warm-up, and less than 1h0m0s"} {
+			for _, names := range []string{"-prewarm-at " + at.String(), "-warmup 30m0s", "-prewarm-duration 30m0s", "more than 30m0s and less than 1h0m0s"} {
 				if err == nil || !strings.Contains(err.Error(), names) {
 					t.Errorf("a restart %s into steps of a 1800s warm-up and a 1800s window ended the start with %v, want a refusal naming %q", tc.at, err, names)
 				}

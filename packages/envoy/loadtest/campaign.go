@@ -49,7 +49,6 @@ const (
 	campaignExitWaits    = 5
 
 	campaignMinWarmup     = campaignDuration(30 * time.Minute)
-	campaignRestartLead   = 3 * time.Minute
 	campaignAlignMax      = "ALIGN_MAX"
 	campaignSQLAdmin      = "https://sqladmin.googleapis.com/v1"
 	campaignEnvoyImages   = "ghcr.io/cybermonklabs/legion/envoy"
@@ -8345,7 +8344,7 @@ A common defect stays held until -first-passed.`)
 	headroomDuration := fs.Duration("headroom-duration", 15*time.Minute, "each headroom step's length")
 	memorySplit := fs.String("connection-memory-split", "", "the shape whose first run takes cluster.sh shape --connection-memory-split: one more replay after the headroom steps, for -headroom-duration, that tells what a session of Dispatch's shared pool takes of the instance's memory from what one of its other pools takes, which no verdict reads (default: no run)")
 	prewarmDuration := fs.Duration("prewarm-duration", 0, "the length of each restart step's window, which opens after a warm-up of -warmup (required with a shape's restarts)")
-	prewarmAt := fs.Duration("prewarm-at", 0, "when a restart step's restart comes, counted from the start of the step's replay, its warm-up included: at least 3 minutes past -warmup, since the load's set-up delays the window, and less than -warmup and -prewarm-duration together (required with a shape's restarts)")
+	prewarmAt := fs.Duration("prewarm-at", 0, "when a restart step's restart comes, counted from the start of the step's warm-up: more than -warmup and less than -warmup and -prewarm-duration together; it comes as far into the window, from when that really opens, as it is past -warmup (required with a shape's restarts)")
 	sessionMiBps := fs.Float64("prewarm-session-mibps", campaignSessionMiBps, "one prewarm session's sequential read rate in MiB/s, from which a run's session count, its first start's and each restart's, is computed (default: 91.93 MB/s, one pg_prewarm of a 13.2 GB meaning graph beside 112 concurrent walks, on a disk inferred to be Hyperdisk Balanced)")
 	probeMs := fs.Float64("prewarm-probe-ms", campaignProbeMs, "one rerank probe's 8 KiB read at queue depth 1, in ms, from which a run's session count on the rerank scope is computed (default: the planning figure for PD-SSD)")
 	harnessLoadgen := fs.String("harness-loadgen", "", "the loadgen the Jobs' image carries, whose stub-embed must take -query-delays (default: this loadgen)")
@@ -9182,9 +9181,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		}
 	}
 	warmup, duration, restartAt := time.Duration(cfg.Warmup), time.Duration(cfg.PrewarmDuration), time.Duration(cfg.PrewarmAt)
-	if restarts && (restartAt < warmup+campaignRestartLead || restartAt >= warmup+duration) {
-		return fmt.Errorf("-prewarm-at %s gives a restart outside its step's window: it counts from the start of the step's replay, while the window opens after -warmup %s and the load's set-up, which takes about a minute, and beside a neighbour load only on the next full minute, and lasts -prewarm-duration %s: give -prewarm-at at least %s, %s past the warm-up, and less than %s",
-			restartAt, warmup, duration, warmup+campaignRestartLead, campaignRestartLead, warmup+duration)
+	if restarts && (restartAt <= warmup || restartAt >= warmup+duration) {
+		return fmt.Errorf("-prewarm-at %s gives a restart outside its step's window: it counts from the start of the step's warm-up, while the window opens after -warmup %s and lasts -prewarm-duration %s: give -prewarm-at more than %s and less than %s",
+			restartAt, warmup, duration, warmup, warmup+duration)
 	}
 	if err := checkRecallInputs(cfg); err != nil {
 		return err
