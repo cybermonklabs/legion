@@ -3,17 +3,26 @@
 package records_test
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/duties"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -133,5 +142,133 @@ func TestLiveAListEndsByAgeAlsoWhereItsRecordDoesNotTellItsTime(t *testing.T) {
 	}
 	if age := time.Since(time.Unix(0, entries[ended].StoredAt)); entries[ended].StoredAt == 0 || age < 72*time.Hour {
 		t.Errorf("a list that the log has ended by its age is %v old (stored at %d), want at least 72 hours", age, entries[ended].StoredAt)
+	}
+}
+
+func (r *rig) replacedAfterTheBackup(session, by string) {
+	r.t.Helper()
+	r.entry(session, func(l *listentry.List) {
+		l.Topics, l.Handover = nil, &listentry.HandoverTo{To: by, Since: 1, OfList: 1}
+	})
+}
+
+func (r *rig) places(at uint64) {
+	r.t.Helper()
+	mailboxes, err := r.js.StreamInfo(native.MailboxStream, nats.Context(r.ctx))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for slice := range native.FanoutSlices {
+		key, err := native.FanoutPlaceKey(slice)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		place := native.FanoutPlace{LogID: r.logID, LogSeq: at, LogAt: 1, Began: &native.FanoutBegan{LogID: r.logID}, MailboxID: mailboxes.Config.Metadata[bus.StreamIDMetadataKey] + "." + strings.Repeat("1", 32)}
+		body, err := place.Encode()
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if _, err := r.js.Publish("$KV."+native.FanoutBucket+"."+key, body, nats.Context(r.ctx)); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+func (r *rig) compares() {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(native.MailboxStream, nats.Context(r.ctx))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	loss := native.FanoutLoss{Value: strings.Repeat("1", 32), At: uint64(time.Now().UnixMilli()), StreamID: info.Config.Metadata[bus.StreamIDMetadataKey]}
+	if answer, err := r.rows.WriteLoss(r.ctx, native.FanoutLossStoreMailboxes, loss, 0); err != nil || answer.Outcome != state.Stored {
+		r.t.Fatalf("the mailboxes' loss value: %+v %v", answer, err)
+	}
+	settings := duties.Settings{
+		Clock: clock.Real(), Logger: slog.New(slog.NewTextHandler(r.t.Output(), nil)), Places: stores.NewPlaces(), Holder: id.New(),
+		Hold:  func() (stores.Conns, func()) { return r.conns, func() {} },
+		Holds: func(string, bool) {}, Ran: func(string) {}, Open: func(int) {}, Unread: func(string, error) {},
+	}
+	keeper := lists.NewKeeper(lists.Settings{Clock: clock.Real(), Found: func(lists.Case, string) {}, Done: func(lists.Did) {}})
+	ctx, cancel := context.WithCancel(r.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		duties.Keep(ctx, settings, stores.DutyLists, duties.Comparison(settings.Clock, keeper, func(context.Context) error { return nil }))
+	}()
+	r.t.Cleanup(func() {
+		cancel()
+		testwait.ReceiveInCleanup(r.t, "the comparison to end", done)
+	})
+}
+
+func TestLiveMailOfANameThatTheBackupLacksReachesTheSessionThatReplacedIt(t *testing.T) {
+	r := newRig(t)
+	first, second, third := named(3, true), named(4, true), named(5, true)
+	oldest, next, newest := first(), second(), third()
+	r.list(oldest)
+	stopped := r.list(next)
+	for _, name := range []string{oldest, next} {
+		r.write(name, "earlier", *r.of[name][0])
+	}
+	r.places(stopped)
+	r.list(newest)
+	r.replacedAfterTheBackup(oldest, next)
+	r.replacedAfterTheBackup(next, newest)
+	place := r.list(newest)
+	r.row(newest)
+	r.compares()
+	reaches := func(when string) {
+		t.Helper()
+		if got := r.copiedAfterATakeover(oldest, place); !slices.Equal(got, []string{newest}) {
+			t.Errorf("%s: the eight slices copy the mail of %s for %v, want %s alone", when, oldest, got, newest)
+		}
+	}
+	reaches("before the comparison")
+	r.places(place)
+	testwait.Until(t, "the finished comparison of the lists", func() (string, bool) {
+		at, duty, err := r.store.ReadDuty(r.ctx, stores.DutyLists)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, err := stores.DecodeCompared(duty.DoneFor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%+v", duty), done != nil && done.RecordsID == at.StoreID && len(duty.Open) == 0
+	})
+	_, held, err := r.store.ReadReplaced(r.ctx, newest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, name := range held.Sessions {
+		names = append(names, name.Session)
+	}
+	want := []string{oldest, next}
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("the record of %s names %v after the comparison, want %v", newest, names, want)
+	}
+	reaches("after the comparison")
+}
+
+func TestLiveASessionThatIsNotComparedYetStillLeadsToItsReader(t *testing.T) {
+	r := newRig(t)
+	first, second := named(3, true), named(4, true)
+	replaced, reader := first(), second()
+	r.list(replaced)
+	r.write(replaced, "earlier", *r.of[replaced][0])
+	r.replacedAfterTheBackup(replaced, reader)
+	place := r.list(reader)
+	r.record(reader)
+	at, _, err := r.store.ReadListCopy(r.ctx, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.compared(at.StoreID, replaced)
+	if got := r.copiedAfterATakeover(replaced, place); !slices.Equal(got, []string{reader}) {
+		t.Errorf("the eight slices copy the mail of %s for %v, want %s alone", replaced, got, reader)
 	}
 }

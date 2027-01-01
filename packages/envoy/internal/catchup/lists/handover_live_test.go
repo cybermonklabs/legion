@@ -406,6 +406,26 @@ func TestAWayCountsOnlyWhereItsHandoversStoodTogether(t *testing.T) {
 	require.False(t, errors.As(err, &again), "the caller can read it anew at once")
 }
 
+func TestANameThatClosedNamesCannotTakeWaitsUntilTheyOpen(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.stores("ses_a", "one")
+	r.stores("ses_b", "two")
+	r.handsOver("ses_a", "ses_b")
+	closed := uint64(1)
+	body, err := stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{}, ClosedAt: &closed})
+	require.NoError(t, err)
+	r.put(recordsSubject+"replaced.ses_b", body)
+	require.NoError(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
+	require.Equal(t, []string{"ses_a"}, r.unfinished("ses_b"))
+	r.replaces("ses_b")
+	require.NoError(t, r.NameAgain(r.ctx(), r.store, "ses_a"))
+	_, held, err := r.store.ReadReplaced(r.ctx(), "ses_b")
+	require.NoError(t, err)
+	require.Len(t, held.Sessions, 1)
+	require.Equal(t, "ses_a", held.Sessions[0].Session)
+}
+
 func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
