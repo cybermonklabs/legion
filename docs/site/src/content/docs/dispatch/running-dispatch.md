@@ -1804,7 +1804,7 @@ It takes each partition that holds 150 dead rows or more and on which no VACUUM 
 It also takes each partition for which the statistics hold no VACUUM at all, because a crash of the database takes the count of dead rows away with them.
 It freezes each of these partitions whose age is above the threshold, by adding `FREEZE` to the command below.
 A freeze without the indexes would leave the dead entries in the graphs, and PostgreSQL's statistics would no longer count them.
-It begins with the smallest partition, so a deploy that cuts a long vacuum off costs no other partition its own.
+It begins with the partition that PostgreSQL's catalog (`pg_class.relpages`) holds as the smallest, so a deploy that cuts a long vacuum off costs no other partition its own.
 The largest partition does not depend on this step, because its `autovacuum_vacuum_scale_factor` of 5% starts PostgreSQL's own autovacuum.
 The command is `VACUUM (INDEX_CLEANUP ON, SKIP_LOCKED, PARALLEL 0, PROCESS_TOAST FALSE, VERBOSE)`, with the cost settings of an autovacuum.
 A partition that another session holds locked waits for a later pass.
