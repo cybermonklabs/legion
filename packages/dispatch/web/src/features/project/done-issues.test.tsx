@@ -142,23 +142,33 @@ test("every fact of a done issue can be read in its row and in what its cells op
       key === "CORE-1"
         ? planFacts(key)
         : planFacts(key, { attempts: 9, ended_at: null, plans: [], ratings: [] }),
-    issues: doneIssues(2),
+    issues: [doneIssue(1, { parent: "CORE-9" }), doneIssue(2)],
   });
   openProject();
   const user = userEvent.setup();
 
   await doneTable();
   await waitFor(() => expect(keysShown()).toEqual(["CORE-2", "CORE-1"]));
+  const cell = (key: string, column: string) => {
+    const at = screen
+      .getAllByRole("columnheader")
+      .findIndex((header) => header.dataset.column === column);
+    return within(rowOf(key)).getAllByRole("cell")[at];
+  };
   const cells = (key: string) =>
-    ["duration", "attempts", "failures", "fixes"].map((column) => {
-      const at = screen
-        .getAllByRole("columnheader")
-        .findIndex((header) => header.dataset.column === column);
-      return within(rowOf(key)).getAllByRole("cell")[at]?.textContent;
-    });
+    ["duration", "attempts", "failures", "fixes"].map((column) => cell(key, column)?.textContent);
   expect(cells("CORE-1")).toEqual(["30m", "4", "1", "2"]);
   expect(cells("CORE-2")).toEqual(["n/a", "9", "1", "2"]);
   expect(within(rowOf("CORE-2")).queryByRole("button", { name: /The/ })).toBeNull();
+  expect(cell("CORE-1", "plan")).toHaveTextContent("Owner, 1 task, 2 runs");
+  expect(cell("CORE-1", "closed")?.querySelector("time")).toHaveAttribute(
+    "datetime",
+    doneIssue(1).closed_at
+  );
+  expect(within(rowOf("CORE-1")).getByRole("link", { name: "CORE-9" })).toHaveAttribute(
+    "href",
+    "/issues/CORE-9"
+  );
 
   await user.click(within(rowOf("CORE-1")).getByRole("button", { name: "The plan of CORE-1" }));
   const plan = await screen.findByRole("dialog", { name: "The plan of CORE-1" });
