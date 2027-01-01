@@ -98,7 +98,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 
 var (
 	priorityPageStatusOrder = issuekit.IssueStatusOrderSQL("m.status", true)
-	priorityPageOrder       = priorityPageStatusOrder + `, m.rank, m.created_at, m.issue_key`
+	priorityPageOrder       = priorityPageStatusOrder + `, m.created_at, m.rank, m.issue_key`
 )
 
 const (
@@ -132,7 +132,7 @@ func priorityListingTextsOf(seen func(viewer string) string) priorityListingText
 		atOffset: keys(seen("$5")) + `
 		limit $3 offset $4`,
 		after: keys(seen("$8")+`
-		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`) + `
+		  and (`+priorityPageOrder+`) > ($4::integer, $6::timestamptz, $5::text, $7::text)`) + `
 		limit $3`,
 		count: `select count(*)` + matches + seen("$3"),
 	}
