@@ -4,12 +4,10 @@
 # must fail: TestAnswersHandedOutFirstAreWrittenTwoAtATimeAndWaitInABoundedNumber
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -230,6 +230,8 @@
- type personWrite func(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error
- 
- func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error {
+@@ -277,4 +277,6 @@
+ func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) (bool, error) {
 +	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 +	defer cancel()
  	if err := k.turns.Acquire(ctx, 1); err != nil {
- 		return err
+ 		return false, err
  	}

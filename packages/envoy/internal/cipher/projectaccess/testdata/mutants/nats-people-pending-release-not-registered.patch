@@ -1,0 +1,15 @@
+# nats-people-pending-release-not-registered: a release is left out of the pending map while its save is queued.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAPendingReleaseIsServedBeforeItsSaveFinishes
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -215,9 +215,6 @@
+ 		return
+ 	}
+ 	c.mu.Lock()
+-	if pending, ok := c.kept.pendingRelease[person]; !ok || answer.asOf.After(pending.asOf) {
+-		c.kept.pendingRelease[person] = answer
+-	}
+ 	c.mu.Unlock()
+ 	go func() {
+ 		defer c.kept.unstored.Release(1)

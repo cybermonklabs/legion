@@ -11,7 +11,7 @@
  )
  
  func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-@@ -120,6 +121,11 @@
+@@ -124,6 +125,11 @@
  	read(unread)
  	if err != nil || !answer.Active {
  		return answer, time.Time{}, err
@@ -21,5 +21,5 @@
 +			return oauthwire.Introspection{}, time.Time{}, err
 +		}
  	}
- 	answer, err = p.withHold(ctx, answer, person)
- 	return answer, request.GetRequestedAt(), err
+ 	if limitPendingHold && person != "" {
+ 		answer, err = NATSHoldAnswer(answer, p.exchange.Hold.DecideForNATS(ctx, person))

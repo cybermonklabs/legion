@@ -405,7 +405,11 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	expectProjects(ctx, decided.Projects)
 	held := p.heldRefusal(ctx, decided.Person)
-	if err := p.projectAccess(ctx, subjectTokenType, session.Principal, decided); err != nil {
+	asking := ctx
+	if held == nil {
+		asking = projectaccess.OrKeptPublic(ctx)
+	}
+	if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -1025,6 +1029,8 @@ func (p *Provider) heldUntil(ctx context.Context, person string) (time.Time, err
 		}).WithWrap(v.Err).WithDebugError(v.Err)
 	case hold.BrokerRefused:
 		return time.Time{}, refusedByDispatch(v.Err)
+	case hold.AskBudgetElapsed:
+		return time.Time{}, oauth2.ErrTemporarilyUnavailable.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
 	default:
 		return time.Time{}, oauth2.ErrServerError.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
 	}
@@ -1161,7 +1167,7 @@ func (p *Provider) actingMachine(ctx context.Context, session *oauthstore.Exchan
 	}
 	until, err := p.heldUntil(ctx, machine.Decided.Person)
 	if err == nil {
-		err = p.projectAccess(ctx, oauthwire.SubjectTokenTypeGoogle, principal, machine.Decided)
+		err = p.projectAccess(projectaccess.OrKeptPublic(ctx), oauthwire.SubjectTokenTypeGoogle, principal, machine.Decided)
 	}
 	if err != nil {
 		if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {

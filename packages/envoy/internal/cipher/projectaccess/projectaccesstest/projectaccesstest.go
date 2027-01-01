@@ -50,6 +50,7 @@ type Server struct {
 	answer       *rawAnswer
 	stall        time.Duration
 	held         map[string]bool
+	answerForms  map[string]AnswerForm
 	until        map[string]time.Time
 	asOf         time.Time
 	on           map[string]func()
@@ -59,6 +60,14 @@ type rawAnswer struct {
 	status int
 	body   string
 }
+
+type AnswerForm int
+
+const (
+	AnswerOfThisChange AnswerForm = iota
+	AnswerOfAnOlderDispatch
+	AnswerWithNoHeld
+)
 
 type StaticAccount string
 
@@ -87,6 +96,7 @@ func newServer(t testing.TB, rows map[string]Row, people map[string]string, rele
 		rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{},
 		on: map[string]func(){},
 	}
+	s.answerForms = make(map[string]AnswerForm)
 	for key, row := range rows {
 		row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
 		row.SlackChannels = slices.Clone(row.SlackChannels)
@@ -178,6 +188,12 @@ func (s *Server) SetHeld(person string, held bool) {
 	s.held[person] = held
 }
 
+func (s *Server) AnswerAs(person string, form AnswerForm) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answerForms[person] = form
+}
+
 func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,7 +204,7 @@ func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.until[person] = until
 }
 
-func (s *Server) standing(person string) (bool, time.Time, time.Time) {
+func (s *Server) standing(person string) (bool, time.Time, time.Time, AnswerForm) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
@@ -197,9 +213,9 @@ func (s *Server) standing(person string) (bool, time.Time, time.Time) {
 	}
 	s.asOf = asOf
 	if s.held[person] {
-		return true, asOf, time.Time{}
+		return true, asOf, time.Time{}, s.answerForms[person]
 	}
-	return false, asOf, s.until[person]
+	return false, asOf, s.until[person], s.answerForms[person]
 }
 
 func (s *Server) SetRow(key string, row Row) {
@@ -277,10 +293,19 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_QUERY", "error": "person is required"})
 			return
 		}
-		held, asOf, until := s.standing(person)
-		answer := map[string]any{"person": person, "member_kind": s.kind(person), "held": held, "as_of": asOf.Format(time.RFC3339Nano)}
-		if !until.IsZero() {
-			answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
+		held, asOf, until, form := s.standing(person)
+		at := asOf.Format(time.RFC3339Nano)
+		answer := map[string]any{"person": person, "member_kind": s.kind(person)}
+		switch form {
+		case AnswerOfAnOlderDispatch:
+			answer["held"], answer["as_of"] = false, at
+		case AnswerWithNoHeld:
+			answer["member_kind_as_of"] = at
+		default:
+			answer["member_kind_as_of"], answer["held"], answer["as_of"] = at, held, at
+			if !until.IsZero() {
+				answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
+			}
 		}
 		writeJSON(w, http.StatusOK, answer)
 	case repositories:

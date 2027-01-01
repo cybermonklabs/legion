@@ -87,6 +87,9 @@ CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" REVOCATION_
   bash scripts/revocation-check.sh loss
 ```
 
+In tokens mode, `tokens.batch.mixed` requires the batch and scalar routes to serve Lee when the Dispatch stand-in answers not held without a deadline.
+`tokens.batch.duplicates` requires both positions for Ada's token to carry the same live answer and a future deadline.
+
 Loss mode is tenfold's load beside the real `dispatch` and `listener`, which the script builds from this checkout.
 In each phase three people lose access: one is taken off a private project, one project turns private, and one person becomes a restricted member.
 Both servers must refuse each of their tokens at most 10 s after the loss.

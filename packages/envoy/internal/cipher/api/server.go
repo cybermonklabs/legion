@@ -173,6 +173,10 @@ type Deps struct {
 	// the Dispatch client the token exchange asks. Nil is a broker with no Dispatch to ask, which
 	// holds nobody.
 	Hold *hold.Gate
+	// Admitted is what a test process runs when a request passes its last credential check: before
+	// a route with a hold step serves it, and when introspection answers a live token not held. nil,
+	// which every deployment leaves it, runs nothing.
+	Admitted func(*http.Request)
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.
 	//
@@ -432,8 +436,13 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 			return
 		}
 		recorder.NoteCaller(who.answerCaller(route.Handler))
-		if route.Handler.hold != nil && route.Handler.hold(s, w, r, who) {
-			return
+		if route.Handler.hold != nil {
+			if route.Handler.hold(s, w, r, who) {
+				return
+			}
+			if s.deps.Admitted != nil {
+				s.deps.Admitted(r)
+			}
 		}
 		route.Handler.serve(s, w, r, who)
 	}
@@ -652,19 +661,28 @@ func (s *server) refuseHeldProof(w http.ResponseWriter, r *http.Request, who cal
 // gate. The codes are written here, not taken from hold.Verdict.Refusal, because broker-refgen
 // reads each refusal's code from writeError's own argument.
 func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person string) bool {
+	refused, _ := s.refuseHeldAnswer(w, r, person)
+	return refused
+}
+
+// refuseHeldAnswer is refuseHeld that also reports whether its refusal was 503 HOLD_UNCHECKABLE,
+// which decided nothing about the person: tokenLogin gives back the buckets it spent on such a
+// refusal, as on every other 5xx after its token verified.
+func (s *server) refuseHeldAnswer(w http.ResponseWriter, r *http.Request, person string) (refused, unchecked bool) {
 	if person == "" {
-		return false
+		return false, false
 	}
 	switch v := s.deps.Hold.Decide(r.Context(), person); v.Kind {
 	case hold.Served:
-		return false
+		return false, false
 	case hold.Held:
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
+		return true, false
 	default:
 		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", person, "error", v.Err)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())
+		return true, true
 	}
-	return true
 }
 
 // accountCaller authenticates a listed caller's own identity token for authenticate, the

@@ -35,7 +35,7 @@ type personScript struct {
 }
 
 func (s *personScript) answer(kind, held string, asOf, until time.Time) {
-	body := fmt.Sprintf(`{"member_kind":%q,"as_of":%q`, kind, asOf.Format(time.RFC3339Nano))
+	body := fmt.Sprintf(`{"member_kind":%q,"member_kind_as_of":%[2]q,"as_of":%[2]q`, kind, asOf.Format(time.RFC3339Nano))
 	if held != "" {
 		body += `,"held":` + held
 	}
@@ -73,11 +73,15 @@ type hangingKeeper struct {
 
 	mu                   sync.Mutex
 	began, running, most int
+	releases             int
 }
 
-func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bool, _ time.Time, _ *time.Time, _ int64) error {
+func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ time.Time, held *bool, _ time.Time, _ *time.Time, _ int64) (bool, error) {
 	k.mu.Lock()
 	k.began++
+	if held != nil && !*held {
+		k.releases++
+	}
 	k.running++
 	k.most = max(k.most, k.running)
 	k.mu.Unlock()
@@ -85,7 +89,7 @@ func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bo
 	k.mu.Lock()
 	k.running--
 	k.mu.Unlock()
-	return ctx.Err()
+	return false, ctx.Err()
 }
 
 func (*hangingKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
@@ -104,6 +108,12 @@ func (k *hangingKeeper) writes() (began, most int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.began, k.most
+}
+
+func (k *hangingKeeper) releaseWrites() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.releases
 }
 
 func scriptedRig(dispatch *personScript, keeper projectaccess.Keeper) *keptRig {
@@ -136,7 +146,6 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 	for _, row := range []struct {
 		name, kind, held string
 		asOf, until      time.Duration
-		required         bool
 		waits            time.Duration
 	}{
 		{name: "a full member not held", kind: "full", held: "false", asOf: -minute},
@@ -148,8 +157,6 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 		{name: "a full member with held left out", kind: "full", asOf: -minute, waits: oneWrite},
 		{name: "a deadline that has passed", kind: "full", held: "false", asOf: -minute, until: -minute / 2, waits: oneWrite},
 		{name: "a deadline no later than the answer", kind: "full", held: "false", asOf: minute, until: minute, waits: oneWrite},
-		{name: "no deadline where one is required", kind: "full", held: "false", asOf: -minute, required: true, waits: oneWrite},
-		{name: "a deadline ahead where one is required", kind: "full", held: "false", asOf: -minute, until: minute, required: true},
 	} {
 		for _, asked := range []struct {
 			name   string
@@ -170,7 +177,6 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 					dispatch, keeper := &personScript{}, &hangingKeeper{}
 					dispatch.answer(row.kind, row.held, start.Add(row.asOf), until)
 					r := scriptedRig(dispatch, keeper)
-					r.client.RequireDeadline = row.required
 
 					memberKind := func() error {
 						kind, err := r.client.MemberKind(asked.under(t.Context()), keptAda)
@@ -263,10 +269,11 @@ func TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite(t *testing.T
 	synctest.Test(t, func(t *testing.T) {
 		stored := time.Now()
 		dispatch := &personScript{}
-		r := scriptedRig(dispatch, &hangingKeeper{
+		keeper := &hangingKeeper{
 			kind:     store.MemberKind{Kind: projectaccess.MemberFull, AsOf: stored},
 			standing: store.Standing{AsOf: stored},
-		})
+		}
+		r := scriptedRig(dispatch, keeper)
 		taken := stored.Add(time.Second)
 		dispatch.answer("restricted", "true", taken, time.Time{})
 		if took := r.answeredAfter(t, keptAda, projectaccess.MemberRestricted); took != oneWrite {
@@ -283,17 +290,52 @@ func TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite(t *testing.T
 			t.Fatalf("the answer that gives them back came after %s; want at once", took)
 		}
 		r.awaitKept(t)
+		if got := keeper.releaseWrites(); got != 1 {
+			t.Fatalf("release writes before KeptHold = %d; want one failed write", got)
+		}
 		lines := r.warned(keepFailedLine, keptAda)
 		last := lines[len(lines)-1]
 		if last["member_kind"] != projectaccess.MemberFull || last["as_of"] != given.UTC().Format(time.RFC3339Nano) || last["error"] != context.DeadlineExceeded.Error() {
 			t.Fatalf("the late failure logged %v; want the kind, the time and the error of the answer handed out", last)
 		}
-		if kept, found, err := r.client.KeptHold(t.Context(), keptAda); err != nil || !found || kept.Held || !kept.AsOf.Equal(stored) {
-			t.Fatalf("KeptHold after the late failure = %+v (found %t), %v; want the older hold forgotten and the stored row", kept, found, err)
+		if kept, found, err := r.client.KeptHold(t.Context(), keptAda); err != nil || !found || kept.Held || !kept.AsOf.Equal(given) {
+			t.Fatalf("KeptHold after the late failure = %+v (found %t), %v; want the older hold forgotten and the release Dispatch gave, whose save failed", kept, found, err)
+		}
+		if got := keeper.releaseWrites(); got != 2 {
+			t.Fatalf("release writes after KeptHold = %d; want one retry of the failed release", got)
 		}
 		dispatch.down()
 		time.Sleep(projectaccess.CacheTTL)
 		r.refused(t, keptAda, "while Dispatch is down, with neither answer stored")
+	})
+}
+
+func TestAPendingReleaseIsServedBeforeItsSaveFinishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stored := time.Now().Add(-time.Minute)
+		keeper := &hangingKeeper{
+			kind:     store.MemberKind{Kind: projectaccess.MemberFull, AsOf: stored},
+			standing: store.Standing{Held: true, AsOf: stored},
+		}
+		dispatch := &personScript{}
+		r := scriptedRig(dispatch, keeper)
+		given := time.Now()
+		dispatch.answer("full", "false", given, time.Time{})
+		if took := r.answeredAfter(t, keptAda, projectaccess.MemberFull); took != 0 {
+			t.Fatalf("the release came after %s; want it handed out at once", took)
+		}
+		synctest.Wait()
+		if began, _ := keeper.writes(); began != 1 {
+			t.Fatalf("started %d saves of the release; want one pending save", began)
+		}
+		kept, found, err := r.client.KeptHold(t.Context(), keptAda)
+		if err != nil || !found || kept.Held || !kept.AsOf.Equal(given) {
+			t.Errorf("KeptHold during the release's pending save = %+v (found %t), %v; want the release as of %v", kept, found, err, given)
+		}
+		if began, _ := keeper.writes(); began != 1 {
+			t.Errorf("started %d saves of the release; want the pending save to finish before retrying", began)
+		}
+		r.awaitKept(t)
 	})
 }
 
@@ -303,13 +345,13 @@ type lateKeeper struct {
 	began, release chan struct{}
 }
 
-func (k *lateKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+func (k *lateKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, kindAsOf time.Time, held *bool, asOf time.Time, until *time.Time, count int64) (bool, error) {
 	if asOf.Equal(k.late) {
 		close(k.began)
 		<-k.release
 		ctx = context.WithoutCancel(ctx)
 	}
-	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until, count)
+	return k.Keeper.KeepPersonAnswer(ctx, person, kind, kindAsOf, held, asOf, until, count)
 }
 
 func TestALateWriteDoesNotReplaceANewerAnswer(t *testing.T) {

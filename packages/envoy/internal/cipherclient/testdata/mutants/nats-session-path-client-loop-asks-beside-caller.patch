@@ -3,12 +3,12 @@
 # must fail: TestTheRenewalLoopTakesATokenThatACallerAskedForInItsPlace
 --- a/packages/envoy/internal/cipherclient/brokerclient.go
 +++ b/packages/envoy/internal/cipherclient/brokerclient.go
-@@ -435,7 +435,7 @@
- }
+@@ -562,7 +562,7 @@
  
- func (c *Client) tradeAfter(ctx context.Context, last *Token) (*Token, error) {
--	if last != nil && last.PathProblem == PathTryAgain {
-+	if false {
- 		if held := c.held.Load(); held != nil && c.now().Before(held.renewsAt) {
- 			return held, nil
- 		}
+ func (c *Client) tradeAfter(ctx context.Context, last *Token, seen uint64) (*Token, error) {
+ 	held := c.held.Load()
+-	waits := held != nil && (held.keptWait > 0 || last != nil && last.PathProblem == PathTryAgain)
++	waits := held != nil && held.keptWait > 0
+ 	if waits && c.now().Before(held.renewsAt) {
+ 		return held, nil
+ 	}

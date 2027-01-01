@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -114,6 +115,7 @@ type Reservation struct {
 type Listing struct {
 	Where, Principal, Person, Project, Service string
 	Session                                    FixedSessions
+	OtherPersons                               []string
 	Job                                        JobProjects
 	Issuers                                    []string
 }
@@ -181,6 +183,7 @@ type Set struct {
 	reservations []Reservation
 	mapped       map[string]mapping
 	listed       map[string]Listing
+	named        map[string]int
 }
 
 type mapping struct {
@@ -199,7 +202,7 @@ func mappingOf(person, project string, job JobProjects) mapping {
 }
 
 func NewSet(listings []Listing) (*Set, error) {
-	set := &Set{mapped: make(map[string]mapping, len(listings)), listed: make(map[string]Listing, len(listings))}
+	set := &Set{mapped: make(map[string]mapping, len(listings)), listed: make(map[string]Listing, len(listings)), named: map[string]int{}}
 	fixedBy := map[string]string{}
 	for _, listing := range listings {
 		if other, listed := set.listed[listing.Principal]; listed {
@@ -213,8 +216,13 @@ func NewSet(listings []Listing) (*Set, error) {
 			set.reservations = append(set.reservations, Reservation{Session: session, Principal: listing.Principal})
 		}
 		listing.Issuers = slices.Clone(listing.Issuers)
+		listing.OtherPersons = slices.Clone(listing.OtherPersons)
 		set.listed[listing.Principal] = listing
 		set.mapped[listing.Principal] = mappingOf(listing.Person, listing.Project, listing.Job)
+		set.name(listing.Person)
+		for _, person := range listing.OtherPersons {
+			set.name(person)
+		}
 	}
 	return set, nil
 }
@@ -249,6 +257,19 @@ func (s *Set) Listed(principal string) (Listing, bool) {
 	}
 	listing, ok := s.listed[principal]
 	return listing, ok
+}
+
+func (s *Set) name(person string) {
+	if person = record.CanonicalLogin(person); person != "" {
+		s.named[person]++
+	}
+}
+
+func (s *Set) EntriesNaming(person string) int {
+	if s == nil {
+		return 0
+	}
+	return s.named[record.CanonicalLogin(person)]
 }
 
 func EntryProjects(identity, project string, asked []string) ([]string, error) {

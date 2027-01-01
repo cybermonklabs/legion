@@ -12,7 +12,7 @@
 # must fail: TestALimitedMemberStaysOutAfterARestart/the_answer_has_no_kind
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -147,7 +147,7 @@
+@@ -175,7 +175,7 @@
  	default:
  		kept = keptLabel(member.Kind)
  	}
@@ -20,4 +20,4 @@
 +	if !Unanswered(cause) {
  		return "", cause
  	}
- 	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
+ 	if kept == keptFull && member.AsOf.IsZero() {

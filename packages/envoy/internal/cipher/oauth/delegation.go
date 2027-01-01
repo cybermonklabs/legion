@@ -350,6 +350,12 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
+	// The actor's token names the daemon's own person, and a held person's credential gets no
+	// new token through a delegation either.
+	if err := p.heldRefusal(ctx, token.claims.Person); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	if err := p.projectAccess(ctx, oauthwire.SubjectTokenTypeRegisteredSession, session.Principal, session.Decided); err != nil {
 		if errors.Is(err, projectaccess.ErrNotVisible) || errors.Is(err, projectaccess.ErrListRequired) {
 			err = delegationRefusal(oauthwire.DelegationSubjectProjectUnseen,
