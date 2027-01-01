@@ -148,11 +148,21 @@ func (e tooLargeError) Error() string { return e.text }
 
 func (e tooLargeError) Is(target error) bool { return target == ErrTooLarge }
 
-type noSessionError struct{ text string }
+type noSessionError struct {
+	text string
+	gone bool
+}
 
 func (e noSessionError) Error() string { return e.text }
 
-func (e noSessionError) Is(target error) bool { return target == ErrNotFound }
+func (e noSessionError) Is(target error) bool {
+	return target == ErrNotFound || e.gone && target == ErrSessionGone
+}
+
+// ErrSessionGone reports a send the listener refused 404 with its no-live-session answer for a
+// session it holds neither a registration nor a known-session record of
+// (listenerwire.NoLiveSessionRefusal with State listenerwire.SessionGone). It is ErrNotFound too.
+var ErrSessionGone = errors.New("the listener knows no registration of the target session")
 
 // ErrRefilling reports a list read (Sessions, SessionsByID, ListInterests) the listener refused
 // because its copy of the bucket cannot be served yet: it has not completed a read of the bucket,
@@ -1245,7 +1255,9 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 			return SendResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and every send is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
 				ErrUnavailable, route, input.described(), err)
 		case refusal.Status == http.StatusNotFound && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrRoleNotKept):
-			return SendResult{}, noSessionError{text: err.Error()}
+			var answer listenerwire.NoLiveSessionRefusal
+			gone := json.Unmarshal(refusal.Body, &answer) == nil && answer.State == listenerwire.SessionGone
+			return SendResult{}, noSessionError{text: err.Error(), gone: gone}
 		}
 		return SendResult{}, err
 	}

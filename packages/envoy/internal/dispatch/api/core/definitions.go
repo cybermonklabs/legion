@@ -303,11 +303,19 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 }
 
 // CarriedSideQuestion is what CarryOwedSideQuestions did with one side question: Answer is delivered
-// or kept where the listener took it, and owed where the send failed and the question stays owed;
-// Error is that send's failure.
+// where the listener delivered it; kept where the listener kept its copy, which is no receipt, so the
+// question stays owed; gone where the listener knows no registration of the writer session, which
+// settles it unsent as this release's forward path does, under Rule; and owed where the send failed
+// otherwise and the question stays owed. Error is that send's failure.
 type CarriedSideQuestion struct {
-	Definition, Session, Answer, Error string
+	Definition, Session, Answer, Error, Rule string
 }
+
+// ForwardPathGoneRule is the rule of this release's forward path that a gone outcome follows: its
+// listener answers a send for a session it knows no registration of 404 with the state gone, as the
+// earlier release's listener does (cmd/listener/api.go:927, cmd/listener/private_projects.go:947-952),
+// and ResumeSideQuestion settles that send unsent (internal/dispatch/api/core/definitions.go:299).
+const ForwardPathGoneRule = "internal/dispatch/api/core/definitions.go:299 settles unsent a send the listener refused 404 for a session it knows no registration of (cmd/listener/api.go:927)"
 
 func carriedSideQuestion(claimBound string) string {
 	return `agent_answer is null and side_question_unavailable_at is not null and side_question_sent_at is null
@@ -321,11 +329,14 @@ func carriedSideQuestion(claimBound string) string {
 // earlier release's sweep settled it unsent. It reads the writer and the question from this
 // release's own copy (side_question_writer, side_question_text), which that sweep leaves as they
 // were when it clears writer and agent_question, and sends the question on the send route of the
-// earlier release's listener (dispatchenvoy.SendInput.EarlierRelease). A send the listener took sets
-// side_question_sent_at and logs the definition, the recipient session and whether the listener kept
-// it; a send that failed leaves the question owed, whatever the earlier release's listener answered,
-// since the refusal of its route says nothing of what this release's forward path would get for the
-// question, and the question then ends only as the forward path ends it.
+// earlier release's listener (dispatchenvoy.SendInput.EarlierRelease). A send the listener delivered
+// sets side_question_sent_at and logs the definition, the recipient session and the answer. A send
+// the listener kept logs the same and leaves the question owed, so that each later run lists it
+// again until a send of it is delivered. A send refused because the listener knows no registration
+// of the writer session (dispatchenvoy.ErrSessionGone) settles it unsent, as ResumeSideQuestion
+// does. Any other failed send leaves the question owed, whatever the earlier release's listener
+// answered, since the refusal of its route says nothing of what this release's forward path would
+// get for the question.
 func (s *Server) CarryOwedSideQuestions(ctx context.Context) ([]CarriedSideQuestion, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from definitions where `+carriedSideQuestion("$1::interval")+`
 		order by created_at`, IntervalOf(SideQuestionClaimBound))
@@ -376,7 +387,16 @@ func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQ
 		}
 		slog.Info("dispatch: sent a definition's side question", "definition", id, "session", carried.Session,
 			"answer", carried.Answer, "route", "earlier release")
-		err = s.SettleSideQuestion(claim, true)
+		if sent.Kept {
+			err = s.leaveSideQuestionOwed(claim)
+		} else {
+			err = s.SettleSideQuestion(claim, true)
+		}
+	case errors.Is(err, dispatchenvoy.ErrSessionGone):
+		carried.Answer, carried.Error, carried.Rule = "gone", err.Error(), ForwardPathGoneRule
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,
+			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
+		err = s.SettleSideQuestion(claim, false)
 	default:
 		carried.Answer, carried.Error = "owed", err.Error()
 		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,

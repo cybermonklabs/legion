@@ -19,10 +19,14 @@ Run after a way back to an earlier release, with the Dispatch API's DATABASE_URL
 ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE. It sends each side question this release
 owes, whose send failed for want of the routine route, on the send route of the earlier release's
 listener before the question's intent day ends, to the writer and with the text this release kept, even
-where the earlier release's sweep settled it. It prints one line per question: delivered, kept or owed
-(the send failed, whatever the earlier release's listener answered; the question stays owed).
-Exit 0: every question it found was delivered. Exit 3: a question was kept or stays owed; run it
-again for an owed one. Exit 1: the database could not be read or written. Exit 2: usage.
+where the earlier release's sweep settled it. It prints one line per question: delivered; kept (the
+listener kept the copy, which is no receipt; the question stays owed and the next run lists it
+again); gone (the listener knows no registration of the writer session; settled unsent as this
+release's forward path settles it, with that rule's file and line); or owed (any other failed send,
+whatever the earlier release's listener answered; the question stays owed). Any other unsent
+settle is counted as unsent. Exit 0: every question it found was delivered or gone. Exit 3: a
+question was kept, stays owed or was settled unsent otherwise; run it again. Exit 1: the database
+could not be read or written. Exit 2: usage.
 `
 
 func carrySideQuestions(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
@@ -72,15 +76,18 @@ func carrySideQuestions(ctx context.Context, args []string, env settingValues, o
 		if one.Error != "" {
 			line += ": " + one.Error
 		}
+		if one.Rule != "" {
+			line += "; rule: " + one.Rule
+		}
 		fmt.Fprintln(out, line)
 	}
-	fmt.Fprintf(out, "%s: %d side questions owed after the way back: delivered %d, kept %d, owed %d, unsent %d\n", name,
-		len(carried), answers["delivered"], answers["kept"], answers["owed"], answers["unsent"])
+	fmt.Fprintf(out, "%s: %d side questions owed after the way back: delivered %d, kept %d, owed %d, unsent %d, gone %d\n", name,
+		len(carried), answers["delivered"], answers["kept"], answers["owed"], answers["unsent"], answers["gone"])
 	if err != nil {
 		fmt.Fprintln(errOut, name+":", err)
 		return 1
 	}
-	if answers["delivered"] != len(carried) {
+	if answers["delivered"]+answers["gone"] != len(carried) {
 		return 3
 	}
 	return 0
