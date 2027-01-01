@@ -386,6 +386,10 @@ For the probe's session on the native path it gives heartbeats that get no answe
 For the renewal of the lists it gives, from a `start_timestamp` on, since a time of 0 is an hour old only an hour after the epoch: passes that stop, 60 minutes old with no alert and firing ten and a half minutes later, beside a fresh run of the other duty; both replicas that end, which only the Deployment's series fires for once the range is empty; and a first pass that does not end, as on a hub without `envoy_session_records`.
 With no alert it gives scrapes that fail for 15 minutes after another replica has taken the duty, a start of all replicas whose first pass ends just before the 10 minutes are over, and stacks without the Deployment or with one that asks for no replica.
 
+`delivery.rules.days.test.yaml` gives the rule tests that last for days, with an `evaluation_interval` of 10 minutes.
+promtool evaluates every rule at each evaluation of each group, so a group of two days at 30 s would take about as long as all the other groups together.
+It gives both replicas of the read service that ended two days ago, which `envoy_catchup_away` still fires for.
+
 `waiting-items-collector.test.yaml` supplies the waiting-item rule cases from the actual metadata collector's output.
 It includes an old item, an item exactly at the age threshold, an empty store, bytes past and at the capacity threshold, and failed/readable metadata.
 It also includes a collector whose series end, which only the absent clause of `envoy_waiting_items_unreadable` fires for, and three servers of which one leads the store, which fires nothing.
