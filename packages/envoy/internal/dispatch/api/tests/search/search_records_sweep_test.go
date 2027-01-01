@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
@@ -32,7 +32,7 @@ func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
 	apitest.AgeSearchRecord(t, database, past, "90 days 1 second")
 	apitest.AgeSearchRecord(t, database, kept, "89 days")
 
-	api.MaintenancePassForTest(context.Background(), database.Pool)
+	usecases.MaintenancePassForTest(context.Background(), database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, []string{kept}) {
 		t.Fatalf("the sweep left the records %v, want the one of 89 days alone, %s", left, kept)
 	}

@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,8 +81,8 @@ func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project 
 		`update search_term_totals set snapshot = null where project_key = $1`, project); err != nil {
 		t.Fatalf("clear %s's snapshot: %v", project, err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, core.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
 	}
 	rebuilt := readStoredTermCounts(t, database, project)
 	if applied.items != rebuilt.items {
@@ -141,8 +141,8 @@ func newTermFixture(t *testing.T, project string) termFixture {
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, core.SearchTermModeFullForTest)
+	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFullForTest)
 	}
 	return fixture
 }
@@ -239,7 +239,7 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			change.apply(t)
 			applied := testserver.RefreshTermStatsPass(t, database, project)
-			if applied.Mode != core.SearchTermModeStepForTest || applied.Changes == 0 {
+			if applied.Mode != search.SearchTermModeStepForTest || applied.Changes == 0 {
 				t.Fatalf("the pass ran mode=%s changes=%d, want a step that applied something", applied.Mode, applied.Changes)
 			}
 			assertCountsEqualAFullRebuild(t, database, project)
@@ -251,16 +251,16 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ROLL")
 	fixture.addTermComment(t, "The gnomon casts a shadow.")
-	if applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); applied.Mode != core.SearchTermModeStepForTest {
-		t.Fatalf("the pass ran in mode %q, want %q", applied.Mode, core.SearchTermModeStepForTest)
+	if applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); applied.Mode != search.SearchTermModeStepForTest {
+		t.Fatalf("the pass ran in mode %q, want %q", applied.Mode, search.SearchTermModeStepForTest)
 	}
 
 	runMainSearchTermStatsRebuild(t, fixture.database, fixture.project)
 	fixture.addTermComment(t, "The alidade needs a new pin.")
 
 	next := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if next.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, core.SearchTermModeFullForTest)
+	if next.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, search.SearchTermModeFullForTest)
 	}
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes are still queued, want the full build to have dropped the ones it counted", queued)
@@ -287,8 +287,8 @@ func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
 		t.Fatalf("clear the snapshot: %v", err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != core.SearchTermModeFullForTest {
-		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, core.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != search.SearchTermModeFullForTest {
+		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
 	}
 	counted := readStoredTermCounts(t, fixture.database, fixture.project)
 	if counted.ndoc["vernier"] != 0 {
@@ -299,7 +299,7 @@ func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 	}
 
 	applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if applied.Mode != core.SearchTermModeStepForTest || applied.Changes != 1 {
+	if applied.Mode != search.SearchTermModeStepForTest || applied.Changes != 1 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want one step change", applied.Mode, applied.Changes)
 	}
 	if stored := readStoredTermCounts(t, fixture.database, fixture.project); stored.ndoc["vernier"] != 1 {
@@ -414,15 +414,15 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
-	if _, err := core.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project); err != nil {
+	if _, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project); err != nil {
 		t.Fatalf("refresh before the reading: %v", err)
 	}
 	before := itemRowsRead(t, alone)
-	measured, err := core.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project)
+	measured, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project)
 	if err != nil {
 		t.Fatalf("refresh with nothing queued: %v", err)
 	}
-	if measured.Mode != core.SearchTermModeStepForTest || measured.Changes != 0 {
+	if measured.Mode != search.SearchTermModeStepForTest || measured.Changes != 0 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want a step with nothing to apply", measured.Mode, measured.Changes)
 	}
 	after := itemRowsRead(t, alone)
@@ -562,7 +562,7 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	}
 
 	applied := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if applied.Mode != core.SearchTermModeStepForTest || applied.Changes != 2000 {
+	if applied.Mode != search.SearchTermModeStepForTest || applied.Changes != 2000 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want every one of the 2000 queued comments", applied.Mode, applied.Changes)
 	}
 	queued := queuedChanges(t, fixture.database)
@@ -595,7 +595,7 @@ from search_term_totals where project_key = $1`
 		t.Fatalf("read the totals row: %v", err)
 	}
 
-	if quiet := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); quiet.Mode != core.SearchTermModeStepForTest || quiet.Changes != 0 {
+	if quiet := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); quiet.Mode != search.SearchTermModeStepForTest || quiet.Changes != 0 {
 		t.Fatalf("the pass ran mode=%s changes=%d, want a step with nothing to apply", quiet.Mode, quiet.Changes)
 	}
 	var stillRefreshedAt, stillSnapshotAt time.Time

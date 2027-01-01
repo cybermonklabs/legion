@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -33,26 +34,26 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	ctx := context.Background()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedNearCopyPlanCorpus(t, database, 3000)
-	picked := core.RelatedTermsForTest{}
+	picked := searchkit.RelatedTermsForTest{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {
 		lexeme := apitest.NearCopyPlanWord(k)
-		picked.Terms = append(picked.Terms, core.RelatedTermForTest{Lexeme: lexeme, IDF: 2 + 1/float64(k+3)})
+		picked.Terms = append(picked.Terms, searchkit.RelatedTermForTest{Lexeme: lexeme, IDF: 2 + 1/float64(k+3)})
 		quoted = append(quoted, "'"+lexeme+"'")
 	}
 	picked.TSQuery = strings.Join(quoted, " | ")
 
 	matches := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
-		plans := &apitest.ReportedPlans{Sent: apitest.SentAs(core.RelatedKeywordMatchesQueryForTest)}
+		plans := &apitest.ReportedPlans{Sent: apitest.SentAs(searchkit.RelatedKeywordMatchesQueryForTest)}
 		explaining := apitest.ExplainedStore(t, ctx, database, plans.Notice, settings...)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
-			found, err := core.RelatedMatchKeywordsForTest(ctx, explaining.Pool, apitest.NearCopyPlanProject, apitest.EveryProjectViewer, picked)
+			found, err := searchkit.RelatedMatchKeywordsForTest(ctx, explaining.Pool, apitest.NearCopyPlanProject, apitest.EveryProjectViewer, picked)
 			if err != nil {
 				t.Fatalf("run %d of the match: %v", run, err)
 			}
-			if len(*core.RelatedMatchesIdsForTest(&found)) == 0 {
+			if len(*searchkit.RelatedMatchesIdsForTest(&found)) == 0 {
 				t.Fatalf("run %d of the match found no row, so its plan reads nothing the check could judge", run)
 			}
 			reported := plans.Take(t)
