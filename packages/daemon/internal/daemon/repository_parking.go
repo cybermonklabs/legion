@@ -1,0 +1,201 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+)
+
+type readStreak struct {
+	failed   int
+	parked   time.Time
+	tried    time.Time
+	retries  int
+	woken    bool
+	wokeOnce bool
+}
+
+func (s *readStreak) nextTry(bounds repositoryReadBounds) (time.Time, bool) {
+	switch {
+	case s.woken:
+		return s.tried, true
+	case s.retries < bounds.parkedTries:
+		return s.tried.Add(bounds.parkedRetry), true
+	}
+	return time.Time{}, false
+}
+
+type newWorkKey struct{}
+
+func forNewWork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, newWorkKey{}, true)
+}
+
+func isNewWork(ctx context.Context) bool {
+	work, _ := ctx.Value(newWorkKey{}).(bool)
+	return work
+}
+
+func (r *repositories) parkedLocked(name ghrepo.Repository) bool {
+	streak := r.streaks[strings.ToLower(name.String())]
+	return streak != nil && !streak.parked.IsZero()
+}
+
+func (r *repositories) mayRead(name ghrepo.Repository, work bool, now time.Time, bounds repositoryReadBounds) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	streak := r.streaks[strings.ToLower(name.String())]
+	if streak == nil || streak.parked.IsZero() {
+		return true
+	}
+	due := !now.Before(streak.tried.Add(bounds.parkedRetry))
+	switch {
+	case streak.woken:
+		streak.woken = false
+	case due && streak.retries < bounds.parkedTries:
+		streak.retries++
+	case work && (streak.retries < bounds.parkedTries || due):
+	default:
+		return false
+	}
+	streak.tried = now
+	return true
+}
+
+func (r *repositories) readEnded(name ghrepo.Repository, failed, reached bool, now time.Time, rereads int) (parked bool, woken []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := strings.ToLower(name.String())
+	if reached {
+		owner, _, _ := strings.Cut(key, "/")
+		for _, other := range slices.Sorted(maps.Keys(r.streaks)) {
+			streak := r.streaks[other]
+			if other == key || streak.parked.IsZero() || streak.wokeOnce || !strings.HasPrefix(other, owner+"/") {
+				continue
+			}
+			streak.woken, streak.wokeOnce = true, true
+			woken = append(woken, other)
+		}
+	}
+	if !failed {
+		delete(r.streaks, key)
+		return false, woken
+	}
+	if r.streaks == nil {
+		r.streaks = map[string]*readStreak{}
+	}
+	streak := r.streaks[key]
+	if streak == nil {
+		streak = &readStreak{}
+		r.streaks[key] = streak
+	}
+	streak.failed++
+	if streak.parked.IsZero() && streak.failed > rereads {
+		streak.parked, streak.tried = now, now
+		return true, woken
+	}
+	return false, woken
+}
+
+type parkedTry struct {
+	repo ghrepo.Repository
+	pair bool
+	at   time.Time
+}
+
+func (r *repositories) parkedTries(bounds repositoryReadBounds) []parkedTry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var tries []parkedTry
+	add := func(repo, under ghrepo.Repository, pair bool) {
+		streak := r.streaks[strings.ToLower(under.String())]
+		if streak == nil || streak.parked.IsZero() {
+			return
+		}
+		if at, ok := streak.nextTry(bounds); ok {
+			tries = append(tries, parkedTry{repo: repo, pair: pair, at: at})
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(r.live)) {
+		repo := r.live[key]
+		served, _ := r.servedEntryLocked(repo)
+		add(repo, served, false)
+	}
+	for _, pair := range r.renames.Pairs() {
+		add(pair.From, pair.From, true)
+		add(pair.To, pair.To, true)
+	}
+	return tries
+}
+
+func (r *repositories) nextParkedTry(bounds repositoryReadBounds) time.Time {
+	var next time.Time
+	for _, try := range r.parkedTries(bounds) {
+		if next.IsZero() || try.at.Before(next) {
+			next = try.at
+		}
+	}
+	return next
+}
+
+func (w *workflowRuntime) refresherNow() time.Time {
+	if w.refreshClock == nil && w.defaultBranches != nil {
+		return w.defaultBranches.now()
+	}
+	return w.refresherClock().Now()
+}
+
+func (w *workflowRuntime) parkedAnswer(ctx context.Context, under ghrepo.Repository) (nameAnswer, bool) {
+	if w.repositories.mayRead(under, isNewWork(ctx), w.refresherNow(), w.reads()) {
+		return nameAnswer{}, false
+	}
+	readError := w.repositories.entryOf(under.String()).readError
+	if readError == "" {
+		readError = fmt.Sprintf("GitHub failed the daemon's reads of %s past the retry ladder's re-reads", under)
+	}
+	return nameAnswer{under: under, readError: readError}, true
+}
+
+func (w *workflowRuntime) readEnded(under ghrepo.Repository, apps appInstallations, readError string) {
+	bounds, now := w.reads(), w.refresherNow()
+	parked, woken := w.repositories.readEnded(under, readError != "", apps.implement.answered || apps.review.answered, now, bounds.rereads)
+	if parked {
+		w.log.Warn("workflow: GitHub failed the daemon's reads of a repository past the retry ladder's re-reads, so no timer of the daemon reads it now; "+
+			"it is read again once each parked retry for the parked tries, for new work that needs it (an issue, a spawn or a follow), "+
+			"on GitHub's next answer for another repository of its owner, and at the daemon's start",
+			"repo", under.String(), "reason", readError, "rereads", bounds.rereads, "nextTry", now.Add(bounds.parkedRetry),
+			"parkedRetry", bounds.parkedRetry.String(), "parkedTries", bounds.parkedTries)
+	}
+	if len(woken) != 0 {
+		w.log.Info("workflow: GitHub answered a read for an owner, so each repository of that owner parked on failed reads is read once more",
+			"repo", under.String(), "woken", woken)
+		wake(w.rereadWake)
+		wake(w.recoverWake)
+	}
+}
+
+func (w *workflowRuntime) tryParked(ctx context.Context, now time.Time) {
+	var live, pairs []ghrepo.Repository
+	for _, try := range w.repositories.parkedTries(w.reads()) {
+		switch {
+		case try.at.After(now):
+		case try.pair:
+			pairs = append(pairs, try.repo)
+		default:
+			live = append(live, try.repo)
+		}
+	}
+	if len(live)+len(pairs) == 0 {
+		return
+	}
+	w.log.Info("workflow: reading GitHub once more for the repositories parked on failed reads whose try is due",
+		"repositories", repositoryNames(slices.Concat(live, pairs)))
+	w.readPairNames(ctx, pairs)
+	branches := w.onceRecordedBranches(ctx)
+	eachRepository(live, func(repo ghrepo.Repository) { _, _ = w.prepareLive(ctx, repo, branches) })
+}

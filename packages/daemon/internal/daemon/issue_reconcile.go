@@ -87,7 +87,7 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 		select {
 		case <-ctx.Done():
 		case <-w.issueReconcileWake:
-			w.reconcileOwed(ctx)
+			w.reconcileOwed(forNewWork(ctx))
 		case <-timer:
 			if isDue(work.due, now()) {
 				if w.taskIssues != nil {

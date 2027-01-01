@@ -41,6 +41,7 @@ type repositories struct {
 	mu      sync.RWMutex
 	entries map[string]*repositoryEntry
 	live    map[string]ghrepo.Repository
+	streaks map[string]*readStreak
 }
 
 type repositoryEntry struct {
@@ -227,6 +228,8 @@ func (r *repositories) badLive() (reread, recheck []ghrepo.Repository, reasons [
 		served, held := r.servedEntryLocked(repo)
 		var why string
 		switch {
+		case r.parkedLocked(served):
+			continue
 		case held == nil || !held.answered():
 			why = "GitHub has not answered both role Apps' installation reads of " + served.String()
 		case held.readError != "":
@@ -253,7 +256,7 @@ func (r *repositories) unansweredPairs() ([]ghrepo.Repository, []string) {
 	var reasons []string
 	for _, pair := range r.renames.Pairs() {
 		for _, name := range []ghrepo.Repository{pair.From, pair.To} {
-			if held := r.entries[strings.ToLower(name.String())]; held != nil && held.answered() {
+			if held := r.entries[strings.ToLower(name.String())]; held != nil && held.answered() || r.parkedLocked(name) {
 				continue
 			}
 			names = append(names, name)
@@ -351,16 +354,22 @@ func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Rep
 }
 
 type repositoryReadBounds struct {
-	attempt   time.Duration
-	retry     bootprobe.Retry
-	holdBound time.Duration
+	attempt     time.Duration
+	retry       bootprobe.Retry
+	holdBound   time.Duration
+	rereads     int
+	parkedRetry time.Duration
+	parkedTries int
 }
 
 func productionRepositoryReads() repositoryReadBounds {
 	return repositoryReadBounds{
-		attempt:   productionAppCalls().attempt,
-		retry:     bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
-		holdBound: defaultHoldWarnEvery,
+		attempt:     productionAppCalls().attempt,
+		retry:       bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
+		holdBound:   defaultHoldWarnEvery,
+		rereads:     6,
+		parkedRetry: time.Hour,
+		parkedTries: 24,
 	}
 }
 
@@ -414,6 +423,9 @@ func (a nameAnswer) refusal() string {
 }
 
 func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, fresh bool) (nameAnswer, error) {
+	if parked, ok := w.parkedAnswer(ctx, under); ok {
+		return parked, nil
+	}
 	apps, unread := w.readInstallations(ctx, under)
 	answer := nameAnswer{under: under, readError: unread}
 	if unread == "" {
@@ -447,6 +459,7 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 		return nameAnswer{}, err
 	}
 	answer.changed = w.repositories.keepRead(under, apps, answer.readError)
+	w.readEnded(under, apps, answer.readError)
 	return answer, nil
 }
 
@@ -614,10 +627,7 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerRepositoryRefresh)
 	clock := w.refresherClock()
-	clockNow := clock.Now
-	if w.refreshClock == nil && w.defaultBranches != nil {
-		clockNow = w.defaultBranches.now
-	}
+	clockNow := w.refresherNow
 	w.prepareAtStart(ctx)
 	issuesDone := make(chan struct{})
 	go func() {
@@ -632,6 +642,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		now := clockNow()
 		bad := w.badAnswers()
 		reread.stand(len(bad) != 0, now, retry)
+		parkedAt := w.repositories.nextParkedTry(w.reads())
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
 		recovery.stand(len(unread) != 0, now, retry)
 		live.stand(liveFailed, now, retry)
@@ -645,7 +656,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
+		for _, at := range []time.Time{reread.due, parkedAt, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -670,7 +681,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		case <-w.liveWake:
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
-			w.followRecorded(ctx)
+			w.followRecorded(forNewWork(ctx))
 		case <-timer:
 			now := clockNow()
 			if isDue(reread.due, now) {
@@ -678,6 +689,9 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 					"waiting", bad, "waited", reread.wait.String())
 				w.rereadBadAnswers(ctx)
 				reread.ran(retry)
+			}
+			if isDue(parkedAt, now) {
+				w.tryParked(ctx, now)
 			}
 			if isDue(recoverAt, now) {
 				w.log.Info("workflow: recovering again the issues of the repositories GitHub did not answer for",
@@ -1448,6 +1462,7 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 }
 
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
+	ctx = forNewWork(ctx)
 	issue, left, err := w.recordWithLeftPullRequests(ctx, key, launch)
 	if err != nil {
 		return launchRepository{}, err
@@ -1597,7 +1612,7 @@ func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.D
 }
 
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
-	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
+	ctx = forNewWork(githubrate.WithCaller(ctx, callerIntakePrepare))
 	if err := w.catchUpPendingOwnWrite(ctx, issue); err != nil {
 		return issue, err
 	}

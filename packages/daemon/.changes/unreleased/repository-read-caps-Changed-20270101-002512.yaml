@@ -1,0 +1,14 @@
+kind: Changed
+body: >-
+  A repository whose GitHub installation or name reads keep failing, unanswered or answered with an
+  error, is no longer read again every 10 minutes for as long as the failure lasts. The refresher
+  reads it again six times on its 30 s to 10 min ladder, then parks it: a parked repository is read
+  once an hour for 24 hours, for each new issue, spawn or follow that needs it (at most once an
+  hour after those 24 hours), once on GitHub's first answer for another repository of the same
+  owner, and at the daemon's start. The recovery, the follow and the issue reconcile keep their
+  timers, and a read one of them would make of a parked repository takes its stored answer. A
+  repository that a role App is not installed on is read again on the ladder as before. Each park
+  is logged with the repository, the failure and the next try.
+time: 2027-01-01T00:25:12Z
+custom:
+    Issue: INFRA-3663
