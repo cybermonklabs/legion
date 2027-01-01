@@ -79,7 +79,7 @@ func (s *Server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 
 func HandoffBodyText(body *string) (string, error) {
 	if body == nil {
-		return "", core.Errorf(apicode.HandoffInput, "body is required: the handoff, one JSON object")
+		return "", core.InputErrorf("body", apicode.HandoffInput, "body is required: the handoff, one JSON object")
 	}
 	text := pmdoc.LineFeeds(*body)
 	if length := len(text); length > contracts.DispatchHandoffBodyMax {
@@ -87,7 +87,7 @@ func HandoffBodyText(body *string) (string, error) {
 			length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax)
 	}
 	if !json.Valid([]byte(text)) || !strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") {
-		return "", core.Errorf(apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+		return "", core.InputErrorf("body", apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
 	}
 	return text, nil
 }
@@ -103,7 +103,7 @@ func HandoffStepSession(caller model.Actor, key string, author model.Actor, supp
 			daemon, model.ScopeLegionStatus, author.Kind, author.ID)
 	}
 	if strings.TrimSpace(*supplied) == "" {
-		return nil, core.Errorf(apicode.HandoffInput,
+		return nil, core.InputErrorf("step_session", apicode.HandoffInput,
 			"step_session is blank: it names the session of the step the handoff reports")
 	}
 	return supplied, nil
