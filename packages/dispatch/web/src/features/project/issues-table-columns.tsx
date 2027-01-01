@@ -50,6 +50,7 @@ declare module "@tanstack/react-table" {
     text?: boolean;
     numeric?: boolean;
     wrap?: boolean;
+    fillsByTouch?: boolean;
     value?: [TData, TValue];
   }
 }
@@ -67,7 +68,8 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
-const BOX_CELL = "flex any-pointer-coarse:-mr-2 any-pointer-coarse:justify-center";
+const BOX_CELL =
+  "flex any-pointer-coarse:h-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center";
 
 const renderings = (
   userState: UserState | undefined,
@@ -76,9 +78,7 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <span
-        className={`${BOX_CELL} min-w-0 flex-1 any-pointer-coarse:-ml-1 md:any-pointer-coarse:-ml-2`}
-      >
+      <span className={`${BOX_CELL} min-w-0 flex-1`}>
         <Checkbox
           checked={table.getIsAllPageRowsSelected()}
           label="Select every row on this page"
@@ -89,9 +89,7 @@ const renderings = (
       </span>
     ),
     cell: ({ row }) => (
-      <span
-        className={`${BOX_CELL} any-pointer-coarse:-my-2 any-pointer-coarse:-ml-2 any-pointer-coarse:h-11 any-pointer-coarse:items-center`}
-      >
+      <span className={BOX_CELL}>
         <Checkbox
           checked={row.getIsSelected()}
           label={`Select ${row.original.issue.key}`}
@@ -476,6 +474,7 @@ export function useIssueTableColumns(
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
           ...(layout.yields?.[column.id] === undefined ? {} : { wrap: true }),
+          ...(column.id === "select" ? { fillsByTouch: true } : {}),
         },
       };
     });

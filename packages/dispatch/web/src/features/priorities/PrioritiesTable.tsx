@@ -33,7 +33,8 @@ import { TableToolbar } from "./priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "./priority-table-model";
 import { TableBodyRow } from "./priority-table-rows";
 import { priorityTableGrammar } from "./priority-table-view";
-import { type EditedText, textWriteLabel, usePriorityWrites } from "./priority-writes";
+import type { EditedText } from "./priority-write-kinds";
+import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 const NOUN: RowNoun = {
