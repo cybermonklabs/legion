@@ -19,6 +19,7 @@ import {
   getArtifact,
   patchIssue,
 } from "./api";
+import { itemOf, waitingOf } from "./dashboard-support";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import {
@@ -738,12 +739,16 @@ test("on a touch screen the line of a late answer in Dashboard takes room only w
   browser,
 }) => {
   const { key } = await seedTalk();
-  const ask = await createAsk(key, { question: "Which release?" });
+  const ask = await createAsk(
+    key,
+    { question: "Which release?" },
+    { actor: { id: "planner-session", kind: "session" }, as: "agent" }
+  );
   await touchPage(browser, async (page) => {
     await page.route(`**/api/v1/asks/${ask.id}/answer`, (route) => route.abort());
     await page.clock.install();
     await gotoIssue(page, presetPath(key, "dashboard"));
-    const card = page.locator(`[data-ask-card="${ask.id}"]`).filter({ visible: true });
+    const card = itemOf(waitingOf(page.locator("main")), { id: ask.id, kind: "question" });
     await card.locator("[data-ask-answer]").fill("The next one");
     await card.locator("[data-ask-answer]").press("ControlOrMeta+Enter");
     const stop = card.getByRole("button", { exact: true, name: "Stop trying" });
