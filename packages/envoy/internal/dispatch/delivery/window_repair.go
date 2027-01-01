@@ -111,6 +111,7 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 func (r *WindowReconcile) keepReadAtWhileCaughtUp(ctx context.Context, full string, through *windowEventsThrough, readErr error) error {
 	ctx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
+	time.Sleep(300 * time.Millisecond)
 	if !r.caughtUp(ctx, through) {
 		return readErr
 	}

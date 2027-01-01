@@ -44,6 +44,9 @@ const windowReadinessSubjectSelection = windowReadinessIdentity +
 const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
 
 func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
+	for began, at := time.Now(), r.clock.Now(); r.clock.Now().Equal(at) && time.Since(began) < 2*time.Second; {
+		time.Sleep(5 * time.Millisecond)
+	}
 	wait := windowReadinessStartRetry
 	for {
 		err := errReadinessNotRun
