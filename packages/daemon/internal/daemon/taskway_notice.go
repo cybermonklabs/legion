@@ -295,7 +295,7 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 		return nil
 	}
 	// This is set before the send, so a report or the end of a pause that comes while the send is out stands.
-	state.sent, state.triedAt = true, n.now()
+	state.sent, state.nextAt, state.triedAt = false, n.now().Add(taskNoticeRetry), n.now()
 	if !state.reached.IsZero() {
 		key = fmt.Sprintf("%s/reached/%d", key, state.reached.UnixMilli())
 	}
