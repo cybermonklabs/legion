@@ -9,8 +9,9 @@
 // What a program of this repository makes for the tests, such as a prepared database, counts by its content, so that an edit of that program which
 // leaves it as it was starts nothing. Only Ask can tell, because somebody has to build it. Read takes what makes it.
 //
-// The files of the module that only the tests can read are a digest of their own. A process that says which files it opened rests on those, and
-// one that does not rests on all of them.
+// The files that the rule of the test program lists for its tests, and that nothing else uses, are a digest of their own, wherever they are in the
+// repository. A process that says which files it opened rests on those, and one that does not rests on all of them. What a rule around that one
+// adds is there to start the tests, and counts for each of them.
 package steps
 
 import (
@@ -53,8 +54,9 @@ type Made struct {
 type Tree struct {
 	// Root is the directory of the workspace, and Base Bazel's output base.
 	Root, Base string
-	// Module is the directory of the Go module that holds the tests, from Root.
-	Module string
+	// Runner matches files that only the program around the tests reads and that say nothing about them, such as how long each may take. They
+	// count for no result. A test that opens such a file itself rests on it like on any other.
+	Runner *regexp.Regexp
 }
 
 // action is one step. Rest holds each field that is not read here, so that one which Bazel gains counts.
@@ -286,6 +288,10 @@ func (r *reader) reached(from *action, into func(*action) bool) []*action {
 func ours(label string) bool   { return strings.HasPrefix(label, "//") }
 func outside(file string) bool { return strings.HasPrefix(file, "external/") }
 
+func (r *reader) ofRunner(file string) bool {
+	return r.tree.Runner != nil && r.tree.Runner.MatchString(file)
+}
+
 // ofTest says whether a step belongs to the rules that start the test: those of its own package whose names begin as that of its program.
 func (r *reader) ofTest(a, program *action) bool {
 	base := strings.TrimSuffix(program.label, "_inner")
@@ -298,7 +304,7 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 		return a != program && a != start && ours(a.label) && len(a.Args) > 0 && !slices.Contains(structure, a.Mnemonic)
 	}
 	around := r.reached(start, func(a *action) bool { return a != program && !isMade(a) })
-	// A file that only the tests can read is among the files beside the test and goes into no other step.
+	own := r.listed(program)
 	only, elsewhere, made := map[string]bool{}, map[string]bool{}, map[*action]map[string]bool{}
 	for _, a := range around {
 		if a == program || isMade(a) {
@@ -312,10 +318,10 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 				}
 				made[by][file] = true
 			}
-			if r.makes[id] != nil || outside(file) {
+			if r.makes[id] != nil || outside(file) || r.ofRunner(file) {
 				continue
 			}
-			if slices.Contains(trees, a.Mnemonic) && r.ofTest(a, program) && strings.HasPrefix(file, r.tree.Module+"/") {
+			if slices.Contains(trees, a.Mnemonic) && r.ofTest(a, program) && own[file] {
 				only[file] = true
 			} else {
 				elsewhere[file] = true
@@ -374,6 +380,28 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 	return out, nil
 }
 
+// listed are the files of the repository that the rule of the test program lists for the time when it runs.
+func (r *reader) listed(program *action) map[string]bool {
+	out := map[string]bool{}
+	for _, a := range r.actions {
+		if a.label != program.label || !slices.Contains(trees, a.Mnemonic) {
+			continue
+		}
+		for _, id := range r.inputs(a) {
+			if r.makes[id] == nil && !outside(r.names[id]) {
+				out[r.names[id]] = true
+			}
+		}
+		for text := range strings.Lines(a.Contents) {
+			_, at, _ := strings.Cut(strings.TrimSpace(text), " ")
+			if file, ok := strings.CutPrefix(at, r.tree.Root+"/"); ok {
+				out[file] = true
+			}
+		}
+	}
+	return out
+}
+
 // made says what one step makes for the tests, and with what.
 func (r *reader) made(a *action, files []string) (Made, error) {
 	var by []string
@@ -412,7 +440,7 @@ func (r *reader) line(a *action, only map[string]bool) (string, error) {
 	case a.Contents != "" && a.Mnemonic == "SourceSymlinkManifest":
 		for text := range strings.Lines(a.Contents) {
 			name, _, _ := strings.Cut(text, " ")
-			if _, file, _ := strings.Cut(name, "/"); !only[file] {
+			if _, file, _ := strings.Cut(name, "/"); !only[file] && !r.ofRunner(file) {
 				parts = append(parts, r.plain(text))
 			}
 		}
@@ -429,7 +457,7 @@ func (r *reader) line(a *action, only map[string]bool) (string, error) {
 			files = append(files, file)
 			continue
 		}
-		if only[file] {
+		if only[file] || r.ofRunner(file) {
 			continue
 		}
 		held, err := r.holds(file)

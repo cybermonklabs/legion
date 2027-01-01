@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,14 +33,14 @@ func (p *plugin) targetFlag(text string) error {
 }
 
 // askBazel starts a question to Bazel for each target. It takes seconds, and one Bazel answers them one after the other.
-func (p *plugin) askBazel(ctx context.Context, flags []string) {
+func (p *plugin) askBazel(ctx context.Context, flags []string, runner *regexp.Regexp) {
 	var one sync.Mutex
 	for of, t := range p.targets {
 		t.ask = sync.OnceValues(func() (*steps.Answer, error) {
 			one.Lock()
 			defer one.Unlock()
 			began := time.Now()
-			a, err := steps.Ask(ctx, p.root, t.label, []string{"bazel"}, flags, filepath.Join(p.keep, "made"))
+			a, err := steps.Ask(ctx, p.root, t.label, steps.Options{Command: []string{"bazel"}, Flags: flags, Keep: filepath.Join(p.keep, "made"), Runner: runner})
 			if err != nil {
 				return nil, err
 			}

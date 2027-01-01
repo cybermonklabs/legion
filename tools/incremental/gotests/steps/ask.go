@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -16,37 +16,45 @@ import (
 // environment gives the variables that a test's rule sets or passes on. The list of steps does not hold them.
 const environment = `[sorted(providers(target)["RunEnvironmentInfo"].environment.items()), sorted(providers(target)["RunEnvironmentInfo"].inherited_environment)] if "RunEnvironmentInfo" in providers(target) else "the rule gives none"`
 
-// Ask asks Bazel in a workspace about the target of a label. command is how it is started, such as bazel --output_user_root=…, and flags are
-// those with which the test runs, such as --config=ci. keep is a directory for the content of what Bazel built before.
-func Ask(ctx context.Context, root, label string, command, flags []string, keep string) (*Answer, error) {
+// Options say how Bazel is asked. Command is how it is started, such as bazel --output_user_root=…, and Flags are those with which the test runs, such
+// as --config=ci. Keep is a directory for the content of what Bazel built before, and Runner is that of Tree.
+type Options struct {
+	Command, Flags []string
+	Keep           string
+	Runner         *regexp.Regexp
+}
+
+// Ask asks Bazel about the target of a label. dir is any directory of the workspace.
+func Ask(ctx context.Context, dir, label string, o Options) (*Answer, error) {
 	bazel := func(verb string, more ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, command[0], slices.Concat(command[1:], []string{verb}, flags, more)...)
-		cmd.Dir = root
+		cmd := exec.CommandContext(ctx, o.Command[0], slices.Concat(o.Command[1:], []string{verb}, o.Flags, more)...)
+		cmd.Dir = dir
 		return cmd
 	}
-	tree := Tree{Root: root}
-	dir, _, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
-	for tree.Module = dir; ; tree.Module = path.Dir(tree.Module) {
-		if _, err := os.Stat(filepath.Join(root, tree.Module, "go.mod")); err == nil {
-			break
-		}
-		if tree.Module == "." || tree.Module == "" {
-			return nil, fmt.Errorf("%s is in no Go module", label)
-		}
-	}
-	base, err := output(bazel("info", "output_base"))
+	places, err := output(bazel("info", "output_base", "workspace"))
 	if err != nil {
 		return nil, err
 	}
-	tree.Base = strings.TrimSpace(string(base))
+	tree := Tree{Runner: o.Runner}
+	for line := range strings.Lines(string(places)) {
+		switch name, at, _ := strings.Cut(strings.TrimSpace(line), ": "); name {
+		case "output_base":
+			tree.Base = at
+		case "workspace":
+			tree.Root = at
+		}
+	}
+	if tree.Base == "" || tree.Root == "" {
+		return nil, fmt.Errorf("bazel info does not say where the workspace is: %q", places)
+	}
 	list := func() ([]byte, error) {
 		return output(bazel("aquery", "--output=jsonproto", "--include_param_files", "--include_artifacts", "--include_file_write_contents", "deps("+label+")"))
 	}
 	listed, err := list()
 	if err != nil && strings.Contains(err.Error(), "Inconsistent filesystem operations") {
 		// A running Bazel can take a change of commits that removed a directory for damage, and says so each time until it starts anew.
-		stop := exec.CommandContext(ctx, command[0], append(slices.Clone(command[1:]), "shutdown")...)
-		stop.Dir = root
+		stop := exec.CommandContext(ctx, o.Command[0], append(slices.Clone(o.Command[1:]), "shutdown")...)
+		stop.Dir = dir
 		if _, err := output(stop); err != nil {
 			return nil, err
 		}
@@ -59,14 +67,14 @@ func Ask(ctx context.Context, root, label string, command, flags []string, keep 
 	if err != nil {
 		return nil, err
 	}
-	if err := a.byContent(bazel, keep); err != nil {
+	if err := a.byContent(bazel, o.Keep); err != nil {
 		a.Doubt = err.Error()
 	}
 	given, err := output(bazel("cquery", "--output=starlark", "--starlark:expr="+environment, label))
 	if err != nil {
 		return nil, err
 	}
-	says, err := settings(root)
+	says, err := settings(tree.Root)
 	if err != nil {
 		return nil, err
 	}

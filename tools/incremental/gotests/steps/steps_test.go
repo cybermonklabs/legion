@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -34,13 +35,14 @@ func target() []step {
 		{kind: "GoLink", label: "//tools/names:names", out: "bazel-out/bin/tools/names/names", inputs: []string{"bazel-out/bin/tools/names/names.a", "external/go_sdk/bin/go"}, args: []string{"link"}},
 		{kind: "FileWrite", label: "//app/bus:bus_test_service", out: "bazel-out/bin/app/bus/specs.json", key: "k1"},
 		{kind: "SourceSymlinkManifest", label: test, out: "bazel-out/bin/app/bus/bus_test.manifest", contents: "_main/app/bus/testdata/words.txt ROOT/app/bus/testdata/words.txt\n_main/bazel/wrapper.sh ROOT/bazel/wrapper.sh\n"},
-		{kind: "Middleman", label: test, out: "bazel-out/middlemen/bus_test", inputs: []string{binary, "bazel-out/bin/tools/names/names", "bazel-out/bin/app/bus/specs.json", "bazel-out/bin/app/bus/bus_test.manifest", "app/bus/testdata/words.txt", "bazel/wrapper.sh", "external/+_repo_rules3+lib/server"}},
+		{kind: "SourceSymlinkManifest", label: inner, out: "bazel-out/bin/app/bus/bus_test_inner.manifest", contents: "_main/app/bus/testdata/words.txt ROOT/app/bus/testdata/words.txt\n_main/shared/words.json ROOT/shared/words.json\n"},
+		{kind: "Middleman", label: test, out: "bazel-out/middlemen/bus_test", inputs: []string{binary, "shared/words.json", "bazel/limits.tsv", "app/start.conf", "bazel-out/bin/tools/names/names", "bazel-out/bin/app/bus/specs.json", "bazel-out/bin/app/bus/bus_test.manifest", "app/bus/testdata/words.txt", "bazel/wrapper.sh", "external/+_repo_rules3+lib/server"}},
 		{kind: "RunNogo", label: inner, out: "bazel-out/bin/app/bus/nogo", inputs: []string{"app/bus/bus_test.go", "bazel/nogo.json"}, args: []string{"nogo"}},
 		{kind: "TestRunner", label: test, out: "bazel-out/testlogs/app/bus/test.log", inputs: []string{"bazel-out/middlemen/bus_test", "external/bazel_tools/setup.sh"}, args: []string{"setup.sh", "app/bus/bus_test", "300", "--shard", "0", "4", "inner", "-test.skip", "^TestA$"}},
 	}
 }
 
-var given = []string{"app/clock/clock.go", "app/bus/bus_test.go", "app/bus/testdata/words.txt", "bazel/wrapper.sh", "bazel/nogo.json", "tools/names/names.go", "external/go_sdk/bin/go", "external/+_repo_rules3+lib/lib.go",
+var given = []string{"shared/words.json", "bazel/limits.tsv", "app/start.conf", "app/clock/clock.go", "app/bus/bus_test.go", "app/bus/testdata/words.txt", "bazel/wrapper.sh", "bazel/nogo.json", "tools/names/names.go", "external/go_sdk/bin/go", "external/+_repo_rules3+lib/lib.go",
 	"external/+_repo_rules3+lib/server", "external/bazel_tools/setup.sh"}
 
 // ask writes the list as Bazel does, and the files, and reads it.
@@ -56,7 +58,7 @@ func ask(t *testing.T, steps []step, edit map[string]string) *Answer {
 
 func write(t *testing.T, steps []step, edit map[string]string) (string, Tree) {
 	t.Helper()
-	tree := Tree{Root: filepath.Join(t.TempDir(), "root"), Base: filepath.Join(t.TempDir(), "base"), Module: "app"}
+	tree := Tree{Root: filepath.Join(t.TempDir(), "root"), Base: filepath.Join(t.TempDir(), "base"), Runner: regexp.MustCompile(`^bazel/limits\.tsv$`)}
 	files := map[string]string{}
 	for _, name := range given {
 		files[name] = "as it was: " + name
@@ -131,7 +133,7 @@ func write(t *testing.T, steps []step, edit map[string]string) (string, Tree) {
 
 func TestOnlyWhatTheCodeOfTheTestDoesNotSayCounts(t *testing.T) {
 	was := ask(t, target(), nil)
-	if want := []string{"app/bus/testdata/words.txt"}; !slices.Equal(was.Files, want) || was.Code != 4 {
+	if want := []string{"app/bus/testdata/words.txt", "shared/words.json"}; !slices.Equal(was.Files, want) || was.Code != 4 {
 		t.Errorf("only the tests read %q and %d steps make their program, want %q and 4", was.Files, was.Code, want)
 	}
 	find := func(steps []step, kind, label string) *step {
@@ -174,10 +176,15 @@ func TestOnlyWhatTheCodeOfTheTestDoesNotSayCounts(t *testing.T) {
 			return all
 		}},
 		{name: "a file that the test reads", files: map[string]string{"app/bus/testdata/words.txt": "new"}, data: true},
+		{name: "a file of another part of the repository that the test reads", files: map[string]string{"shared/words.json": "new"}, data: true},
+		{name: "how long each test may take, which only the runner reads", files: map[string]string{"bazel/limits.tsv": "new"}},
+		{name: "a file of the module that the rule around the test adds", files: map[string]string{"app/start.conf": "new"}, steps: true},
 		{name: "one more file for the test", files: map[string]string{"app/bus/testdata/more.txt": "new"}, data: true, edit: func(all []step) []step {
 			s := find(all, "Middleman", test)
 			s.inputs = append(s.inputs, "app/bus/testdata/more.txt")
-			find(all, "SourceSymlinkManifest", test).contents += "_main/app/bus/testdata/more.txt ROOT/app/bus/testdata/more.txt\n"
+			for _, label := range []string{test, inner} {
+				find(all, "SourceSymlinkManifest", label).contents += "_main/app/bus/testdata/more.txt ROOT/app/bus/testdata/more.txt\n"
+			}
 			return all
 		}},
 		{name: "how the code is compiled", steps: true, edit: func(all []step) []step {
@@ -242,7 +249,7 @@ func TestAListThatSaysTooLittleIsNoAnswer(t *testing.T) {
 // The stand-in for Bazel gives the made-up list. Where broken is there, it fails as a running Bazel does after a change of commits, until it is shut down.
 const standIn = `#!/bin/sh
 case "$1" in
-info) echo "$BASE" ;;
+info) [ "$2" = execution_root ] && echo "$BASE" || { echo "output_base: $BASE"; echo "workspace: $ROOT"; } ;;
 shutdown) rm -f "$LIST.broken" ;;
 build) [ ! -e "$LIST.fails" ] || { echo "it does not build" >&2; exit 1; }; echo "$*" >>"$LIST.builds" ;;
 aquery) [ ! -e "$LIST.broken" ] || { echo "Inconsistent filesystem operations. bazel is no longer an existing directory." >&2; exit 1; }; cat "$LIST" ;;
@@ -263,11 +270,11 @@ func TestTheAnswerHoldsTheVariablesAndTheSettingsToo(t *testing.T) {
 	put(filepath.Join(at, "bazel"), standIn)
 	put(list, text)
 	put(list+".given", "[[], []]")
-	put(filepath.Join(tree.Root, "app", "go.mod"), "module app\n")
 	put(filepath.Join(tree.Root, ".bazelrc"), "# all\ntest --test_output=errors\n")
 	t.Setenv("LIST", list)
 	t.Setenv("BASE", tree.Base)
-	// Bazel says one directory for both of its questions here.
+	t.Setenv("ROOT", tree.Root)
+	// The output base is the directory of the build too here.
 	names := filepath.Join(tree.Base, "bazel-out", "bin", "tools", "names", "names")
 	if err := os.MkdirAll(filepath.Dir(names), 0o755); err != nil {
 		t.Fatal(err)
@@ -275,14 +282,14 @@ func TestTheAnswerHoldsTheVariablesAndTheSettingsToo(t *testing.T) {
 	put(names, "the program")
 	get := func() *Answer {
 		t.Helper()
-		a, err := Ask(t.Context(), tree.Root, test, []string{filepath.Join(at, "bazel")}, nil, filepath.Join(at, "made"))
+		a, err := Ask(t.Context(), filepath.Join(tree.Root, "app"), test, Options{Command: []string{filepath.Join(at, "bazel")}, Keep: filepath.Join(at, "made"), Runner: tree.Runner})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return a
 	}
 	was := get()
-	if want := []string{"app/bus/testdata/words.txt"}; !slices.Equal(was.Files, want) {
+	if want := []string{"app/bus/testdata/words.txt", "shared/words.json"}; !slices.Equal(was.Files, want) {
 		t.Errorf("only the tests read %q, want %q", was.Files, want)
 	}
 	put(filepath.Join(tree.Root, ".bazelrc"), "# every target\ntest --test_output=errors\n\n")

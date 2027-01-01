@@ -158,6 +158,11 @@ func run() error {
 	})
 	flag.Func("bazel", "<package>=<label>: the target of Bazel whose result the tests of a package stand for, so that they run again too where Bazel builds or starts it in another way", p.targetFlag)
 	bazelFlags := flag.String("bazel-flags", "", "the flags with which Bazel tests these targets, such as --config=ci")
+	var bazelRunner *regexp.Regexp
+	flag.Func("bazel-runner", "a regular expression for files of the repository that only the program around the tests reads and that say nothing about them, such as how long each may take", func(text string) (err error) {
+		bazelRunner, err = regexp.Compile(text)
+		return err
+	})
 	flag.Func("skip", "a regular expression for the tests that do not run, as with go test", func(text string) (err error) {
 		p.skip, err = regexp.Compile(text)
 		return err
@@ -204,7 +209,7 @@ func run() error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	p.commit = sync.OnceValue(func() string { return commitOf(ctx, p.root) })
-	p.askBazel(ctx, strings.Fields(*bazelFlags))
+	p.askBazel(ctx, strings.Fields(*bazelFlags), bazelRunner)
 	if *only {
 		units, err := p.list(ctx)
 		for _, u := range units {
