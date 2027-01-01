@@ -484,7 +484,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         }
       }
     }
-    if (event.kind === "append" && event.dispatchMessageId !== undefined && event.isCard !== true) {
+    if (event.kind === "append" && event.dispatchMessageId !== undefined) {
       for (const message of open) {
         if (message.messageId !== event.dispatchMessageId || message.row !== undefined) continue
         waitForRow(message, event.uuid)

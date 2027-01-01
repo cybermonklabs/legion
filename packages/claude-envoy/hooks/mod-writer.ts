@@ -143,7 +143,6 @@ interface UnwrittenMessage {
 export interface RowStamp {
   readonly wrote: "message" | "pointer"
   readonly dispatchMessageId?: string
-  readonly isCard?: true
 }
 
 interface SentPrompt {
@@ -194,11 +193,7 @@ function recordedWrite(value: unknown): RecordedWrite | undefined {
 function messageStamp(message: WatchedRow["message"]): RowStamp {
   if (message.kind === "status") return { wrote: "message" }
   const id = message.kind === "person" ? message.messageId : message.dispatchMessageId
-  return {
-    wrote: "message",
-    ...(id === undefined ? {} : { dispatchMessageId: id }),
-    ...(message.kind === "card" ? { isCard: true as const } : {}),
-  }
+  return { wrote: "message", ...(id === undefined ? {} : { dispatchMessageId: id }) }
 }
 
 export interface MessageWriterOptions {
