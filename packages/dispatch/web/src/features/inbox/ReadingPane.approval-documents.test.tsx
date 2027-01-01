@@ -1345,6 +1345,7 @@ async function expectApproves(
   });
 }
 
+const QUESTION_CHANGED = "Your answer was not saved, because the question changed.";
 const READS_4_ASKS_5 = "You are reading version 4 of spec.md. This request is for version 5.";
 
 test("a pick of the version the request names follows the request: when it moves, Approve is held until the new version is drawn", async () => {
@@ -1749,6 +1750,77 @@ test("while the version a moved request names is read, the keys cannot send a re
     five.resolve();
     view.unmount();
     answerAsk.mockRestore();
+  }
+});
+
+test("a request for changes refused because the request moved sends nothing more while the reads after the refusal are out, then waits for the new version's draw and a second", async () => {
+  const user = userEvent.setup();
+  const { answerAsk, getAsk, moved, row } = refusedChanges();
+  const thread = Promise.withResolvers<AskRead>();
+  const listed = Promise.withResolvers<MyInboxRead>();
+  const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(listed.promise);
+  const { view } = renderApproval(row, undefined, PaneOfTheList);
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    getAsk.mockReturnValue(thread.promise);
+    const send = await sendChanges(user);
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
+    expect(send).toHaveAccessibleDescription(QUESTION_CHANGED);
+    await waitOutTheSecondOfANewVersion();
+    await user.click(send);
+    await afterFrameAndTasks();
+    expect(answerAsk, "a press while both reads are out").toHaveBeenCalledTimes(1);
+
+    answerAsk.mockReturnValue(new Promise<never>(() => {}));
+    await act(async () => {
+      thread.resolve({ ask: moved, ...moved.thread } as AskRead);
+      listed.resolve(inboxHolding(moved));
+    });
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await user.click(send);
+    await afterFrameAndTasks();
+    expect(answerAsk, "a press inside the second after the draw").toHaveBeenCalledTimes(1);
+    await waitOutTheSecondOfANewVersion();
+    await user.click(send);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
+      row.edited_at,
+      MOVED_AT,
+    ]);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getMyInbox.mockRestore();
+  }
+});
+
+test("a request for changes refused because the request moved, whose reads after the refusal both fail, frees Send request for changes, and a press sends again", async () => {
+  const user = userEvent.setup();
+  const { answerAsk, getAsk, row } = refusedChanges();
+  const getMyInbox = spyOn(api, "getMyInbox").mockRejectedValue(new Error("the list is unread"));
+  const { view } = renderApproval(row, undefined, PaneOfTheList);
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    getAsk.mockRejectedValue(new Error("the question is unread"));
+    const send = await sendChanges(user);
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await user.click(send);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
+      row.edited_at,
+      row.edited_at,
+    ]);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getMyInbox.mockRestore();
   }
 });
 

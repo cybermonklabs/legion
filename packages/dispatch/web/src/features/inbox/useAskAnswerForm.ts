@@ -76,7 +76,12 @@ import {
   useAnswerPick,
   useAnswerQuestionBack,
 } from "./answer-drafts";
-import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
+import {
+  type AskAnswerFailure,
+  answerFailure,
+  QUESTION_CHANGED,
+  withRefusalReason,
+} from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
@@ -278,7 +283,7 @@ export function useAskAnswerForm({
     readonly error: Error;
   } | null>(null);
   const [askChanged, setAskChanged] = useState(false);
-  const [listMissed, setListMissed] = useState(false);
+  const [movedRead, setMovedRead] = useState<"reading" | "read" | "missed">("read");
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
@@ -336,9 +341,13 @@ export function useAskAnswerForm({
   const readsThread = askChanged && !drawsRequest;
   const displayedAsk =
     threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
-  const askedNow = askChanged && !listMissed ? (threadAsk ?? displayedAsk) : displayedAsk;
+  const askedNow =
+    askChanged && movedRead !== "missed" ? (threadAsk ?? displayedAsk) : displayedAsk;
   const versionHold =
-    heldForVersion(askedNow.approval, versionsRead) ?? heldForVersion(ask.approval, versionsRead);
+    movedRead === "reading"
+      ? QUESTION_CHANGED
+      : (heldForVersion(askedNow.approval, versionsRead) ??
+        heldForVersion(ask.approval, versionsRead));
   const submitGuard = useAskSubmitGuard(
     ask.id,
     false,
@@ -394,13 +403,24 @@ export function useAskAnswerForm({
           held: current.held || ownWords(words.read()).trim() !== "",
         }));
       }
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
       const asked = Date.now();
-      setListMissed(false);
-      void queryClient.invalidateQueries({ queryKey: inboxKey }).then(() => {
+      if (isCurrent) setMovedRead("reading");
+      const threadKey = ["ask-thread", targetAsk.id];
+      const threadRead = queryClient
+        .invalidateQueries({ queryKey: threadKey })
+        .then(() => (queryClient.getQueryState(threadKey)?.dataUpdatedAt ?? 0) >= asked);
+      const listRead = queryClient.invalidateQueries({ queryKey: inboxKey }).then(() => {
         const lists = queryClient.getQueryCache().findAll({ queryKey: inboxKey });
-        if (lists.some(({ state }) => state.errorUpdatedAt >= asked)) setListMissed(true);
+        if (lists.some(({ state }) => state.errorUpdatedAt >= asked)) return "missed";
+        return lists.some(({ state }) => state.dataUpdatedAt >= asked) ? "read" : "none";
       });
+      const readAfter = (next: "read" | "missed") =>
+        setMovedRead((now) => (now === "reading" || next === "missed" ? next : now));
+      void threadRead.then((landed) => landed && readAfter("read"));
+      void listRead.then((list) => list !== "none" && readAfter(list));
+      void Promise.all([threadRead, listRead]).then(
+        ([landed, list]) => !landed && list === "none" && readAfter("missed")
+      );
       settlePress(at);
     }
     if (
