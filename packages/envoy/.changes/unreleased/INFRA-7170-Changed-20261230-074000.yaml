@@ -26,6 +26,7 @@ body: |-
   An operator ends a step with the new command `envoy-dispatch end-search-index-step`, and no longer
   with `pg_cancel_backend`: a process can cancel the same step again while it gives its pages back,
   and that loses the rest of them until a `REINDEX`. The new lease is `search-index-compaction-end`.
+  The repair of meaning vectors after an owner's move no longer waits while a step joins segments.
   No setting changes.
 time: 2026-12-30T07:40:00Z
 custom:
