@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index c4f37ef796f6..ef4b12be9504 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -2456,12 +2456,6 @@ func (m *Machine) dropsUpdateTask() bool {
+ 
+ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
+ 	ended := ev.(PodUpdateEnded)
+-	if ended.Round != m.claim.UpdateRound && m.waitsOnRoundPod(ended.Round) {
+-		// The start waited for the pod of a round this claim is not in: that round's end is the only news the
+-		// start gets, so it goes again as a member's does.
+-		m.log.Info(roundEndUnjoinedStartLine, "ended", ended.Round, "round", m.claim.UpdateRound)
+-		return m.startAfterPodRound(ctx)
+-	}
+ 	if m.claim.UpdateRound == "" {
+ 		m.log.Info("supervise: this claim is in no update round; the end posted for it decides nothing")
+ 		return nil

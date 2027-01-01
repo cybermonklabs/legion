@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index bd1e93dadfc..40d4009397c 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -1939,11 +1939,6 @@ func (s *supervision) postRoundEnd(issue string, group []supervise.Claim, round
+ 			end(c.Token)
+ 		}
+ 	}
+-	for _, m := range s.supervisor.supervised() {
+-		if c := m.View().Claim; c.Issue == issue && !supervise.IsGone(c.State) {
+-			end(c.Token)
+-		}
+-	}
+ }
+ 
+ // endWaitsOnLeftPod ends each start's wait on a pod that the issue's Sandbox no longer holds, once the Sandbox holds
