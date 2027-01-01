@@ -56,6 +56,9 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"failed-group-with-a-passing-train-beside-an-unread-base": {2, "the unread base reads UNKNOWN beside the verdict a passing train disproves"},
 		"staging-holds-a-member-twice": {6, "the repeated member, the ready pull request left out, and a repeated member in the selection and in the report of each of " +
 			"the three tests"},
+		"first-run-part-with-no-cache-beside-an-unread-test-xml": {2, "the unread test.xml reads UNKNOWN beside the part's missing remote cache"},
+		"train-bep-at-another-commit-beside-an-unread-log":       {2, "the unread test.log reads UNKNOWN beside the commit its BEP names"},
+		"github-tester-group-with-a-merge-and-a-post":            {3, "the tester, the merge call and its post each FAIL"},
 	}
 	mergeCall := func(w *shadowWorld) {
 		w.journal = append(w.journal, dispatchJournalEntry{ID: 3, Staging: g, Action: mergebot.MergeIntended, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
@@ -71,7 +74,19 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
 	}
 	omitsB := "staging " + g + ": the set omits //b:b_test, which has no matching failure record at the base " + shadowBaseCommit
+	trainKeepsB := "the bot gave group " + g + " passed, but the train's full run gives failed: new failures //b:b_test"
+	baseExtra := func(w *shadowWorld, events ...string) {
+		part := w.parts["mbm-0000-1-p1"]
+		part.extra = append(append([]string{}, part.extra...), events...)
+		w.parts["mbm-0000-1-p1"] = part
+	}
 	also := map[string]string{
+		"first-run-part-with-no-cache-beside-an-unread-test-xml": "UNKNOWN: run " + g + "/1: test.xml: //a:a_test[0] is unreadable: part mbb-0001-1-p1's object " +
+			"testlogs/a/a_test/test.xml at " + stubObjects + "rk-mbb-0001-1-p1/testlogs/a/a_test/test.xml#",
+		"train-bep-at-another-commit-beside-an-unread-log": "UNKNOWN: train run " + shadowTrainRun + " was not read: its archive " +
+			"gs://train-runs/out/legion/run-1/artifacts.tar.gz lacks ordinary/testlogs/b/b_test/test.log",
+		"github-tester-group-with-a-merge-and-a-post": "FAIL: GitHub holds merge-bot check run 9 of App 42 at #101's head " + sha("a1a1") + ", a member of stage group " + g +
+			", started at 2026-12-24T10:21:00Z, before 2026-12-26T12:00:00Z: it is the post of merge journal entry 3, for stage group " + g,
 		"merge-call-beside-an-unread-first-run": "UNKNOWN: run " + g + "/1: part mbb-0001-1-p1's object bep.json at " + stubObjects + "rk-mbb-0001-1-p1/bep.json#",
 		"merge-call-beside-a-base-run-part-at-another-commit": "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1 tested " + shadowOther +
 			", so the base's failure records are unknown",
@@ -570,6 +585,72 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			}
 			w.reports[s.SHA] = kept
 		}, 1, "staging " + g + " has an accepted second run, push 2, but no push that names no target has an accepted result"},
+		{"first-run-part-with-no-cache-beside-an-unread-test-xml", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) { delete(r.BEP.Options, "remote_cache") })
+			w.failOn = "rk-mbb-0001-1-p1/testlogs/a/a_test/test.xml"
+		}, 1, "run " + g + "/1: part mbb-0001-1-p1's Bazel command names no remote cache, so it did not use the shared cache"},
+		{"train-bep-at-another-commit-beside-an-unread-log", newShadowWorldD, func(w *shadowWorld) {
+			w.train[0].bep.Commit = shadowOther
+			w.train[0].logs[shadowB][0].missing = true
+		}, 1, "train run " + shadowTrainRun + " tested " + shadowOther + ", not the staging commit " + shadowGroupCommit},
+		{"train-summary-counts-more-runs-than-results", newShadowWorldD, func(w *shadowWorld) { w.train[0].runs = map[string]int{shadowB: 2} }, 1, trainKeepsB},
+		{"train-duplicate-attempt-hides-a-missing-one", newShadowWorldD, func(w *shadowWorld) {
+			log := failedLog("base-b")
+			again := log
+			again.missing = true
+			w.train[0].logs[shadowB] = []shadowTrainLog{log, again}
+		}, 1, trainKeepsB},
+		{"train-attempt-reported-twice-stays-a-new-failure", newShadowWorldD, func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b", "base-b"}})
+			log := failedLog("base-b")
+			again := log
+			again.missing = true
+			w.train[0].logs[shadowB] = []shadowTrainLog{log, again}
+			w.train[0].runs = map[string]int{shadowB: 1}
+		}, 1, trainKeepsB},
+		{"train-timeout-in-a-second-configuration-stays-a-new-failure", newShadowWorldD, func(w *shadowWorld) {
+			w.train[0].extra = []string{
+				`{"id":{"testResult":{"label":"//b:b_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"arm"}}},"testResult":{"status":"TIMEOUT"}}`,
+				`{"id":{"testSummary":{"label":"//b:b_test","configuration":{"id":"arm"}}},"testSummary":{"overallStatus":"TIMEOUT","totalRunCount":1}}`,
+			}
+		}, 1, trainKeepsB},
+		{"part-summary-counts-more-runs-than-results", newShadowWorldB, func(w *shadowWorld) {
+			part := w.parts["mbb-0001-1-p1"]
+			part.runs = map[string]int{shadowB: 2}
+			w.parts["mbb-0001-1-p1"] = part
+		}, 1, "staging " + g + ": the set omits //b:b_test, whose failure in part mbb-0001-1-p1 the bot does not compare with the base (its BEP holds 1 distinct attempt " +
+			"of //b:b_test in configuration k8, but its summary counts 2 runs, so the bot's writer gives it no failure records)"},
+		{"set-omits-a-target-whose-base-test-is-short-in-one-of-two-configurations", newShadowWorldB, func(w *shadowWorld) {
+			baseExtra(w,
+				`{"id":{"testResult":{"label":"//b:b_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"arm"}}},"testResult":{"status":"FAILED"}}`,
+				`{"id":{"testSummary":{"label":"//b:b_test","configuration":{"id":"arm"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":2}}`)
+			trainFailsA(w)
+		}, 1, omitsB},
+		{"set-omits-a-target-built-and-run-in-a-configuration-with-no-summary", newShadowWorldB, func(w *shadowWorld) {
+			baseExtra(w,
+				`{"id":{"targetCompleted":{"label":"//b:b_test","configuration":{"id":"arm"}}},"completed":{"success":true}}`,
+				`{"id":{"testResult":{"label":"//b:b_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"arm"}}},"testResult":{"status":"FAILED"}}`)
+			trainFailsA(w)
+		}, 1, omitsB},
+		{"set-omits-a-target-whose-base-attempt-repeats", newShadowWorldB, func(w *shadowWorld) {
+			baseExtra(w, `{"id":{"testResult":{"label":"//b:b_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":"FAILED"}}`)
+			trainFailsA(w)
+		}, 1, omitsB},
+		{"set-omits-a-target-whose-base-attempt-is-below-one", newShadowWorldB, func(w *shadowWorld) {
+			baseExtra(w, `{"id":{"testResult":{"label":"//b:b_test","run":1,"shard":1,"attempt":0,"configuration":{"id":"k8"}}},"testResult":{"status":"FAILED"}}`)
+			part := w.parts["mbm-0000-1-p1"]
+			part.runs = map[string]int{shadowB: 2}
+			w.parts["mbm-0000-1-p1"] = part
+			trainFailsA(w)
+		}, 1, omitsB},
+		{"github-tester-group-with-a-merge-and-a-post", nil, func(w *shadowWorld) {
+			githubTester(w)
+			mergeCall(w)
+			post := "merge-bot-merge-3"
+			w.checks[sha("a1a1")] = []shadowCheckRun{{ID: 9, Name: "merge-bot", HeadSHA: sha("a1a1"), StartedAt: shadowTime("2026-12-24T10:21:00Z"), ExternalID: &post}}
+			w.checks[sha("a1a1")][0].App.ID = 42
+		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -737,28 +818,6 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			part.bepExit = new(0)
 			w.parts["mbb-0002-1-p2"] = part
 		}, "UNKNOWN: run " + shadowPlantedStaging + "/1: part mbb-0002-1-p2's group.exit gives 3, but its BEP ends with exit 0, so the run has no result"},
-		{"train-summary-counts-more-runs-than-results", newShadowWorldD, func(w *shadowWorld) { w.train[0].runs = map[string]int{shadowB: 2} },
-			"UNKNOWN: train part " + shadowTrainRun + ": its BEP holds 1 distinct attempt of //b:b_test in configuration k8, but its summary counts 2 runs, so //b:b_test has no records"},
-		{"train-duplicate-attempt-hides-a-missing-one", newShadowWorldD, func(w *shadowWorld) {
-			log := failedLog("base-b")
-			again := log
-			again.missing = true
-			w.train[0].logs[shadowB] = []shadowTrainLog{log, again}
-		}, "UNKNOWN: train part " + shadowTrainRun + ": its BEP holds 1 distinct attempt of //b:b_test in configuration k8, but its summary counts 2 runs, so //b:b_test has no records"},
-		{"part-summary-counts-more-runs-than-results", newShadowWorldB, func(w *shadowWorld) {
-			part := w.parts["mbb-0001-1-p1"]
-			part.runs = map[string]int{shadowB: 2}
-			w.parts["mbb-0001-1-p1"] = part
-		}, "UNKNOWN: run " + shadowGroupStaging + "/1: part mbb-0001-1-p1's BEP holds 1 distinct attempt of //b:b_test in configuration k8, but its summary counts 2 runs, so the target set is unknown"},
-		{"base-test-short-in-one-of-two-configurations", newShadowWorldB, func(w *shadowWorld) {
-			part := w.parts["mbm-0000-1-p1"]
-			part.extra = []string{
-				`{"id":{"testResult":{"label":"//b:b_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"arm"}}},"testResult":{"status":"FAILED"}}`,
-				`{"id":{"testSummary":{"label":"//b:b_test","configuration":{"id":"arm"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":2}}`,
-			}
-			w.parts["mbm-0000-1-p1"] = part
-		}, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1's BEP holds 1 distinct attempt of //b:b_test in configuration arm, but its summary counts 2 runs, " +
-			"so the base's failure records are unknown"},
 		{"base-run-with-no-result-time", newShadowWorldB, func(w *shadowWorld) { w.staging(shadowLandStaging).MainRuns[0].Build.Result.RecordedAt = nil },
 			"UNKNOWN: main's run at base " + shadowBaseCommit + " has no time of its accepted result, so the base's failure records are unknown"},
 		{"first-run-unread-with-no-second-run", newShadowWorldB, func(w *shadowWorld) {
@@ -850,6 +909,9 @@ func TestBuildShadowReplayEditsAreJudged(t *testing.T) {
 		{"a base part's BEP with no exit", newShadowWorldB, func(t *testing.T, r map[string]any) {
 			delete(stackValue(r, "base_runs", 0, "parts", 0, "bep").(map[string]any), "exit")
 		}, 3, true, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1's BEP records no exit, so the base's failure records are unknown"},
+		{"a base part with no group exit", newShadowWorldB, func(t *testing.T, r map[string]any) {
+			stackSet(r, nil, "base_runs", 0, "parts", 0, "exit")
+		}, 3, true, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1's Bazel exit was not read, so the base's failure records are unknown"},
 		{"a second push with no query and no reports", newShadowWorld, func(t *testing.T, r map[string]any) {
 			second := push(t, r, shadowPlantedStaging, 2)
 			delete(second, "query")

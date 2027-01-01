@@ -85,6 +85,7 @@ type shadowWorldTrain struct {
 	bepExit              *int
 	runs                 map[string]int
 	workspace            string
+	extra                []string
 }
 
 func trainExit(bep *bepRead) int {
@@ -474,12 +475,12 @@ func shadowArchive(t *testing.T, train shadowWorldTrain) []byte {
 		runs[label] = len(logs)
 	}
 	maps.Copy(runs, train.runs)
-	for line := range bytes.Lines(bepLinesWith(t, train.bep, bepShape{exit: exit, runs: runs, workspace: train.workspace, partial: !train.bep.Complete})) {
+	for line := range bytes.Lines(bepLinesWith(t, train.bep, bepShape{exit: exit, runs: runs, workspace: train.workspace, partial: !train.bep.Complete, extra: train.extra})) {
 		var event map[string]any
 		if err := json.Unmarshal(line, &event); err != nil {
 			t.Fatal(err)
 		}
-		if id, ok := event["id"].(map[string]any)["testResult"].(map[string]any); ok {
+		if id, ok := event["id"].(map[string]any)["testResult"].(map[string]any); ok && id["configuration"].(map[string]any)["id"] == "k8" {
 			label := id["label"].(string)
 			if logs := train.logs[label]; logs != nil {
 				for _, log := range logs {
