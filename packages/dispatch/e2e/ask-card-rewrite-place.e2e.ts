@@ -1838,6 +1838,9 @@ test("a mounted decision draws the later settled Rewrite while its room update i
       expect(second).not.toBe(first);
       await expect.poll(reads.count).toBeGreaterThan(0);
       await expect
+        .poll(threadReads.count, "the page reads the ask while it is held")
+        .toBeGreaterThan(0);
+      await expect
         .poll(async () => (await askNow(seeded.askId)).rewrite?.block_receipt?.run_at)
         .toBe(second);
       await expect.poll(room.queued).toBeGreaterThan(0);
