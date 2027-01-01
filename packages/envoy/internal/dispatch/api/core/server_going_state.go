@@ -8,7 +8,6 @@ import (
 )
 
 type ServerGoingState struct {
-	Going              GoingCatalogue       `json:"-" dispatch:"private"`
 	GoingV2            GoingCatalogue       `json:"-" dispatch:"private"`
 	GoingRunEvents     *GoingRunEventSignal `json:"-" dispatch:"private"`
 	AgentReads         http.Handler         `json:"-" dispatch:"private"`
