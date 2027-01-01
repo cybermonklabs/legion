@@ -178,12 +178,13 @@ const (
 )
 
 // restartFailedOwner starts again the failed architect that owns issue's acceptance while issue waits in its
-// acceptance with no hold. With anywhere, the architect is issue's root architect and failed for a cause no failure
-// budget counts: nothing else starts it again, so it starts again wherever the root stands, unless its task was
-// stopped. With fresh, it starts in a fresh session, as a claim whose recorded session is not its own must. Each such
-// start counts toward the claim's launch failure limit (supervise.RestartCounts), so with ranOut, where the failure
-// ran out one of the claim's failure budgets, the owner does not start again: a start would hand out a new budget,
-// and a failure that stays would spend it and start the owner again for as long as the issue is open.
+// acceptance with no hold. With anywhere, the architect is issue's root architect: nothing else starts it again, so
+// after a failure no failure budget counts it starts again wherever the root stands, unless its task was stopped.
+// With fresh, it starts in a fresh session, as a claim whose recorded session is not its own must. Each such start
+// counts toward the claim's launch failure limit (supervise.RestartCounts), so with ranOut, where the failure ran out
+// one of the claim's failure budgets, the owner does not start again (ownerRanOut, wherever a root stands): a start
+// would hand out a new budget, and a failure that stays would spend it and start the owner again for as long as the
+// issue is open.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, anywhere, ranOut, fresh bool) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
@@ -262,8 +263,6 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 		return fmt.Sprintf(" The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
 	case rootStartQueued:
 		return fmt.Sprintf(" A start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
-	case ownerRanOut:
-		return fmt.Sprintf(" It is the owner of %[1]s's acceptance, and the failure ran out its failure budget, so the daemon does not start it again. Ask a person whether to retry it or to park %[1]s.", issue.Key)
 	default:
 		return ""
 	}
