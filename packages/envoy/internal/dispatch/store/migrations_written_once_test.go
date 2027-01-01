@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"io/fs"
 	"maps"
 	"path"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const unpauseKeyFill = `update key_fill_control set paused = false`
@@ -116,13 +119,35 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
 		}
 	}
-	migrateAbove(t, database, others, latestVersion)
+	migrateStampFixtureToHead(t, database, others)
 	changeRow(t, database, unpauseKeyFill)
 	fillRowSecurityKeys(t, database)
 	requireRowSecurityExpectedKeys(t, database, tables)
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
 	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.subject_project) from events e join project_access_changes c on c.event_id = e.id
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
+}
+
+func migrateStampFixtureToHead(t *testing.T, database *Store, after int) {
+	t.Helper()
+	ctx := context.Background()
+	// Use the same role reconciliation order as a migration run. The open role
+	// needs to follow each file if it could already serve requests when the run began.
+	var openRoleServes bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from public.schema_migrations where version = $1)`,
+		openRoleMigration).Scan(&openRoleServes); err != nil {
+		t.Fatalf("read whether the fixture already serves the open role: %v", err)
+	}
+	apply := func(s *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+		_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil, openRoleServes)
+		return err
+	}
+	if err := applyAboveWith(ctx, database, shippedMigrations(t), after, latestVersion, apply); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.finishRequestRoles(ctx, database.locking); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // firstOfRequestRoles begins the migrations that put requests under row policies.
