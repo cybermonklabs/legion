@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   A run report that is sent again under its `Idempotency-Key`, while the first send still runs, gets the refusal that the
-  first send then stores. It could get `409 IDEMPOTENCY_KEY_COMMITTED`, which says that the first report landed.
+  first send then stores. It could get `409 KEY_COMMITTED`, which says that the first report landed.
 time: 2027-01-01T18:35:00Z
 custom:
   Issue: INFRA-10463
