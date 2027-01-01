@@ -170,24 +170,27 @@ export function authorLiteral(author: Actor): string {
 
 const THREADS_IN_A_STATEMENT = 1_000;
 
-export async function seedBulkReplyThreads({
-  count,
-  issueKey,
-  login = "alice",
-  olderThan = 0,
-  prefix,
-  session = THREAD_SESSION,
-}: {
-  count: number;
-  issueKey: string;
-  login?: string;
-  olderThan?: number;
-  prefix: string;
-  session?: FakeSession;
-}): Promise<void> {
+export async function seedBulkReplyThreads(
+  {
+    count,
+    issueKey,
+    login = "alice",
+    olderThan = 0,
+    prefix,
+    session = THREAD_SESSION,
+  }: {
+    count: number;
+    issueKey: string;
+    login?: string;
+    olderThan?: number;
+    prefix: string;
+    session?: FakeSession;
+  },
+  insert = insertItems
+): Promise<void> {
   for (let first = 1; first <= count; first += THREADS_IN_A_STATEMENT) {
     const last = Math.min(count, first + THREADS_IN_A_STATEMENT - 1);
-    await insertItems(`
+    await insert(`
       with roots as (
         insert into comments (issue_key, author, body, created_at)
         select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
