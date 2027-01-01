@@ -688,12 +688,17 @@ func TestAFailureIsNotChargedToATextQueuedAgainDuringItsCall(t *testing.T) {
 	}
 }
 
-func TestAKeptFailureOfADeletedItemIsForgotten(t *testing.T) {
+func TestAKeptFailureOfADeletedOrDeadItemIsForgotten(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	activateTestQueue(t, db)
 	deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity), Clock: newQueueClock(t, db)})
-	deps.unrecorded.keep([]pendingRow{{kind: "document_block", id: "gone#1", contentHash: "gone"}}, true)
+	mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model)
+		values ('document_block', 'dead#1', 'A dead text', 'dead', true, $1)`, configuredIdentity)
+	deps.unrecorded.keep([]pendingRow{
+		{kind: "document_block", id: "gone#1", contentHash: "gone"},
+		{kind: "document_block", id: "dead#1", contentHash: "dead"},
+	}, true)
 	if _, _, _, _, err := ProcessBatch(t.Context(), deps); err != nil {
 		t.Fatal(err)
 	}

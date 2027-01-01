@@ -135,6 +135,18 @@ func TestTheDropScriptIsSectionThreesList(t *testing.T) {
 	}
 	compareCatalogLists(t, catalogDifference(before, after), want)
 	compareCatalogLists(t, catalogDifference(after, before), nil)
+
+	var tables []string
+	for _, step := range retiredUpkeepSteps {
+		tables = append(tables, retiredUpkeepTables(step)...)
+	}
+	var left []string
+	if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(step), '{}') `+fromKeyFillStepsLeft, keyFillStepsOver(tables)).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("kepttriggers/drop.sql leaves the key fill of %q to run without its table", left)
+	}
 }
 
 func TestTheUpkeepTriggersAreCaAfterCommitsList(t *testing.T) {
