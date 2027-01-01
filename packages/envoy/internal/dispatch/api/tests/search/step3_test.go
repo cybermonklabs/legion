@@ -1,0 +1,845 @@
+//go:build testhooks
+
+package search_test
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type step3Form struct {
+	name string
+	form *searchkit.Step3Form
+}
+
+var step3Forms = []step3Form{
+	{"today", nil},
+	{"P 0.5 kB", &searchkit.Step3Form{Cut: 500, PiecesFrom: 20, RowsFrom: 3}},
+	{"P 2 kB", &searchkit.Step3Form{Cut: 2000, PiecesFrom: 20, RowsFrom: 3}},
+	{"P 8 kB", &searchkit.Step3Form{Cut: 8000, PiecesFrom: 20, RowsFrom: 20}},
+}
+
+type step3Search struct {
+	n      int
+	row    string
+	failed bool
+	target string
+	words  string
+}
+
+type step3Run struct {
+	n             int
+	row           string
+	failed        bool
+	form          string
+	cold          bool
+	together      int
+	turn          int
+	ms            float64
+	status        int
+	answer        string
+	total         int
+	read          int64
+	readMS        float64
+	again         bool
+	startedAtUnix int64
+}
+
+type step3Bench struct {
+	t       *testing.T
+	pool    *pgxpool.Pool
+	handler http.Handler
+	quick   bool
+	slow    bool
+	flood   string
+	out     *os.File
+	runs    []step3Run
+}
+
+func (b *step3Bench) exec(what, sql string, args ...any) {
+	b.t.Helper()
+	started := time.Now()
+	if _, err := b.pool.Exec(b.t.Context(), sql, args...); err != nil {
+		b.t.Fatalf("%s: %v", what, err)
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		b.t.Logf("%s: %.0f s", what, took.Seconds())
+	}
+}
+
+func step3One[V any](b *step3Bench, what, sql string, args ...any) V {
+	b.t.Helper()
+	var value V
+	if err := b.pool.QueryRow(b.t.Context(), sql, args...).Scan(&value); err != nil {
+		b.t.Fatalf("%s: %v", what, err)
+	}
+	return value
+}
+
+func step3List[V any](b *step3Bench, what, sql string, args ...any) []V {
+	b.t.Helper()
+	rows, err := b.pool.Query(b.t.Context(), sql, args...)
+	if err != nil {
+		b.t.Fatalf("%s: %v", what, err)
+	}
+	values, err := pgx.CollectRows(rows, pgx.RowTo[V])
+	if err != nil {
+		b.t.Fatalf("%s: %v", what, err)
+	}
+	return values
+}
+
+const step3Tables = `
+	create unlogged table proof.piece_@ (artifact_id uuid not null, piece int not null, span smallint not null, body tsvector not null);
+	create unlogged table proof.list_@ (artifact_id uuid not null, number int not null, pieces int[] not null, starts smallint[] not null);
+	create function proof.rebuilt_@(p_artifact uuid, p_number int) returns tsvector language plpgsql stable parallel safe as $$
+	declare acc tsvector := ''; reached int := 0; gap int; r record;
+	begin
+	  for r in select u.start::int as start, p.span::int as span, p.body from proof.list_@ l cross join lateral unnest(l.pieces, l.starts) with ordinality u(piece, start, ord)
+	             join proof.piece_@ p on p.artifact_id = l.artifact_id and p.piece = u.piece where l.artifact_id = p_artifact and l.number = p_number order by u.ord loop
+	    gap := r.start - reached;
+	    if gap > 0 then acc := acc || ts_delete((E'\x01:' || gap)::tsvector || r.body, E'\x01'); else acc := acc || r.body; end if;
+	    reached := least(r.start + r.span, 16383);
+	  end loop;
+	  return acc;
+	end $$`
+
+const step3Words = `
+	create unlogged table proof.words (lexeme text collate "C" not null, artifact_id uuid not null, first int not null, last int not null);
+	create function proof.lexemes(q tsquery) returns text[] language sql immutable parallel safe as $$
+	  select coalesce(array_agg(distinct replace(replace(m[1], '''''', ''''), '\\', '\')), '{}') from regexp_matches(q::text, '''((?:[^'']|'''')+)''', 'g') m $$;
+	create function proof.anyword(q tsquery) returns tsquery language sql immutable parallel safe as $$
+	  select string_agg(distinct '''' || m[1] || '''', ' | ')::tsquery from regexp_matches(q::text, '''((?:[^'']|'''')+)''', 'g') m $$`
+
+func (b *step3Bench) build(workers int) {
+	b.t.Helper()
+	gaps := step3One[int64](b, "documents whose versions aren't numbered 1, 2, 3, ...", `select count(*) from (select 1 from public.artifact_versions group by artifact_id having max(number) <> count(*) or min(number) <> 1) g`)
+	behind := step3One[int64](b, "documents whose search row isn't the newest version", `select count(*) from public.document_search d join (select artifact_id, max(number) as number from public.artifact_versions group by 1) v using (artifact_id) where v.number <> d.number`)
+	b.t.Logf("documents with a gap in their version numbers: %d; with a search row that isn't the newest version: %d", gaps, behind)
+	b.exec("the schema", `drop schema if exists proof cascade; create schema proof`)
+	b.exec("the words' table", step3Words)
+	for _, form := range step3Cuts {
+		b.exec("the pieces' tables", strings.ReplaceAll(step3Tables, "@", strconv.Itoa(form.cut)))
+	}
+	started := time.Now()
+	count, err := step3Build(b.t.Context(), b.pool, workers, 20, 3)
+	if err != nil {
+		b.t.Fatalf("cut the stored vectors: %v", err)
+	}
+	var memory runtime.MemStats
+	runtime.ReadMemStats(&memory)
+	b.t.Logf("cut in %.1f s by %d workers: %+v; this process holds %d MB from the system", time.Since(started).Seconds(), workers, count, memory.Sys>>20)
+	started = time.Now()
+	keys := []string{`alter table proof.words add primary key (lexeme, artifact_id)`}
+	for _, form := range step3Cuts {
+		keys = append(keys, fmt.Sprintf(`alter table proof.piece_%d add primary key (artifact_id, piece)`, form.cut), fmt.Sprintf(`alter table proof.list_%d add primary key (artifact_id, number)`, form.cut))
+	}
+	for _, key := range keys {
+		b.exec(key, `set maintenance_work_mem = '1GB'; `+key+`; reset maintenance_work_mem`)
+	}
+	for _, table := range step3List[string](b, "the tables", `select format('%I.%I', schemaname, tablename) from pg_tables where schemaname = 'proof' order by 1`) {
+		b.exec("vacuum "+table, `vacuum (analyze) `+table)
+	}
+	b.exec("write every page", `checkpoint`)
+	b.t.Logf("keys and statistics in %.1f s", time.Since(started).Seconds())
+	for _, size := range step3List[string](b, "the sizes", `select format('%s: %s rows, %s MB and %s MB of indexes', c.relname, c.reltuples::bigint, pg_table_size(c.oid) >> 20, pg_indexes_size(c.oid) >> 20)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'proof' and c.relkind = 'r' order by c.relname`) {
+		b.t.Log(size)
+	}
+}
+
+// wrong names the versions, of most drawn at random, that don't come back from their pieces.
+func (b *step3Bench) wrong(cut, most int) []string {
+	b.t.Helper()
+	return step3List[string](b, "compare the rebuilt vectors", fmt.Sprintf(`select l.artifact_id || ' ' || l.number from (select artifact_id, number from proof.list_%[1]d order by random() limit %[2]d) l
+		join public.artifact_versions v using (artifact_id, number) where proof.rebuilt_%[1]d(l.artifact_id, l.number) is distinct from v.search`, cut, most))
+}
+
+func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
+	b.t.Helper()
+	run := step3Run{n: search.n, row: search.row, failed: search.failed, form: form.name, together: 1, startedAtUnix: time.Now().Unix()}
+	started := time.Now()
+	response := apitest.DispatchRequest(b.t, b.handler, http.MethodGet, search.target, nil, "alice")
+	run.ms, run.status = float64(time.Since(started).Microseconds())/1000, response.Code
+	if response.Code != http.StatusOK {
+		return run
+	}
+	answer := map[string]any{}
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		b.t.Errorf("search %d in %s: %v", search.n, form.name, err)
+		return run
+	}
+	for _, member := range []string{"took_ms", "search_id"} {
+		delete(answer, member)
+	}
+	if total, is := answer["total"].(float64); is {
+		run.total = int(total)
+	}
+	same, _ := json.Marshal(answer)
+	sum := sha256.Sum256(same)
+	run.answer = fmt.Sprintf("%x", sum[:6])
+	return run
+}
+
+func (b *step3Bench) keep(run step3Run) {
+	b.runs = append(b.runs, run)
+	fmt.Fprintf(b.out, "%d,%s,%t,%s,%t,%d,%d,%t,%.2f,%d,%s,%d,%d,%.1f\n", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.again, run.ms, run.status, run.answer, run.total, run.read, run.readMS)
+}
+
+func (b *step3Bench) disk() (read int64, ms float64) {
+	b.t.Helper()
+	if err := b.pool.QueryRow(b.t.Context(), `select blks_read, blk_read_time from pg_stat_database where datname = current_database()`).Scan(&read, &ms); err != nil {
+		b.t.Fatalf("the pages read from disk: %v", err)
+	}
+	return read, ms
+}
+
+// empty drops the database's pages from PostgreSQL's cache and then from the operating system's. The command is fixed, and its
+// file names come from pg_relation_filepath alone.
+func (b *step3Bench) empty() {
+	b.t.Helper()
+	if !b.quick && !b.slow {
+		return
+	}
+	b.exec("empty PostgreSQL's cache", `select pg_buffercache_evict_all()`)
+	if b.slow {
+		b.exec("read more than the machine's memory", `select pg_prewarm($1::regclass, 'read')`, b.flood)
+		return
+	}
+	b.exec("empty the operating system's cache", `do $$
+		declare path text;
+		begin
+		  for path in select pg_relation_filepath(c.oid) || case when part = 0 then '' else '.' || part end
+		                from pg_class c cross join lateral generate_series(0, (pg_relation_size(c.oid) - 1) / 1073741824) part
+		               where c.relkind in ('r', 'i', 't', 'm') and not c.relisshared and pg_relation_size(c.oid) > 65536 and pg_relation_filepath(c.oid) is not null loop
+		    execute format('copy pg_temp.dropped from program %L', 'dd if=' || path || ' iflag=nocache count=0 2>/dev/null');
+		  end loop;
+		end $$`)
+}
+
+func (b *step3Bench) cold(search step3Search, form step3Form, turn int, again bool) step3Run {
+	b.t.Helper()
+	b.empty()
+	time.Sleep(1100 * time.Millisecond)
+	read, ms := b.disk()
+	searchkit.UseStep3Form(form.form)
+	run := b.ask(search, form)
+	time.Sleep(50 * time.Millisecond)
+	after, afterMS := b.disk()
+	run.cold, run.turn, run.again, run.read, run.readMS = true, turn, again, after-read, afterMS-ms
+	b.keep(run)
+	return run
+}
+
+func step3Turned(at int) []step3Form {
+	forms := slices.Clone(step3Forms)
+	return append(forms[at%len(forms):], forms[:at%len(forms)]...)
+}
+
+func (b *step3Bench) alone(searches []step3Search) {
+	b.t.Helper()
+	started := time.Now()
+	for _, search := range searches {
+		for _, form := range step3Turned(search.n) {
+			turns := 2
+			if form.form == nil {
+				turns = 4
+			}
+			if search.failed {
+				turns = 1
+			}
+			searchkit.UseStep3Form(form.form)
+			b.ask(search, form)
+			for turn := range turns {
+				run := b.ask(search, form)
+				run.turn = turn
+				b.keep(run)
+			}
+		}
+	}
+	b.t.Logf("one at a time, warm: %.0f s", time.Since(started).Seconds())
+}
+
+func (b *step3Bench) aloneCold(searches []step3Search) {
+	b.t.Helper()
+	started := time.Now()
+	for _, search := range searches {
+		ran := map[string]step3Run{}
+		for _, form := range step3Turned(search.n) {
+			ran[form.name] = b.cold(search, form, 0, false)
+		}
+		if search.failed {
+			continue
+		}
+		second := b.cold(search, step3Forms[0], 1, false)
+		slowest := max(ran["today"].ms, second.ms)
+		for _, form := range step3Forms[1:] {
+			if ran[form.name].ms > slowest {
+				b.cold(search, form, 1, true)
+			}
+		}
+	}
+	b.t.Logf("one at a time, cold: %.0f s", time.Since(started).Seconds())
+}
+
+func (b *step3Bench) together(searches []step3Search, form step3Form, turn int, cold bool) {
+	b.t.Helper()
+	if cold {
+		b.empty()
+	}
+	searchkit.UseStep3Form(form.form)
+	started := time.Now()
+	work, mu, group := make(chan step3Search), sync.Mutex{}, sync.WaitGroup{}
+	for range 8 {
+		group.Go(func() {
+			for search := range work {
+				run := b.ask(search, form)
+				run.turn, run.together, run.cold = turn, 8, cold
+				mu.Lock()
+				b.keep(run)
+				mu.Unlock()
+			}
+		})
+	}
+	for _, search := range searches {
+		work <- search
+	}
+	close(work)
+	group.Wait()
+	b.t.Logf("eight at a time, cold=%t, %s, turn %d: %.0f s", cold, form.name, turn, time.Since(started).Seconds())
+}
+
+// differing names the searches that answer otherwise in one of the forms than in today's.
+func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (different []int, answered int) {
+	b.t.Helper()
+	for _, search := range searches {
+		searchkit.UseStep3Form(nil)
+		today := b.ask(search, step3Forms[0])
+		if today.status == http.StatusOK && today.total > 0 {
+			answered++
+		}
+		for _, form := range forms {
+			searchkit.UseStep3Form(form.form)
+			if run := b.ask(search, form); run.status == http.StatusOK && today.status == http.StatusOK && run.answer != today.answer || run.status != http.StatusOK && today.status == http.StatusOK {
+				different = append(different, search.n)
+				break
+			}
+		}
+	}
+	return different, answered
+}
+
+func step3Middle(values []float64) float64 {
+	values = slices.Sorted(slices.Values(values))
+	return (values[(len(values)-1)/2] + values[len(values)/2]) / 2
+}
+
+func step3Slowest(values []float64) float64 {
+	values = slices.Sorted(slices.Values(values))
+	values = values[max(0, len(values)-3):]
+	sum := 0.0
+	for _, value := range values {
+		sum += value
+	}
+	return sum / float64(len(values))
+}
+
+// judge prints, for each way of running and each row, today's time and each form's, and lists the single searches that got slower.
+func (b *step3Bench) judge() {
+	type key struct {
+		cold     bool
+		together int
+		row      string
+		failed   bool
+	}
+	times, keys := map[key]map[string]map[int][]step3Run{}, []key{}
+	for _, run := range b.runs {
+		k := key{run.cold, run.together, run.row, run.failed}
+		if times[k] == nil {
+			times[k] = map[string]map[int][]step3Run{}
+			keys = append(keys, k)
+		}
+		if times[k][run.form] == nil {
+			times[k][run.form] = map[int][]step3Run{}
+		}
+		times[k][run.form][run.n] = append(times[k][run.form][run.n], run)
+	}
+	slices.SortFunc(keys, func(a, b key) int {
+		return cmp.Or(a.together-b.together, strings.Compare(fmt.Sprint(a.cold, a.failed, a.row), fmt.Sprint(b.cold, b.failed, b.row)))
+	})
+	for _, k := range keys {
+		middle, slowest, spread := map[string]float64{}, map[string]float64{}, map[string][2]float64{}
+		line := fmt.Sprintf("cold=%-5t together=%d failed=%-5t %-14s", k.cold, k.together, k.failed, k.row)
+		for _, form := range step3Forms {
+			each, byTurn, ended, lost := []float64{}, map[int][]float64{}, 0, 0
+			for n, runs := range times[k][form.name] {
+				own := []float64{}
+				for _, run := range runs {
+					own, byTurn[run.turn] = append(own, run.ms), append(byTurn[run.turn], run.ms)
+				}
+				each = append(each, step3Middle(own))
+				if runs[0].status != http.StatusOK {
+					ended++
+					if today := times[k]["today"][n]; len(today) > 0 && today[0].status == http.StatusOK {
+						lost++
+					}
+				}
+			}
+			if len(each) == 0 {
+				continue
+			}
+			middle[form.name], slowest[form.name] = step3Middle(each), step3Slowest(each)
+			if form.form == nil {
+				middles, slows := []float64{}, []float64{}
+				for _, own := range byTurn {
+					if len(own) == len(each) {
+						middles, slows = append(middles, step3Middle(own)), append(slows, step3Slowest(own))
+					}
+				}
+				spread["today"] = [2]float64{slices.Max(middles) - slices.Min(middles), slices.Max(slows) - slices.Min(slows)}
+				line += fmt.Sprintf(" | today, %d searches: middle %.0f (+-%.0f) ms, three slowest %.0f (+-%.0f), no answer %d", len(each), middle["today"], spread["today"][0], slowest["today"], spread["today"][1], ended)
+				continue
+			}
+			mark := ""
+			if middle[form.name] > middle["today"]+spread["today"][0] || slowest[form.name] > slowest["today"]+spread["today"][1] {
+				mark = " SLOWER"
+			}
+			line += fmt.Sprintf(" | %s: %.0f, %.0f, no answer %d, of them today answers %d%s", form.name, middle[form.name], slowest[form.name], ended, lost, mark)
+		}
+		b.t.Log(line)
+		for _, form := range step3Forms[1:] {
+			for n, runs := range times[k][form.name] {
+				today := []float64{}
+				for _, run := range times[k]["today"][n] {
+					today = append(today, run.ms)
+				}
+				own := []float64{}
+				for _, run := range runs {
+					own = append(own, math.Round(run.ms))
+				}
+				if len(today) > 0 && slices.Min(own) > slices.Max(today)+max(1, slices.Max(today)-slices.Min(today)) {
+					b.t.Logf("  slower: search %d in %s takes %v ms, today %.0f to %.0f", n, form.name, own, slices.Min(today), slices.Max(today))
+				}
+			}
+		}
+	}
+}
+
+const step3Grow = `
+	create schema grown;
+	create unlogged table grown.piece (like proof.piece_@ including all); create unlogged table grown.list (like proof.list_@ including all); create unlogged table grown.words (like proof.words including all);
+	create table grown.drawn as select l.artifact_id, l.number, v.created_at from proof.list_@ l join public.artifact_versions v using (artifact_id, number)
+	 where l.artifact_id in (select artifact_id from (select artifact_id, sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by 1) d where so_far <= $1 or so_far = (select min(so_far) from (select sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by artifact_id) m));
+	create table grown.born as select d.artifact_id, u.piece, min(d.number) as number from grown.drawn d join proof.list_@ l using (artifact_id, number) cross join lateral unnest(l.pieces) u(piece) group by 1, 2;
+	create index on grown.born (artifact_id, number);
+	create table grown.held as select w.* from proof.words w where w.artifact_id in (select artifact_id from grown.drawn);
+	create index on grown.held (artifact_id, first); create index on grown.held (artifact_id, last);
+	analyze grown.drawn; analyze grown.born; analyze grown.held;
+	create procedure grown.save() language plpgsql as $$
+	declare v record; begin
+	  for v in select * from grown.drawn order by created_at, artifact_id, number loop
+	    insert into grown.piece select p.* from grown.born b join proof.piece_@ p using (artifact_id, piece) where b.artifact_id = v.artifact_id and b.number = v.number;
+	    insert into grown.list select * from proof.list_@ where artifact_id = v.artifact_id and number = v.number;
+	    insert into grown.words select lexeme, artifact_id, first, 2147483647 from grown.held where artifact_id = v.artifact_id and first = v.number;
+	    update grown.words g set last = h.last from grown.held h where h.artifact_id = v.artifact_id and h.last = v.number - 1 and g.artifact_id = h.artifact_id and g.lexeme = h.lexeme;
+	    commit;
+	  end loop;
+	end $$`
+
+// grow writes the forms of some documents version by version, and compares their size with the same rows written at once.
+func (b *step3Bench) grow(versions int) {
+	b.t.Helper()
+	for _, form := range step3Cuts {
+		b.exec("the growing tables' schema", `drop schema if exists grown cascade`)
+		for _, statement := range strings.SplitAfter(strings.ReplaceAll(step3Grow, "@", strconv.Itoa(form.cut)), ";\n") {
+			if strings.Contains(statement, "$1") {
+				statement = strings.ReplaceAll(statement, "$1", strconv.Itoa(versions))
+			}
+			if strings.Contains(statement, "create procedure") {
+				break
+			}
+			b.exec("the growing tables", statement)
+		}
+		whole := strings.ReplaceAll(step3Grow, "@", strconv.Itoa(form.cut))
+		b.exec("the saving procedure", whole[strings.Index(whole, "create procedure"):])
+		started := time.Now()
+		b.exec("save version by version", `call grown.save()`)
+		took := time.Since(started)
+		for _, table := range []string{"piece", "list", "words"} {
+			b.exec("the same rows at once", fmt.Sprintf(`create unlogged table grown.fresh_%[1]s (like grown.%[1]s including all); insert into grown.fresh_%[1]s select * from grown.%[1]s order by 1, 2`, table))
+			b.exec("vacuum", `vacuum grown.`+table)
+			b.t.Logf("grown, %d bytes aimed at, %s: %s", form.cut, table, step3One[string](b, "its size", fmt.Sprintf(`select format('%%s versions; table %%s kB, at once %%s kB; indexes %%s kB, at once %%s kB', (select count(*) from grown.drawn),
+				pg_table_size('grown.%[1]s') >> 10, pg_table_size('grown.fresh_%[1]s') >> 10, pg_indexes_size('grown.%[1]s') >> 10, pg_indexes_size('grown.fresh_%[1]s') >> 10)`, table)))
+		}
+		b.t.Logf("grown, %d bytes aimed at: saved in %.1f s", form.cut, took.Seconds())
+	}
+	b.exec("drop the growing tables", `drop schema grown cascade`)
+}
+
+const step3Text = `
+	create table public.step3_word (i int primary key, w text not null);
+	insert into public.step3_word select i - 1, w from unnest($1::text[]) with ordinality u(w, i);
+	create function public.step3_part(d int, p int, n int) returns text language sql stable as $$
+	  select string_agg(case when x.i % 7 = 3 then 'the' when x.i % 11 = 5 then 'of the' else (select w from public.step3_word where i = floor(power((hashint4extended(d * 7919 + p * 131 + x.i, e.edit) & 1048575) / 1048576.0, 3) * 400)::int) end, ' ' order by x.i)
+	    from (select coalesce(max(m), 0) as edit from generate_series(1, n) m where hashint4extended(p, d * 10007 + m) & 15 = 0) e cross join generate_series(1, 40 + (hashint4(d + p * 31) & 31)) x(i) $$;
+	create function public.step3_text(d int, n int, parts int) returns text language sql stable as $$
+	  select '# Chart ' || d || E'\n\n' || string_agg(case when p % 6 = 0 then '## Leg ' || p || E'\n\n' else '' end || public.step3_part(d, p, n), E'\n\n' order by p) from generate_series(1, parts) p $$;
+	create table public.step3_plan (d int primary key, versions int not null, parts int not null, project text not null, id uuid not null default gen_random_uuid());`
+
+const step3Save = `
+	insert into artifact_versions (artifact_id, number, markdown, created_at)
+	select p.id, n, public.step3_text(p.d, n, p.parts), $3::timestamptz + n * interval '1 microsecond' from public.step3_plan p cross join lateral generate_series(1 + floor(p.versions * $1::float8)::int, floor(p.versions * $2::float8)::int) n order by p.d, n`
+
+func step3Vocabulary() []string {
+	first, second := []string{"ba", "ko", "mi", "ru", "ta", "ve", "zo", "lu", "ne", "fi"}, []string{"lam", "dor", "nik", "pud", "rag", "sten", "vok", "bri", "kul", "mot"}
+	words := []string{}
+	for i := range 400 {
+		words = append(words, first[i%10]+second[i/10%10]+first[i/100]+"k")
+	}
+	return words
+}
+
+func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
+	t.Helper()
+	words := step3Vocabulary()
+	vectors := map[string][]float32{}
+	queries := []string{words[0], words[3], words[40], words[200], words[390], words[1] + " " + words[2], words[5] + " " + words[120], words[250] + " " + words[300],
+		`"` + words[0] + " " + words[1] + `"`, `"` + words[2] + " " + words[0] + `"`, words[4] + " -" + words[9], words[60] + ` -"` + words[0] + " " + words[1] + `"`, words[350] + " OR " + words[380], "chart " + words[10],
+		words[0] + " " + words[1] + " " + words[2] + " " + words[3], "nosuchword"}
+	for _, query := range queries {
+		vectors[query] = apitest.QueryVector()
+	}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CutStatementBound: cutRoutedStatementBound, Embedder: &apitest.FakeEmbedder{Vectors: vectors}})
+	apitest.CreateTestProject(t, handler, "STPA", "STPB", "STPC")
+	ctx := t.Context()
+	run := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	for i, statement := range strings.SplitAfter(step3Text, ";\n") {
+		if strings.TrimSpace(statement) == "" {
+			continue
+		}
+		if strings.Contains(statement, "$1::text[]") {
+			run("the made-up words", statement, words)
+			continue
+		}
+		run(fmt.Sprintf("the made-up text, part %d", i), statement)
+	}
+	run("the plan of the documents", `insert into public.step3_plan (d, versions, parts, project)
+		select d, case when d % 20 = 0 then 130 when d % 4 = 0 then 45 when d % 4 = 1 then 12 when d % 4 = 2 then 2 else 1 end, 4 + d % 17, (array['STPA', 'STPB', 'STPC'])[1 + d % 3] from generate_series(1, 160) d
+		union all select 901, 40, 420, 'STPA' union all select 902, 6, 2300, 'STPB'`)
+	run("the documents", `insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
+		select id, project, 'chart-' || d, 'chart-' || d || '.md', 'doc', '{"kind":"user","id":"alice"}', now() - interval '10 minutes' from public.step3_plan`)
+	cuts := []asof.Cut{}
+	for i, share := range [][2]float64{{0, 0.4}, {0.4, 0.75}, {0.75, 1}} {
+		from := time.Now().Add(-9 * time.Minute)
+		if i > 0 {
+			from = cuts[i-1].Time().Add(time.Millisecond)
+			apitest.AwaitDatabasePast(t, database, from.Add(10*time.Millisecond))
+		}
+		run("the versions", step3Save, share[0], share[1], from)
+		if i < 2 {
+			cuts = append(cuts, apitest.DatabaseCut(t, database))
+		}
+	}
+	apitest.FillTextVersionsPast(t, database, cuts[1])
+	rows, searches := []string{"1 under 1 hour", "2 to 1 day", "3 to 7 days", "4 to 30 days", "5 over 30 days"}, []step3Search{}
+	for _, cut := range cuts {
+		for i, query := range queries {
+			for _, scope := range []url.Values{{"kind": {"document"}}, {"project": {"STPA"}}, {}} {
+				values := url.Values{"q": {query}, "limit": {"20"}}
+				for name, value := range scope {
+					values[name] = value
+				}
+				searches = append(searches, step3Search{n: len(searches) + 1, row: rows[len(searches)%5], failed: i == 4, words: query,
+					target: testserver.WithAsOf(t, "/api/v1/search/results?"+values.Encode(), cut)})
+			}
+		}
+	}
+	return handler, database, searches
+}
+
+// step3Recorded reads the copy's own record of real searches at a past time. Their words go into the requests and nowhere else.
+func step3Recorded(b *step3Bench) []step3Search {
+	b.t.Helper()
+	rows, err := b.pool.Query(b.t.Context(), `with past as (select id, words, filters, keywords_only, page_limit, page_offset, searched_at - (filters->>'as_of')::timestamptz as back, status <> 'ok' as failed from search_records
+		 where filters ? 'as_of' and not words_cut and source <> 'answerer' and (not filters ? 'kinds' or filters->'kinds' ? 'document') and coalesce((filters->>'project_count')::int, 0) <= 10),
+		told as (select *, case when back < interval '1 hour' then '1 under 1 hour' when back < interval '1 day' then '2 to 1 day' when back < interval '7 days' then '3 to 7 days' when back < interval '30 days' then '4 to 30 days' else '5 over 30 days' end as how from past),
+		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told)
+		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset from turns where turn <= case when failed then 10 else 30 end order by 1`)
+	if err != nil {
+		b.t.Fatalf("read the recorded searches: %v", err)
+	}
+	searches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (search step3Search, err error) {
+		var filters searchkit.SearchRecordFilters
+		var keywords bool
+		var limit int
+		var offset int64
+		if err = row.Scan(&search.n, &search.row, &search.failed, &search.words, &filters, &keywords, &limit, &offset); err != nil {
+			return search, err
+		}
+		values := url.Values{"q": {search.words}, "limit": {strconv.Itoa(limit)}, "offset": {strconv.FormatInt(offset, 10)}, "as_of": {filters.AsOf}}
+		for name, value := range map[string]string{"project": strings.Join(filters.Projects, ","), "number_project": filters.NumberProject, "status": filters.Status, "author": filters.Author, "updated_since": filters.Since} {
+			if value != "" {
+				values.Set(name, value)
+			}
+		}
+		if len(filters.Kinds) > 0 {
+			values["kind"] = filters.Kinds
+		}
+		if keywords {
+			values.Set("keywords_only", "true")
+		}
+		search.target = "/api/v1/search/results?" + values.Encode()
+		return search, nil
+	})
+	if err != nil {
+		b.t.Fatalf("read the recorded searches: %v", err)
+	}
+	return searches
+}
+
+// fits compares stored vectors with production's: the file holds one artifact id, version number and md5 of the vector a line.
+func (b *step3Bench) fits(path string) {
+	b.t.Helper()
+	lines, err := os.ReadFile(path)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	rows := [][]any{}
+	for line := range strings.Lines(string(lines)) {
+		fields := strings.Split(strings.TrimSpace(line), ",")
+		number, err := strconv.Atoi(fields[1])
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		rows = append(rows, []any{fields[0], number, fields[2]})
+	}
+	b.exec("the fit's table", `drop table if exists public.step3_fit; create table public.step3_fit (id text, number int, sum text)`)
+	if _, err := b.pool.CopyFrom(b.t.Context(), pgx.Identifier{"public", "step3_fit"}, []string{"id", "number", "sum"}, pgx.CopyFromRows(rows)); err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Log("the fit: " + step3One[string](b, "the fit", `select format('%s versions of production, %s found here, %s the same', count(*), count(v.number), count(*) filter (where md5(tsvectorsend(v.search)) = f.sum))
+		from public.step3_fit f left join public.artifact_versions v on v.artifact_id = f.id::uuid and v.number = f.number`))
+}
+
+func TestStep3(t *testing.T) {
+	setting := func(name string, otherwise int) int {
+		value, err := strconv.Atoi(cmp.Or(os.Getenv(name), strconv.Itoa(otherwise)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	b, address := &step3Bench{t: t}, os.Getenv("STEP3_DSN")
+	var searches []step3Search
+	if address == "" {
+		handler, database, made := step3MadeUp(t)
+		b.handler, searches = handler, made
+		var name string
+		if err := database.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		server, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.Path = "/" + name
+		address = server.String()
+	}
+	config, err := pgxpool.ParseConfig(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workers := setting("STEP3_WORKERS", 2)
+	config.MaxConns = int32(2*workers + 2)
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `create temp table dropped (line text)`)
+		return err
+	}
+	if b.pool, err = pgxpool.NewWithConfig(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.pool.Close)
+	super := step3One[bool](b, "the login", `select rolsuper from pg_roles where rolname = current_user`)
+	b.t.Logf("PostgreSQL %s; superuser %t; shared_buffers %s", step3One[string](b, "the server", `show server_version`), super, step3One[string](b, "the cache", `show shared_buffers`))
+	if super {
+		b.exec("the time of each read", `do $$ begin execute format('alter database %I set track_io_timing = on', current_database()); end $$`)
+		b.exec("the cache's functions", `create extension if not exists pg_buffercache; create extension if not exists pg_prewarm`)
+	}
+	switch way := cmp.Or(os.Getenv("STEP3_COLD"), "quick"); {
+	case !super || way == "none":
+	case way == "slow":
+		b.slow, b.flood = true, os.Getenv("STEP3_FLOOD")
+	default:
+		b.quick = true
+	}
+	if os.Getenv("STEP3_DSN") != "" {
+		database, err := store.Open(t.Context(), address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(database.Close)
+		b.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second})
+		searches = step3Recorded(b)
+	}
+	directory := cmp.Or(os.Getenv("STEP3_OUT"), t.TempDir())
+	if b.out, err = os.Create(filepath.Join(directory, "runs.csv")); err != nil {
+		t.Fatal(err)
+	}
+	defer b.out.Close()
+	t.Logf("%d searches, %d of them failed in production", len(searches), len(slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return !s.failed })))
+	if path := os.Getenv("STEP3_FIT"); path != "" {
+		b.fits(path)
+	}
+	if os.Getenv("STEP3_BUILT") == "" {
+		b.build(workers)
+	}
+	for _, form := range step3Cuts {
+		if wrong := b.wrong(form.cut, setting("STEP3_REBUILT", 5000)); len(wrong) > 0 {
+			t.Errorf("%d versions don't come back from pieces of %d bytes, among them %v", len(wrong), form.cut, wrong[:min(5, len(wrong))])
+		}
+	}
+	different, answered := b.differing(searches, step3Forms[1:])
+	t.Logf("%d searches compared, %d of them find something today; other answers: %v", len(searches), answered, different)
+	if len(different) > 0 {
+		t.Errorf("searches %v answer otherwise in one of the forms", different)
+	}
+	if os.Getenv("STEP3_DSN") == "" {
+		b.controls(searches)
+	}
+	b.warmThenCold(searches)
+	started := time.Now()
+	b.alone(searches)
+	if b.slow {
+		rows, few := map[string]int{}, []step3Search{}
+		for _, search := range searches {
+			if rows[search.row]++; rows[search.row] <= 4 && !search.failed {
+				few = append(few, search)
+			}
+		}
+		b.aloneCold(few)
+	} else if b.quick {
+		b.aloneCold(searches)
+	}
+	finished := slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return s.failed })
+	for turn := range 3 {
+		for _, form := range step3Turned(turn) {
+			if form.form != nil && turn == 2 {
+				continue
+			}
+			asked := finished
+			if turn == 0 {
+				asked = searches
+			}
+			b.together(asked, form, turn, false)
+		}
+	}
+	if b.quick || b.slow {
+		for _, form := range step3Forms {
+			b.together(searches, form, 0, true)
+		}
+	}
+	t.Logf("all searches in %.0f s", time.Since(started).Seconds())
+	b.judge()
+	b.grow(setting("STEP3_GROW", 2000))
+}
+
+// warmThenCold shows whether a search after empty reads its pages from disk.
+func (b *step3Bench) warmThenCold(searches []step3Search) {
+	b.t.Helper()
+	if !b.quick && !b.slow {
+		b.t.Log("no cold runs: the login can't empty the cache")
+		return
+	}
+	for _, form := range step3Forms {
+		searchkit.UseStep3Form(form.form)
+		b.ask(searches[0], form)
+		time.Sleep(1100 * time.Millisecond)
+		read, _ := b.disk()
+		warm := b.ask(searches[0], form)
+		time.Sleep(50 * time.Millisecond)
+		warmRead, _ := b.disk()
+		b.exec("empty PostgreSQL's cache alone", `select pg_buffercache_evict_all()`)
+		time.Sleep(1100 * time.Millisecond)
+		halfRead, halfMS := b.disk()
+		half := b.ask(searches[0], form)
+		time.Sleep(50 * time.Millisecond)
+		halfAfter, halfAfterMS := b.disk()
+		b.empty()
+		time.Sleep(1100 * time.Millisecond)
+		coldRead, coldMS := b.disk()
+		cold := b.ask(searches[0], form)
+		time.Sleep(50 * time.Millisecond)
+		coldAfter, coldAfterMS := b.disk()
+		each := func(pages int64, ms float64) float64 { return 1000 * ms / max(1, float64(pages)) }
+		b.t.Logf("search %d in %s: warm %.1f ms, %d pages read; PostgreSQL's cache empty %.1f ms, %d pages, %.1f us each; both empty %.1f ms, %d pages, %.1f us each", searches[0].n, form.name,
+			warm.ms, warmRead-read, half.ms, halfAfter-halfRead, each(halfAfter-halfRead, halfAfterMS-halfMS), cold.ms, coldAfter-coldRead, each(coldAfter-coldRead, coldAfterMS-coldMS))
+	}
+}
+
+// controls breaks each form once, and fails where no search and no check notices it.
+func (b *step3Bench) controls(searches []step3Search) {
+	b.t.Helper()
+	b.exec("keep the lists", `create table proof.kept as select * from proof.list_500`)
+	moved := step3One[string](b, "move one piece by one", `with one as (select artifact_id, number from proof.list_500 where cardinality(starts) > 3 order by random() limit 1)
+		update proof.list_500 l set starts[2] = starts[2] + 1::smallint from one where l.artifact_id = one.artifact_id and l.number = one.number returning l.artifact_id || ' ' || l.number`)
+	if wrong := b.wrong(500, math.MaxInt32); !slices.Equal(wrong, []string{moved}) {
+		b.t.Errorf("control 1: the piece of version %s was moved by one, and the check names %v", moved, wrong)
+	} else {
+		b.t.Log("control 1: the check of the rebuilt vectors names the one version whose piece was moved")
+	}
+	b.exec("put the lists back", `truncate proof.list_500; insert into proof.list_500 select * from proof.kept; drop table proof.kept`)
+	joined := step3Form{"joined without their true starts", &searchkit.Step3Form{Cut: 500, PiecesFrom: 20, RowsFrom: 3, Control: "joined without their true starts"}}
+	if different, _ := b.differing(searches, []step3Form{joined}); len(different) == 0 {
+		b.t.Error("control 2: pieces joined without their true starts give no search another answer")
+	} else {
+		b.t.Logf("control 2: pieces joined without their true starts change the answers of %d searches", len(different))
+	}
+	lost := step3Vocabulary()[200]
+	b.exec("keep the word's rows", `create table proof.kept as select * from proof.words where lexeme = $1`, lost)
+	b.exec("lose one word", `delete from proof.words where lexeme = $1`, lost)
+	different, _ := b.differing(searches, step3Forms[1:2])
+	asked := []int{}
+	for _, search := range searches {
+		if strings.Contains(search.words, lost) {
+			asked = append(asked, search.n)
+		}
+	}
+	if len(different) == 0 || slices.ContainsFunc(different, func(n int) bool { return !slices.Contains(asked, n) }) {
+		b.t.Errorf("control 3: one word was taken from the word rows, searches %v ask for it, and %v answer otherwise", asked, different)
+	} else {
+		b.t.Logf("control 3: without one word's rows, %d of the %d searches for it answer otherwise, and no other search", len(different), len(asked))
+	}
+	b.exec("put the word back", `insert into proof.words select * from proof.kept; drop table proof.kept`)
+	if different, _ := b.differing(searches, step3Forms[1:]); len(different) > 0 {
+		b.t.Errorf("after the controls, searches %v answer otherwise", different)
+	}
+}
