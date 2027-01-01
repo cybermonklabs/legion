@@ -1,16 +1,19 @@
 kind: Fixed
 body: |-
-  When the launcher restores a file of a Claude Code session from the session database, it now
-  makes the restored name durable before the start goes on. It opens the directory before the
-  rename that puts the restored file in place, so a directory it cannot open leaves the older
-  file, and it syncs that directory after the rename. When it makes missing directories for the
-  file, it syncs the directory above each one. A launch without a claim also syncs the directory
-  of a file that already begins with its saved bytes, because an earlier start can have renamed the
-  file into place and failed before its sync. Before, a power loss right after the restore could bring
-  back the older file or lose a new directory. Only a launch without a claim can lose a record this
-  way: there the session confirms its host records on local disk. No production spawn path starts
-  such a launch today, since every spawn needs a claim, and a launch with a claim confirms each
-  record against the session database.
+  When a launch without a claim restores a file of a Claude Code session from the session
+  database, the launcher now syncs the directories on the restored file's path before the start
+  goes on. In such a launch the session confirms its host records on local disk, so the local file
+  is the only copy of what the session writes after the restore. The launcher opens the file's
+  directory before the rename that puts the restored file in place, so a directory it cannot open
+  leaves the older file. Before the rename it syncs each directory that holds a directory on the
+  path, up to the top of the mount that holds the file, also when that directory already existed;
+  after the rename it syncs the file's own directory. It syncs the same directories when the file
+  already begins with its saved bytes, or when a newer local file is kept, because an earlier start
+  can have put that file in place and failed before its syncs finished. Before, a power loss right
+  after such a restore could bring back the older file or lose a directory on its path. A launch
+  with a claim syncs no directory: it confirms each record against the session database, and its
+  next start restores from there. No production spawn path starts a launch without a claim today,
+  since every spawn needs a claim.
 time: 2027-01-01T17:20:16Z
 custom:
   Issue: INFRA-8090

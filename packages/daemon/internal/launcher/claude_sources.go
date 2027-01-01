@@ -57,7 +57,7 @@ func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error
 	if pending || whole && len(list) <= ompsessions.KeeperSourcesMaxBytes && bytes.Equal(want, entries) {
 		return nil
 	}
-	return writeRestored(f.path, want, nil)
+	return writeRestored(f.path, want, nil, k.fence == nil)
 }
 
 func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {

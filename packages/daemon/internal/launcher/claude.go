@@ -629,7 +629,10 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 				f.path, len(local), stamp(written), len(row.Content), stamp(row.Written), taken)
 			if localWins {
 				if whole := f.complete(local); len(whole) < len(local) {
-					return writeRestored(f.path, whole, nil)
+					return writeRestored(f.path, whole, nil, k.fence == nil)
+				}
+				if k.fence == nil {
+					return syncPathOf(f.path)
 				}
 				return nil
 			}
@@ -642,11 +645,11 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 				return err
 			}
 		}
-		if err := writeRestored(f.path, row.Content, rest); err != nil {
+		if err := writeRestored(f.path, row.Content, rest, k.fence == nil); err != nil {
 			return err
 		}
 	case k.fence == nil:
-		if err := syncDirectoryOf(filepath.Dir(f.path)); err != nil {
+		if err := syncPathOf(f.path); err != nil {
 			return err
 		}
 	}
@@ -1179,20 +1182,27 @@ func writeMarker(transcript string) error {
 	return marker.Close()
 }
 
-func writeRestored(path string, row, rest []byte) error {
-	if err := rolefile.MakeDirectoriesSynced(filepath.Dir(path), 0o700, syncDirectory); err != nil {
+func writeRestored(path string, row, rest []byte, alone bool) error {
+	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
 		return err
+	}
+	if alone {
+		if err := syncAbove(filepath.Dir(path)); err != nil {
+			return err
+		}
 	}
 	dirfd, name, err := rolefile.Walk(path)
 	if err != nil {
 		return err
 	}
 	defer rolefile.CloseWalked(dirfd)
-	directory, err := openDirectory(dirfd, filepath.Dir(path))
-	if err != nil {
-		return err
+	var directory *os.File
+	if alone {
+		if directory, err = openDirectory(dirfd, filepath.Dir(path)); err != nil {
+			return err
+		}
+		defer directory.Close()
 	}
-	defer directory.Close()
 	staged, err := rolefile.CreateTemp(dirfd, filepath.Dir(path), ".legion-restore-")
 	if err != nil {
 		return err
@@ -1209,6 +1219,9 @@ func writeRestored(path string, row, rest []byte) error {
 	}
 	if err == nil {
 		if err = unix.Renameat(dirfd, temporary, dirfd, name); err == nil {
+			if directory == nil {
+				return nil
+			}
 			return syncDirectory(directory)
 		}
 		err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
@@ -1227,12 +1240,40 @@ func openDirectory(dirfd int, path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-func syncDirectoryOf(path string) error {
-	directory, err := rolefile.OpenDir(path)
+func syncPathOf(path string) error {
+	if err := syncAbove(filepath.Dir(path)); err != nil {
+		return err
+	}
+	directory, err := rolefile.OpenDir(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	return errors.Join(syncDirectory(directory), directory.Close())
+}
+
+func syncAbove(dir string) error {
+	for above := filepath.Dir(dir); above != dir; dir, above = above, filepath.Dir(above) {
+		held, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		holder, err := os.Lstat(above)
+		if err != nil {
+			return err
+		}
+		heldOn, _ := fileID(held)
+		if holderOn, _ := fileID(holder); heldOn != holderOn {
+			return nil
+		}
+		directory, err := rolefile.OpenDir(above)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(syncDirectory(directory), directory.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func readHead(path string, limit int64) (head []byte, written time.Time, err error) {
