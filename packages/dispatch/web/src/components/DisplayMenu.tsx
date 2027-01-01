@@ -51,17 +51,15 @@ export function DisplayMenu({
   size,
   triggerClassName,
 }: DisplayMenuProps): ReactNode {
+  const look =
+    appearance ??
+    (triggerClassName === undefined
+      ? undefined
+      : ({ className: triggerClassName, kind: "class" } as const));
   const face =
-    appearance?.kind === "bar"
-      ? { appearance, label }
-      : {
-          appearance:
-            appearance ??
-            (triggerClassName === undefined
-              ? undefined
-              : ({ className: triggerClassName, kind: "class" } as const)),
-          label: children ?? label,
-        };
+    look === undefined || look.kind === "bar"
+      ? { appearance: look, label }
+      : { appearance: look, label: children ?? label };
   return (
     <PanelTrigger
       align={appearance?.kind === "item" ? "right" : "left"}
