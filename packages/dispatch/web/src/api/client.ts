@@ -543,7 +543,11 @@ export function isRetryableQueryError(error: unknown): boolean {
   );
 }
 
-const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const BUSY_CODES: ReadonlySet<string> = new Set([
+  "DATABASE_BUSY",
+  "REQUEST_BODIES_BUSY",
+  "REQUEST_TIMEOUT",
+]);
 const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
@@ -2509,14 +2513,6 @@ export class DispatchApiClient {
 
   getReferenceQuestions(kind: ReferenceSourceKind, id: string) {
     return this.read("/api/v1/references/questions", {}, { id, kind });
-  }
-
-  getDeliverySettings() {
-    return this.read("/api/v2/settings/delivery", {});
-  }
-
-  putDeliverySettings(input: Body<"/api/v2/settings/delivery", "put">, bounds: WriteBounds) {
-    return this.put("/api/v2/settings/delivery", {}, input, bounds);
   }
 
   getLegionDaemon(project: string) {

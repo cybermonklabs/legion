@@ -5,7 +5,9 @@ title: CI backfill
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes what it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
 It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
+It reads the heads of the open pull requests first, and [permits `ci-lane serve`](#the-order-and-when-a-run-is-complete) once it has read them.
 It writes no table of the record.
+With [`--compare`](#comparing-the-record-with-github) it reads nothing into the record, and names each place where the record differs from GitHub.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
 Run it:
@@ -20,10 +22,49 @@ Run it:
   A head whose record holds no row is left to the full run:
   a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
-Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
+Run one backfill at a time.
+A run that is started again goes on where the last one stopped, because it does not read a whole head again.
 
 The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
 It exits 2 and names the time after which it starts.
+
+## The order, and when a run is complete
+
+The run reads the installations of the GitHub App side by side, each at its own [pace](#the-pace).
+One that waits for its limit does not stop the other.
+In each installation a full run reads in this order, in each group from new to old:
+
+1. the heads of the open pull requests;
+
+2. the heads of the merged pull requests whose issue is still open;
+
+3. the heads of the other merged pull requests;
+
+4. the former heads of the open pull requests.
+
+Once the first group is read in every installation, the run waits until the CI intake has applied the answers.
+Then it records the full backfill of the activation, which [`ci-lane serve`](/legion/dispatch/server/ci-lane/) asks for, and prints:
+
+```
+ci-backfill: complete: every head of an open pull request is read, and `ci-lane serve --generation <N>` is permitted; the run goes on with the other heads
+```
+
+An installation goes on with its other groups without waiting for that, and nothing that happens there takes the record back.
+Until the run has reached a merged commit, a check there reads unread, so an issue that needs it cannot close.
+An unread commit never counts as passed.
+
+A read that failed, or an installation that the run stopped, in the first group prevents the record: the run prints `ci-backfill: not complete: <n> heads of open pull requests were not read, so this run records no full backfill`, and goes on.
+Run it again.
+
+These do not prevent it, and the run names each commit:
+
+- GitHub answers 404 for the repository or the commit, or 422 with `No commit found for SHA` for the commit (`ci-backfill: GitHub answers not found: <owner/name> <sha>: …`); any other 422 is a read that failed;
+
+- the head is still not whole after the read (`ci-backfill: head still not whole: <owner/name> <sha>`);
+
+- the head has more than 10 pages of statuses (`ci-backfill: head's status list stopped at 10 pages: <owner/name> <sha>`).
+
+With `--statuses-only` the run records no full backfill.
 
 ## Starting a run
 
@@ -46,18 +87,18 @@ Where a deployment gives that only through a cluster-admin entitlement, take the
 
 ```sh
 kubectl -n <namespace> get deployment <hostname> -o json |
-  jq -f packages/envoy/cmd/dispatch/ci-backfill-job.jq --args -- --steady-hour <owner>=<core_used> --hours <HH-HH> |
+  jq -f packages/envoy/cmd/dispatch/ci-backfill-job.jq --args -- --hours <HH-HH> |
   kubectl -n <namespace> create -f -
 ```
 
 `<namespace>` is Dispatch's namespace, and `<hostname>` names the app's Deployment.
 What follows `--args --` is the run's own arguments, the only values to fill in:
 
-- one `--steady-hour <owner>=<core_used>` for each installation whose heads the run reads ([The readings and the allowance](#the-readings-and-the-allowance));
-
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
+- `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name;
+
+- `--compare` alone, to [compare the record with GitHub](#comparing-the-record-with-github).
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.
@@ -70,50 +111,38 @@ Where the app's container sets `ENVOY_NATS_SOCKS5_PROXY`, the Job cannot reach N
 `--hours HH-HH` limits the run to those UTC hours of each day, from the first up to the second: `00-06` sends from 00:00 to 05:59, and `22-04` wraps past midnight.
 Outside the window the run sends no request, and it goes on when the window next opens.
 Without `--hours` it sends in every hour.
-Choose the hours in which the installations' own steady use is lowest, so the reading below is small and the share left to the backfill large.
+Choose the hours in which the installations' own use is lowest, because the run waits once they have used their share.
 
-## The readings and the allowance
+## The pace
 
-`--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
-Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
-Read those readings in Cloud Logging, over those days, with this query.
-It names the message under two keys, because the lines that an older build of Dispatch wrote on those days hold it in `msg` and not in `message`:
+The run sends at most one request a second for each installation.
+It waits for an installation's reset while the installation has used a share of its limit in the running hour, whoever used it:
 
-```
-(jsonPayload.message="github_rate_reading" OR jsonPayload.msg="github_rate_reading") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
-```
+- 50 % or more, before a request for the head of an open pull request;
 
-Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
-Leave out the days on which a backfill ran, and each reset within 60 minutes after a run's last call.
-Count the `core_used` of the lines of this second query, which names both keys for the same reason, by the same rule:
+- 40 % or more, before a request for any other head.
 
-```
-(jsonPayload.message="github_rate_conflict" OR jsonPayload.msg="github_rate_conflict") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.counter="core"
-```
-
-At its start the command reads each installation's limit, the `X-RateLimit-Limit` of `GET /rate_limit`, and computes the installation's allowance: 40 % of the limit less the reading.
-It refuses an installation whose allowance is zero or less, naming the reading and the limit, and reads the others.
-It keeps its own calls of each installation within the allowance in any 60 minutes, at most one a second.
-It waits for the reset while GitHub's remaining count is at or under 60 % of the limit.
+Neither share is higher, because Dispatch's own repair of lost objects stops at 55 % of the same limit ([CI repair](/legion/dispatch/server/ci-repair/)).
+It reads GitHub's count from every answer (`X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`).
 It stops an installation whose answer carries no `X-RateLimit-Limit` or `X-RateLimit-Remaining`, with `ci-backfill: <owner>: GitHub's answer carried no X-RateLimit-<name>`.
 Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`.
 
 The run's answers go to the stream that webhooks come in on, `ENVOY_NOTIFICATIONS`, which refuses every new message at its byte limit.
 So before each head and each request the run asks NATS how many bytes that stream holds, and at 55% of the limit it stops every installation, with `ci-backfill: <owner>: the stream of the answers holds <bytes> of its <limit> bytes, and a backfill stops at 55 %`.
 That is below the 60% at which the repair of lost objects stops ([CI repair](/legion/dispatch/server/ci-repair/)), because nobody waits for a backfill.
-The run then exits 1 and records no full backfill.
+The run then exits 1, and records no full backfill if heads of open pull requests are left.
 Run it again once the stream has room, which comes only as messages reach 72 hours: the next run reads the heads that are still not whole.
 
 ## The last line
 
-Once the CI intake has applied every answer the run published, the command reads each head again and prints its last line:
+Once the CI intake has applied the answers, the command looks in the record whether each head that it read is whole now.
+At the end it prints its last line:
 
 ```
-ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
+ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: limit <limit>; <owner>: limit <limit>
 ```
 
 `<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they had come to read whole since the listing.
-`<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 
@@ -133,6 +162,61 @@ a fact with no such time counts as before.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
   An exit code of 0 does not mean that the record is complete.
-  Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early no longer lowers it, and fails only heads that the run before failed too: a head whose status list is cut stays held on every run.
+  Run the backfill again while `<h>` is not 0, until a run that was not stopped early no longer lowers it, and fails only heads that the run before failed too: a head whose status list is cut stays held on every run.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
-  An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
+  An installation that was stopped is marked so after its limit, with the number of its heads the run did not read.
+  The command exits 1 if an installation was stopped or a read failed, also where it has recorded the full backfill before that.
+
+## Comparing the record with GitHub
+
+`envoy-dispatch ci-backfill --compare` shows, before Dispatch answers from its own record, where that record differs from GitHub.
+It writes nothing to the database, to NATS or to GitHub.
+It takes no other flag, needs no activation, and starts as a Job as [Starting a run](#starting-a-run) says.
+
+It takes the head of every open pull request, whole or not, in every repository that Dispatch stores one of.
+It asks GitHub for the check runs, the commit statuses and the first 100 check suites of each head with GraphQL, 20 heads to a query, and reads every further page of a head with more than 100 check runs and statuses.
+Of GitHub's GraphQL time it uses at most 10 seconds a minute, and it waits once for a rate limit that it meets.
+
+It compares the newest check run of each suite and name, by its id, status and conclusion, and the newest status of each context, by its state.
+So a rerun that the record lacks is a difference, also where it ended as the run before it.
+A result that only one side has is a difference too.
+So is a result that the record does not know for certain: the line then names the gap, such as `unresolved` or `suite_short`, or `unread` for a head of which the record holds no check.
+A suite that is still running at GitHub too is no difference, also where it has no check run yet, such as that of a workflow that waits for an approval.
+The run reads each head that differs once more a minute later, from both sides, because its event can still be on the way, and prints only what differs then:
+
+```
+ci-backfill: difference: <owner/name> #<number> <sha> check "<name>" of suite <id>: GitHub run <id> <status>/<conclusion>, record run <id> <status>/<conclusion>
+ci-backfill: difference: <owner/name> #<number> <sha> status "<context>": GitHub <state>, record nothing
+ci-backfill: head not read: <owner/name> #<number> <sha>: <why>
+```
+
+A head is not read if GitHub does not answer for it.
+The same holds if GitHub's list is not whole: it holds more or fewer results than GitHub counts for the head, or one of them twice.
+CI that goes on can change the list between two pages, so the run reads such a head once more from its first page before it says so:
+
+```
+ci-backfill: head not read: <owner/name> #<number> <sha>: GitHub's list is not whole: <n> results listed, <m> counted
+```
+
+Then it prints what the delivery receipts say was lost since the latest activation, at any commit, each with its age:
+
+- every receipt without a result that is over 10 minutes old (`ci-backfill: receipt without a result: …`); younger ones are normal while events arrive, and are only counted;
+
+- every open gap of the CI lane (`ci-backfill: open gap: …`);
+
+- whether the reader of the receipts, `dispatch-ci-receipts`, has been behind for over 10 minutes (`ci-backfill: dispatch-ci-receipts has not read every receipt for <time>`).
+  It is behind if it stands still, if it reads receipts that are that old, or if one receipt holds it up.
+  A reader that keeps up is not behind, also where new receipts come so often that it is never at rest.
+
+The last line counts the heads:
+
+```
+ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads GitHub did not answer, <c> GitHub calls
+```
+
+A head that was not read is named, counts among the heads that GitHub did not answer, and never counts as equal.
+The command exits 1 if a head differs or was not read, or if it named a loss.
+
+Some differences are right and stay.
+The record calls a head with no check run at GitHub `unread`, because it cannot know that none was lost.
+It keeps a check run that GitHub has deleted, and names it `gone`.

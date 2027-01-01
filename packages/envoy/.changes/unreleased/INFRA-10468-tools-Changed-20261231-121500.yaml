@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The tool that updates an issue sets no limit of its own on the labels that replace an issue's
+  set. The server applies the limits, and exempts the issue's own imported `repo:` label. The
+  tool that adds a blocker names `ISSUE_CYCLE`, the code Dispatch gives for blockers that close
+  a loop.
+time: 2026-12-31T12:15:00Z
+custom:
+  Issue: INFRA-10468

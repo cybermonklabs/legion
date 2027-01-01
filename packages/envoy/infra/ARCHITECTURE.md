@@ -37,6 +37,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The Job prints a digest and the deploy writes the proof, so an account that can start pods with the Job's identity can write no proof.
   The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
   It reads no EndpointSlices, though Kubernetes deprecates Endpoints for them: their names are generated, so a Role could not name the ones of one Service.
+  The Job also looks for a reader whose deliveries a store takes, or will take after the deploy.
+  Only the release that makes the stores knows which subjects they will take, and it can be another one than the comparison's.
+  So an init container of the Job asks that release's own `envoy-infra`, in the image of the Job that makes the stores.
+  It always succeeds, because the deploy reads the log of the comparison alone: a container that failed before it would end the Job with no reason that the deploy can show.
 
 - From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
@@ -67,6 +71,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could stop what runs in the cluster and none of its inputs shows it.
   It asks in a preview too, once the preview knows the kubeconfig, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
   `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
+  The hook of `gcp/clusteredhub_proofs.go`, on a hub with accounts, is the second case, and asks in an update alone: Pulumi runs no hook in a preview.
+  It needs `update` on the ConfigMap of the proof too, because no proof may stand while a server changes.
 
 - A kubeconfig that `gcp:Dispatch` renders, or that `gcp:ClusteredNatsHub` renders from `gkeCluster`, reaches the component's Kubernetes provider plain (`pulumi.Unsecret`), also where the CA certificate came as a secret.
   A preview's event log writes a secret provider input as `[secret]`, so a reader of the log, such as a check that names the cluster that a refused Kubernetes write goes to, can read only a plain kubeconfig.
@@ -130,12 +136,15 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Except in a hold that is `held`, it also refuses while an old client is left.
   A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
-- The provider's account gate compares after the hub's StatefulSet is written, and the hub component takes the proofs away before that write, by a resource hook.
+- The provider's account gate compares after the hub's StatefulSet is written, and the component of a hub with accounts takes the proof away before that write, by a resource hook.
+  A hub without accounts has neither: a proof in its namespace is another hub's, so its deploy must not touch it.
   A resource before the StatefulSet could not do it: it would run in each update, also in one that changes no server, and the proof would be gone with nothing to compare.
   The hook does not run where Pulumi writes nothing, and its failure stops the write.
   The gate's state is the StatefulSet's UID and generation at the last pass, not a hash of the template, because a template that comes back after another one is a new generation, and a server can still run what was between.
   The Job that makes the stores shows by an annotation of its pod template what it was told to make, which cannot change in place, so the gate needs no record of its own to know that this work was done.
   Its state holds the Job of the last pass all the same: a deploy that was killed before it replaced that Job leaves the one of before, which has succeeded, and the way back to it is a change.
+  Its state also holds the mark of the run that passed, which stands beside the proof: a deploy that was killed before Pulumi saved that state leaves a proof that the state does not know, and the next deploy compares.
+  The component refuses the hub's own session listener beside accounts, because the listener starts with the servers and makes the stream of all messages, or waits for it, before the gate can compare.
   A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
 
 - The census reads writer holds through the broker, not its database.

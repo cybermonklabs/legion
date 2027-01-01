@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -38,13 +37,12 @@ const (
 	// object's version where a write changes nothing, so without the value two runs that both find no
 	// LayoutKey would hold one version, and the older could write its proof after the newer one failed.
 	LayoutRunKey = "layout-run"
-	// ApartKey is the key of a second proof, that no client is left in the global account but those of the
-	// hub itself. It counts only while LayoutKey is the digest of the hub's file.
-	ApartKey = "apart"
 )
 
 // ErrDiffers marks the refusal of a hub of which a server runs other accounts than the file declares,
-// or another file. Every other error of Compare and Prove says that the comparison could not be made.
+// or another file. natscensus.ErrStoredReader marks that of a hub on which a store takes what a reader
+// delivers. One error can be both. Every other error of Compare and Prove says that the comparison could
+// not be made.
 var ErrDiffers = errors.New("natsproof: a server does not run the accounts of the hub's file")
 
 // Hub is what a comparison reads of a hub. Servers are the names of its servers. File is the auth.conf
@@ -62,6 +60,16 @@ type Hub struct {
 	pause time.Duration
 }
 
+// Look is how a comparison looks for a reader that delivers to a subject that a store of its own account
+// takes: the store stores each delivery anew, and the reader delivers it again, without end. Stores are the
+// stores of the hub with the subjects that each takes after the deploy, as natscensus.FindStoredReaders
+// takes them. Read is each server's answer about its JetStream, as natscensus.ReadMonitoredStores gives it. In
+// each reading it runs after Hub.Read, and only where that gave no error, so it can rest on what Hub.Read found.
+type Look struct {
+	Stores []natscensus.Store
+	Read   func(ctx context.Context) ([]natscensus.JSZ, error)
+}
+
 // Proofs reads and writes ProofsConfigMap. Update replaces the object's data and gives back the object
 // as it then is. It refuses where the object's version is no longer object.Version, as Kubernetes
 // does for an update that carries a resourceVersion.
@@ -76,14 +84,10 @@ type ConfigMap struct {
 	Data    map[string]string
 }
 
-var proofKeys = []string{LayoutKey, ApartKey}
-
-// HoldsProof is whether LayoutKey or ApartKey stands in c.
+// HoldsProof is whether LayoutKey stands in c.
 func (c ConfigMap) HoldsProof() bool {
-	return slices.ContainsFunc(proofKeys, func(key string) bool {
-		_, stands := c.Data[key]
-		return stands
-	})
+	_, stands := c.Data[LayoutKey]
+	return stands
 }
 
 const defaultPause = time.Second
@@ -122,14 +126,24 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // reload and no answer shows, such as a limit of $SYS. A server that has started on the file kept
 // nothing. Compare needs a directory for temporary files.
 //
-// An error names each server, account and kind of difference, and no subject, since a crossing's can
-// hold a reply address, a project or a machine.
-func Compare(ctx context.Context, hub Hub) (digest string, err error) {
+// After each reading Compare looks for readers with look, and refuses a hub on which a store takes what a
+// reader delivers, now or after the deploy. A look counts only where every server answered it from the same
+// start as it answered about its accounts, since a direct reader is known to one server alone. A reader
+// needs no second look to be refused. Where a look does not count, Compare reads again, but for a hub that
+// it refuses anyway for a difference that two readings have shown. A server that has gone and that JetStream
+// still counts is no obstacle: a complete reading shows that it does not run.
+//
+// An error names each server, account and kind of difference, and each store with the number of its
+// readers. It names no subject and no reader, since these can hold a reply address, a project or a machine.
+func Compare(ctx context.Context, hub Hub, look Look) (digest string, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return "", errors.New("natsproof: the comparison needs a context with a deadline, until which it waits for each server to run the hub's file")
 	}
 	if len(hub.Servers) == 0 {
 		return "", errors.New("natsproof: could not compare: the hub has no server")
+	}
+	if look.Read == nil || len(look.Stores) == 0 {
+		return "", errors.New("natsproof: could not compare: the look at the readers names no store, or cannot read the servers' stores")
 	}
 	file, err := hub.File(ctx)
 	if err != nil {
@@ -144,6 +158,11 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 	for {
 		read, failure := hub.Read(ctx)
 		next := declared.judge(hub.Servers, read, failure)
+		if failure == nil {
+			var answers []natscensus.JSZ
+			answers, failure = look.Read(ctx)
+			next.look(hub.Servers, read, look.Stores, answers, failure)
+		}
 		cutOff := ctx.Err() != nil && errors.Is(failure, ctx.Err())
 		if cutOff && len(readings) > 0 {
 			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
@@ -170,67 +189,65 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 // removes the key first, before it reads anything of the hub, so the key stands only where the last
 // comparison passed: a file can come back after another one that a server never took, and an old proof
 // of it with it. A run that began before another one cannot write once the other has begun.
-func Prove(ctx context.Context, hub Hub) (digest string, err error) {
-	version, err := Remove(ctx, hub.Proofs)
+func Prove(ctx context.Context, hub Hub, look Look) (digest string, err error) {
+	run, err := Remove(ctx, hub.Proofs)
 	if err != nil {
 		return "", err
 	}
-	if digest, err = Compare(ctx, hub); err != nil {
+	if digest, err = Compare(ctx, hub, look); err != nil {
 		return "", err
 	}
-	if err := Write(ctx, hub.Proofs, version, digest); err != nil {
+	if err := Write(ctx, hub.Proofs, run, digest); err != nil {
 		return "", err
 	}
 	return digest, nil
 }
 
-// Remove takes the proof out of ProofsConfigMap, for the start of a run, and returns the version that
-// the run's Write names.
-func Remove(ctx context.Context, proofs Proofs) (version string, err error) {
+// Remove takes the proof out of ProofsConfigMap, for the start of a run, and returns the value that it gave
+// LayoutRunKey. The run's Write names it, and it stands beside the proof of this run for as long as that.
+func Remove(ctx context.Context, proofs Proofs) (run string, err error) {
 	object, err := proofs.Get(ctx)
 	if err != nil {
 		return "", fmt.Errorf("natsproof: remove the proof: read %s: %w", ProofsConfigMap, err)
 	}
-	if object, err = takeOut(ctx, proofs, object, LayoutKey); err != nil {
+	if object, err = takeOut(ctx, proofs, object); err != nil {
 		return "", fmt.Errorf("natsproof: remove the proof from %s: %w", ProofsConfigMap, err)
 	}
 	if object.Version == "" {
 		return "", fmt.Errorf("natsproof: remove the proof: %s has no version, so no write of the proof could be refused", ProofsConfigMap)
 	}
-	return object.Version, nil
+	return object.Data[LayoutRunKey], nil
 }
 
-// Withdraw takes LayoutKey and ApartKey out of ProofsConfigMap, for a hub whose servers are about to
-// restart: neither proof says anything of a server that has restarted. A run whose Remove came before it
-// cannot write its proof any more. It writes nothing where neither key stands and no run ever began.
+// Withdraw takes LayoutKey out of ProofsConfigMap, for a hub whose servers are about to restart: the proof
+// says nothing of a server that has restarted. A run whose Remove came before it cannot write its proof any
+// more. It writes nothing where the key does not stand and no run ever began.
 func Withdraw(ctx context.Context, proofs Proofs) error {
 	object, err := proofs.Get(ctx)
 	if err != nil {
-		return fmt.Errorf("natsproof: withdraw the proofs: read %s: %w", ProofsConfigMap, err)
+		return fmt.Errorf("natsproof: withdraw the proof: read %s: %w", ProofsConfigMap, err)
 	}
 	if _, began := object.Data[LayoutRunKey]; !began && !object.HoldsProof() {
 		return nil
 	}
-	if _, err := takeOut(ctx, proofs, object, proofKeys...); err != nil {
-		return fmt.Errorf("natsproof: withdraw the proofs from %s: %w", ProofsConfigMap, err)
+	if _, err := takeOut(ctx, proofs, object); err != nil {
+		return fmt.Errorf("natsproof: withdraw the proof from %s: %w", ProofsConfigMap, err)
 	}
 	return nil
 }
 
-func takeOut(ctx context.Context, proofs Proofs, object ConfigMap, keys ...string) (ConfigMap, error) {
+func takeOut(ctx context.Context, proofs Proofs, object ConfigMap) (ConfigMap, error) {
 	data := map[string]string{}
 	maps.Copy(data, object.Data)
-	for _, key := range keys {
-		delete(data, key)
-	}
+	delete(data, LayoutKey)
 	data[LayoutRunKey] = rand.Text()
 	return proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data})
 }
 
-// Write puts digest, which Compare returned, into ProofsConfigMap as the proof. It refuses where the
-// ConfigMap has changed since the Remove that returned version, and a text that is no digest, such as
-// the empty one that Compare returns with an error.
-func Write(ctx context.Context, proofs Proofs, version, digest string) error {
+// Write puts digest, which Compare returned, into ProofsConfigMap as the proof. It refuses where another
+// run has begun since the Remove that returned run, or the proof was withdrawn, and a text that is no
+// digest, such as the empty one that Compare returns with an error.
+func Write(ctx context.Context, proofs Proofs, run, digest string) error {
 	if !digestForm.MatchString(digest) {
 		return errors.New("natsproof: write the proof: it is no digest of a file's accounts, so no comparison passed")
 	}
@@ -238,13 +255,12 @@ func Write(ctx context.Context, proofs Proofs, version, digest string) error {
 	if err != nil {
 		return fmt.Errorf("natsproof: write the proof: read %s: %w", ProofsConfigMap, err)
 	}
-	if version == "" || object.Version != version {
-		return fmt.Errorf("natsproof: write the proof: %s has changed since this run removed the last proof, so another run may have begun", ProofsConfigMap)
+	if run == "" || object.Data[LayoutRunKey] != run {
+		return fmt.Errorf("natsproof: write the proof: the mark of this run is gone from %s, so another run may have begun", ProofsConfigMap)
 	}
-	data := map[string]string{}
-	maps.Copy(data, object.Data)
+	data := maps.Clone(object.Data)
 	data[LayoutKey] = digest
-	if _, err := proofs.Update(ctx, ConfigMap{Version: version, Data: data}); err != nil {
+	if _, err := proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data}); err != nil {
 		return fmt.Errorf("natsproof: write the proof to %s: %w", ProofsConfigMap, err)
 	}
 	return nil

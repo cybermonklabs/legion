@@ -1,4 +1,25 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_COMMAND = "//packages/envoy/cmd/envoy-admin"
+
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
+
+_KILLED_AND_PLACED = [
+    "TestAMoveTakesThePlaceAndTheTopics",
+    "TestAKilledMoveGoesOn",
+]
+
+_OTHER_MOVES = [
+    "TestNothingIsServedWhileAMoveIsOpen",
+    "TestAMoveGoesBackThoughNobodyFinishesACreate",
+    "TestAMoveEndsThoughTheAnswerToTheDeleteIsLost",
+    "TestARestartThatHangsDuringAMoveMakesNoConsumer",
+    "TestAMoveAfterThreeDaysWithoutMail",
+    "TestAMoveSkipsNoMessageThatAServersCopyLacks",
+    "TestAMoveGoesOnThoughTheFirstDeleteFails",
+    "TestAMoveBringsMailThatTheServerPassedOver",
+    "TestAMoveBringsMailOnATopicThatTheConsumerWasMadeWithout",
+]
 
 go_library(
     name = "live",
@@ -15,7 +36,9 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvchunk",
+        "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/sessionmove",
         "//packages/envoy/internal/store",
@@ -33,24 +56,76 @@ go_test(
     size = "small",
     srcs = [
         "hub_test.go",
+        "killed_test.go",
+        "move_test.go",
+        "old_end_test.go",
+        "passed_over_test.go",
         "signin_test.go",
+        "stand_test.go",
     ],
+    args = ["-test.run=" + anchored(_KILLED_AND_PLACED)],  # keep
+    data = [
+        _COMMAND,  # keep
+        _LISTENER,  # keep
+    ],
+    deadline = 55,
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": command,
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % built,
+            }],
+        }
+        for command, built in [
+            ("envoy-admin", _COMMAND),
+            ("envoy-listener", _LISTENER),
+        ]
+    ])},  # keep
+    shared_inner = True,  # keep
     deps = [
         ":live",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/sessionmove",
         "//packages/envoy/internal/sessionmove/live/livetest",
+        "//packages/envoy/internal/sessionmove/sessionmovetest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test_part(
+    name = "live_moves_test",
+    size = "small",
+    of = "live_test",
+    args = ["-test.run=" + anchored(_OTHER_MOVES)],
+    deadline = 55,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "live_reads_test",
+    size = "small",
+    of = "live_test",
+    args = ["-test.skip=" + anchored(_KILLED_AND_PLACED + _OTHER_MOVES)],
+    deadline = 55,
+    shared = True,
 )
