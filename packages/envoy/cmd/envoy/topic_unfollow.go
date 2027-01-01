@@ -15,7 +15,7 @@ func addTopicUnfollow(program *clikit.Program, parent *cobra.Command) {
 		Description: "Remove one subscription, or all removable subscriptions with --all. The inbox and role topics stay. Registration can take effect on reconnect. Use topic list to inspect subscriptions without changing them.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "Removed topics, topics that stay and any registration error.",
-		Fields:      []string{"removed", "kept", "registration_error"},
+		Fields:      []string{"removed", "kept", "registration_error", "/removed/-", "/kept/-"},
 		Errors:      "Without a socket, it exits 1 (NO_SOCKET) and sends nothing. The local program refused the request or could not answer: no_session, not_connected, turn_over or SESSION_CHANGED. --all needs a connected local program (not_connected).",
 		Authority:   "Requires the calling session’s local Envoy socket, which acts for its owning session. Without a socket, nothing goes to the listener.",
 		Examples:    []clikit.Example{{Command: "envoy topic unfollow --all", Class: "fake"}},

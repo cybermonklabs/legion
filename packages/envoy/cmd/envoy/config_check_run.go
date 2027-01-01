@@ -10,10 +10,7 @@ import (
 )
 
 func runConfigCheck(cmd *cobra.Command, _ []string) error {
-	out, err := configOutput(cmd)
-	if err != nil {
-		return err
-	}
+	out := leafOutput(cmd)
 	check, err := envoyops.CheckConfig(configOps(cmd))
 	if err != nil {
 		return configProblem(err)

@@ -18,6 +18,7 @@ go_library(
         "inbox_view_run.go",
         "main.go",
         "migration.go",
+        "output_run.go",
         "parse_prod.go",
         "parse_testhooks.go",
         "role_claim.go",
@@ -226,6 +227,11 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/clikit:go_files",
     "//packages/envoy/envoyops:go_files",
     "//packages/envoy/envoyops/envoyopstest/seam:go_files",
+    "//:dispatch_architecture",
+    "//packages/envoy/agentsocket:go_files",
+    "//packages/envoy/cmd/listener:go_files",
+    "//packages/envoy/listenerclient:go_files",
+    "//packages/envoy/listenerwire:go_files",
 ]
 
 # keep
@@ -239,6 +245,7 @@ go_test(
         "closure_test.go",
         "compat_test.go",
         "config_test.go",
+        "config_view_linux_test.go",
         "conformance_test.go",
         "contractreads_linux_test.go",
         "examples_test.go",
@@ -254,6 +261,7 @@ go_test(
         "source_test.go",
         "startup_test.go",
         "topics_test.go",
+        "wiretypes_test.go",
     ],
     args = [
         "-test.skip",
@@ -282,7 +290,15 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_rogpeppe_go_internal//testscript",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # keep

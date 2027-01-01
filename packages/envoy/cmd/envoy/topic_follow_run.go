@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/spf13/cobra"
 )
@@ -22,6 +24,16 @@ func runTopicFollow(cmd *cobra.Command, args []string) error {
 		text.line("Refused: " + refused.Topic + " (" + refused.Reason + ")")
 	}
 	text.list("Warning", answer.Warnings)
-	text.field("Registration error", answer.RegistrationError)
-	return emitValue(cmd, clikit.Composite, answer, text.String())
+	if err := emitValue(cmd, clikit.Composite, answer, text.String()); err != nil {
+		return err
+	}
+	return registrationNote(cmd, answer.RegistrationError)
+}
+
+func registrationNote(cmd *cobra.Command, problem string) error {
+	if problem == "" {
+		return nil
+	}
+	_, err := fmt.Fprintf(cmd.ErrOrStderr(), "registration_error: %s\n", problem)
+	return err
 }

@@ -15,7 +15,7 @@ func addRoleClaim(program *clikit.Program, parent *cobra.Command) {
 		Description: "Take ROLE, even if another session holds it. A successful change releases this session’s previous role. A failed change keeps it. Use role view to check a holder without changing the role.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "The role taken, the previous role when released, and any warnings.",
-		Fields:      []string{"role", "released", "warnings"},
+		Fields:      []string{"role", "released", "warnings", "/warnings/-"},
 		Errors:      "Without a socket, it exits 1 (NO_SOCKET) and sends nothing. The local program refused the request or could not answer: no_session, not_connected, turn_over or SESSION_CHANGED. The current role can be fixed (role_fixed) or the claim refused (refused).",
 		Authority:   "Requires the calling session’s local Envoy socket, which acts for its owning session. Without a socket, nothing goes to the listener.",
 		Examples:    []clikit.Example{{Command: "envoy role claim example-lead", Class: "fake"}},

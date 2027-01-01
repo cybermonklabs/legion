@@ -1,13 +1,43 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/agentsocket"
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/spf13/cobra"
 )
+
+type selfRecordView struct {
+	listenerwire.SessionInfo
+	CredentialSession string  `json:"credential_session"`
+	ReplyAddress      *string `json:"reply_address"`
+	Reason            string  `json:"reason"`
+}
+
+type selfSocketView struct {
+	agentsocket.Session
+	SessionID         string  `json:"session_id"`
+	CredentialSession string  `json:"credential_session"`
+	ReplyAddress      *string `json:"reply_address"`
+	Reason            string  `json:"reason"`
+}
+
+type selfUnlistedView struct {
+	SessionID         string  `json:"session_id"`
+	CredentialSession string  `json:"credential_session"`
+	ReplyAddress      *string `json:"reply_address"`
+	Reason            string  `json:"reason"`
+}
+
+func optionalText(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
 
 func runSessionView(cmd *cobra.Command, args []string) error {
 	ops, err := newOps(cmd)
@@ -19,35 +49,25 @@ func runSessionView(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return opsFailure(err)
 		}
-		view := map[string]any{}
-		if found.Record != nil {
-			_ = json.Unmarshal(found.Record.Raw, &view)
-		}
-		if found.Socket != nil {
-			socket := found.Socket
-			view["session_id"], view["title"], view["machine_id"], view["dir"] = socket.Session, socket.Title, socket.MachineID, socket.Dir
-			view["connected"], view["topics"], view["refused"] = socket.Connected, socket.Topics, socket.Refused
-			if socket.Role != "" {
-				view["role"] = socket.Role
+		var view any
+		reply := optionalText(found.ReplyAddress)
+		switch {
+		case found.Socket != nil:
+			view = selfSocketView{Session: *found.Socket, SessionID: found.Socket.Session, CredentialSession: found.Session, ReplyAddress: reply, Reason: found.Reason}
+		case found.Record != nil:
+			record := selfRecordView{SessionInfo: found.Record.Value, CredentialSession: found.Session, ReplyAddress: reply, Reason: found.Reason}
+			if record.SessionID == "" {
+				record.SessionID = found.Session
 			}
-			if socket.RegistrationError != "" {
-				view["registration_error"] = socket.RegistrationError
-			}
+			view = record
+		default:
+			view = selfUnlistedView{SessionID: found.Session, CredentialSession: found.Session, ReplyAddress: reply, Reason: found.Reason}
 		}
-		if _, listed := view["session_id"]; !listed {
-			view["session_id"] = found.Session
+		shownReply := found.ReplyAddress
+		if shownReply == "" {
+			shownReply = "none"
 		}
-		view["credential_session"] = found.Session
-		view["reply_address"] = nil
-		if found.ReplyAddress != "" {
-			view["reply_address"] = found.ReplyAddress
-		}
-		view["reason"] = found.Reason
-		reply := found.ReplyAddress
-		if reply == "" {
-			reply = "none"
-		}
-		text := fmt.Sprintf("Session: %s\nReply address: %s\nDecided by: %s\n", found.Session, reply, found.Reason)
+		text := fmt.Sprintf("Session: %s\nReply address: %s\nDecided by: %s\n", found.Session, shownReply, found.Reason)
 		if found.Socket != nil {
 			text += fmt.Sprintf("Connected: %t\n", found.Socket.Connected)
 			if found.Socket.RegistrationError != "" {
