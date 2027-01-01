@@ -1,12 +1,12 @@
 {
   "post": {
-    "description": "Register the calling job for the census of one workflow's dispatched runs: version 1 and a scope of a lower-case owner/name repository, a workflow file under .github/workflows/, the branch main and the event workflow_dispatch. It answers 201 with a new opaque request_id, which only this job reads (GET /api/v2/hosted-ci/census/requests/{request_id}). A repeat registers another request, which binds to the same census as any other request of the scope, so it needs no Idempotency-Key. Only a GitHub-hosted job calls this route, with its GitHub Actions OIDC token as an Authorization: Bearer token. Dispatch judges that token against DISPATCH_HOSTED_CI_ISSUER, DISPATCH_HOSTED_CI_AUDIENCE and DISPATCH_HOSTED_CI_GRANTS alone, never as a service-account token or a broker token. A request with no bearer token shaped as a JWT is 401 UNAUTHORIZED; a token the issuer's keys, its audience or its lifetime refuse is 401 OIDC_TOKEN_INVALID; an issuer Dispatch cannot reach is 503 OIDC_ISSUER_UNAVAILABLE; and a verified token that no single grant admits, or a deployment with no grant or no issuer, is 403 HOSTED_CI_CALLER_REFUSED naming the failed rule, never a claim's value. A scope outside the caller's grant's census list is 403 HOSTED_CI_CALLER_REFUSED naming the rule census, and a field that breaks the contract is 400 HOSTED_CI_INPUT.",
-    "operationId": "postApiV2HostedCiCensusRequests",
+    "description": "Read the stored outcome of one workflow run attempt, or of one job of it, as Dispatch's CI intake stored it from the CI copy stream: terminal only for a completed state of that exact run, attempt and job, inside the copy's coverage, with no conflict, no mismatch and no newer attempt; pending while it may still complete; and unknown, with a reason, for anything the copy's coverage cannot vouch for. wait_seconds, 0 to 10, reads again every 200 ms until the answer is terminal or the wait ends. Dispatch reads no GitHub API for it. Only a GitHub-hosted job calls this route, with its GitHub Actions OIDC token as an Authorization: Bearer token. Dispatch judges that token against DISPATCH_HOSTED_CI_ISSUER, DISPATCH_HOSTED_CI_AUDIENCE and DISPATCH_HOSTED_CI_GRANTS alone, never as a service-account token or a broker token. A request with no bearer token shaped as a JWT is 401 UNAUTHORIZED; a token the issuer's keys, its audience or its lifetime refuse is 401 OIDC_TOKEN_INVALID; an issuer Dispatch cannot reach is 503 OIDC_ISSUER_UNAVAILABLE; and a verified token that no single grant admits, or a deployment with no grant or no issuer, is 403 HOSTED_CI_CALLER_REFUSED naming the failed rule, never a claim's value. A repository the caller's grant does not read is 403 HOSTED_CI_CALLER_REFUSED naming the rule read, and one whose copy this deployment cannot vouch for (no run the CI intake stored names it in exactly that lower case) is 409 HOSTED_CI_NOT_SERVED. A field that breaks the contract is 400 HOSTED_CI_INPUT. It reads and writes nothing else, so a repeat reads again.",
+    "operationId": "postApiInternalCiFacts",
     "requestBody": {
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/HostedCICensusRequest"
+            "$ref": "#/components/schemas/HostedCIFactsRequest"
           }
         }
       },
@@ -32,8 +32,8 @@
           }
         }
       },
-      "201": {
-        "description": "Created",
+      "200": {
+        "description": "OK",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -46,7 +46,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/HostedCIRegistered"
+              "$ref": "#/components/schemas/HostedCIFacts"
             }
           }
         }
@@ -82,6 +82,9 @@
     "x-cli": {
       "no_command": "program-only:hosted-ci-jobs"
     },
+    "x-programs": [
+      "the hosted CI"
+    ],
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
       "DELEGATION_ONLY_TOKEN": 403,
@@ -91,6 +94,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "HOSTED_CI_CALLER_REFUSED": 403,
       "HOSTED_CI_INPUT": 400,
+      "HOSTED_CI_NOT_SERVED": 409,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
@@ -100,7 +104,6 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PROJECT_SCOPE_DEPLOYMENT": 403,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODIES_BUSY": 503,
@@ -111,6 +114,6 @@
       "STALE_EPOCH": 409,
       "UNAUTHORIZED": 401
     },
-    "x-write-scope": "deployment"
+    "x-write-scope": "no-write"
   }
 }
