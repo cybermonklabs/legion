@@ -174,6 +174,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	if err := r.newWorkspace(); err != nil {
+		return err
+	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.findEarlier()

@@ -806,6 +806,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err != nil {
 		return err
 	}
+	settings.NewWorkspace = active.newWorkspace
 	if claude, ok := program.(*claudecode.Claude); ok {
 		route, env, err := host.modelRoute(life, settings, dir)
 		if err != nil {
