@@ -99,7 +99,7 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
 	switch due := !now.Before(taskWait.WakeAt); {
 	case due && (passed || gone || taskWaitScopeEnded(snapshot, taskWait)):
 		end.EndReason = report.WaitEndDeadline
-	case passed:
+	case passed && false:
 		end.EndReason = report.WaitEndInterrupted
 	case gone && taskWait.OwnJob != nil && *taskWait.OwnJob:
 		end.EndReason = report.WaitEndAgentEnded
