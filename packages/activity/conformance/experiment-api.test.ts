@@ -998,19 +998,33 @@ test("a publication time or a record version written as an instant's key is a te
   );
 });
 
-test("a date, time or offset out of its range is no RFC 3339 time, though Date.parse rolls it over", () => {
+test("a day past its month's end or hour 24 is no RFC 3339 time, though Date.parse rolls it over; nor is any other field out of its range", () => {
+  // Date.parse rolls these over into the next day or month.
   for (const text of [
     "2026-02-30T00:00:00Z",
     "2026-02-29T00:00:00Z",
+    "2026-04-31T00:00:00Z",
+    "2026-12-25T24:00:00Z",
+  ])
+    expect([text, Number.isFinite(Date.parse(text)), canonicalInstant(text)]).toEqual([
+      text,
+      true,
+      null,
+    ]);
+  // Date.parse refuses these too.
+  for (const text of [
     "2026-13-01T00:00:00Z",
     "2026-12-00T00:00:00Z",
-    "2026-12-25T24:00:00Z",
     "2026-12-26T00:60:00Z",
     "2026-12-26T00:00:60Z",
     "2026-12-26T00:00:00+24:00",
     "2026-12-26T00:00:00+01:60",
   ])
-    expect([text, canonicalInstant(text)]).toEqual([text, null]);
+    expect([text, Number.isNaN(Date.parse(text)), canonicalInstant(text)]).toEqual([
+      text,
+      true,
+      null,
+    ]);
   expect(timeKey("2026-02-30T00:00:00Z")).not.toBe(timeKey("2026-03-02T00:00:00Z"));
   // The control: the last day of each kind of month, a leap day and the widest offsets name times.
   for (const text of [
@@ -1038,6 +1052,24 @@ test("a delivered day written as an instant's key is a text, and the same day wr
   );
   // The control: one instant written with an offset is the same day.
   const offset = await report({ item: dayWritten("2026-12-26T01:00:00+01:00") });
+  expect(offset.report).toContain("Result: PASSED");
+  expect(offset.ok).toBe(true);
+});
+
+test("a copy of each delivered day written as the driver's key of that day joins no day of the page", async () => {
+  const withCopies = (day: string) => (answer: Json) => {
+    const delivered = (answer as { delivered: { days: Record<string, Json>[] } }).delivered;
+    return withMember(answer, "delivered", {
+      days: [...delivered.days, ...delivered.days.map((row) => ({ ...row, day }))] as Json,
+    });
+  };
+  // The driver's key of the page's day, 2026-12-26T00:00:00Z: the copy is a text, a day the page
+  // does not show.
+  const key = await report({ item: withCopies("1798243200000.000000000") });
+  expect(key.ok).toBe(false);
+  expect(key.report).toContain("delivered.days[1798243200000.000000000]");
+  // The control: a copy written with an offset is the same day, and joins it.
+  const offset = await report({ item: withCopies("2026-12-26T01:00:00+01:00") });
   expect(offset.report).toContain("Result: PASSED");
   expect(offset.ok).toBe(true);
 });
