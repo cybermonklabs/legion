@@ -115,10 +115,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 				obs.Kind, obs.Detail, name, loc.Sandbox.PodUID, err)
 		}
 		switch {
-		case names(current, loc):
-			v = r.viewOf(name, current)
-			obs = r.verdict(ctx, loc, v)
-		case obs.PodEnd == "" && endedPod(current, loc) != "":
+		case names(current, loc), frozenPod(current, loc), obs.PodEnd == "" && endedPod(current, loc) != "":
 			v = r.viewOf(name, current)
 			obs = r.verdict(ctx, loc, v)
 		case current == nil:
@@ -201,10 +198,14 @@ func withEndedPod(obs observation, s *sandbox, loc runtime.Locator) observation 
 	return withFrozenPod(obs, s, loc)
 }
 
+func frozenPod(s *sandbox, loc runtime.Locator) bool {
+	return s != nil && s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID
+}
+
 // withFrozenPod gives the end of a pod that the daemon ended for its silence that cause, whatever the pod became
 // meanwhile, since the daemon counted it for the pod.
 func withFrozenPod(obs observation, s *sandbox, loc runtime.Locator) observation {
-	if s != nil && s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID {
+	if frozenPod(s, loc) {
 		obs.Cause.Kind = runtime.DeathPodFroze
 	}
 	return obs
