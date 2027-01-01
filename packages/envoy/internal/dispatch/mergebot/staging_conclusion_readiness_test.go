@@ -204,6 +204,10 @@ func TestGitHubRunStartsLandingWithALaterConflictResultUnread(t *testing.T) {
 	mergebot.SweptForTest(r.b, stagingRepo)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)
+	staged := r.first(t)
+	runs, statuses := passedStagingCommit()
+	g.stagingChecks = map[string][]mergewindow.CheckRun{staged.SHA: runs}
+	g.stagingStatuses = map[string][]mergewindow.CommitStatus{staged.SHA: statuses}
 	w := waitingLandingOn(t, r, g)
 	w.noConflictResult(2)
 	r.g.jobs[100] = greenStagingJobs()
