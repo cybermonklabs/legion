@@ -753,6 +753,7 @@ filegroup(
         "src/dispatch-file-text.ts",
         "src/dispatch-login-command.ts",
         "src/dispatch-proxy-command.ts",
+        "src/dispatch-retired-commands.ts",
         "src/errors.ts",
         "src/go-space.ts",
         "src/shell-quote.ts",
