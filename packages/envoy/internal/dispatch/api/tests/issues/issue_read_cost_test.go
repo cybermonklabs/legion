@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -56,14 +58,21 @@ type artifactVersionStats struct {
 
 func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionStats {
 	t.Helper()
-	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+	ctx := t.Context()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection for artifact_versions statistics: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 		t.Fatalf("flush connection statistics: %v", err)
 	}
 	var got artifactVersionStats
-	if err := pool.QueryRow(ctx, `
-		select coalesce((select sum(idx_tup_read) from pg_stat_user_indexes where relname = 'artifact_versions'), 0),
-		       coalesce((select seq_tup_read + idx_tup_fetch from pg_stat_user_tables where relname = 'artifact_versions'), 0)
+	if err := conn.QueryRow(ctx, `
+		select coalesce((select sum(idx_tup_read) from pg_stat_user_indexes where relid = version_stats.relid), 0),
+		       version_stats.seq_tup_read + coalesce(version_stats.idx_tup_fetch, 0)
+		from pg_stat_user_tables version_stats
+		where version_stats.relid = 'public.artifact_versions'::regclass
 	`).Scan(&got.indexEntries, &got.tableRows); err != nil {
 		t.Fatalf("read artifact_versions statistics: %v", err)
 	}
@@ -280,23 +289,23 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 	}, nil
 }
 
-func countIssueReadStatements(t *testing.T, sent *storetest.SentStatements, mark int) int {
+func readIssueCostStatements(t *testing.T, handler http.Handler, sent *storetest.SentStatements, path string) (http.Header, []byte, int) {
 	t.Helper()
-	if blind := sent.Blind(); len(blind) > 0 {
-		t.Fatalf("SentStore was blind to %d event(s): %v", len(blind), blind)
+	mark := sent.StatementCount()
+	response, read := apitest.CountedMapRequest(t.Context(), handler, "alice", path)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
 	count := 0
-	for _, stmt := range sent.StatementsSince(mark) {
-		sql := strings.TrimSpace(stmt.SQL)
-		if sql == storetest.PoolPing || stmt.ConnectHook() {
-			continue
+	for _, stmt := range apitest.RanStatements(t, sent, mark, read) {
+		if strings.TrimSpace(stmt.SQL) != storetest.PoolPing && !stmt.ConnectHook() {
+			count++
 		}
-		count++
 	}
 	if count == 0 {
-		t.Fatal("SentStore recorded no statement for the issue read")
+		t.Fatalf("%s: recorded no statement for the request", path)
 	}
-	return count
+	return response.Header(), response.Body.Bytes(), count
 }
 
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
@@ -304,7 +313,10 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
-	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	recordRequest := func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = &apitest.QuestionMapTracer{}
+	}
+	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), recordRequest)
 	ctx := context.Background()
 	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("disable autovacuum on artifact_versions: %v", err)
@@ -350,10 +362,10 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	}
 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store:         single,
-		DocumentClock: clocktest.Held(),
+		Store:           single,
+		DocumentClock:   clocktest.Held(),
+		DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true},
 	})
-	_ = readArtifactVersionStats(t, single.Pool)
 
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
 		deep := byName["deep"]
@@ -373,20 +385,16 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 	})
 
-	if warm := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+byName["small"].key, nil, "alice"); warm.Code != http.StatusOK {
+	warmPath := "/api/v1/issues/" + byName["small"].key
+	if warm := apitest.DispatchRequest(t, handler, http.MethodGet, warmPath, nil, "alice"); warm.Code != http.StatusOK {
 		t.Fatalf("warm-up read on SentStore: status=%d body=%s", warm.Code, warm.Body.String())
 	}
 	measure := func(t *testing.T, path string) (http.Header, []byte, int, artifactVersionStats) {
 		t.Helper()
 		before := readArtifactVersionStats(t, single.Pool)
-		mark := sent.StatementCount()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: status=%d body=%s", path, response.Code, response.Body.String())
-		}
-		statements := countIssueReadStatements(t, sent, mark)
+		header, body, statements := readIssueCostStatements(t, handler, sent, path)
 		delta := readArtifactVersionStats(t, single.Pool).sub(before)
-		return response.Header(), response.Body.Bytes(), statements, delta
+		return header, body, statements, delta
 	}
 
 	type costRow struct {
@@ -693,14 +701,10 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	}
 
 	// The counters of artifact_versions need one connection: PostgreSQL can flush the counters of
-	// another connection late, into a later measurement. So every row counts its statements on that
-	// connection, and each row's read of the large issue is read again on a store of normal size
-	// after the last measurement, where late counters change nothing.
-	type pooledRead struct {
-		row, path  string
-		statements int
-	}
-	var pooledReads []pooledRead
+	// another connection late, into a later measurement. So every measurement runs on one connection,
+	// and the last subtest reads each measured path again on a store of normal size, where late
+	// counters change nothing.
+	singleCounts := map[string]int{}
 	for _, row := range rows {
 		row := row
 		t.Run(row.name, func(t *testing.T) {
@@ -708,7 +712,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			var baselineCount int
 			var baselineSize string
 			for index, issue := range issues {
-				header, body, statements, stats := measure(t, row.path(issue))
+				path := row.path(issue)
+				header, body, statements, stats := measure(t, path)
+				singleCounts[path] = statements
 				t.Logf("%-36s size=%-6s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
 					row.name, issue.shape.name, statements, stats.indexEntries, stats.tableRows)
 
@@ -732,13 +738,14 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 					row.checkResponse(t, issue, header, body)
 				}
 			}
-			pooledReads = append(pooledReads, pooledRead{row: row.name, path: row.path(byName["large"]), statements: baselineCount})
 		})
 	}
 
 	for _, tc := range cutCases {
 		t.Run(tc.name, func(t *testing.T) {
-			header, body, statements, stats := measure(t, cutPath(tc))
+			path := cutPath(tc)
+			header, body, statements, stats := measure(t, path)
+			singleCounts[path] = statements
 			t.Logf("%-62s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
 				tc.name, statements, stats.indexEntries, stats.tableRows)
 			if stats.indexEntries > tc.maxIdx || stats.tableRows > tc.maxRows {
@@ -758,21 +765,62 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 
 	t.Run("statements on a store of normal size", func(t *testing.T) {
 		sentPooled := &storetest.SentStatements{}
-		pooled, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-			Store:         storetest.SentStore(t, database, sentPooled),
-			DocumentClock: clocktest.Held(),
-		})
-		if warm := apitest.DispatchRequest(t, pooled, http.MethodGet, "/api/v1/issues/"+byName["small"].key, nil, "alice"); warm.Code != http.StatusOK {
-			t.Fatalf("warm-up read on the store of normal size: status=%d body=%s", warm.Code, warm.Body.String())
+		pooledStore := storetest.SentStore(t, database, sentPooled, recordRequest)
+		if maxConns := pooledStore.Pool.Config().MaxConns; maxConns < 2 {
+			t.Fatalf("the normal pool has room for %d connections, want at least two", maxConns)
 		}
-		for _, read := range pooledReads {
+		pooled, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+			Store:           pooledStore,
+			DocumentClock:   clocktest.Held(),
+			DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true},
+		})
+		other, err := pooledStore.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatalf("reserve the other connection: %v", err)
+		}
+		defer other.Release()
+		_, _, warmCount := readIssueCostStatements(t, pooled, sentPooled, warmPath)
+		const unrelated = `select 1 /* unrelated to the issue read */`
+		for _, extra := range []int{0, 1} {
+			control := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := other.Exec(t.Context(), unrelated); err != nil {
+					t.Fatalf("send the control statement on the other connection: %v", err)
+				}
+				if extra == 1 {
+					if _, err := pooledStore.Pool.Exec(r.Context(), `select 1 /* part of the issue read */`); err != nil {
+						t.Fatalf("send the control statement for the request: %v", err)
+					}
+				}
+				pooled.ServeHTTP(w, r)
+			})
 			mark := sentPooled.StatementCount()
-			if response := apitest.DispatchRequest(t, pooled, http.MethodGet, read.path, nil, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("%s: status=%d body=%s", read.path, response.Code, response.Body.String())
+			_, _, got := readIssueCostStatements(t, control, sentPooled, warmPath)
+			if !slices.ContainsFunc(sentPooled.StatementsSince(mark), func(stmt storetest.SentStatement) bool {
+				return stmt.SQL == unrelated && !stmt.Failed
+			}) {
+				t.Fatal("the wire recorder did not see the statement on the other connection")
 			}
-			if got := countIssueReadStatements(t, sentPooled, mark); got != read.statements {
-				t.Errorf("%s on large: %d statements on a store of normal size, %d on one connection", read.row, got, read.statements)
+			if got != warmCount+extra {
+				t.Fatalf("read with %d extra request statements and one unrelated statement counted %d, want %d", extra, got, warmCount+extra)
 			}
+		}
+		checkCount := func(name, path string) {
+			want, measured := singleCounts[path]
+			if !measured {
+				_, _, want = readIssueCostStatements(t, handler, sent, path)
+			}
+			_, _, got := readIssueCostStatements(t, pooled, sentPooled, path)
+			if got != want {
+				t.Errorf("%s (%s): %d statements on the normal pool, %d on one connection", name, path, got, want)
+			}
+		}
+		for _, row := range rows {
+			for _, issue := range resolveIssues(row.sizes) {
+				checkCount(row.name+" on "+issue.shape.name, row.path(issue))
+			}
+		}
+		for _, tc := range cutCases {
+			checkCount(tc.name, cutPath(tc))
 		}
 	})
 }

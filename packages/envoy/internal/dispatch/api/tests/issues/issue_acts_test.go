@@ -74,10 +74,8 @@ func TestASessionReleasesTheClaimItMade(t *testing.T) {
 	}
 }
 
-// The ranks mix upper and lower case, as the ranks that the API gives do, and their byte order is
-// the order the issues were made in, so a sort that ignores case lists them in another order. Each
-// issue has a primary document and one more, so a list that joins more than the primary document
-// lists an issue twice.
+// TestAListOfIssuesHoldsEveryPage checks mixed-case rank order and the primary document of each
+// issue. The last issue has only a secondary document, and every other issue has both.
 func TestAListOfIssuesHoldsEveryPage(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -88,24 +86,37 @@ func TestAListOfIssuesHoldsEveryPage(t *testing.T) {
 		t.Fatalf("%d issues need more than two rank digits", len(want))
 	}
 	for index := range want {
-		want[index] = fmt.Sprintf("PAGES-%d", index+1)
+		want[index] = fmt.Sprintf("PAGES-%d", len(want)-index)
 	}
 	apitest.SeedExec(t, database, "one issue more than a page holds", `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'PAGES-' || n, 'PAGES', n, 'Listed issue ' || n, '{"kind":"user","id":"alice"}',
-		       'm' || substr($2, (n - 1) / 52 + 1, 1) || substr($2, (n - 1) % 52 + 1, 1) || 'U'
+		       'm' || substr($2::text, ($1::int - n) / length($2) + 1, 1)
+		           || substr($2::text, ($1::int - n) % length($2) + 1, 1) || 'U'
 		from generate_series(1, $1::int) n`, len(want), rankDigits)
-	apitest.SeedExec(t, database, "a primary document and one more of each listed issue", `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		select 'PAGES-' || n, 'PAGES', d.slug, d.slug || '.md', 'doc', d.slug = 'spec', '{"kind":"user","id":"alice"}'
-		from generate_series(1, $1::int) n cross join (values ('spec'), ('notes')) d (slug)`, len(want))
+	apitest.SeedExec(t, database, "documents for the listed issues", `
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+		select ('00000000-0000-0000-' || d.prefix || '-' || lpad(n::text, 12, '0'))::uuid,
+		       'PAGES-' || n, 'PAGES', d.slug, d.slug || '.md', 'doc', d.slug = 'spec', '{"kind":"user","id":"alice"}'
+		from generate_series(1, $1::int) n cross join (values ('spec', '0001'), ('notes', '0002')) d (slug, prefix)
+		where n > 1 or d.slug = 'notes'`, len(want))
 	apitest.CreateListedIssues(t, handler, "OTHER", 1)
+	list := apitest.ListIssues(t, handler, "project=PAGES", "alice")
 	var got []string
-	for _, listed := range apitest.ListIssues(t, handler, "project=PAGES", "alice") {
+	for _, listed := range list {
 		got = append(got, listed.Key)
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("the project lists %d issues %v, want the %d created, in their order", len(got), got, len(want))
+		t.Fatalf("the project lists %d issues %v, want %d in rank order %v", len(got), got, len(want), want)
+	}
+	for index, listed := range list {
+		wantID := ""
+		if listed.Key != "PAGES-1" {
+			wantID = fmt.Sprintf("00000000-0000-0000-0001-%012d", len(want)-index)
+		}
+		if listed.PrimaryArtifactID != wantID {
+			t.Errorf("%s primary artifact = %q, want %q", listed.Key, listed.PrimaryArtifactID, wantID)
+		}
 	}
 }
 
