@@ -767,7 +767,8 @@ func coveredRecordIsLeftAlone(t *testing.T, r *rig) {
 		})
 		t.Run("since a later one is listed and cannot be read, in "+bucket, func(t *testing.T) {
 			s := newGroupScene(t, r)
-			s.writesBoth(onListener(6))
+			s.writesBoth(onListener(5))
+			s.writes(bucket, key, onListener(6))
 			s.writes(bucket, key, onService(7))
 			s.spoil(t, "KV_"+bucket, key, "an error")
 			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET.KV_"+bucket)
@@ -779,6 +780,32 @@ func coveredRecordIsLeftAlone(t *testing.T, r *rig) {
 			relay.Arm(0)
 			s.passes("once it does", false)
 			s.holdBoth("once it does", key, text(t, key, onService(7)))
+		})
+		t.Run("since another call has read a later one meanwhile, in "+bucket, func(t *testing.T) {
+			s := newGroupScene(t, r)
+			s.writesBoth(onListener(7))
+			s.spoil(t, "KV_"+bucket, key, "an error")
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO.KV_"+other)
+			if err := s.tries(relay.URL()); err != nil {
+				t.Fatal(err)
+			}
+			next := &groupScene{T: t, rig: r, seen: s.seen, signals: s.signals, registry: s.registry, log: s.log}
+			next.opens()
+			release := make(chan struct{})
+			relay.HoldNext(release)
+			passed := make(chan error, 1)
+			go func() { passed <- s.stores.Groups.MakeWhole(testwait.Context(t)) }()
+			testwait.Until(t, "the pass to have its records", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
+			s.writes(other, key, onService(8))
+			next.reads("while the pass goes on", roleservice.SideService, roleservice.SideListener, true)
+			before := s.written()
+			close(release)
+			if err := testwait.Receive(t, "the end of the pass", passed); err != nil {
+				t.Error(err)
+			}
+			s.wroteNothing("with what it read before", "the pass", before)
+			s.passes("at the next pass", false)
+			s.holdBoth("after the next pass", key, text(t, key, onService(8)))
 		})
 	}
 }
@@ -873,6 +900,20 @@ func TestTheFirstStoreOfTheGroupsDoesNotAnswer(t *testing.T) {
 		t.Errorf("a process that has read the first store does not open the stores over its next connection: %v", err)
 	}
 	s.reads("over the next connection", roleservice.SideService, roleservice.SideService, true)
+
+	s = newProcess(t, r)
+	rolestoretest.Delete(t, r.conn, groupsStream)
+	relay.Arm(0)
+	if err := s.tries(relay.URL()); err != nil {
+		t.Fatal(err)
+	}
+	s.reads("without the first store", roleservice.SideService, roleservice.SideService, true)
+	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
+	relay.Misdirect(0, 1000, testnats.AnswerStoreFailure(t, r.conn))
+	if err := s.tries(relay.URL()); err != nil {
+		t.Errorf("a process that serves by the copy does not open the stores over its next connection: %v", err)
+	}
+	s.reads("by the copy, over the next connection", roleservice.SideService, roleservice.SideService, true)
 }
 
 type twoStores struct {

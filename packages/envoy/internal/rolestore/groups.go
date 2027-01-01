@@ -88,7 +88,7 @@ func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roles
 				seen.groupsWritten.Store(true)
 			}
 			continue
-		case store.name == bus.RoleGroupsBucket && !bus.BucketMissing(err) && !seen.groupsWritten.Load():
+		case store.name == bus.RoleGroupsBucket && !bus.BucketMissing(err) && !seen.groupsWritten.Load() && !seen.found.Load():
 			return groups{}, fmt.Errorf("nobody can say whether the records of the groups are written yet: %w", err)
 		}
 		away = append(away, err)

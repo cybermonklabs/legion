@@ -319,6 +319,7 @@ So for one lost bucket there is one step: make it again, with the settings of th
 
 The service does not start while both buckets are missing, or while one that is there has settings that could lose a record.
 While the first bucket does not answer, a new process does not start, because it cannot know whether the records are written yet.
+A process that has read a record from either bucket knows that they are, and opens its next connection then too.
 
 When both buckets are gone, or a key in both of them, no program writes the record again by itself:
 
