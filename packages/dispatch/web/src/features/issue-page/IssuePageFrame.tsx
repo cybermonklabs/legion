@@ -70,7 +70,7 @@ function FrameBars(): ReactNode {
         <Skeleton className="w-24" />
       </div>
       <div
-        className={`box-content flex h-13 items-center gap-2 border-b md:h-11 xl:h-8.25 ${PAGE_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-13 items-center gap-2 border-b md:h-11 xl:h-8.25 ${HEAD_INSET} ${pageLineBorder}`}
       >
         <Skeleton className="flex-1 md:max-w-36 xl:hidden" line="title" />
         {contents ? <Skeleton className="w-20 lg:hidden" line="title" /> : null}
