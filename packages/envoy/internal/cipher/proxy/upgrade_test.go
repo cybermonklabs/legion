@@ -541,7 +541,7 @@ func TestAJoinedConnectionIsClosedWhenTheBrokerNoLongerReleasesItsSlot(t *testin
 // holds, so a joined connection is closed at it without reading anything.
 func TestAJoinedConnectionIsClosedAtItsGrantsExpiry(t *testing.T) {
 	fake := fakeClock()
-	expires := fake.Now().Add(time.Hour)
+	expires := fake.Now().Add(watchInterval)
 	bounded := testConnection()
 	bounded.Expires = &expires
 	r := newRig(t, Options{Clock: fake})
@@ -624,7 +624,7 @@ func TestAJoinedConnectionSurvivesAMintWhoseUpstreamCouldNotBeAsked(t *testing.T
 // read to the values read when it is due, here after a policy change, and a values read that finds
 // the grant ended closes the connection. The control: a values read that finds the grant paused too
 // keeps it open, and its frames still reach the service. The named revert: the watch deciding on the
-// paused connection read as on any read that failed (readCarried), which never reads the values and
+// paused connection read as on any read that failed (readWatched), which never reads the values and
 // carries the connection on past the end: the ended row then finds the connection open, and the
 // control finds no values read. Both waits are bounded by cutWait, not by the binary's shared wait
 // (readDeadline, testwait.GiveUpAt), so the revert fails this test's own rows and leaves the shared
