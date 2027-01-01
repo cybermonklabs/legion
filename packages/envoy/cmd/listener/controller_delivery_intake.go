@@ -264,6 +264,9 @@ func isSecretRequestWake(subject string, item contracts.Envelope) bool {
 }
 
 func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
+	if identifiedSessionNotice(sessionID, msg.Subject, msg.Header.Get("Nats-Msg-Id"), item) {
+		return originSizeText(item)
+	}
 	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
 		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject {
 		return false
@@ -276,6 +279,10 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 		msg.Header.Get("Nats-Msg-Id") != handedOverMsgID(sessionID, item.EventID) {
 		return false
 	}
+	return originSizeText(item)
+}
+
+func originSizeText(item contracts.Envelope) bool {
 	lines := strings.SplitN(item.Payload, "\n", 4)
 	return len(lines) == 4 && lines[1] == "The event ID of the message is "+item.SourceEventID+"." &&
 		(lines[2] == originSizeNoticeExplanation || lines[2] == outgrownCopyNoticeExplanation) &&
@@ -283,14 +290,16 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 }
 
 func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
-	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
-		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject ||
-		!strings.HasPrefix(item.PayloadSummary, "Envoy dropped your message to role ") {
+	if !strings.HasPrefix(item.PayloadSummary, "Envoy dropped your message to role ") {
 		return false
 	}
 	messageID := msg.Header.Get("Nats-Msg-Id")
 	if identifiedSessionNotice(sessionID, msg.Subject, messageID, item) {
 		return true
+	}
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
+		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject {
+		return false
 	}
 	if strings.HasPrefix(messageID, deadLetterKeyPrefix) && item.EventID == id.Keyed(messageID) {
 		return strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)

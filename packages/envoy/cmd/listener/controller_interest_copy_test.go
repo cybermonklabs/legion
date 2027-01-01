@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -25,6 +27,8 @@ import (
 const (
 	interestCopyWithheldLine = "listener withheld a frame from a session"
 	interestCopyRefused      = "controller_interest_copy_refused"
+	keptRoleLetterRefused    = "kept_role_dead_letter_refused"
+	originSizeLetterRefused  = "origin_size_notice_refused"
 	interestProject          = "ALPHA"
 	interestIssueFollow      = "notifications.dispatch.issue.ALPHA.>"
 	interestIssueCopy        = "notifications.dispatch.issue.ALPHA.ALPHA-1.issue.updated"
@@ -133,19 +137,31 @@ func startFollowingSession(t *testing.T, gate, controller bool, follows ...strin
 
 func (s followingSession) store(t *testing.T, subject string, item contracts.Envelope) uint64 {
 	t.Helper()
+	msgID := ""
+	if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormNotice {
+		var err error
+		msgID, err = native.NoticeKeptMessageID(id.New())
+		require.NoError(t, err)
+	}
+	return s.storeWith(t, subject, item, msgID, "")
+}
+
+func (s followingSession) storeWith(t *testing.T, subject string, item contracts.Envelope, msgID, epoch string) uint64 {
+	t.Helper()
 	message := natsgo.NewMsg(subject)
 	message.Data = marshalListenerEnvelope(t, item)
-	if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormNotice {
-		msgID, err := native.NoticeKeptMessageID(id.New())
-		require.NoError(t, err)
+	if msgID != "" {
 		message.Header.Set(natsgo.MsgIdHdr, msgID)
+	}
+	if epoch != "" {
+		message.Header.Set(bus.ControllerDeliveryEpochHeader, epoch)
 	}
 	ack, err := s.rig.harness.client.JS().PublishMsg(message)
 	require.NoError(t, err)
 	return ack.Sequence
 }
 
-func (s followingSession) requireDropped(t *testing.T, subject string, seq uint64) {
+func (s followingSession) requireDropped(t *testing.T, subject string, seq uint64, reason string) {
 	t.Helper()
 	testwait.Eventually(t, "the listener's line that it withheld the copy on "+subject, func() bool {
 		return len(s.rig.logLines(t, interestCopyWithheldLine, s.id)) > 0
@@ -153,7 +169,7 @@ func (s followingSession) requireDropped(t *testing.T, subject string, seq uint6
 	lines := s.rig.logLines(t, interestCopyWithheldLine, s.id)
 	require.Len(t, lines, 1, "the listener withheld %d frames from %s, want the one copy", len(lines), s.id)
 	require.Equal(t, subject, lines[0]["subject"])
-	require.Equal(t, interestCopyRefused, lines[0]["reason"])
+	require.Equal(t, reason, lines[0]["reason"])
 	awaitAcked(t, s.rig.consumers, s.id, seq)
 	s.rig.noneThroughMarker(t, s.standIn, s.id)
 }
@@ -184,13 +200,6 @@ func followedCopy(t *testing.T, subject, source, sender string) contracts.Envelo
 func daemonRoleNotice(topic, summary string) contracts.Envelope {
 	item := listenerTestEnvelope(topic, "legion-daemon-"+id.New())
 	item.Source, item.SourceSession, item.PayloadSummary = "agent", contracts.LegionDaemonSessionPrefix+interestProject, summary
-	return item
-}
-
-func envoyNotice(subject, key, summary string) contracts.Envelope {
-	item := listenerTestEnvelope(subject, key)
-	item.Source, item.SourceSession, item.Role = "envoy", "", ""
-	item.EventID, item.PayloadSummary = id.Keyed(key), summary
 	return item
 }
 
@@ -245,7 +254,7 @@ func TestAControllerIsSentNoCopyOfWhatItFollows(t *testing.T) {
 			if row.delivered {
 				s.requireDelivered(t, []contracts.Envelope{item}, []uint64{seq})
 			} else {
-				s.requireDropped(t, subject, seq)
+				s.requireDropped(t, subject, seq, interestCopyRefused)
 			}
 			s.authority.requireNoRead(t, s.id)
 		})
@@ -260,7 +269,6 @@ type interestFrame struct {
 func TestAControllerGetsWhatIsSentToItAndToItsRoles(t *testing.T) {
 	t.Parallel()
 	role := contracts.ControllerRoleToken(strings.ToLower(interestProject))
-	dropped := "Envoy dropped your message to role reviewer: no session holds it."
 	for _, row := range []struct {
 		name, follow string
 		frames       func(t *testing.T, sessionID string) []interestFrame
@@ -302,19 +310,6 @@ func TestAControllerGetsWhatIsSentToItAndToItsRoles(t *testing.T) {
 			item.Source, item.Payload = "envoy", `{"type":"secret-request","request_id":"req-1","state":"approved"}`
 			return []interestFrame{{agent, item}}
 		}},
-		{"an origin-size notice on its notice form", "", func(t *testing.T, sessionID string) []interestFrame {
-			form := noticeForm(t, contracts.NoProject, sessionID)
-			key := originSizeNoticeKeyPrefix + strings.ToLower(id.New())
-			return []interestFrame{{form, envoyNotice(form, key, "A message to you: it is too large for the message bus.")}}
-		}},
-		{"a dead letter on its notice form", "", func(t *testing.T, sessionID string) []interestFrame {
-			form := noticeForm(t, contracts.NoProject, sessionID)
-			return []interestFrame{{form, envoyNotice(form, deadLetterKeyPrefix+id.New(), dropped)}}
-		}},
-		{"a role service's dead letter on its project's notice form", "", func(t *testing.T, sessionID string) []interestFrame {
-			form := noticeForm(t, interestProject, sessionID)
-			return []interestFrame{{form, envoyNotice(form, deadLetterKeyPrefix+id.New(), dropped)}}
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -330,6 +325,81 @@ func TestAControllerGetsWhatIsSentToItAndToItsRoles(t *testing.T) {
 			}
 			s.requireDelivered(t, items, seqs)
 			s.authority.requireNoRead(t, s.id)
+		})
+	}
+}
+
+func keptRoleLetter(t *testing.T, sessionID string) (contracts.Envelope, string) {
+	t.Helper()
+	const role = "reviewer"
+	item := listenerCopy(role, sessionID, "a message to the role")
+	stored := bus.StoredMessage{Sequence: 9, Time: time.Now().Add(-2 * time.Hour), MsgID: bus.KeptMsgID(item.DedupeKey, role)}
+	letter, _ := keptRoleDeadLetter(role, stored, item, time.Now(), rolenotice.Drop{Reason: rolenotice.Expired})
+	letter, msgID, err := identifyNotice(letter, newNoticeIdentity())
+	require.NoError(t, err)
+	return letter, msgID
+}
+
+func originSizeLetter(t *testing.T, sessionID string) (contracts.Envelope, string) {
+	t.Helper()
+	item := listenerCopy("reviewer", sessionID, "a message too large for the bus")
+	letter, _ := endedOriginCopy{path: originCopyLane, role: "reviewer", origin: item.Topic, item: item, refusal: errors.New("too large")}.deadLetter(time.Now())
+	letter, msgID, err := identifyNotice(letter, newNoticeIdentity())
+	require.NoError(t, err)
+	return letter, msgID
+}
+
+func roleServiceLetter(t *testing.T, sessionID string) (contracts.Envelope, string) {
+	t.Helper()
+	item := listenerCopy("reviewer", sessionID, "a message to the role")
+	msgID, err := native.NoticeRoleMessageID(id.New())
+	require.NoError(t, err)
+	now := time.Now()
+	return rolenotice.ServiceDeadLetter(rolenotice.Notice{
+		Role: "reviewer", Copy: item, Key: item.DedupeKey, KeptAt: now.Add(-72 * time.Hour), DroppedAt: now,
+		Drop: rolenotice.Drop{Reason: rolenotice.Expired},
+	}, id.New(), msgID), msgID
+}
+
+func TestALetterOnItsNoticeFormGetsTheVerdictItGetsOnTheAgentSubject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		project             string
+		letter              func(t *testing.T, sessionID string) (contracts.Envelope, string)
+		routine, controller bool
+		refused             string
+	}{
+		{name: "a kept-role dead letter of no class to a controller", letter: keptRoleLetter, controller: true, refused: keptRoleLetterRefused},
+		{name: "a kept-role dead letter of no class to an ordinary session", letter: keptRoleLetter},
+		{name: "a routine kept-role dead letter to a controller", letter: keptRoleLetter, routine: true, controller: true, refused: keptRoleLetterRefused},
+		{name: "a routine kept-role dead letter to an ordinary session", letter: keptRoleLetter, routine: true},
+		{name: "an origin-size notice of no class to a controller", letter: originSizeLetter, controller: true, refused: originSizeLetterRefused},
+		{name: "an origin-size notice of no class to an ordinary session", letter: originSizeLetter, refused: originSizeLetterRefused},
+		{name: "a routine origin-size notice to a controller", letter: originSizeLetter, routine: true, controller: true, refused: originSizeLetterRefused},
+		{name: "a routine origin-size notice to an ordinary session", letter: originSizeLetter, routine: true},
+		{name: "a role service's dead letter on its project's notice form to a controller", project: interestProject, letter: roleServiceLetter, controller: true},
+		{name: "a role service's dead letter on the notice form of no project to a controller", letter: roleServiceLetter, controller: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := startFollowingSession(t, true, row.controller)
+			letter, msgID := row.letter(t, s.id)
+			epoch := ""
+			if row.routine {
+				letter.ControllerDelivery, epoch = contracts.ControllerDeliveryRoutine, strconv.FormatUint(interestOrdinary.Epoch, 10)
+			}
+			project := row.project
+			if project == "" {
+				project = contracts.NoProject
+			}
+			form := noticeForm(t, project, s.id)
+			seq := s.storeWith(t, form, letter, msgID, epoch)
+			if row.refused != "" {
+				s.requireDropped(t, form, seq, row.refused)
+				return
+			}
+			s.requireDelivered(t, []contracts.Envelope{letter}, []uint64{seq})
 		})
 	}
 }
