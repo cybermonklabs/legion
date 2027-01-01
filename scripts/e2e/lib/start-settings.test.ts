@@ -2654,11 +2654,20 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. start_process in rig.sh runs these command words.",
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. dispatch-delivery-intents.sh gives dispatch_identity_start three more in that form, for the listener, Dispatch and the role service at NATS. start_process in rig.sh runs these command words.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:1150: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+          ...[
+            "$dispatch_identity_principal=$work/dispatch-nats-token",
+            "$listener_account=$work/listener-nats-token",
+            "$role_service_account=$work/role-service-nats-token",
+          ].map(
+            (token) =>
+              `scripts/e2e/dispatch-delivery-intents.sh:325: dispatch_identity_start "$nats_audience=${token}": a setting whose name is a variable, known only at run time`
+          ),
+          'scripts/e2e/lib/dispatch-identity.sh:18: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/lib/dispatch-identity.sh:18: "$@": an array whose words come at run time, from "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
+          'scripts/e2e/lib/rig.sh:299: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
         ],
       },
       {
