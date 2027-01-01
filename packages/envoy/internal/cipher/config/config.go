@@ -1273,6 +1273,10 @@ type Config struct {
 	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
+	// cutover-operator, the deployment's one cutover operator, whose grant makes the cutover's
+	// requests to one Dispatch worker and reads their answers (natsgrant.ControllerCutoverOperator):
+	// its entry takes no machine id, requires * and refuses a second entry of its kind, and a release
+	// from before this kind refuses to start on it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

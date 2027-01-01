@@ -4,7 +4,10 @@
   "publish": [
     "notifications.agent.>",
     "notifications.role.PRIV.>",
+    "envoy.dispatch.edge-controller-claim.PRIV.m",
+    "envoy.controller-feed.intake.PRIV.m",
     "notifications.legion.PRIV.reports",
+    "envoy.dispatch.edge-controller-claim.state.m",
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.>",
     "notifications.envoy.resume.>",
@@ -100,7 +103,9 @@
     "_INBOX_envoy_edge_m.>",
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>",
-    "_INBOX_envoy._session_access_edge.m.>"
+    "_INBOX_envoy._session_access_edge.m.>",
+    "envoy.dispatch.edge-controller-claim-reply.m.*",
+    "envoy.controller-feed.intake-answers.m.*"
   ],
   "publish_deny": [
     "notifications.dispatch.>",
