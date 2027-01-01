@@ -533,11 +533,11 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 				}
 			}
 			read(url.Values{"kind": {kind}}.Encode(), want)
-			read(url.Values{"kind": {kind}, "id": asked}.Encode(), want)
+			read(url.Values{"kind": {kind}, "ids": {strings.Join(asked, ",")}}.Encode(), want)
 			all, everyID = append(all, want...), append(everyID, asked...)
 		}
 		read("", all)
-		read(url.Values{"id": everyID}.Encode(), all)
+		read(url.Values{"ids": {strings.Join(everyID, ",")}}.Encode(), all)
 	}
 	require(rig, "while the reader reads both projects", countsPublicProject, countsPrivateProject)
 	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
@@ -564,7 +564,7 @@ func TestTheMarksListUnderHasLeavesOutAPrivateProject(t *testing.T) {
 				target := fmt.Sprintf("/api/v2/me/marks?has=%s&limit=%d", has, limit)
 				response := rig.send(t, http.MethodGet, target, nil)
 				apitest.RequireTaken(t, when+", GET "+target, response, http.StatusOK)
-				page := apitest.DecodeBody[core.PageForTest[core.MarkV2ForTest]](t, response)
+				page := apitest.DecodeBody[core.PageForTest[apiMoveInbox.MarkV2ForTest]](t, response)
 				got := []string{}
 				for _, mark := range page.Items {
 					got = append(got, mark.ID)

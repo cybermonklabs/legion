@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type listedMarks struct {
@@ -174,5 +175,62 @@ func TestADeletedThreadIsPutAwayThroughTheMarks(t *testing.T) {
 		if mark := stored(); mark.Dismissed != dismissed {
 			t.Errorf("after dismissed %t the deleted thread's mark is %+v", dismissed, mark)
 		}
+	}
+}
+
+func TestTheMarksListGivesEachOf201PinsAndReadMarksOnce(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	rig.makePrivate(t)
+	apitest.SeedExec(t, rig.database, "pin 201 agents", `
+		with placed as (
+			insert into session_projects (session_id, project_key) select 'pinned-' || n, $2 from generate_series(1, 201) n returning session_id
+		)
+		insert into user_agent_pin (login, session_id, pinned_at) select $1, session_id, now() from placed`, seenReader, countsPublicProject)
+	apitest.SeedExec(t, rig.database, "read 201 files of an agent", `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			select $2, 'shot-' || n, 'shot-' || n || '.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text) from generate_series(1, 201) n
+			returning id
+		)
+		insert into user_document_reads (login, artifact_id, version) select $1, id, 1 from file`, seenReader, seenSessions[countsPublicProject])
+	stored := func(statement string) []string {
+		t.Helper()
+		var ids []string
+		if err := rig.database.Pool.QueryRow(t.Context(), statement, seenReader).Scan(&ids); err != nil {
+			t.Fatalf("read the stored marks: %v", err)
+		}
+		return ids
+	}
+	pins := stored(`select array_agg(session_id) from user_agent_pin where login = $1`)
+	reads := stored(`select array_agg(artifact_id::text) from user_document_reads where login = $1`)
+	const limit = core.MaxListLimit
+	for _, list := range []struct {
+		query url.Values
+		want  []string
+	}{
+		{url.Values{"kind": {"agent"}}, pins},
+		{url.Values{"kind": {"document"}}, reads},
+		{url.Values{"has": {"pinned"}}, pins},
+		{url.Values{}, slices.Concat(pins, reads)},
+	} {
+		list.query.Set("limit", strconv.Itoa(limit))
+		var got []string
+		for len(got) < len(list.want) {
+			list.query.Set("offset", strconv.Itoa(len(got)))
+			page, body := rig.marksList(t, list.query)
+			if want := min(limit, len(list.want)-len(got)); page.Total != len(list.want) || len(page.Items) != want {
+				t.Fatalf("GET /api/v2/me/marks?%s answers %d rows and total %d, want %d rows of %d: %s", list.query.Encode(), len(page.Items), page.Total, want, len(list.want), apitest.CutBody(body))
+			}
+			got = append(got, markIDs(t, page.Items)...)
+		}
+		slices.Sort(got)
+		if want := slices.Sorted(slices.Values(list.want)); !slices.Equal(got, want) {
+			t.Errorf("the pages of GET /api/v2/me/marks?%s name %v, want each of %v once", list.query.Encode(), got, want)
+		}
+	}
+	over := rig.send(t, http.MethodGet, "/api/v2/me/marks?limit="+strconv.Itoa(limit+1), nil)
+	if over.Code != http.StatusBadRequest {
+		t.Errorf("a page of %d marks answers %d %s, want 400: %d is the largest", limit+1, over.Code, over.Body.String(), limit)
 	}
 }

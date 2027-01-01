@@ -71,6 +71,14 @@ func (rig seenRig) projectTokens(t *testing.T, project string) []projectToken {
 	}})
 }
 
+func (rig seenRig) forgetMarks(t *testing.T) {
+	t.Helper()
+	for _, table := range []string{"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_reply_read", "answer_agreements"} {
+		apitest.SeedExec(t, rig.database, "forget the reader's marks", `delete from `+table+` where login = $1`, seenReader)
+	}
+	apitest.SeedExec(t, rig.database, "forget the reader's threads", `update user_threads set read_through = '2000-01-01', dismissed_at = null where login = $1`, seenReader)
+}
+
 // TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach names things of another project with each token that
 // names one. A token that is bound to its project acts for no person, so it writes no mark at all. One that lists its
 // project acts for its person, and its list closes no public project to it, as on every other write: a write of the
@@ -86,13 +94,6 @@ func TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach(t *testing.T)
 	replied := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+targets["issue"].hidden+"/comments",
 		map[string]any{"body": "I light it.", "ask_id": targets["question"].hidden}, seenReader)
 	apitest.RequireTaken(t, "the reader's reply in the thread of the question", replied, http.StatusCreated)
-	forget := func() {
-		t.Helper()
-		for _, table := range []string{"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_reply_read", "answer_agreements"} {
-			apitest.SeedExec(t, rig.database, "forget the reader's marks", `delete from `+table+` where login = $1`, seenReader)
-		}
-		apitest.SeedExec(t, rig.database, "forget the reader's threads", `update user_threads set read_through = '2000-01-01', dismissed_at = null where login = $1`, seenReader)
-	}
 	type request struct {
 		name string
 		send func(token projectToken) *httptest.ResponseRecorder
@@ -134,7 +135,7 @@ func TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach(t *testing.T)
 				t.Errorf("%s, %s: a new title of the issue answers %d %s, want it taken: %t", state, token.name, title.Code, title.Body.String(), reaches)
 			}
 			for _, asked := range requests {
-				forget()
+				rig.forgetMarks(t)
 				before := rig.storedMarks(t)
 				got := asked.send(token)
 				wrote := !maps.Equal(rig.storedMarks(t), before)
@@ -154,4 +155,62 @@ func TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach(t *testing.T)
 		testserver.SeedMember(t, rig.database, rig.deps, seenReader, "restricted", project)
 	}
 	require("the person is a limited member of both", false)
+}
+
+// TestATokenOfOneProjectListsNoMarkOnAThingOfAnotherThatItDoesNotReach names a thing of another project in the
+// query, of each kind, with a mark of the person on it and without one. What a token does not reach is left out as a thing
+// that does not exist is.
+func TestATokenOfOneProjectListsNoMarkOnAThingOfAnotherThatItDoesNotReach(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	targets, items := rig.markTargets(t), []map[string]any{}
+	targets["answer"] = seenMarkTarget{"answer", rig.answer(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
+	targets["agent"] = seenMarkTarget{"agent", seenSessions[countsPrivateProject], "session-nobody-recorded", map[string]any{"pinned": true}}
+	for name, target := range targets {
+		if name != "thread of a question" {
+			items = append(items, seenMark(target.kind, target.hidden, target.mark))
+		}
+	}
+	tokens := rig.projectTokens(t, countsPublicProject)
+	require := func(state string, admitted, reaches bool) {
+		t.Helper()
+		for _, token := range tokens {
+			for name, target := range targets {
+				list := "/api/v2/me/marks?kind=" + target.kind + "&ids="
+				got, absent := token.send(http.MethodGet, list+target.hidden, nil), token.send(http.MethodGet, list+target.missing, nil)
+				if !token.acts || !admitted {
+					for _, answer := range []*httptest.ResponseRecorder{got, absent} {
+						if answer.Code != http.StatusForbidden {
+							t.Errorf("%s, %s: the list of the %s answers %d %s, want 403", state, token.name, name, answer.Code, answer.Body.String())
+						}
+					}
+					continue
+				}
+				apitest.RequireTaken(t, state+", "+token.name+": the list of the "+name, got, http.StatusOK)
+				page := apitest.DecodeBody[listedMarks](t, got)
+				if reaches && (page.Total != 1 || !slices.Equal(markIDs(t, page.Items), []string{target.hidden})) {
+					t.Errorf("%s, %s: the list of the %s is %s, want its one row", state, token.name, name, got.Body.String())
+				}
+				if !reaches {
+					if page.Total != 0 || len(page.Items) != 0 {
+						t.Errorf("%s, %s: the list of the %s is %s, want no row", state, token.name, name, got.Body.String())
+					}
+					for _, difference := range apitest.AnswerDifferences(got, absent, strings.NewReplacer(target.missing, target.hidden)) {
+						t.Errorf("%s, %s: the list of the %s against one of a thing that does not exist: %s", state, token.name, name, difference)
+					}
+				}
+			}
+		}
+	}
+	require("the other project is public", true, true)
+	apitest.RequireTaken(t, "the person's marks", rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": items}), http.StatusOK)
+	require("the other project is public and its things are marked", true, true)
+	rig.makePrivate(t)
+	require("the other project is private, its things are marked and the person is on its list", true, false)
+	rig.forgetMarks(t)
+	require("the other project is private and the person is on its list", true, false)
+	for _, project := range []string{countsPublicProject, countsPrivateProject} {
+		testserver.SeedMember(t, rig.database, rig.deps, seenReader, "restricted", project)
+	}
+	require("the person is a limited member of both", false, false)
 }
