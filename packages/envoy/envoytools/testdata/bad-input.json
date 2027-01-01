@@ -1,5 +1,5 @@
 {
-  "source": "spec v96 spec.md R17 row P6 part (a), line 458, with the bad inputs of today's zod texts",
+  "source": "spec v96 spec.md R17 row P6 part (a), line 458, with the bad inputs of today's zod texts, and the envoy_broadcast refusals that the command gives in its own words",
   "cases": [
     {
       "name": "envoy_send line 1",
@@ -250,6 +250,67 @@
             "machine",
             "dir"
           ]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast empty machine",
+      "source": "cmd/envoy/flags.go filterProblems, which envoy session broadcast runs before any request: a --machine that is given but blank (cmd.Flags().Changed(\"machine\") && strings.TrimSpace(machine) == \"\") gives '--machine needs a machine ID.', and that case comes before the --machine and --all-machines conflict; cmd/envoy/testdata/messaging/session-broadcast.txtar checks '--machine needs a machine ID' for --machine '' and --machine ' '",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "machine": ""
+      },
+      "want": {
+        "source": "spec R17 row P6 part (a): the text is the problem of the Go command, and a bad input gives '<tool> was not called: N problems' with one line for each problem; the line is the command's, with the flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- machine needs a machine ID."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast blank machine",
+      "source": "cmd/envoy/flags.go filterProblems, which envoy session broadcast runs before any request: a --machine that is given but blank (cmd.Flags().Changed(\"machine\") && strings.TrimSpace(machine) == \"\") gives '--machine needs a machine ID.', and that case comes before the --machine and --all-machines conflict; cmd/envoy/testdata/messaging/session-broadcast.txtar checks '--machine needs a machine ID' for --machine '' and --machine ' '",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "machine": "  "
+      },
+      "want": {
+        "source": "spec R17 row P6 part (a): the text is the problem of the Go command, and a bad input gives '<tool> was not called: N problems' with one line for each problem; the line is the command's, with the flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- machine needs a machine ID."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast blank machine beside all_machines",
+      "source": "cmd/envoy/flags.go filterProblems, which envoy session broadcast runs before any request: a --machine that is given but blank (cmd.Flags().Changed(\"machine\") && strings.TrimSpace(machine) == \"\") gives '--machine needs a machine ID.', and that case comes before the --machine and --all-machines conflict; cmd/envoy/testdata/messaging/session-broadcast.txtar checks '--machine needs a machine ID' for --machine '' and --machine ' '",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "machine": " ",
+        "all_machines": true
+      },
+      "want": {
+        "source": "spec R17 row P6 part (a): the text is the problem of the Go command, and a bad input gives '<tool> was not called: N problems' with one line for each problem; the line is the command's, with the flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- machine needs a machine ID."
         },
         "requests": {
           "listener": 0,
