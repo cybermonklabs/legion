@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 const untestedTreeLine = "a merge gave an untested tree"
@@ -321,59 +320,58 @@ func TestAMergeThatTwoRowsHoldIsToldOnce(t *testing.T) {
 	}
 }
 
-// slowBuilder cannot build a member alone until ready, and ends the step's time at its second try.
-type slowBuilder struct {
-	*stagingBuilder
-	ready map[int]bool
-	tries []int
-	end   func()
+// slowReads cannot read a staging commit until it is ready, and ends the step's time at its second
+// read that fails.
+type slowReads struct {
+	*landingGitHub
+	ready  map[string]bool
+	tries  []string
+	failed int
+	end    func()
 }
 
-func (b *slowBuilder) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
-	if req.Push {
-		return b.stagingBuilder.Stage(ctx, req)
+func (r *slowReads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, error) {
+	if !strings.HasPrefix(sha, "member-commit-") {
+		return r.landingGitHub.Commit(ctx, repo, sha)
 	}
-	number := req.Members[0].Number
-	b.tries = append(b.tries, number)
-	if b.ready[number] {
-		return b.stagingBuilder.Stage(ctx, req)
+	r.tries = append(r.tries, sha)
+	if r.ready[sha] {
+		return r.landingGitHub.Commit(ctx, repo, sha)
 	}
-	if len(b.tries) == 2 {
-		b.end()
+	if r.failed++; r.failed == 2 {
+		r.end()
 	}
-	return conflicts.StageAnswer{}, context.DeadlineExceeded
+	return mergebot.Commit{}, context.DeadlineExceeded
 }
 
 // Comparisons that take all the time of a step come after the others in the next one.
 func TestTheBotComparesFirstWhatItDidNotTryLastTime(t *testing.T) {
-	r := newStagingRig(t)
-	r, g := finishLandingRig(t, r, 4)
-	w := waitingLandingOn(t, r, g)
+	w := newTreeLanding(t, "partial-1", "partial-2", "partial-3", "partial-4", "tree")
 	kept := w.b.Stagings.(landingStore)
 	w.b.Stagings = &unrecordedTrees{landingStore: kept, fails: 1000}
-	w.landSteps(t, g, 4)
+	w.landSteps(t, w.g, 5)
 	w.step(t)
 	if !landed(t, w.stagingRig) {
-		t.Fatalf("setup: the landing did not end: %v\n%s", g.calls, w.logs.String())
+		t.Fatalf("setup: the landing did not end: %v\n%s", w.g.calls, w.logs.String())
 	}
 	w.b.Stagings = kept
-	w.b.StagingGitHub = &endingReads{landingGitHub: g, last: "sha-1", end: func() {}}
+	reads := &slowReads{landingGitHub: w.g, ready: map[string]bool{"member-commit-1": true, "member-commit-4": true}}
+	w.b.StagingGitHub = reads
 	holdNewStagings(w.stagingRig)
-	builder := &slowBuilder{stagingBuilder: w.builder, ready: map[int]bool{4: true}}
-	w.b.Builder = builder
 	for range 2 {
 		ctx, cancel := context.WithCancel(t.Context())
-		builder.end = cancel
+		reads.end = cancel
 		w.now = w.now.Add(mergebot.MergeCallWait)
 		w.evaluate(t, w.b)
 		mergebot.StagingStepForTest(ctx, w.b, stagingRepo)
 		cancel()
 	}
-	if len(builder.tries) < 3 || !slices.Equal(builder.tries[:3], []int{2, 3, 4}) {
-		t.Fatalf("the bot built the members %v, want #2 and #3 in the first step, and #4 first in the second\n%s", builder.tries, w.logs.String())
+	want := []string{"member-commit-1", "member-commit-2", "member-commit-3", "member-commit-4"}
+	if len(reads.tries) < 4 || !slices.Equal(reads.tries[:4], want) {
+		t.Fatalf("the bot read the staging commits %v, want #1 to #3 in the first step, and #4 first in the second\n%s", reads.tries, w.logs.String())
 	}
 	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
-	if err != nil || len(rows) != 4 || rows[3].Layers[0].TestedTree == "" {
+	if err != nil || len(rows) != 5 || rows[3].Layers[0].TestedTree != "partial-4" {
 		t.Fatalf("the merges = %+v (%v), want #4 compared\n%s", rows, err, w.logs.String())
 	}
 }
