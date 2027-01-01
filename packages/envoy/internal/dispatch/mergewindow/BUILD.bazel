@@ -109,6 +109,7 @@ go_test(
         "publication_pages_test.go",
         "publication_repair_test.go",
         "publisher_test.go",
+        "queue_facts_test.go",
         "queue_hold_test.go",
         "queue_stay_test.go",
         "queuecap_completion_test.go",
