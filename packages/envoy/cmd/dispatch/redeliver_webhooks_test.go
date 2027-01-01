@@ -92,7 +92,9 @@ func TestRedeliverWebhooksSinceMakesAMissingRedeliveryBucket(t *testing.T) {
 	_, url := testnats.Start(t)
 	key, pemText := githubtest.Key(t)
 	github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-	github.Record(githubtest.Attempt{GUID: "guid-no-bucket", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
+	// Inside the window the command reads (--since 1h), not on its edge: the command reads its own
+	// clock later than this line, so a delivery an hour old here is outside the window there.
+	github.Record(githubtest.Attempt{GUID: "guid-no-bucket", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-30*time.Minute))
 	database := storetest.Open(t)
 	var stdout, stderr strings.Builder
 	code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{

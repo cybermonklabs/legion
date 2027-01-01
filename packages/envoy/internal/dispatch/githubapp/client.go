@@ -510,12 +510,13 @@ func WithAppIDScope(id int64) Option {
 // A carry commits a limit to the shared limits before it clears it where it waited, so a limit
 // another process carries after this read is in the shared limits the client reads next.
 //
-// It answers the release of a slot, or nil where it took none. The client calls the release once,
-// with how the call ended (AppCallEnd), once the call has ended, every trip of it (redirects
-// included) answered and any limit GitHub gave recorded in the shared limits, or once it was
-// refused before it went out. Where the holds cannot be read, or after a hold whose end could be
-// early, AppHolds takes the slot, and waits for the release of another call's slot before it
-// answers (one App call of the process at a time), so that a limit GitHub answers that call with
+// It answers the call's admission (AppAdmission): the release of a slot, or none where the call
+// took none, and where to hand an App hold the call then reads in the shared limits. The client
+// calls the release once, with how the call ended (AppCallEnd), once the call has ended, every trip
+// of it (redirects included) answered and any limit GitHub gave recorded in the shared limits, or
+// once it was refused before it went out. Where the holds cannot be read, or after a hold whose end
+// could be early, AppHolds takes the slot, and waits for the release of another call's slot before
+// it answers (one App call of the process at a time), so that a limit GitHub answers that call with
 // holds the next one. It bounds its own reads by AppHoldsTimeout; its wait for a slot lasts as long
 // as ctx allows, which the client bounds by the call's own deadline. The client frees a slot by that
 // deadline and the record's even while its call hangs, and a call whose slot was freed so sends
@@ -523,7 +524,18 @@ func WithAppIDScope(id int64) Option {
 // sends nothing. An error that wraps a *RateLimitError that is Held holds the call as a limit in
 // the shared limits does. Any other error is logged, and the call goes out as the shared limits
 // allow.
-type AppHolds func(ctx context.Context) (release func(AppCallEnd), err error)
+type AppHolds func(ctx context.Context) (AppAdmission, error)
+
+// AppAdmission is how AppHolds admits one App call. Release frees the call's slot, with how the
+// call ended; nil where the call took no slot. LedgerHold takes an App hold the client then reads
+// in the shared limits, as the wait from now until its end, once for each such read; nil takes
+// none. The end of a hold in the shared limits may come early (another process carried it, and
+// measured GitHub's wait on another host's clock), so the App holds let the process's App calls
+// past it go one at a time until GitHub answers one without a refusal.
+type AppAdmission struct {
+	Release    func(AppCallEnd)
+	LedgerHold func(wait time.Duration)
+}
 
 // AppCallEnd is how an App call that held a slot of the App holds ended, which the client hands
 // the slot's release: Answered where GitHub answered a trip of it, and Refused, the wait GitHub's

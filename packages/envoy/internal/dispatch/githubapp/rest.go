@@ -481,7 +481,8 @@ func (c *Client) heldSince(view holdView, known *rememberedHold) *RateLimitError
 // holds (AppHolds), nil where it took none, which the caller calls once GitHub's answer to the
 // call is recorded. It answers abort, and no release, where the call did not get the slot within
 // its own deadline or its caller's end (ErrAppCallNotAdmitted): the call then sends nothing. A hold
-// the App holds answer holds the call as one in the shared limits does.
+// the App holds answer holds the call as one in the shared limits does, and it hands the App holds
+// each App hold it reads in the shared limits (AppAdmission.LedgerHold).
 func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool, func(AppCallEnd), error) {
 	if c.limits == nil || scope == "" {
 		return nil, false, nil, nil
@@ -489,11 +490,11 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 	// The App holds come before the shared limits: a carry commits a limit to the shared limits
 	// before it clears it from the listener's bucket, so a limit another process carries after
 	// this read is in the shared limits read next, and the call is held.
-	var release func(AppCallEnd)
+	var admitted AppAdmission
 	if scope == AppScope && c.appHolds != nil {
 		var held *RateLimitError
 		var abort error
-		if release, held, abort = c.readAppHolds(ctx, scope); abort != nil || held != nil {
+		if admitted, held, abort = c.readAppHolds(ctx, scope); abort != nil || held != nil {
 			return held, false, nil, abort
 		}
 	}
@@ -504,25 +505,30 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
-		return nil, false, release, nil
+		return nil, false, admitted.Release, nil
 	}
 	if wait > 0 {
+		// Its end may come early, where another process carried it, so the App holds let the
+		// process's App calls past it go one at a time (AppAdmission).
+		if admitted.LedgerHold != nil {
+			admitted.LedgerHold(wait)
+		}
 		c.rememberHold(scope, rememberedHold{until: c.limitNow().Add(wait), recorded: recorded, inLedger: true}, !pastPrimary)
-		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true, release, nil
+		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true, admitted.Release, nil
 	}
-	return nil, true, release, nil
+	return nil, true, admitted.Release, nil
 }
 
-// readAppHolds reads the client's AppHolds and answers the release of the slot it gave, nil where
-// it gave none. AppHolds may wait for another App call's slot as long as this call's own deadline
-// (callTimeout) and its caller allow; a wait that ends first answers ErrAppCallNotAdmitted, which
-// readAppHolds answers as the call's abort, so the call sends nothing and spends nothing. A hold
-// AppHolds answers (a *RateLimitError that is Held) it answers as held, and the call sends nothing.
-// Any other failed read is logged, and the call goes out as the shared limits allow.
-func (c *Client) readAppHolds(ctx context.Context, scope string) (func(AppCallEnd), *RateLimitError, error) {
+// readAppHolds reads the client's AppHolds and answers the admission it gave. AppHolds may wait
+// for another App call's slot as long as this call's own deadline (callTimeout) and its caller
+// allow; a wait that ends first answers ErrAppCallNotAdmitted, which readAppHolds answers as the
+// call's abort, so the call sends nothing and spends nothing. A hold AppHolds answers (a
+// *RateLimitError that is Held) it answers as held, and the call sends nothing. Any other failed
+// read is logged, and the call goes out as the shared limits allow.
+func (c *Client) readAppHolds(ctx context.Context, scope string) (AppAdmission, *RateLimitError, error) {
 	wait, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
-	release, err := c.appHolds(wait)
+	admitted, err := c.appHolds(wait)
 	var held *RateLimitError
 	switch {
 	case errors.Is(err, ErrAppCallNotAdmitted):
@@ -530,17 +536,17 @@ func (c *Client) readAppHolds(ctx context.Context, scope string) (func(AppCallEn
 		err = nil
 	case err != nil:
 		slog.Warn("dispatch githubapp: a pending App hold was not read; the call goes out as the shared GitHub rate limit allows", "scope", scope, "error", err)
-		return release, nil, nil
+		return admitted, nil, nil
 	default:
-		return release, nil, nil
+		return admitted, nil, nil
 	}
-	if release != nil {
-		release(AppCallEnd{})
+	if admitted.Release != nil {
+		admitted.Release(AppCallEnd{})
 	}
 	if held != nil {
-		return nil, &RateLimitError{Wait: held.Wait, Scope: scope, Held: true, Recorded: held.Recorded}, nil
+		return AppAdmission{}, &RateLimitError{Wait: held.Wait, Scope: scope, Held: true, Recorded: held.Recorded}, nil
 	}
-	return nil, nil, err
+	return AppAdmission{}, nil, err
 }
 
 // appSlotBound answers how long an App call keeps its slot of the App holds (AppHolds) from now:
