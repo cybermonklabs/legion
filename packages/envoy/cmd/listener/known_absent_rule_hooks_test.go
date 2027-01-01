@@ -430,10 +430,11 @@ func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int
 func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name              string
-		registers, unread bool
+		name                      string
+		registers, unread, behind bool
 	}{
 		{name: "the session registers with the repository's project", registers: true},
+		{name: "the session registers with the repository's project, and another listener has just recorded where it began to follow the topic", registers: true, behind: true},
 		{name: "the leader refuses to read the entry", unread: true},
 		{name: "the session registers with the repository's project, and the leader refuses to read the entry", registers: true, unread: true},
 		{name: "control: no registration"},
@@ -451,16 +452,23 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			t.Cleanup(registry.StopWatch)
 			waitForRegistry(t, registry)
 			c.rig.deps.registry = registry
-			reads := &knownLeaderReads{}
+			reads, recordCopy := &knownLeaderReads{}, &entryCopy{}
 			reads.openBucket(t, c.rig.url, bus.SessionBucket)
 			c.reopenSessions(t, reads.wrap)
+			if row.behind {
+				c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(recordCopy.wrap))
+			}
 			c.rig.tick(t)
 			c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), edgeRowTwo)...)
 			c.requireNone(t)
 			c.rig.repositories.answer("PRIV", "acme/pub")
 			c.rig.repositories.answer("INFRA", "acme/priv", "acme/two")
 			c.rig.tick(t)
-			c.followedAfter(t, edgeRowTwo, 41)
+			if row.behind {
+				c.followedElsewhereAfter(t, recordCopy, edgeRowTwo, 41)
+			} else {
+				c.followedAfter(t, c.rig.deps.known, edgeRowTwo, 41)
+			}
 
 			var held, released, completed atomic.Bool
 			removing, letGo := make(chan struct{}), make(chan struct{})
@@ -527,18 +535,14 @@ func TestARegistrationHeldBehindAnEdgesPassIsSentAgain(t *testing.T) {
 	t.Parallel()
 	c, _ := newClaimCase(t, true)
 	c.rig.repositories.serve("INFRA", "PRIV")
-	var armed, started, reached atomic.Bool
-	atRecord, held := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
-	ended := make(chan *httptest.ResponseRecorder, 1)
+	var armed, started atomic.Bool
+	atRecord, ended := stopsAWrite(t), make(chan *httptest.ResponseRecorder, 1)
 	register := func() *httptest.ResponseRecorder {
 		return c.rig.subscribe(t, c.token("INFRA", "PRIV"), accessSession, c.topics("INFRA", "PRIV")...)
 	}
 	records := &bucketWriteProbe{beforeSend: func(_, key string) error {
-		if key == accessSession && started.Load() && reached.CompareAndSwap(false, true) {
-			close(atRecord)
-			<-held
+		if started.Load() {
+			atRecord.stop(key)
 		}
 		return nil
 	}}
@@ -547,9 +551,9 @@ func TestARegistrationHeldBehindAnEdgesPassIsSentAgain(t *testing.T) {
 			return
 		}
 		go func() { ended <- register() }()
-		testwait.Receive(t, "the registration with INFRA to reach the write of its record", atRecord)
+		testwait.Receive(t, "the registration with INFRA to reach the write of its record", atRecord.at)
 	}}
-	c.openBuckets(t, rows.wrap, func(kv bus.KeyValue) bus.KeyValue { return kv }, records.wrap)
+	c.openBuckets(t, rows.wrap, asOpened, records.wrap)
 	waitForRegistry(t, c.rig.deps.registry)
 	waitForSessions(t, c.rig.deps.sessions)
 	c.rig.tick(t)
@@ -560,14 +564,14 @@ func TestARegistrationHeldBehindAnEdgesPassIsSentAgain(t *testing.T) {
 
 	armed.Store(true)
 	c.rig.tick(t)
-	if !reached.Load() {
+	if !atRecord.reached.Load() {
 		t.Fatal("UNKNOWN: the registration with INFRA did not reach the write of its record during the pass")
 	}
 	if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; !slices.Contains(topics, edgeRowTwo) {
 		t.Fatalf("the session follows %v after the pass, want %s among them", topics, edgeRowTwo)
 	}
 
-	release()
+	atRecord.release()
 	first := testwait.Receive(t, "the registration with INFRA to end", ended)
 	requireStatus(t, first, http.StatusServiceUnavailable, "the registration with INFRA")
 	if after := first.Header().Get("Retry-After"); after != "1" || !strings.Contains(first.Body.String(), listenerwire.CodeAnswerUnrecorded) {

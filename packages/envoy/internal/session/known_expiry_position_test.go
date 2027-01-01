@@ -859,6 +859,37 @@ func TestTheWaitForAFurtherNoticeBesideAFrontThatItsFrameTells(t *testing.T) {
 	}
 }
 
+func TestTheWaitForAFurtherNoticeEndsOnceTheSessionHasAnsweredEachFront(t *testing.T) {
+	t.Parallel()
+	earlier, later := positionFront(9), positionFront(12)
+	for _, row := range []struct {
+		name     string
+		answered []ExpiryKey
+		want     bool
+	}{
+		{"neither", nil, true},
+		{"the earlier one alone", []ExpiryKey{earlier}, true},
+		{"the later one alone", []ExpiryKey{later}, true},
+		{"both", []ExpiryKey{earlier, later}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := &KnownExpiry{StreamID: positionStream}
+			e.ReportFront(anyExpiryAccess, earlier, false, time.Time{})
+			e.ReportFront(anyExpiryAccess, later, false, time.Time{})
+			if !e.Told || reportUnder(e, earlier) == nil || reportUnder(e, later) == nil {
+				t.Fatalf("UNKNOWN: the record holds %+v, want both fronts reported and the wait for a further notice", e)
+			}
+			if report, _ := e.ReportBeside([]ExpiryKey{earlier, later}, func(front ExpiryKey) bool { return slices.Contains(row.answered, front) }, anyExpiryAccess, ExpiryReportKey(7), time.Time{}); report != nil {
+				t.Fatalf("beside the fronts the session is told %+v, want nothing", report)
+			}
+			if e.Told != row.want {
+				t.Errorf("the record says that the session waits for its answer before a further notice: %t, want %t", e.Told, row.want)
+			}
+		})
+	}
+}
+
 func TestThatASessionHasCaughtUpIsWrittenOnlyBesideTheServersTime(t *testing.T) {
 	t.Parallel()
 	server := time.Now()

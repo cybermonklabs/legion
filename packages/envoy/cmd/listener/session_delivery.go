@@ -1805,6 +1805,17 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
+func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID string) *session.KnownExpiry {
+	ctx, cancel := d.clk().WithTimeout(ctx, knownRecordLeaderRead)
+	defer cancel()
+	followed, err := d.known.ReadExpiry(ctx, sessionID)
+	if err != nil {
+		copied, _ := d.known.Get(sessionID)
+		return copied.Expiry
+	}
+	return followed
+}
+
 func (d *listenerDeps) restoredTopics(topics []string, followed *session.KnownExpiry) *session.RestoredTopics {
 	if len(topics) == 0 {
 		return nil

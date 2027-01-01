@@ -41,10 +41,32 @@ const (
 	afterRowWrite
 )
 
+func asOpened(kv bus.KeyValue) bus.KeyValue { return kv }
+
+type stoppedWrite struct {
+	at, held chan struct{}
+	reached  atomic.Bool
+	release  func()
+}
+
+func stopsAWrite(t *testing.T) *stoppedWrite {
+	t.Helper()
+	s := &stoppedWrite{at: make(chan struct{}), held: make(chan struct{})}
+	s.release = sync.OnceFunc(func() { close(s.held) })
+	t.Cleanup(s.release)
+	return s
+}
+
+func (s *stoppedWrite) stop(key string) {
+	if key == accessSession && s.reached.CompareAndSwap(false, true) {
+		close(s.at)
+		<-s.held
+	}
+}
+
 func (c *accessCase) runAt(t *testing.T, point racePoint, step func()) (arm func()) {
 	t.Helper()
-	unwrapped := func(kv bus.KeyValue) bus.KeyValue { return kv }
-	onEntries, onRecords := unwrapped, unwrapped
+	onEntries, onRecords := asOpened, asOpened
 	var armed, judged, ran atomic.Bool
 	var before atomic.Value
 	run := func() {
@@ -193,9 +215,9 @@ func (c *accessCase) requireRecordFollowsPriv(t *testing.T, want bool) {
 	}
 }
 
-func (c *accessCase) followedAfter(t *testing.T, topic string, sequence uint64) {
+func (c *accessCase) followedAfter(t *testing.T, known *session.KnownSessions, topic string, sequence uint64) {
 	t.Helper()
-	if err := c.rig.deps.known.UpdateExpiry(testwait.Context(t), accessSession, func(record *session.KnownSession, _ uint64) error {
+	if err := known.UpdateExpiry(testwait.Context(t), accessSession, func(record *session.KnownSession, _ uint64) error {
 		expiry := session.KnownExpiry{StreamID: "stream-followed-after"}
 		if record.Expiry != nil {
 			expiry = *record.Expiry
@@ -207,6 +229,15 @@ func (c *accessCase) followedAfter(t *testing.T, topic string, sequence uint64) 
 		t.Fatalf("record the point from which the session follows %s: %v", topic, err)
 	}
 	c.requireFollowedAfter(t, topic, sequence)
+}
+
+func (c *accessCase) followedElsewhereAfter(t *testing.T, copied *entryCopy, topic string, sequence uint64) {
+	t.Helper()
+	copied.hold(t)
+	c.followedAfter(t, openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now), topic, sequence)
+	if record, _ := c.rig.deps.known.Get(accessSession); record.Expiry != nil && slices.Contains(record.Expiry.Follows, session.ExpiryFollow{Topic: topic, AfterSequence: sequence}) {
+		t.Fatalf("UNKNOWN: this listener's copy of the record holds the evidence %+v, want it without what the other listener wrote", record.Expiry)
+	}
 }
 
 func (c *accessCase) requireFollowedAfter(t *testing.T, topic string, sequence uint64) {
@@ -380,8 +411,11 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 	for _, row := range []struct {
 		name                     string
 		stops, unread, elsewhere bool
+		behind, unanswered       bool
 	}{
 		{name: "the session goes on"},
+		{name: "the session goes on, and another listener has just recorded where it began to follow the topic", behind: true},
+		{name: "the session goes on, and the record's leader does not say where it began to follow the topic", unanswered: true},
 		{name: "the session stops before the topic is judged again", stops: true, unread: true},
 		{name: "the session stops once the topic is judged again", stops: true},
 		{name: "the session registers and stops on another listener", stops: true, elsewhere: true},
@@ -390,19 +424,26 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 			t.Parallel()
 			c := newPrivateAccessCase(t, 20*time.Millisecond)
 			newer, projects := c.rig, both
-			var armed, started, reached, removed, newerEnded, restored, stopped atomic.Bool
-			atRecord, held := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(held) })
-			t.Cleanup(release)
-			ended := make(chan *httptest.ResponseRecorder, 1)
+			var armed, started, removed, newerEnded, restored, stopped, asked atomic.Bool
+			atRecord, ended := stopsAWrite(t), make(chan *httptest.ResponseRecorder, 1)
 			records := &bucketWriteProbe{beforeSend: func(_, key string) error {
-				if key == accessSession && started.Load() && reached.CompareAndSwap(false, true) {
-					close(atRecord)
-					<-held
+				if started.Load() {
+					atRecord.stop(key)
 				}
 				return nil
 			}}
 			copied, entries := &entryCopy{}, &knownLeaderReads{}
+			recordCopy, recordReads := &entryCopy{}, &knownLeaderReads{}
+			recordReads.arm(accessSession, func(context.Context, int) error {
+				if !readBy("followedBeforeRemoval") {
+					return nil
+				}
+				asked.Store(true)
+				if row.unanswered {
+					return natsgo.ErrTimeout
+				}
+				return nil
+			}, nil)
 			stop := func(read int, _ error) {
 				if read != 1 {
 					return
@@ -429,12 +470,12 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 				go func() {
 					ended <- newer.subscribe(t, c.token(projects...), accessSession, c.topics(both...)...)
 				}()
-				testwait.Receive(t, "the newer registration to reach the write of its record", atRecord)
+				testwait.Receive(t, "the newer registration to reach the write of its record", atRecord.at)
 			}, after: func(write observedBucketWrite) {
 				switch {
-				case write.key != accessSession || !reached.Load():
+				case write.key != accessSession || !atRecord.reached.Load():
 				case removed.CompareAndSwap(false, true):
-					release()
+					atRecord.release()
 					requireStatus(t, testwait.Receive(t, "the newer registration to end", ended), http.StatusOK, "the newer registration")
 					c.requireRecordFollowsPriv(t, false)
 					newerEnded.Store(true)
@@ -446,8 +487,10 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 					entries.arm(accessSession, func(context.Context, int) error { return nil }, stop)
 				}
 			}}
-			c.openBuckets(t, rows.wrap, func(kv bus.KeyValue) bus.KeyValue { return copied.wrap(entries.wrap(kv)) }, records.wrap)
+			c.openBuckets(t, rows.wrap, func(kv bus.KeyValue) bus.KeyValue { return copied.wrap(entries.wrap(kv)) },
+				func(kv bus.KeyValue) bus.KeyValue { return recordCopy.wrap(recordReads.wrap(records.wrap(kv))) })
 			entries.openBucket(t, c.rig.url, bus.SessionBucket)
+			recordReads.open(t, c.rig.url)
 			if row.elsewhere {
 				sessions, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1))
 				if err != nil {
@@ -459,7 +502,11 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 			}
 			c.registerForProof(t, both...)
 			c.requireRecordFollowsPriv(t, true)
-			c.followedAfter(t, c.topics("PRIV")[0], 41)
+			if row.behind {
+				c.followedElsewhereAfter(t, recordCopy, c.topics("PRIV")[0], 41)
+			} else {
+				c.followedAfter(t, c.rig.deps.known, c.topics("PRIV")[0], 41)
+			}
 
 			armed.Store(true)
 			c.rig.harness.sessionClock.Advance(time.Millisecond)
@@ -467,6 +514,9 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 
 			if !restored.Load() || stopped.Load() != row.stops {
 				t.Fatalf("UNKNOWN: the refused registration stored the topic again: %t; the session stopped: %t, want %t", restored.Load(), stopped.Load(), row.stops)
+			}
+			if !asked.Load() {
+				t.Fatal("UNKNOWN: the refused registration did not ask the record's leader where the session began to follow the topic")
 			}
 			requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
 			if !row.stops {
@@ -483,22 +533,18 @@ func TestATopicStoredAgainReturnsToTheRecordOfARegistrationThatNoJudgementSaw(t 
 	t.Parallel()
 	both, own, more := []string{"INFRA", "PRIV"}, []string{"INFRA"}, []string{"INFRA", "PRIV", "PUB"}
 	c := newPrivateAccessCase(t, 20*time.Millisecond)
-	var armed, removed, started, reached, restored, ended atomic.Bool
-	atEntry, held := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
-	third := make(chan *httptest.ResponseRecorder, 1)
+	var armed, removed, started, restored, ended atomic.Bool
+	atEntry, third := stopsAWrite(t), make(chan *httptest.ResponseRecorder, 1)
 	writes, entries := &bucketWriteProbe{beforeUpdate: func(key string) {
-		if key == accessSession && started.Load() && reached.CompareAndSwap(false, true) {
-			close(atEntry)
-			<-held
+		if started.Load() {
+			atEntry.stop(key)
 		}
 	}}, &knownLeaderReads{}
 	endThird := func(read int, _ error) {
 		if read != 1 {
 			return
 		}
-		release()
+		atEntry.release()
 		requireStatus(t, testwait.Receive(t, "the third registration to end", third), http.StatusOK, "the third registration")
 		c.requireRecordFollowsPriv(t, false)
 		ended.Store(true)
@@ -511,12 +557,11 @@ func TestATopicStoredAgainReturnsToTheRecordOfARegistrationThatNoJudgementSaw(t 
 			c.rig.harness.sessionClock.Advance(time.Millisecond)
 			started.Store(true)
 			go func() { third <- c.rig.subscribe(t, c.token(more...), accessSession, c.topics(own...)...) }()
-			testwait.Receive(t, "the third registration to reach the write of its entry", atEntry)
-		case reached.Load() && restored.CompareAndSwap(false, true):
+			testwait.Receive(t, "the third registration to reach the write of its entry", atEntry.at)
+		case atEntry.reached.Load() && restored.CompareAndSwap(false, true):
 			entries.arm(accessSession, func(context.Context, int) error { return nil }, endThird)
 		}
 	}}
-	asOpened := func(kv bus.KeyValue) bus.KeyValue { return kv }
 	c.openBuckets(t, rows.wrap, func(kv bus.KeyValue) bus.KeyValue { return entries.wrap(writes.wrap(kv)) }, asOpened)
 	entries.openBucket(t, c.rig.url, bus.SessionBucket)
 	c.registerForProof(t, both...)
@@ -590,7 +635,6 @@ func TestATopicKeptByACautiousRuleReturnsOnlyToARecordThatAllowsIt(t *testing.T)
 				}
 				row.newer(t, c)
 			}}
-			asOpened := func(kv bus.KeyValue) bus.KeyValue { return kv }
 			c.openBuckets(t, rows.wrap, asOpened, asOpened)
 			c.registerForProof(t, both...)
 			requireStatus(t, c.claimWith(t, c.rig.caller, c.token(both...), accessSession), http.StatusOK, "the session's claim of a private project's role")
@@ -630,15 +674,11 @@ func TestARegistrationHeldBehindATopicStoredAgainIsSentAgain(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newPrivateAccessCase(t, 20*time.Millisecond)
-			var armed, started, reached atomic.Bool
-			atRecord, held := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(held) })
-			t.Cleanup(release)
-			ended := make(chan *httptest.ResponseRecorder, 1)
+			var armed, started atomic.Bool
+			atRecord, ended := stopsAWrite(t), make(chan *httptest.ResponseRecorder, 1)
 			records := &bucketWriteProbe{beforeSend: func(_, key string) error {
-				if key == accessSession && started.Load() && reached.CompareAndSwap(false, true) {
-					close(atRecord)
-					<-held
+				if started.Load() {
+					atRecord.stop(key)
 				}
 				return nil
 			}}
@@ -651,26 +691,25 @@ func TestARegistrationHeldBehindATopicStoredAgainIsSentAgain(t *testing.T) {
 				}
 				c.rig.harness.sessionClock.Advance(time.Millisecond)
 				go func() { ended <- register() }()
-				testwait.Receive(t, "the newer registration to reach the write of its record", atRecord)
+				testwait.Receive(t, "the newer registration to reach the write of its record", atRecord.at)
 			}
 			rows := &bucketWriteProbe{after: func(write observedBucketWrite) { start(write.key) }}
 			if row.beforeRemoval {
 				rows = &bucketWriteProbe{beforeUpdate: start}
 			}
-			asOpened := func(kv bus.KeyValue) bus.KeyValue { return kv }
 			c.openBuckets(t, rows.wrap, asOpened, records.wrap)
 			c.registerForProof(t, both...)
 
 			armed.Store(true)
 			c.rig.harness.sessionClock.Advance(time.Millisecond)
 			refused := c.rig.subscribe(t, c.token(own...), accessSession, c.topics(both...)...)
-			if !reached.Load() {
+			if !atRecord.reached.Load() {
 				t.Fatal("UNKNOWN: the newer registration did not reach the write of its record")
 			}
 			requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
 			c.requireRowFollowsPriv(t, true)
 
-			release()
+			atRecord.release()
 			first := testwait.Receive(t, "the newer registration to end", ended)
 			requireStatus(t, first, http.StatusServiceUnavailable, "the newer registration")
 			if after := first.Header().Get("Retry-After"); after != "1" || !strings.Contains(first.Body.String(), listenerwire.CodeAnswerUnrecorded) {
@@ -689,22 +728,16 @@ func TestACompletionTakesOffNoTopicThatWasStoredAgain(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	c := newPrivateAccessCase(t, 20*time.Millisecond)
-	var armed, started, recorded, removed, reached atomic.Bool
-	atRecord, rowRemoved, atCompletion, held := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	letRead, release := sync.OnceFunc(func() { close(rowRemoved) }), sync.OnceFunc(func() { close(held) })
-	t.Cleanup(letRead)
-	t.Cleanup(release)
-	ended := make(chan *httptest.ResponseRecorder, 1)
+	var armed, started, removed atomic.Bool
+	recorded, atCompletion, ended := stopsAWrite(t), stopsAWrite(t), make(chan *httptest.ResponseRecorder, 1)
 	records := &bucketWriteProbe{beforeSend: func(_, key string) error {
-		if key == accessSession && removed.Load() && reached.CompareAndSwap(false, true) {
-			close(atCompletion)
-			<-held
+		if removed.Load() {
+			atCompletion.stop(key)
 		}
 		return nil
 	}, after: func(write observedBucketWrite) {
-		if write.key == accessSession && started.Load() && recorded.CompareAndSwap(false, true) {
-			close(atRecord)
-			<-rowRemoved
+		if started.Load() {
+			recorded.stop(write.key)
 		}
 	}}
 	rows := &bucketWriteProbe{beforeUpdate: func(key string) {
@@ -715,14 +748,13 @@ func TestACompletionTakesOffNoTopicThatWasStoredAgain(t *testing.T) {
 		go func() {
 			ended <- c.rig.subscribe(t, c.token(both...), accessSession, c.topics(both...)...)
 		}()
-		testwait.Receive(t, "the newer registration to write its record", atRecord)
+		testwait.Receive(t, "the newer registration to write its record", recorded.at)
 	}, after: func(write observedBucketWrite) {
-		if write.key == accessSession && recorded.Load() && removed.CompareAndSwap(false, true) {
-			letRead()
-			testwait.Receive(t, "the newer registration to reach the write that takes the topic off its record", atCompletion)
+		if write.key == accessSession && recorded.reached.Load() && removed.CompareAndSwap(false, true) {
+			recorded.release()
+			testwait.Receive(t, "the newer registration to reach the write that takes the topic off its record", atCompletion.at)
 		}
 	}}
-	asOpened := func(kv bus.KeyValue) bus.KeyValue { return kv }
 	c.openBuckets(t, rows.wrap, asOpened, records.wrap)
 	c.registerForProof(t, both...)
 
@@ -730,12 +762,12 @@ func TestACompletionTakesOffNoTopicThatWasStoredAgain(t *testing.T) {
 	c.rig.harness.sessionClock.Advance(time.Millisecond)
 	refused := c.rig.subscribe(t, c.token(own...), accessSession, c.topics(both...)...)
 	requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
-	if !reached.Load() {
+	if !atCompletion.reached.Load() {
 		t.Fatal("UNKNOWN: the newer registration did not reach the write that takes the topic off its record")
 	}
 	c.requireRowFollowsPriv(t, true)
 
-	release()
+	atCompletion.release()
 	requireStatus(t, testwait.Receive(t, "the newer registration to end", ended), http.StatusOK, "the newer registration")
 	c.requireStoredProjects(t, both...)
 	c.requireRowFollowsPriv(t, true)
@@ -780,7 +812,7 @@ func TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow(t *testing.T) {
 					return natsgo.ErrTimeout
 				}, nil)
 			}}
-			c.openBuckets(t, rows.wrap, entries.wrap, func(kv bus.KeyValue) bus.KeyValue { return kv })
+			c.openBuckets(t, rows.wrap, entries.wrap, asOpened)
 			entries.openBucket(t, c.rig.url, bus.SessionBucket)
 			c.registerForProof(t, both...)
 
@@ -819,7 +851,6 @@ func stoppedWithPrivOnItsRowAlone(t *testing.T, reaped bool) *accessCase {
 			requireStatus(t, c.rig.call(t, http.MethodDelete, c.token(own...), "/v1/sessions/"+accessSession, ""), http.StatusOK, "setup: the session's stop")
 		}
 	}}
-	asOpened := func(kv bus.KeyValue) bus.KeyValue { return kv }
 	c.openBuckets(t, rows.wrap, asOpened, asOpened)
 	c.registerForProof(t, both...)
 	requireRowAlone := func(when string) {
