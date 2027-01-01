@@ -462,10 +462,77 @@ func (c *stampSourceCache) projectAssignment() string {
 		return ""
 	}
 	project := stampFactName(source.facts[0], "project")
-	if missing := c.classes.missingSource(table.Parents, c); missing != "" {
-		project = "case when " + missing + " then '" + NobodyTarget + "' else " + project + " end"
+	return "new." + table.KeyColumn() + " := " + stampProjectKey(project, c.classes.missingSource(table.Parents, c)) + ";\n"
+}
+
+func stampProjectKey(project, missing string) string {
+	if missing == "" {
+		return project
 	}
-	return "new." + table.KeyColumn() + " := " + project + ";\n"
+	return "case when " + missing + " then '" + NobodyTarget + "' else " + project + " end"
+}
+
+func (c *stampSourceCache) commentInsertSQL() (row, statement string, err error) {
+	if _, err := c.classes.keysOfRowFrom(c.name, false, true, false, false, c); err != nil {
+		return "", "", err
+	}
+	table := c.classes[c.name]
+	if c.projectAssignment() == "" || c.sources[0].Table != "comments" || c.sources[0].Join != "(p.id = t.comment_id)" ||
+		c.sources[0].facts[0].predicate != "" || !table.onePlan {
+		return "", "", fmt.Errorf("row security: %s needs a single locked comment source for the insert cache", c.name)
+	}
+	source := c.sources[0]
+	key := table.KeyColumn()
+	rowJoin := strings.ReplaceAll(source.Join, "t.", "new.")
+	rowMissing := c.classes.missingSourceUsing(table.Parents, func(RowSecurityParent) string { return "found" })
+	rowMissing = strings.ReplaceAll(rowMissing, "t.", "new.")
+	row = fmt.Sprintf(`declare
+  cached text;
+begin
+  if tg_op = 'INSERT' then
+    cached := current_setting('dispatch.stamp_comment', true);
+    if left(cached, 36) = new.comment_id::text then
+      new.%[1]s := case when substr(cached, 37, 1) = ':' then substr(cached, 38) end;
+      return new;
+    end if;
+    perform 1 from public.%[2]s p where %[3]s order by p.id for key share;
+    select (%[4]s)::text into new.%[1]s from public.%[2]s p where %[3]s;
+    new.%[1]s := %[5]s;
+    perform set_config('dispatch.stamp_comment', new.comment_id::text || coalesce(':' || new.%[1]s, ''), true);
+    return new;
+  end if;
+`, key, source.Table, rowJoin, source.facts[0].expression, stampProjectKey("new."+key, rowMissing))
+
+	missing := c.classes.missingSourceUsing(table.Parents, func(RowSecurityParent) string { return "(p.id is not null)" })
+	expected := stampProjectKey("("+source.facts[0].expression+")::text", missing)
+	statement = fmt.Sprintf(`create or replace function public.%[1]s_row_security_check_insert() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%[2]s as $$
+begin
+  perform 1 from public.%[3]s p
+    join (select distinct comment_id from stamped_rows) t on %[4]s
+    order by p.id for key share of p;
+  if exists (
+    select from (select distinct comment_id, %[5]s from stamped_rows) t
+    left join public.%[3]s p on %[4]s
+    where t.%[5]s is distinct from %[6]s
+  ) then
+    raise check_violation using message = 'comment block project key differs from its comment',
+      constraint = 'comment_block_project_key_matches_parent';
+  end if;
+  perform set_config('dispatch.stamp_comment', '', true);
+  return null;
+end
+$$;
+revoke all on function public.%[1]s_row_security_check_insert() from public;
+do $$ begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    revoke all on function public.%[1]s_row_security_check_insert() from dispatch_reader;
+  end if;
+end $$;
+create or replace trigger zz_row_security_check_insert after insert on public.%[1]s
+  referencing new table as stamped_rows for each statement execute function public.%[1]s_row_security_check_insert();
+`, c.name, onePlanSettings, source.Table, source.Join, key, expected)
+	return row, statement, nil
 }
 
 func (s cachedStampSource) primaryKeyReadSQL() string {

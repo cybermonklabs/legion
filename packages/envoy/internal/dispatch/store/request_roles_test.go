@@ -52,6 +52,8 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.search_upkeep_slot(text,text)", true},
 		{"public.search_upkeep_issue_classes(text[])", true},
 		{"public.search_upkeep_kept_triggers_stand()", true},
+		{"public.comment_block_texts_row_security_check_insert()", false},
+		{"public.comment_blocks_row_security_check_insert()", false},
 	} {
 		var public, reader, request bool
 		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {

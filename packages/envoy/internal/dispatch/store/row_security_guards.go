@@ -119,16 +119,21 @@ func edgesThatCopy(edges []RowSecurityParent, copy bool) []RowSecurityParent {
 }
 
 func (l RowSecurityList) missingSource(edges []RowSecurityParent, read *stampSourceCache) string {
+	return l.missingSourceUsing(edges, func(edge RowSecurityParent) string {
+		if read != nil {
+			return read.present(edge)
+		}
+		return "exists (select from public." + edge.Table + " p where " + edge.On + ")"
+	})
+}
+
+func (l RowSecurityList) missingSourceUsing(edges []RowSecurityParent, sourcePresent func(RowSecurityParent) string) string {
 	var missing []string
 	for _, edge := range edges {
 		if edge.Required == "" || !l.gives(edge) {
 			continue
 		}
-		present := "exists (select from public." + edge.Table + " p where " + edge.On + ")"
-		if read != nil {
-			present = read.present(edge)
-		}
-		if one := "(" + edge.Required + ") and not " + present; !slices.Contains(missing, one) {
+		if one := "(" + edge.Required + ") and not " + sourcePresent(edge); !slices.Contains(missing, one) {
 			missing = append(missing, one)
 		}
 	}

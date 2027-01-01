@@ -18,7 +18,7 @@ import (
 
 // keyFunctionsHeld is the condition on a row p of pg_proc for the functions that give a row its keys or pass them on.
 const keyFunctionsHeld = `p.pronamespace = 'public'::regnamespace
-	and p.proname ~ '(_row_security_(stamp|propagate)|^dispatch_(title_writer|writer|recipient)_keys)$'`
+	and p.proname ~ '(_row_security_(stamp|propagate|check_insert)|^dispatch_(title_writer|writer|recipient)_keys)$'`
 
 // readingFunctionsHeld leaves out those that pass keys on, which write.
 const readingFunctionsHeld = keyFunctionsHeld + ` and p.proname !~ '_row_security_propagate$'`

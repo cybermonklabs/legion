@@ -301,6 +301,7 @@ type RowSecurityTable struct {
 	GenericPlanStamp                bool
 	PlainStamp                      bool
 	onePlan                         bool
+	cacheCommentInsert              bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool
@@ -843,8 +844,8 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_workflow_jobs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
 	"ci_workflow_runs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
 	"comment_block_state":            {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
-	"comment_block_texts":            {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
-	"comment_blocks":                 {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
+	"comment_block_texts":            {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true, cacheCommentInsert: true},
+	"comment_blocks":                 {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true, cacheCommentInsert: true},
 	"comment_fallback_copies":        {Class: RowSecurityProject, Parents: from{lateOf(commentOf("comment_id"))}, Unkeyed: true},
 	"comment_list_marks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_list_marks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"comment_mentions":               {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},

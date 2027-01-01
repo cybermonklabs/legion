@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,6 +13,10 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 }
 
 func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (string, error) {
+	return l.renderStampSQLWithInsert(name, primaryKeyRead, "")
+}
+
+func (l RowSecurityList) renderStampSQLWithInsert(name string, primaryKeyRead bool, insert string) (string, error) {
 	table := l[name]
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
@@ -202,7 +207,12 @@ func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (strin
 		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
 	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\n", name, planCache)
+	if insert != "" {
+		renderedBody.WriteString(insert)
+		closed += ";\nend"
+	}
+	fmt.Fprintf(&renderedBody, "declare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, opened)
 	switch {
 	case name == "message_deliveries" || name == "comment_deliveries":
 		renderedBody.WriteString("  awaited boolean := false; error_project text;\n")
@@ -256,6 +266,53 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 `, SessionLockNamespace)
 	}
 	return body.String(), nil
+}
+
+func RowSecurityCommentInsertSQL() (string, error) {
+	return RowSecurityClasses.commentInsertMigration(false)
+}
+
+func RowSecurityCommentInsertDownSQL() (string, error) {
+	return RowSecurityClasses.commentInsertMigration(true)
+}
+
+func (l RowSecurityList) commentInsertMigration(down bool) (string, error) {
+	var sql strings.Builder
+	var tables []string
+	for _, name := range slices.Sorted(maps.Keys(l)) {
+		if !l[name].cacheCommentInsert {
+			continue
+		}
+		tables = append(tables, name)
+		var row, statement string
+		if down {
+			fmt.Fprintf(&sql, "drop trigger zz_row_security_check_insert on public.%s;\n", name)
+			fmt.Fprintf(&sql, "drop function public.%s_row_security_check_insert();\n", name)
+		} else {
+			cache, err := newStampSourceCache(l, name)
+			if err != nil {
+				return "", err
+			}
+			row, statement, err = cache.commentInsertSQL()
+			if err != nil {
+				return "", err
+			}
+		}
+		stamp, err := l.renderStampSQLWithInsert(name, true, row)
+		if err != nil {
+			return "", err
+		}
+		const end = "\n$$;\n"
+		body, _, found := strings.Cut(stamp, end)
+		if !found {
+			return "", fmt.Errorf("row security: no stamp function body for %s", name)
+		}
+		sql.WriteString(body + end + statement)
+	}
+	if down {
+		return lockAtOnce("access exclusive", tables) + sql.String(), nil
+	}
+	return triggersAtOnce(sql.String()), nil
 }
 
 func (l RowSecurityList) unfilledRow(name, row string) string {

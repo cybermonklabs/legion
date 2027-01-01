@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch reuses a comment's project key while inserting its blocks and block text. At the end
+  of each insert, PostgreSQL locks the parent comments and checks that every new block has its
+  parent's key before the statement can succeed.
+time: 2027-01-01T00:10:37Z
+custom:
+    Issue: INFRA-6469
