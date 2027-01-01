@@ -43,7 +43,7 @@ var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents
 
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
-const bootReadsDeliveryInterval = time.Second
+const bootReadsDeliveryInterval = 500 * time.Millisecond
 
 var (
 	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
