@@ -283,9 +283,11 @@ func actorNodes(nodes []Node) (others, actors []Node) {
 
 func isActor(kind string) bool { return kind == KindPerson || kind == KindSession }
 
+var personLinkKinds = []string{TupleAliasOf, TupleAnsweredBy, TupleAuthoredBy, TupleDecidedBy, "kept_by", TupleRemovedBy}
+
 func actorFact(tuple Tuple) bool {
 	return isActor(tuple.FromKind) ||
-		isActor(tuple.ToKind) && (tuple.Kind == TupleFollowedBy || slices.Contains(store.PersonLinkKinds, tuple.Kind))
+		isActor(tuple.ToKind) && (tuple.Kind == TupleFollowedBy || slices.Contains(personLinkKinds, tuple.Kind))
 }
 
 const (

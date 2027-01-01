@@ -8,6 +8,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 const OwnerWritesTextReferences ownerrule.Rule = "derive references from a write's text"
 
 // OwnerStatesDerivedGraph preserves text-derived links and party facts whose hidden ends must not refuse the write.
+// A link that only says who wrote, answered, decided, kept or removed an item, or whose agent it is, is such a party fact:
+// whoever reads the item or the agent reads the person there.
 const OwnerStatesDerivedGraph ownerrule.Rule = "state text-derived links and party facts"
 
 // OwnerRecordsReachedSession records a delivery's reached session without granting its sender session content.
