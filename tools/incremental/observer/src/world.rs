@@ -4449,6 +4449,15 @@ mod tests {
         );
     }
 
+    /// For a scene that makes its calls itself: the recorder then reads the memory of this very process. Where the kernel refuses
+    /// `process_vm_readv`, only the thread that traces another one reads that one's memory, and nobody traces a scene. So it cannot tell anything.
+    fn can_read_this_process() {
+        assert!(
+            !mem::must_peek(),
+            "UNKNOWN: the kernel refuses process_vm_readv here, so the recorder reads no call of this scene"
+        );
+    }
+
     /// A build machine makes hard links from the files of the system for each action, and nobody writes to them.
     #[test]
     fn a_name_that_others_give_a_file_leaves_the_answer_and_a_hidden_write_does_not() {
@@ -5339,6 +5348,7 @@ mod tests {
     #[test]
     fn a_look_that_gave_no_answer_is_in_the_record() {
         use looks::{BYTES, NAMES, PLACE, TARGET, tests};
+        can_read_this_process();
         let _alone = tests::alone();
         let root = std::env::temp_dir().join(format!("observer-lost-{}", std::process::id()));
         std::fs::create_dir_all(root.join("dir")).unwrap();
@@ -5398,6 +5408,7 @@ mod tests {
     /// after the last look, and then the link is a gap.
     #[test]
     fn a_write_through_a_link_that_turns_is_noted_at_no_other_file() {
+        can_read_this_process();
         let mut wrong = Vec::new();
         for (is_young, number) in [true, false].into_iter().flat_map(|is_young| (0..12).map(move |n| (is_young, n))) {
             let root = std::env::temp_dir().join(format!("observer-turned-{}-{is_young}-{number}", std::process::id()));
@@ -5454,6 +5465,7 @@ mod tests {
     #[test]
     fn what_another_unit_changes_during_a_look_without_the_state_is_asked_anew() {
         const MARK: &str = "/of-the-look-ahead";
+        can_read_this_process();
         let root = std::env::temp_dir().join(format!("observer-ahead-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let root = root.canonicalize().unwrap();
@@ -5499,7 +5511,8 @@ mod tests {
                     let _ = over.recv();
                 };
                 looks::tests::meanwhile(asked.as_bytes(), Box::new(meanwhile));
-                scope.spawn(move || opens(world, a, O_RDONLY));
+                drop(scope.spawn(move || opens(world, a, O_RDONLY)).join());
+                looks::tests::no_more(asked.as_bytes()); // where nobody looked, the other thread would wait for that for ever
             });
             assert!(was_made.load(SeqCst), "nobody looked at the file, so this shows nothing");
             ["end/b", "end/a"].iter().for_each(|what| says(&world, what));
@@ -5535,6 +5548,7 @@ mod tests {
     #[test]
     fn what_changes_right_after_a_look_without_the_state_is_asked_anew() {
         const MARK: &str = "/of-the-old-look";
+        can_read_this_process();
         // A change waits for the looks that are under way, and here that takes until it waits no longer. So the cases go side by side.
         let cases = [
             ("a stranger writes to it", None, "f", 0),
@@ -5627,6 +5641,7 @@ mod tests {
     /// stranger, and the record has what was there before. What a stranger changes then is a gap.
     #[test]
     fn what_another_unit_changes_while_a_record_is_made_is_no_change_by_a_stranger() {
+        can_read_this_process();
         let root = std::env::temp_dir().join(format!("observer-meanwhile-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let root = root.canonicalize().unwrap();
@@ -5687,6 +5702,7 @@ mod tests {
     #[test]
     fn an_error_at_a_link_or_a_directory_on_the_way_is_in_the_record() {
         use looks::{PLACE, TARGET, tests};
+        can_read_this_process();
         let _alone = tests::alone();
         let root = std::env::temp_dir().join(format!("observer-lost-way-{}", std::process::id()));
         std::fs::create_dir_all(root.join("dir")).unwrap();
