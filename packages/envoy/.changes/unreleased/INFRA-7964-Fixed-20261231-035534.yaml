@@ -24,6 +24,11 @@ body: |-
   A draft whose state is unread at a head that takes a place first, and that could land on the default branch, now counts for a place and the replay tries its state, also where the draft could not land, since the head takes a place for it once that state reads as no draft; before, such a draft counted for no place, so a pull request could be free while that state could make it wait for the cap.
   The replay now tries the unread facts of every pull request at a head together: at the head of the judged pull request and at the head of one that may take a place under the queue cap, since a head takes its rank, its stack and its place from all of them; before, a pull request could be free while a read of a fact of another pull request at such a head could make it wait.
   In each outcome the replay now judges again every head that a pull request whose fact it tries is at, judged or not; before, it kept the verdicts of the pass for a head where that pull request was not judged, so a pull request with no approval whose stack was unread could leave another free while that stack decided which stack their head joined.
+  Under a queue cap, where the stack of a pull request in the merge queue is unread, each outcome of that stack now keeps that pull request on the default branch, since the queue holds only pull requests there; before, an outcome could read it on another branch, where it takes no place, and the cap could free one pull request more than it has places.
+  The replay now tries the readiness of a pull request only where the window can read it: where its base is the default branch or the head of an open pull request, where its state is unread, or where a read of it is owed.
+  A pull request at the head of the judged one that can lend no rank, because a request for changes refuses it or it is a draft whose state is read, no longer leaves the judged one not judged on its unread rank.
+  Where the readiness of a stack layer waits on its unread queue place, the replay now tries that queue place, so a pull request that the layer's rank, lent to the bottom layer in the queue, could hold is not judged free.
+  The replay leaves out the readiness of a pull request in the queue, which no outcome tries, so the verdict lists it among the unread facts.
 time: 2026-12-31T03:55:34Z
 custom:
   Issue: INFRA-7964
