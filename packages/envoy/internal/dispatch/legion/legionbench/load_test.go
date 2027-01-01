@@ -65,7 +65,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		if err != nil {
 			return fmt.Errorf("read %s: %w", eventRecipientsMigration, err)
 		}
-		if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
+		if err := storetest.RunScript(ctx, database.Pool, string(recipientTables)); err != nil {
 			return fmt.Errorf("apply %s: %w", eventRecipientsMigration, err)
 		}
 		return nil
