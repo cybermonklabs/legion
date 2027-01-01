@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -15,16 +16,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject: a read of a session keeps
+// the projects Dispatch placed it in then as sources of the answer. Once the session ends, and once
+// Dispatch holds no record of it at all, the answer stays shown while the person sees each of those
+// projects and is withheld once they lose one.
 func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *testing.T) {
 	t.Parallel()
 	const session = "ses_rekeys_the_harbour"
 	for _, tc := range []struct {
-		name, project   string
-		private, hidden bool
+		name, project              string
+		private, hidden, forgotten bool
 	}{
-		{"listed for a project that was private then", "VAULT", true, true},
-		{"listed for a project that was public then", "VAULT", false, true},
-		{"listed for a project the person still sees", apitest.CommandWitnessProject, false, false},
+		{"listed for a project that was private then", "VAULT", true, true, false},
+		{"listed for a project that was public then", "VAULT", false, true, false},
+		{"listed for a project the person still sees", apitest.CommandWitnessProject, false, false, false},
+		{"no longer held, of a project that was private then", "VAULT", true, true, true},
+		{"no longer held, of a project that was public then", "VAULT", false, true, true},
+		{"no longer held, of a project the person still sees", apitest.CommandWitnessProject, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,6 +74,14 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 				t.Fatal("an answer about a session bob sees is withheld from him while it runs")
 			}
 			apitest.SeedExec(t, w.Db, "end the session", `update route_roster set sessions = '[]'::jsonb`)
+			if tc.forgotten {
+				apitest.SeedExec(t, w.Db, "forget the session's pairs", `delete from session_projects where session_id = $1`, session)
+				apitest.SeedExec(t, w.Db, "forget the private projects it reached", `delete from session_reached_projects where session_id = $1`, session)
+				var held bool
+				if err := w.Db.Pool.QueryRow(t.Context(), `select exists (`+access.SessionProjectsSQL("array[$1::text]")+`)`, session).Scan(&held); err != nil || held {
+					t.Fatalf("control: Dispatch still places the forgotten session in a project: %t, %v", held, err)
+				}
+			}
 			if withheld() {
 				t.Error("an answer about a session that ended is withheld from bob, who lost nothing")
 			}
