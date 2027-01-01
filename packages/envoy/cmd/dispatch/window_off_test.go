@@ -174,8 +174,6 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	reviewPublished := false
-	// last is the newest read that answered: the read after the deadline fails on the ended context,
-	// so a failure names what the window had stored by then, not that read's error.
 	var last struct {
 		metadataBranch, windowBranch, base, readinessText, queueText string
 		complete, queue, pull, readiness                             bool

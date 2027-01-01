@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -154,9 +153,21 @@ var runtimeControls = map[string]runtimeControl{
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
 		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
-		staged, found, err := mergebotstore.New(s.Deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
-		if err != nil {
-			return nil, err
+		var staged mergebot.Staging
+		found := false
+		for _, day := range []time.Time{time.Now().UTC(), time.Now().UTC().AddDate(0, 0, -1)} {
+			ended, err := mergebotstore.New(s.Deps.Store.Pool).DayEndedStagings(ctx, "` + runtimeRepo + `", day)
+			if err != nil {
+				return nil, err
+			}
+			for i := len(ended) - 1; i >= 0 && !found; i-- {
+				if len(ended[i].Pushes) > 0 && ended[i].Pushes[0].Run > 0 {
+					staged, found = ended[i], true
+				}
+			}
+			if found {
+				break
+			}
 		}
 		if found && staged.Verdict == mergebot.StagingPassed && len(staged.Members) == 1 &&
 			len(staged.Pushes) == 1 && staged.Pushes[0].Run > 0 && staged.SHA != "" {
@@ -451,12 +462,19 @@ type runtimeLanded struct {
 	Journal      int64
 }
 
+// awaitLanded returns the landed members of staging, or nil when its landing did not end landed. The
+// wait ends after a minute, or a second before testwait would give up on it, whichever comes first:
+// a landing that never ends then fails the assertions that read this answer.
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.t.Context(), time.Minute)
-	defer cancel()
+	ctx, end := h.t.Context(), time.Now().Add(time.Minute)
+	if giveUp, bounded := testwait.GiveUpAt(h.t); bounded && giveUp.Add(-time.Second).Before(end) {
+		end = giveUp.Add(-time.Second)
+	}
 	var landed []runtimeLanded
-	testwait.Until(h.t, "every tested head to merge and the landing to end landed", func() (withOutput[string], bool) {
+	var complete bool
+	var status string
+	testwait.Until(h.t, "every tested head to merge and the landing to end landed, or the wait to end", func() (withOutput[string], bool) {
 		landed = nil
 		h.mu.Lock()
 		pulls := slices.Clone(h.pulls)
@@ -473,13 +491,14 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})
 			}
 		}
-		complete := err == nil && ended && len(landed) == len(staging.Members)
-		status := fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
-		if !complete && ctx.Err() != nil {
-			h.t.Fatalf("landing deadline expired for %s: %s", staging.ID, status)
-		}
-		return readWith(status, h.process.Output), complete
+		complete = err == nil && ended && len(landed) == len(staging.Members)
+		status = fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
+		return readWith(status, h.process.Output), complete || !time.Now().Before(end)
 	})
+	if !complete {
+		h.t.Logf("the landing of %s did not end landed before its wait ended: %s", staging.ID, status)
+		return nil
+	}
 	return landed
 }
 

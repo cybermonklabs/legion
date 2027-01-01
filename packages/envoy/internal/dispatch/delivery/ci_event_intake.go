@@ -597,13 +597,14 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	for _, result := range results {
 		applied = append(applied, result.Applied...)
 	}
-	if err := c.tuning.runBeforeCommit(cievents.MarkOwed(ctx, tx, applied)); err != nil {
+	err = cievents.MarkOwed(ctx, tx, applied)
+	if err = c.tuning.runBeforeCommit(err); err != nil {
 		return nil, err
 	}
 	// Receipt readiness and the backfill's repair barrier need contiguous positions.
 	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
-		acknowledged, open := c.open.afterBatch(raws, results)
+		acknowledged, open := c.open.afterBatch(raws, results, newest)
 		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest, acknowledged, open); err != nil {
 			return nil, err
 		}
