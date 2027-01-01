@@ -226,6 +226,21 @@ describe("a claim by force", () => {
       expect(holdOf(bench)?.session).toBe(SESSION);
       expect(bench.service.waiting()).toBe(0);
     });
+
+    test(`K15, ${isLost ? 2 : 1}: it is the soft claim after no_lease, the host hears lost without a name, and then held though the answer is ${isLost ? "lost" : "late"}`, async () => {
+      const bench = await heldWithOpen("m1");
+      bench.service.plan("receipt", { answer: { raw: SUPERSEDED, lateBy: 1_000 } });
+      bench.answer("m1", "handled");
+      await bench.run(0.1);
+      bench.service.loseLeases();
+      bench.service.plan("claim", { answer });
+      bench.service.plan("read", {}, ...Array(2).fill({ answer: "lost" }));
+      bench.program.mail.take(REVIEWER);
+      await bench.run(5 * MINUTE);
+      expect(bench.hears()).toEqual([NAMELESS_LOSS, HELD]);
+      expect(bench.asked("claim", "release")).toEqual([SOFT, SOFT]);
+      expect(holdOf(bench)?.session).toBe(SESSION);
+    });
   }
 });
 
