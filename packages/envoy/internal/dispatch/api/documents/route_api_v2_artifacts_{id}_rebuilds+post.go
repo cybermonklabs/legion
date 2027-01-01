@@ -24,7 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"names the latest version saved before the rebuild. A document that a room holds open, or that a process of " +
 			"another build may hold during a deploy, is 409 DOCUMENT_LIVE; an element that only a newer build knows is 409 " +
 			"DOC_NEWER_CONTENT until a build that knows it serves again; one whose history loads 409 DOCUMENT_LOADS, markdown given to a closed issue's " +
-			"document 409 ISSUE_CLOSED, a file or an image 400 NOT_DOCUMENT; 404 ARTIFACT_NOT_FOUND.",
+			"document 409 ISSUE_CLOSED, a file or an image 400 NOT_DOCUMENT; 404 ARTIFACT_NOT_FOUND. " +
+			"POST /api/v2/artifacts/{id}/edits takes this body as its rebuild and answers the same report.",
 		Handler:  (&Server{Server: s}).rebuildArtifactV2,
 		Resource: "rebuilds", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: rebuildArtifactInput{}},

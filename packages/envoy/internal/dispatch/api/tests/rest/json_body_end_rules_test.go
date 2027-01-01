@@ -41,7 +41,8 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "CORE", "One JSON value")
 	ask := testserver.OpenAskAs(t, handler, issue, apitest.AgentSession, "Which one?")
-	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice"}
+	document := testserver.UploadIssueDocument(t, handler, issue, "notes.md", "Notes.").ID
+	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice", "rebuild": map[string]any{}}
 	contract := testserver.NewTourContract(t)
 	snapshot := func() string {
 		t.Helper()
@@ -93,7 +94,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := strings.NewReplacer("/projects/{key}", "/projects/CORE", "/asks/{id}", "/asks/"+ask, "{id}", "00000000-0000-0000-0000-000000000001").Replace(route.Pattern)
+			path := strings.NewReplacer("/projects/{key}", "/projects/CORE", "/asks/{id}", "/asks/"+ask, "/artifacts/{id}", "/artifacts/"+document, "{id}", "00000000-0000-0000-0000-000000000001").Replace(route.Pattern)
 			what := fmt.Sprintf("%s %s, %s", route.Method, route.Pattern, rule)
 			before := snapshot()
 			send := func(body string) (*httptest.ResponseRecorder, core.ErrorBodyForTest) {

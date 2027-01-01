@@ -20,7 +20,10 @@ var (
 )
 
 func (s *Server) judgeDocumentEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(documentkit.EditArtifactInput)
+	input := step.Decoded.Body.(editArtifactV2Input)
+	if input.Rebuild != nil {
+		return s.judgeDocumentRebuild(ctx, q, caller, step, *input.Rebuild)
+	}
 	if err := documentkit.ReplaceFieldsRefusal(input.Ops, step.Decoded.Raw); err != nil {
 		return nil, err
 	}
@@ -51,8 +54,39 @@ func (s *Server) judgeDocumentEdit(ctx context.Context, q core.Queryer, caller c
 		return core.RuleAtCallOf(apicode.PreconditionFailed,
 			"the document service holds the precondition to the live document's tokens, which only the call itself reads"), nil
 	}
+	if !input.Precondition.ChecksContent() && docs.RemovesByBlock(input.Ops) {
+		return core.RuleAtCallOf(apicode.EditPreconditionRequired,
+			"the edit carries no token, and only the call itself reads whether an op removes text that it does not quote"), nil
+	}
 	return core.RuleAtCallOf(apicode.TargetNotFound,
 		"the document service finds each op's anchor in the live document, which only the call itself reads"), nil
+}
+
+func (s *Server) judgeDocumentRebuild(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, input rebuildArtifactInput) (*core.RuleAtCall, error) {
+	if _, err := core.ActingPersonOf(ctx, q, caller.Actor, ""); err != nil {
+		return nil, err
+	}
+	artifact, err := s.LoadDocumentOfStep(ctx, q, step)
+	if err != nil {
+		return nil, err
+	}
+	if err := editedDocumentRefusal(ctx, q, artifact); err != nil {
+		return nil, err
+	}
+	if input.Markdown != nil {
+		writer, err := issuekit.IssueWriterOf(ctx, q, caller, nil)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := documentkit.PlanDocumentWriteRefusal(ctx, q, writer, artifact); err != nil {
+			return nil, err
+		}
+		if err := core.OpenOwnerRefusal(ctx, q, core.OwnerForArtifact(artifact), core.RefusedWhenClosed); err != nil {
+			return nil, err
+		}
+	}
+	return core.RuleAtCallOf(apicode.DocumentLoads,
+		"the document service rebuilds only a stored history that it cannot load, which only the call itself reads"), nil
 }
 
 func (s *Server) LoadDocumentOfStep(ctx context.Context, q core.Queryer, step core.RuleStep) (model.Artifact, error) {

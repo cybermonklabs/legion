@@ -189,10 +189,35 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/artifacts/{id}/decisions/{block_id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				document, block, sum := tour.DocumentDecision(t, tour.Issue(t))
+				return TourRequest{
+					Path: map[string]string{"id": document, "block_id": block},
+					Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+				}
+			},
+			Missing: append([]TourMissing{{Param: "block_id", Value: "no-such-block", Code: apicode.BlockNotFound}}, documentMissing...),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Status: http.StatusOK,
 			Setup: onSpec(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
 				return map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}
 			}),
+			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Name: "a name of the version", Status: http.StatusOK,
+			Setup: onSpec(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
+				return map[string]any{"summary": "The version the tour names."}
+			}),
+			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Name: "a rebuild", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.UnloadableDocument(t)}, Body: map[string]any{"rebuild": map[string]any{}}, As: alice}
+			},
 			Missing: documentMissing,
 		},
 		{
