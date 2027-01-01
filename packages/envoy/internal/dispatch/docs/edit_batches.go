@@ -371,17 +371,17 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 }
 
 func (t *batchTree) stampAskBlockIDs() []stampedAsk {
-	if t.distinctIDs {
+	if t.distinctIDs() {
 		return nil
 	}
 	return stampAskBlockIDs(t.node)
 }
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
-	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
-		start := validatedBatchTree(current)
-		start.distinctIDs = true
-		return start, nil
+	if current.Node() != nil {
+		if start := validatedBatchTree(current); start.distinctIDs() {
+			return start, nil
+		}
 	}
 	tree, err := read()
 	if err != nil {

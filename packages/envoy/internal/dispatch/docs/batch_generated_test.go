@@ -221,6 +221,9 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 		}
 	}
 	same("a batch that reads nothing back", describedBatch(batch, err), describedBatch(apart(ops, nil)))
+	if distinct := pmdoc.BlockIDRepairCount(tree) == 0; err == nil && batch.distinctIDs() != distinct {
+		t.Fatalf("seed %d: %s says that the ids of its document are distinct: %t, want %t", seed, described, !distinct, distinct)
+	}
 	want, wantErr := apart(ops, blockReadBacks{})
 	start := validatedBatchTree(valid)
 	start.rendered = renderingThatReadsBack(t, valid)
@@ -254,10 +257,8 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole := batch
-	whole.distinctIDs = false
-	same("the read-back of", batch.readBack(batch.tree, markdown, offsets), whole.readBack(batch.tree, markdown, offsets))
-	if batch.distinctIDs {
+	same("the read-back of", batch.readBack(batch.tree, markdown, offsets), batch.readBackOf(batch.beforeTree.Children, batch.tree.Children, "", markdown, offsets))
+	if batch.distinctIDs() {
 		done["changed blocks read back"]++
 	}
 	for _, op := range ops {
@@ -311,6 +312,35 @@ func TestABlockMovedToItsOwnPlaceBehindADeletedOneIsNamed(t *testing.T) {
 	}
 	if answer := batch.readBack(written.Node(), markdown, offsets); !strings.Contains(answer, "moved paragraph: moved after before") {
 		t.Errorf("the answer is %q, want it to name the block that the edit moved", answer)
+	}
+}
+
+func TestAnAnswerShowsTheBlockThatKeepsAnIDWhichTwoBlocksHeld(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("One.\n\nTwo.\n\nThree.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, id := range []string{"twice", "twice", "once"} {
+		tree.Children[index].SetID(id)
+	}
+	batch, err := runBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "Three", With: "Four"}}, nil, nil, notInTransaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch, err = settleBatchTree(batch); err != nil {
+		t.Fatal(err)
+	}
+	_, written, err := batch.outcome(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, err := written.RenderWithBlockOffsets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer := batch.readBack(written.Node(), markdown, offsets); !strings.Contains(answer, "One.") || !strings.Contains(answer, "Four.") {
+		t.Errorf("the answer is %q, want it to show the block that the id twice now names, and the block that the edit wrote", answer)
 	}
 }
 
