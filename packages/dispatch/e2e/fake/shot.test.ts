@@ -20,10 +20,12 @@ import {
   freshEntries,
   LOADING_LINE,
   LOADING_TEXTS,
+  listenerOf,
   NOTHING_FRESH,
   type Report,
   reportChecks,
   SIZES,
+  writtenLoadingLines,
 } from "./shot-page";
 import { type Launcher, launcherFile, publishLauncher, readLauncher, writeState } from "./ui-state";
 
@@ -176,6 +178,24 @@ test("one run claims the start of the shot server; a claim of a process that end
   releaseStart(lock);
 });
 
+test("a claim is made whole, holder included, and a live holder's claim stands", async () => {
+  const dir = scratch();
+  const lock = join(dir, "start");
+  const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  try {
+    writeFileSync(lock, `${holder.pid}\n`);
+    expect(claimStart(lock)).toBe(false);
+    expect(readFileSync(lock, "utf8").trim()).toBe(String(holder.pid));
+    rmSync(lock);
+    expect(claimStart(lock)).toBe(true);
+    expect([...new Bun.Glob("*").scanSync({ cwd: dir })]).toEqual(["start"]);
+    expect(readFileSync(lock, "utf8")).toBe(`${process.pid}\n`);
+  } finally {
+    holder.kill();
+    releaseStart(lock);
+  }
+});
+
 test("the shot server's version follows every file it imports, and no other", () => {
   const dir = scratch();
   writeFileSync(join(dir, "entry.ts"), 'import { b } from "./b";\nexport const a = b;\n');
@@ -227,8 +247,8 @@ test("the report fails on what joined its lists during the run, and not on what 
   );
 
   expect(failed(reportChecks(fresh))).toEqual([
-    "the fake could not answer GET /new: x",
-    "the fake answered off the API contract: GET /new 200: y",
+    "the fake could not answer requests that neither size sent (another client of the fake, or a request the tool did not see): GET /new: x",
+    "the fake answered off the API contract for requests that neither size sent (another client of the fake, or a request the tool did not see): GET /new 200: y",
   ]);
 });
 
@@ -242,12 +262,53 @@ test("a report whose entries were replaced by as many new ones is a restart, not
   );
 });
 
+test("a fake that listens anew is a restart, even when its report grew back past the count before", () => {
+  const before = { ...report(4, ["GET /a: x"]), listener: "/proc/net/tcp inode 1" };
+  const after = { ...report(9, ["GET /a: x"]), listener: "/proc/net/tcp inode 2" };
+
+  expect(freshEntries(before, after).restarted).toBe(true);
+  expect(freshEntries(before, { ...after, listener: before.listener }).restarted).toBe(false);
+  expect(freshEntries(report(4), report(9)).restarted).toBe(false);
+});
+
+test("the fake's listener is read from the kernel's socket table, and a new listener differs", async () => {
+  const table = join(mkdtempSync(join(tmpdir(), "ui-shot-tcp-")), "tcp");
+  writeFileSync(
+    table,
+    [
+      "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+      "   0: 0100007F:A3C3 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 555 1",
+      "   1: 0100007F:A3C3 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 777 1",
+      "",
+    ].join("\n")
+  );
+  expect(listenerOf(41923, [table])).toBe(`${table} inode 777`);
+  expect(listenerOf(41924, [table])).toBeUndefined();
+  expect(listenerOf(41923, [join(table, "missing")])).toBeUndefined();
+
+  const first = Bun.serve({ fetch: () => new Response(), hostname: "127.0.0.1", port: 0 });
+  const port = first.port;
+  if (port === undefined) throw new Error("no port");
+  const held = listenerOf(port);
+  first.stop(true);
+  const second = Bun.serve({ fetch: () => new Response(), hostname: "127.0.0.1", port });
+  try {
+    expect(held).toBeDefined();
+    expect(listenerOf(port)).toBeDefined();
+    expect(listenerOf(port)).not.toBe(held);
+  } finally {
+    second.stop(true);
+  }
+});
+
 test("what a size already names is not repeated for the run, and the rest still fails the run", () => {
   const fresh = freshEntries(report(1), report(3, ["GET /mine: x", "GET /theirs: x"]));
 
   expect(
     failed(reportChecks(fresh, { offContract: new Set(), unanswered: new Set(["GET /mine: x"]) }))
-  ).toEqual(["the fake could not answer GET /theirs: x"]);
+  ).toEqual([
+    "the fake could not answer requests that neither size sent (another client of the fake, or a request the tool did not see): GET /theirs: x",
+  ]);
   expect(
     reportChecks(fresh, {
       offContract: new Set(),
@@ -267,17 +328,22 @@ function answer(path: string, status = 200, body?: unknown, search = ""): Answer
   };
 }
 
+const PROJECTS_OFF =
+  "GET /api/v1/projects 200: the answer fails the contract's schema - data must be array";
+
 test("a size whose page sent the fake nothing, or nothing the contract covers, checked nothing", () => {
-  expect(failed(answerChecks([], report(0), NOTHING_FRESH).checks)).toEqual([
+  expect(failed(answerChecks([], NOTHING_FRESH).checks)).toEqual([
     "the page sent no request to the fake, so nothing was checked against the API contract",
   ]);
-  expect(failed(answerChecks([answer("/auth/whoami")], report(0), NOTHING_FRESH).checks)).toEqual([
-    "the fake checked none of this page's answers against the API contract, so nothing was checked",
+  expect(failed(answerChecks([answer("/auth/whoami", 200, {})], NOTHING_FRESH).checks)).toEqual([
+    "none of this page's answers could be checked against the API contract, so nothing was checked",
   ]);
   expect(
     failed(
-      answerChecks([answer("/auth/whoami"), answer("/api/v1/projects")], report(0), NOTHING_FRESH)
-        .checks
+      answerChecks(
+        [answer("/auth/whoami", 200, {}), answer("/api/v1/projects", 200, [])],
+        NOTHING_FRESH
+      ).checks
     )
   ).toEqual([]);
 });
@@ -289,8 +355,7 @@ test("a size names each request the fake refused on its page, under /api or /aut
       error: `GET ${path}: no endpoint takes this request`,
     });
   const answered = answerChecks(
-    [answer("/api/v1/projects"), refused("/auth/shot"), refused("/api/v1/none")],
-    report(0),
+    [answer("/api/v1/projects", 200, []), refused("/auth/shot"), refused("/api/v1/none")],
     NOTHING_FRESH
   );
 
@@ -299,21 +364,76 @@ test("a size names each request the fake refused on its page, under /api or /aut
   ]);
 });
 
-test("a size takes the new report entries its own requests made, and leaves the others", () => {
+test("a size checks its own answers against the contract, with or without a report entry", () => {
+  const answered = answerChecks([answer("/api/v1/projects", 200, { items: [] })], NOTHING_FRESH);
+
+  expect(failed(answered.checks)).toEqual([
+    `the fake answered off the API contract: ${PROJECTS_OFF}`,
+  ]);
+  expect([...answered.offContract]).toEqual([PROJECTS_OFF]);
+});
+
+test("a server error from the fake is off the contract for the size that got it, and is not a checked pass", () => {
+  const crashed: Answer = {
+    body: Buffer.from("Internal Server Error"),
+    contentType: "text/plain;charset=utf-8",
+    method: "GET",
+    name: "GET /api/v1/projects",
+    path: "/api/v1/projects",
+    status: 500,
+  };
+
+  expect(failed(answerChecks([crashed], NOTHING_FRESH).checks)).toEqual([
+    "the fake answered off the API contract: GET /api/v1/projects 500: the answer is text/plain, and the contract declares application/json for GET /api/v1/projects default",
+  ]);
+});
+
+test("a report entry with the same request line as a good answer of this size is another client's", () => {
+  const theirs =
+    "GET /api/v1/projects 200: the answer fails the contract's schema - data[0] must be object";
+  const fresh = freshEntries(report(0), report(3, ["GET /api/v1/projects: no endpoint"], [theirs]));
+  const answered = answerChecks([answer("/api/v1/projects", 200, [])], fresh);
+
+  expect(failed(answered.checks)).toEqual([]);
+  expect(failed(reportChecks(fresh, answered))).toHaveLength(2);
+});
+
+test("a size takes the report entries of its answers whose body it could not read, by request line", () => {
   const fresh = freshEntries(
     report(0),
-    report(2, [], ["GET /api/v1/projects/CORE 200: not a project", "GET /api/v1/other 200: no"])
+    report(
+      2,
+      ["GET /api/v1/none?x=1: no endpoint"],
+      ["GET /api/v1/projects/CORE 200: not a project", "GET /api/v1/other 200: no"]
+    )
   );
   const answered = answerChecks(
-    [answer("/api/v1/projects"), answer("/api/v1/projects/CORE")],
-    report(0),
+    [
+      answer("/api/v1/projects", 200, []),
+      answer("/api/v1/projects/CORE"),
+      answer("/api/v1/none", 501, undefined, "?x=1"),
+    ],
     fresh
   );
 
   expect(failed(answered.checks)).toEqual([
+    "the fake could not answer GET /api/v1/none?x=1: no endpoint",
     "the fake answered off the API contract: GET /api/v1/projects/CORE 200: not a project",
   ]);
-  expect([...answered.offContract]).toEqual(["GET /api/v1/projects/CORE 200: not a project"]);
+  expect(answered.checks.map((check) => check.text)).toContain(
+    "left to the fake's report: 2 answers whose body the tool could not read within 2.0 s (GET /api/v1/projects/CORE; GET /api/v1/none?x=1)"
+  );
+  expect(failed(reportChecks(fresh, answered))).toEqual([
+    "the fake answered off the API contract for requests that neither size sent (another client of the fake, or a request the tool did not see): GET /api/v1/other 200: no",
+  ]);
+});
+
+test("an answer whose body the tool could not read counts as checked by the fake, unless it is a server error", () => {
+  expect(failed(answerChecks([answer("/api/v1/projects")], NOTHING_FRESH).checks)).toEqual([]);
+  expect(failed(answerChecks([answer("/api/v1/projects", 500)], NOTHING_FRESH).checks)).toEqual([
+    "the fake or the page's proxy to it failed, with no body the tool could read: GET /api/v1/projects 500",
+    "none of this page's answers could be checked against the API contract, so nothing was checked",
+  ]);
 });
 
 test("each failure names its size, and a failure of the report names the run", () => {
@@ -343,12 +463,11 @@ function webSources(): string[] {
 
 test("every loading line the web app writes is one the check sees, and each reconnect text is the app's", () => {
   const sources = webSources();
-  const written = new Set(
-    sources.flatMap((text) => text.match(/Loading(?:[^"`<>{}\n\\…]|\$?\{[^{}\n]*\})*…/gu) ?? [])
-  );
-  const drawn = [...written].map((line) => line.replace(/\$?\{[^{}\n]*\}/gu, "words"));
+  const written = writtenLoadingLines(WEB_SRC);
+  const drawn = written.map((line) => line.replace(/\$?\{[^{}\n]*\}/gu, "words"));
 
-  expect(drawn.length).toBeGreaterThan(20);
+  expect(written).toContain("Loading issue…");
+  expect(written.filter((line) => !line.includes("{")).length).toBeGreaterThan(20);
   expect(drawn.filter((line) => !LOADING_LINE.test(line))).toEqual([]);
   expect(LOADING_LINE.test("Projects ready")).toBe(false);
   for (const text of LOADING_TEXTS) {

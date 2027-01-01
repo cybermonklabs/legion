@@ -30,10 +30,13 @@ at phone size (Playwright's iPhone 13), and saves a PNG of each. For example,
 the PNG path, the time the page took to settle and each check. It exits 1, naming the size and
 the cause, when the page still shows a loading or reconnecting screen 5 s after its last request,
 when the live socket does not open or closes, when the page ends on another origin than the
-`bun run ui` page, when the fake could not answer one of its requests or answered off the API
-contract, when the fake checked none of its answers against the contract, when an `--expect` text
-is not on the page, or when the screenshot is blank (one colour). It also fails when the fake's
-report for the run shows such a request from another client. It does not compare a screenshot
+`bun run ui` page, when the fake could not answer one of its requests, when one of its answers is
+off the API contract (the tool checks each answer of the page itself, so a server error from the
+fake fails too), when none of its answers could be checked against the contract, when an
+`--expect` text is not on the page, or when the screenshot is blank (one colour). It also fails,
+without naming a size, when the fake's report for the run lists a request that neither size sent,
+such as one from another client. A loading line that the fake's own data holds is taken as page
+content, not as a loading screen. It does not compare a screenshot
 with an earlier one, check layout or accessibility, or test a write. It finds the launch by
 `--port` (the page port), or the only one you run. The first run starts a browser, which stays
 for later runs until `bun run ui` stops or no run comes for 30 minutes. `--only desktop|phone`

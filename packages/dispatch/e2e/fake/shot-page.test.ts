@@ -50,6 +50,16 @@ beforeAll(async () => {
         method: "GET",
         path: "/api/v1/projects/{key}",
       },
+      {
+        answer: () => ({ body: { title: "Loading the next chapter…" }, status: 200 }),
+        method: "GET",
+        path: "/auth/shot-test/chapter",
+      },
+      {
+        answer: () => ({ body: { title: "Loading issue… was the old page title" }, status: 200 }),
+        method: "GET",
+        path: "/auth/shot-test/old-title",
+      },
       ...scenario.endpoints,
     ],
     log: () => undefined,
@@ -82,9 +92,21 @@ beforeAll(async () => {
       "Loading projects…",
       `const live = ${LIVE.slice(0, -1)}; live.onopen = () => live.close(); ${ANSWERED} ${ready}`
     ),
+    "crash.html": html(
+      "Loading projects…",
+      `${LIVE} await fetch("/api/v1/shot-test/crash"); ${ready}`
+    ),
+    "data-line.html": html(
+      "Loading projects…",
+      `${LIVE} ${ANSWERED} ${SHOWN}.textContent = (await (await fetch("/auth/shot-test/chapter")).json()).title;`
+    ),
     "elsewhere.html": html(
       "Projects ready",
       `${LIVE} ${ANSWERED} location.href = "${fake.url}/__fake/report";`
+    ),
+    "late-socket.html": html(
+      "Loading projects…",
+      `${ANSWERED} ${ready} window.openLive = () => new Promise((opened) => { const live = ${LIVE.slice(0, -1)}; live.addEventListener("open", opened); });`
     ),
     "no-socket.html": html("Loading projects…", `${ANSWERED} ${ready}`),
     "off-contract.html": html(
@@ -92,9 +114,21 @@ beforeAll(async () => {
       `${LIVE} ${ANSWERED} await fetch("/api/v1/projects/CORE"); ${ready}`
     ),
     "ok.html": html("Loading projects…", `${LIVE} ${ANSWERED} ${ready}`),
+    "one-size-off.html": html(
+      "Loading projects…",
+      `${LIVE} ${ANSWERED} if (innerWidth > 1000) await fetch("/api/v1/projects/CORE"); ${ready}`
+    ),
+    "split-line.html": html(
+      "Loading projects…",
+      `${LIVE} ${ANSWERED} ${SHOWN}.replaceChildren("Loading ", "people", "…");`
+    ),
     "storage.html": html(
       "Loading projects…",
       `${LIVE} ${ANSWERED} ${SHOWN}.textContent = localStorage.getItem("shot") === null ? "Nothing stored" : "Stored before"; localStorage.setItem("shot", "1");`
+    ),
+    "stuck-with-data.html": html(
+      "Loading issue…",
+      `${LIVE} ${ANSWERED} await fetch("/auth/shot-test/old-title");`
     ),
     "stuck.html": html("Loading issue…", `${LIVE} ${ANSWERED}`),
     "unanswered.html": html(
@@ -109,7 +143,15 @@ beforeAll(async () => {
     configFile: false,
     logLevel: "silent",
     root,
-    server: { host: "127.0.0.1", port: 0, proxy: dispatchProxy(fake.url), strictPort: false },
+    server: {
+      host: "127.0.0.1",
+      port: 0,
+      proxy: {
+        "/api/v1/shot-test/crash": { target: "http://127.0.0.1:1" },
+        ...dispatchProxy(fake.url),
+      },
+      strictPort: false,
+    },
   });
   await vite.listen();
   target = { fakeUrl: fake.url, pageUrl: listening(vite), token: TOKEN };
@@ -194,7 +236,7 @@ test("a page the fake checked no answer for fails at each size and for the run",
 
   expect(failing).toEqual([
     ...eachSize(
-      "the fake checked none of this page's answers against the API contract, so nothing was checked"
+      "none of this page's answers could be checked against the API contract, so nothing was checked"
     ),
     "this run: the fake checked no answer against the API contract during this run, so nothing was checked",
   ]);
@@ -211,9 +253,86 @@ test("answers the fake checked for another client during the run do not pass a p
 
   expect(failures(taken)).toEqual(
     eachSize(
-      "the fake checked none of this page's answers against the API contract, so nothing was checked"
+      "none of this page's answers could be checked against the API contract, so nothing was checked"
     )
   );
+}, 60_000);
+
+test("a server error the fake never checked, on the page's only API request, fails each size while another client's answers pass the fake's check", async () => {
+  let running = true;
+  const traffic = (async () => {
+    while (running) await fetch(`${fake.url}/api/v1/projects`);
+  })();
+  const taken = await shot("/crash.html");
+  running = false;
+  await traffic;
+
+  expect(failures(taken)).toEqual(
+    SIZES.flatMap((size) => [
+      `${size.name}: the fake or the page's proxy to it failed, with no body the tool could read: GET /api/v1/shot-test/crash 500`,
+      `${size.name}: none of this page's answers could be checked against the API contract, so nothing was checked`,
+    ])
+  );
+}, 60_000);
+
+test("a loading line that came from the fake's data is content, not a loading screen", async () => {
+  expect(failures(await shot("/data-line.html", ["Loading the next chapter…"]))).toEqual([]);
+}, 60_000);
+
+test("a loading line the app writes stays a loading screen when the fake's data holds the same words", async () => {
+  const failing = failures(await shot("/stuck-with-data.html", []));
+
+  expect(failing).toHaveLength(2);
+  for (const [at, size] of SIZES.entries()) {
+    expect(failing[at]).toStartWith(`${size.name}: still shows "Loading issue…"`);
+  }
+}, 60_000);
+
+test("a loading line drawn from several text pieces is still a loading screen", async () => {
+  const failing = failures(await shot("/split-line.html", []));
+
+  expect(failing).toHaveLength(2);
+  for (const [at, size] of SIZES.entries()) {
+    expect(failing[at]).toStartWith(`${size.name}: still shows "Loading people…"`);
+  }
+}, 60_000);
+
+test("a live socket that opens only after the page was given up on fails at each size", async () => {
+  const late: Pages = {
+    close: pages.close,
+    async open(size, dark, origin) {
+      const page = await pages.open(size, dark, origin);
+      const screenshot = page.screenshot.bind(page);
+      page.screenshot = async (options) => {
+        await page.evaluate(async () => {
+          const openLive: unknown = Reflect.get(window, "openLive");
+          if (typeof openLive !== "function") throw new Error("the page has no openLive");
+          await openLive();
+        });
+        return await screenshot(options);
+      };
+      return page;
+    },
+  };
+  const taken = await shoot(late, target, {
+    dark: false,
+    expects: ["Projects ready"],
+    out,
+    route: "/late-socket.html",
+    sizes: SIZES,
+  });
+  const failing = failures(taken);
+
+  expect(taken.sizes.map((size) => size.settledMs)).toEqual([undefined, undefined]);
+  expect(failing).toHaveLength(2);
+  for (const [at, size] of SIZES.entries()) {
+    expect(failing[at]).toMatch(
+      new RegExp(
+        `^${size.name}: did not settle: the live socket /ws/live had not opened \\d+\\.\\d s after the page's last request$`,
+        "u"
+      )
+    );
+  }
 }, 60_000);
 
 test("a page without the live socket fails at each size", async () => {
@@ -256,6 +375,18 @@ test("an answer off the contract fails at each size, and again on the next run",
     for (const [at, size] of SIZES.entries()) {
       expect(failing[at]?.startsWith(`${size.name}: ${lead}`)).toBe(true);
     }
+  }
+}, 60_000);
+
+test("an answer off the contract at one size fails that size alone, on each run", async () => {
+  for (const failing of [
+    failures(await shot("/one-size-off.html")),
+    failures(await shot("/one-size-off.html")),
+  ]) {
+    expect(failing).toHaveLength(1);
+    expect(failing[0]).toStartWith(
+      "desktop: the fake answered off the API contract: GET /api/v1/projects/CORE 200:"
+    );
   }
 }, 60_000);
 

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -209,18 +210,24 @@ function lockHolder(lock: string): number | undefined {
 }
 
 export function claimStart(lock: string): boolean {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      writeFileSync(lock, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  const mine = `${lock}.${process.pid}`;
+  writeFileSync(mine, `${process.pid}\n`, { mode: 0o600 });
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        linkSync(mine, lock);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      const holder = lockHolder(lock);
+      if (holder !== undefined && alive(holder)) return false;
+      rmSync(lock, { force: true });
     }
-    const holder = lockHolder(lock);
-    if (holder !== undefined && alive(holder)) return false;
-    rmSync(lock, { force: true });
+    return false;
+  } finally {
+    rmSync(mine, { force: true });
   }
-  return false;
 }
 
 export function releaseStart(lock: string): void {
@@ -274,13 +281,18 @@ async function shotServer(port: number, launcherPid: number, dir: string): Promi
   let spawned: ChildProcess | undefined;
   try {
     while (performance.now() < began + START_WITHIN_MS) {
-      if (spawned === undefined && claimStart(lock)) {
-        spawned = startServer(port, launcherPid, dir, code);
-      }
       const state = await current();
       if (state !== undefined) {
         const start = state.pid === spawned?.pid ? "started" : "shared";
         return { ms: performance.now() - began, socket: state.socket, start };
+      }
+      if (spawned === undefined && claimStart(lock)) {
+        const published = await current();
+        if (published !== undefined) {
+          releaseStart(lock);
+          return { ms: performance.now() - began, socket: published.socket, start: "shared" };
+        }
+        spawned = startServer(port, launcherPid, dir, code);
       }
       if (spawned !== undefined && (spawned.exitCode !== null || spawned.signalCode !== null)) {
         throw new Error(`the browser for ui:shot did not start: ${logTail(serverLog(port, dir))}`);

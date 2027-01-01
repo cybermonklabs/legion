@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   type Browser,
   type BrowserContext,
@@ -70,6 +72,7 @@ export interface Shot {
 
 export interface Report {
   readonly checked: number;
+  readonly listener?: string;
   readonly offContract: readonly string[];
   readonly unanswered: readonly string[];
 }
@@ -104,6 +107,28 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function listenerOf(
+  port: number,
+  tables: readonly string[] = ["/proc/net/tcp", "/proc/net/tcp6"]
+): string | undefined {
+  const local = `:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  for (const table of tables) {
+    let rows: string[];
+    try {
+      rows = readFileSync(table, "utf8").split("\n").slice(1);
+    } catch {
+      continue;
+    }
+    for (const row of rows) {
+      const fields = row.trim().split(/\s+/u);
+      if (fields[3] === "0A" && fields[1]?.endsWith(local) && fields[9] !== undefined) {
+        return `${table} inode ${fields[9]}`;
+      }
+    }
+  }
+  return undefined;
+}
+
 function strings(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -126,7 +151,10 @@ export async function readReport(target: Target): Promise<Report> {
   if (typeof checked !== "number" || !strings(off) || !strings(unanswered)) {
     throw new Error(`${url} answered a report without checked, offContract and unanswered`);
   }
-  return { checked, offContract: off, unanswered };
+  const listener = listenerOf(Number(new URL(target.fakeUrl).port));
+  return listener === undefined
+    ? { checked, offContract: off, unanswered }
+    : { checked, listener, offContract: off, unanswered };
 }
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -164,6 +192,9 @@ export function freshEntries(before: Report, after: Report): Fresh {
     checked: after.checked - before.checked,
     offContract: added(before.offContract, after.offContract),
     restarted:
+      (before.listener !== undefined &&
+        after.listener !== undefined &&
+        before.listener !== after.listener) ||
       after.checked < before.checked ||
       !kept(before.unanswered, after.unanswered) ||
       !kept(before.offContract, after.offContract),
@@ -191,6 +222,8 @@ export function reportChecks(
   const unanswered = fresh.unanswered.filter((entry) => !attributed.unanswered.has(entry));
   const off = fresh.offContract.filter((entry) => !attributed.offContract.has(entry));
   const other = (all: readonly string[]) => (all.length === 0 ? "" : " other");
+  const unmatched =
+    "that neither size sent (another client of the fake, or a request the tool did not see)";
   return [
     fresh.checked > 0
       ? {
@@ -206,17 +239,25 @@ export function reportChecks(
           ok: true,
           text: `the fake reported no${other(fresh.unanswered)} request it could not answer`,
         }
-      : { ok: false, text: `the fake could not answer ${listed(unanswered)}` },
+      : {
+          ok: false,
+          text: `the fake could not answer requests ${unmatched}: ${listed(unanswered)}`,
+        },
     off.length === 0
       ? {
           ok: true,
           text: `the fake reported no${other(fresh.offContract)} answer off the API contract`,
         }
-      : { ok: false, text: `the fake answered off the API contract: ${listed(off)}` },
+      : {
+          ok: false,
+          text: `the fake answered off the API contract for requests ${unmatched}: ${listed(off)}`,
+        },
   ];
 }
 
 export function loadingScreens(marks: {
+  readonly app: readonly string[];
+  readonly data: readonly string[];
   readonly line: string;
   readonly texts: readonly string[];
 }): string[] {
@@ -236,13 +277,66 @@ export function loadingScreens(marks: {
     );
   }
   if (document.body === null) return ["a page with no body yet"];
+  const consider = (raw: string | null, element: Element | null) => {
+    const text = (raw ?? "").replace(/\s+/gu, " ").trim();
+    const fixed = marks.texts.includes(text) || marks.app.includes(text);
+    if (!(fixed || line.test(text))) return;
+    if (!fixed && marks.data.some((served) => served.includes(text))) return;
+    if (element !== null && shown(element)) found.add(`"${text}"`);
+  };
+  for (const element of document.body.querySelectorAll("*")) {
+    if (element.childElementCount === 0) consider(element.textContent, element);
+  }
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    const text = node.textContent?.trim() ?? "";
-    if (!(line.test(text) || marks.texts.includes(text))) continue;
-    if (node.parentElement !== null && shown(node.parentElement)) found.add(`"${text}"`);
+    consider(node.textContent, node.parentElement);
   }
   return [...found];
+}
+
+export const WEB_SRC = fileURLToPath(new URL("../../web/src", import.meta.url));
+
+const WRITTEN_LOADING = /Loading(?:[^"`<>{}\n\\…]|\$?\{[^{}\n]*\})*…/gu;
+
+export function writtenLoadingLines(webSrc = WEB_SRC): string[] {
+  const written = new Set<string>();
+  for (const name of new Bun.Glob("**/*.{ts,tsx}").scanSync({ cwd: webSrc })) {
+    if (/\.(?:test|spec|stories)\.tsx?$/u.test(name)) continue;
+    for (const found of readFileSync(join(webSrc, name), "utf8").match(WRITTEN_LOADING) ?? []) {
+      written.add(found);
+    }
+  }
+  return [...written].sort();
+}
+
+let appLines: readonly string[] | undefined;
+
+function appLoadingLines(): readonly string[] {
+  appLines ??= writtenLoadingLines().filter((found) => !found.includes("{"));
+  return appLines;
+}
+
+function loadingWords(text: string): boolean {
+  return /Loading\b/u.test(text) || LOADING_TEXTS.some((words) => text.includes(words));
+}
+
+export function servedLines(served: unknown, into: Set<string>): void {
+  if (typeof served === "string") {
+    if (loadingWords(served)) into.add(served);
+  } else if (Array.isArray(served)) {
+    for (const item of served) servedLines(item, into);
+  } else if (served !== null && typeof served === "object") {
+    for (const item of Object.values(served)) servedLines(item, into);
+  }
+}
+
+function servedText(text: string, into: Set<string>): void {
+  if (!loadingWords(text)) return;
+  try {
+    servedLines(JSON.parse(text), into);
+  } catch {
+    into.add(text);
+  }
 }
 
 interface Socket {
@@ -262,19 +356,21 @@ export interface Answer {
 
 interface Watch {
   readonly answers: Promise<Answer>[];
+  readonly data: Set<string>;
   elsewhere: string | undefined;
   lastActivity: number;
   readonly open: Set<Request>;
   readonly sockets: Map<string, Socket>;
 }
 
-async function readAnswer(response: Response): Promise<Answer> {
+async function readAnswer(response: Response, data: Set<string>): Promise<Answer> {
   const url = new URL(response.url());
   const method = response.request().method();
   const body = await Promise.race([
     response.body(),
     Bun.sleep(LIMITS.bodyMs).then(() => undefined),
   ]).catch(() => undefined);
+  if (body !== undefined) servedText(body.toString("utf8"), data);
   return {
     body,
     contentType: response.headers()["content-type"],
@@ -288,6 +384,7 @@ async function readAnswer(response: Response): Promise<Answer> {
 async function watch(page: Page, origin: string): Promise<Watch> {
   const state: Watch = {
     answers: [],
+    data: new Set(),
     elsewhere: undefined,
     lastActivity: performance.now(),
     open: new Set(),
@@ -311,18 +408,24 @@ async function watch(page: Page, origin: string): Promise<Watch> {
   page.on("response", (response) => {
     const url = new URL(response.url());
     if (url.origin === origin && FORWARDED.some((prefix) => url.pathname.startsWith(prefix))) {
-      state.answers.push(readAnswer(response));
+      state.answers.push(readAnswer(response, state.data));
     }
   });
   const cdp = await page.context().newCDPSession(page);
   cdp.on("Page.frameNavigated", ({ frame }) => {
     if (frame.parentId === undefined) state.sockets.clear();
   });
+  const served = new Set<string>();
   cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
     const socket = new URL(url);
-    if (socket.host === host && socket.pathname === "/ws/live") {
+    if (socket.host !== host || !socket.pathname.startsWith("/ws/")) return;
+    served.add(requestId);
+    if (socket.pathname === "/ws/live") {
       state.sockets.set(requestId, { closed: false, error: undefined, status: undefined });
     }
+  });
+  cdp.on("Network.webSocketFrameReceived", ({ requestId, response }) => {
+    if (served.has(requestId)) servedText(response.payloadData, state.data);
   });
   cdp.on("Network.webSocketHandshakeResponseReceived", ({ requestId, response }) => {
     const socket = state.sockets.get(requestId);
@@ -372,7 +475,7 @@ interface Settled {
 
 async function settle(page: Page, state: Watch, started: number): Promise<Settled> {
   const deadline = performance.now() + LIMITS.settleMs;
-  const marks = { line: LOADING_LINE.source, texts: LOADING_TEXTS };
+  const app = appLoadingLines();
   for (;;) {
     if (state.elsewhere !== undefined) {
       const now = performance.now();
@@ -387,6 +490,7 @@ async function settle(page: Page, state: Watch, started: number): Promise<Settle
       await Bun.sleep(LIMITS.pollMs);
       continue;
     }
+    const marks = { app, data: [...state.data], line: LOADING_LINE.source, texts: LOADING_TEXTS };
     const loading = await page
       .evaluate(loadingScreens, marks)
       .catch((error: unknown) => [`a page that could not be read (${reasonOf(error)})`]);
@@ -414,19 +518,21 @@ async function settle(page: Page, state: Watch, started: number): Promise<Settle
         state.open.size === 0
           ? ""
           : `, with ${plural(state.open.size, "request")} still open: ${waiting.join(", ")}`;
+      if (loading.length === 0 && state.open.size === 0) {
+        return {
+          check: {
+            ok: false,
+            text: `did not settle: the live socket /ws/live had not opened ${seconds(idle)} after the page's last request`,
+          },
+          settledMs: undefined,
+          shownBy: "socket",
+        };
+      }
       const text =
         loading.length > 0
           ? `still shows ${loading.join(", ")} ${over ? `${seconds(LIMITS.settleMs)} after it loaded${open}` : `${seconds(idle)} after the page's last request`}`
-          : state.open.size > 0
-            ? `did not go quiet ${seconds(LIMITS.settleMs)} after it loaded${open}`
-            : undefined;
-      return {
-        check:
-          text === undefined
-            ? { ok: true, text: "no loading or reconnecting screen" }
-            : { ok: false, text },
-        settledMs: undefined,
-      };
+          : `did not go quiet ${seconds(LIMITS.settleMs)} after it loaded${open}`;
+      return { check: { ok: false, text }, settledMs: undefined };
     }
     await Bun.sleep(LIMITS.pollMs);
   }
@@ -466,9 +572,10 @@ export interface Answered {
   readonly unanswered: ReadonlySet<string>;
 }
 
-export function answerChecks(answers: readonly Answer[], known: Report, fresh: Fresh): Answered {
+export function answerChecks(answers: readonly Answer[], fresh: Fresh): Answered {
   const unanswered = new Set<string>();
   const off = new Set<string>();
+  const unread: Answer[] = [];
   let checked = 0;
   for (const answer of answers) {
     const refusal = fakeRefusal(answer);
@@ -477,24 +584,38 @@ export function answerChecks(answers: readonly Answer[], known: Report, fresh: F
       continue;
     }
     if (!coveredByContract(answer.path)) continue;
+    if (answer.body === undefined) {
+      unread.push(answer);
+      if (answer.status < 500) checked += 1;
+      continue;
+    }
     checked += 1;
-    const lead = offContractLead(answer);
-    if (!known.offContract.some((entry) => entry.startsWith(lead))) continue;
-    const again = offContract(
+    const why = offContract(
       answer.method,
       answer.path,
       answer.status,
       readBody(answer),
       answer.contentType
     );
-    if (again !== undefined) off.add(again);
+    if (why !== undefined) off.add(why);
   }
+  const unreadRefusals = answers.filter(
+    (answer) => answer.status === 501 && answer.body === undefined
+  );
   for (const entry of fresh.unanswered) {
-    if (answers.some((answer) => entry.startsWith(`${answer.name}:`))) unanswered.add(entry);
+    if (unreadRefusals.some((answer) => entry.startsWith(`${answer.name}:`))) {
+      unanswered.add(entry);
+    }
   }
   for (const entry of fresh.offContract) {
-    if (answers.some((answer) => entry.startsWith(offContractLead(answer)))) off.add(entry);
+    if (unread.some((answer) => entry.startsWith(offContractLead(answer)))) off.add(entry);
   }
+  const failedUnread = answers.filter(
+    (answer) =>
+      answer.body === undefined &&
+      answer.status >= 500 &&
+      !fresh.unanswered.some((entry) => entry.startsWith(`${answer.name}:`))
+  );
   const checks: Check[] = [];
   if (answers.length > 0) {
     checks.push(
@@ -503,20 +624,32 @@ export function answerChecks(answers: readonly Answer[], known: Report, fresh: F
         : { ok: false, text: `the fake could not answer ${listed(unanswered)}` }
     );
   }
+  if (failedUnread.length > 0) {
+    checks.push({
+      ok: false,
+      text: `the fake or the page's proxy to it failed, with no body the tool could read: ${listed(failedUnread.map((answer) => `${answer.name} ${answer.status}`))}`,
+    });
+  }
   checks.push(
     checked > 0
       ? {
           ok: true,
-          text: `the fake checked ${plural(checked, "answer")} of this page against the API contract`,
+          text: `${plural(checked, "answer")} of this page checked against the API contract`,
         }
       : {
           ok: false,
           text:
             answers.length === 0
               ? "the page sent no request to the fake, so nothing was checked against the API contract"
-              : "the fake checked none of this page's answers against the API contract, so nothing was checked",
+              : "none of this page's answers could be checked against the API contract, so nothing was checked",
         }
   );
+  if (unread.length > 0) {
+    checks.push({
+      ok: true,
+      text: `left to the fake's report: ${plural(unread.length, "answer")} whose body the tool could not read within ${seconds(LIMITS.bodyMs)} (${listed(unread.map((answer) => answer.name))})`,
+    });
+  }
   if (off.size > 0) {
     checks.push({ ok: false, text: `the fake answered off the API contract: ${listed(off)}` });
   }
@@ -656,7 +789,7 @@ async function shootSize(
     const left = at === "about:blank" || new URL(at).origin === origin ? undefined : at;
     const shown =
       (settled.shownBy === "origin" && left !== undefined) ||
-      (settled.shownBy === "socket" && socket.failure !== undefined);
+      (settled.shownBy === "socket" && left === undefined && !socket.open);
     const checks: Check[] = shown ? [] : [settled.check];
     if (loaded === undefined && left === undefined) {
       checks.push(
@@ -707,7 +840,7 @@ export async function shoot(pages: Pages, target: Target, options: ShotOptions):
   const unanswered = new Set<string>();
   const offContract = new Set<string>();
   const sizes = taken.map(({ answers, checks, png, settledMs, size }) => {
-    const answered = answerChecks(answers, before, fresh);
+    const answered = answerChecks(answers, fresh);
     for (const entry of answered.unanswered) unanswered.add(entry);
     for (const entry of answered.offContract) offContract.add(entry);
     return { checks: [...checks, ...answered.checks], png, settledMs, size };
