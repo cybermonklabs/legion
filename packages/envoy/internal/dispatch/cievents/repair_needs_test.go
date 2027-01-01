@@ -194,7 +194,7 @@ func TestAGiveUpOwesItsHeadsCheckStatesOnce(t *testing.T) {
 		at   int
 		want int
 	}{{60, 0}, {1500, 1}, {1600, 0}} {
-		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+		if err := w.noteGaveUp(step, mins(pass.at)); err != nil {
 			t.Fatal(err)
 		}
 		after := w.owed("GVUP-1")
@@ -242,7 +242,7 @@ func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
 	step := w.step()
 	step.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
 	for _, at := range []int{1780, 1790} {
-		if err := step.noteGaveUp(t.Context(), mins(at)); err != nil {
+		if err := w.noteGaveUp(step, mins(at)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -250,7 +250,7 @@ func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
 	w.readRun(611, mins(1801), 200)
 	before := w.owed("GVUP-61")
 	for _, pass := range []struct{ at, want int }{{1802, 1}, {1810, 0}} {
-		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+		if err := w.noteGaveUp(step, mins(pass.at)); err != nil {
 			t.Fatal(err)
 		}
 		after := w.owed("GVUP-61")
@@ -278,11 +278,11 @@ func TestOneContextGivenUpAtTwoHeadsIsOwedAtBoth(t *testing.T) {
 		w.readStatus(headSHA(n), "ci/marked", mins(1), 502)
 	}
 	step := w.step()
-	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+	if err := w.noteGaveUp(step, mins(1430)); err != nil {
 		t.Fatal(err)
 	}
 	before := map[string]int{"GVUP-71": w.owed("GVUP-71"), "GVUP-72": w.owed("GVUP-72")}
-	if err := step.noteGaveUp(t.Context(), mins(1450)); err != nil {
+	if err := w.noteGaveUp(step, mins(1450)); err != nil {
 		t.Fatal(err)
 	}
 	for key, was := range before {
@@ -312,17 +312,17 @@ func TestAGiveUpWhoseOweFailedIsOwedByTheNextPass(t *testing.T) {
 		w.readRun(811, mins(at), 200)
 	}
 	step := w.step()
-	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+	if err := w.noteGaveUp(step, mins(1430)); err != nil {
 		t.Fatal(err)
 	}
 	w.exec(`create function gvup_refuse() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the mark'; end $$`)
 	w.exec(`create trigger gvup_refuse before insert on check_states_owed for each row execute function gvup_refuse()`)
-	if err := step.noteGaveUp(t.Context(), mins(1450)); err == nil {
+	if err := w.noteGaveUp(step, mins(1450)); err == nil {
 		t.Fatal("the pass whose owe the store refused answered no error")
 	}
 	w.exec(`drop trigger gvup_refuse on check_states_owed`)
 	before := w.owed("GVUP-81")
-	if err := step.noteGaveUp(t.Context(), mins(1460)); err != nil {
+	if err := w.noteGaveUp(step, mins(1460)); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.owed("GVUP-81") - before; got != 1 {
@@ -447,17 +447,17 @@ func TestTheQuietHeadFallbackReachesItsHeadKindsAndNoFormerHead(t *testing.T) {
 	w.openHead(testRepo, 12, headSHA(199))
 	w.formerHead(testRepo, 12, heads["former"])
 	workflows := 0
-	workflow := func(name, event string, onDefault bool, stored time.Time) {
+	workflow := func(name, event string, onDefault bool, age time.Duration) {
 		workflows++
 		w.attempt(attemptSeed{run: int64(3000 + workflows), attempt: 1, suite: 4000, sha: heads[name],
-			status: "completed", event: event, onDefault: onDefault, updatedAt: stored, firstStored: stored})
+			status: "completed", event: event, onDefault: onDefault, updatedAt: mins(0), firstStored: time.Now().Add(-age)})
 	}
-	workflow("group", "merge_group", false, mins(0))
-	workflow("push", "push", true, mins(0))
-	workflow("former", "merge_group", false, mins(0))
-	workflow("branch", "push", false, mins(0))
-	workflow("old", "merge_group", false, time.Now().Add(-31*24*time.Hour))
-	workflow("busy", "merge_group", false, mins(0))
+	workflow("group", "merge_group", false, 2*24*time.Hour)
+	workflow("push", "push", true, 2*24*time.Hour)
+	workflow("former", "merge_group", false, 2*24*time.Hour)
+	workflow("branch", "push", false, 2*24*time.Hour)
+	workflow("old", "merge_group", false, 4*24*time.Hour)
+	workflow("busy", "merge_group", false, 2*24*time.Hour)
 	w.doneRun(1999, 2999, heads["busy"], otherApp, mins(55))
 	w.wantDue(mins(60), "check_run 1000 need 9", "check_run 1001 need 9", "check_run 1002 need 9", "check_run 1003 need 9")
 }

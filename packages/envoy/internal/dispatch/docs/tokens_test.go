@@ -2,6 +2,7 @@ package docs
 
 import (
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -97,11 +98,13 @@ func TestDocumentTokensKeepTheLastNodeInPreOrderForARepeatedID(t *testing.T) {
 		t.Fatalf("block tokens = %v, want %v", tokens.blocks, want)
 	}
 
-	document, blocks, err := encodedTokens(tree)
-	if err != nil {
-		t.Fatalf("encodedTokens: %v", err)
+	valid := validTokenTree(t, tree)
+	document, err := validToken(valid)
+	if err != nil || document != wantDocument {
+		t.Fatalf("validToken = %s, %v, want %s", document, err, wantDocument)
 	}
-	if document != wantDocument || !maps.Equal(blocks, want) {
-		t.Fatalf("encodedTokens = %s %v, want %s %v", document, blocks, wantDocument, want)
+	named, err := blockTokens(valid, slices.Collect(maps.Keys(want))...)
+	if err != nil || !maps.Equal(named, want) {
+		t.Fatalf("blockTokens = %v, %v, want %v", named, err, want)
 	}
 }

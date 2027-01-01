@@ -67,7 +67,6 @@ type taskwayRuns struct {
 	unsaved     map[claim.Token]unsavedOfRun
 	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
 	refusals    *taskCustodyRefusals
-	diagnostics taskwayDiagnostics
 	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
 
@@ -284,18 +283,13 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
 	}
 	t.mu.RLock()
-	claimOf, reread := t.claimOf, t.reread
+	reread := t.reread
 	t.mu.RUnlock()
 	if issue, ok := token.Issue(); ok && reread != nil {
 		reread(issue)
 	}
 	if child.Generation == 0 {
 		return
-	}
-	if claimOf != nil {
-		if c, found := claimOf(token); found {
-			t.registered(c)
-		}
 	}
 	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, child.Agent)
 	t.telling.Lock()
@@ -310,14 +304,9 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		return
 	}
 	run, ordered := runs.AgentRun(token)
-	if !ordered {
+	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
 		return
 	}
-	if run.Generation != state.Generation || run.PodUID != podUID {
-		t.diagnostics.droppedState(t.logger(), token, podUID, state.Generation)
-		return
-	}
-	t.diagnostics.agentState(t.logger(), token, podUID, state)
 	events := agents.Took(token, state)
 	t.forget(token)
 	for _, ev := range events {
@@ -544,7 +533,6 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	defer t.telling.Unlock()
 	t.forget(token)
 	t.forgetStarted(token)
-	t.diagnostics.forgot(token)
 	agents, runs, _ := t.held()
 	pod := ""
 	if goesOn && runs != nil && agents != nil {
@@ -632,7 +620,8 @@ func (t *taskwayRuns) ReportsLate(token claim.Token, late []shimwire.LauncherLat
 			continue
 		}
 		reason := fmt.Sprintf("The report for the attempt %s of %s, launch %d, that the %s of %s saved at %s has no final answer yet. "+
-			"It is not lost, and nobody needs to do the work again: Legion sends it until there is an answer. Until then the agent gets no next task. "+
+			"It is not lost, and nobody needs to do the work again. Legion goes on sending it. "+
+			"Until there is an answer the agent gets no next task, or a later agent of the role gets this report, to hand it in again. "+
 			"If Dispatch can never take it, cancel the task in a new plan version: Dispatch then keeps this report as history only, "+
 			"Legion stops sending it, and the agent is free. Work that is still needed then needs a new task. The last try: %s",
 			storetext.FarSideError(report.Attempt), storetext.FarSideError(report.Issue), report.Launch, slot, issue,
@@ -772,7 +761,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellAgain(notices.shorten)
 	if w.taskIssues != nil {
-		p.agentRuns.rereads(w.taskIssues.retryNow)
+		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}
 	go notices.run(ctx)
 	return nil

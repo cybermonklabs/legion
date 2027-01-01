@@ -14,8 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -47,9 +45,9 @@ type Settings struct {
 	// Holder is the replica's word, 32 random hexadecimal digits. Where the key has it, the replica takes the duty at
 	// once, since nobody else writes that word.
 	Holder string
-	// Hold gives the standing storage connection, and keeps its login open until release is called. Once another login
-	// stands, the older one is closed some seconds later, whoever still uses it.
-	Hold func() (conn *nats.Conn, release func())
+	// Hold gives the standing storage connections, and keeps their logins open until release is called. Once other
+	// logins stand, the older ones are closed some seconds later, whoever still uses them.
+	Hold func() (conns stores.Conns, release func())
 	// Holds tells whether this replica holds the duty now, and Ran when a run ended.
 	Holds func(name string, held bool)
 	Ran   func(name string)
@@ -77,9 +75,9 @@ func Keep(ctx context.Context, s Settings, name string, work Work) {
 }
 
 func (s Settings) on(ctx context.Context, limit time.Duration, call func(ctx context.Context, store *stores.Store) error) error {
-	conn, release := s.Hold()
+	conns, release := s.Hold()
 	defer release()
-	store, err := stores.New(conn, s.Places, stores.Duties, new(bus.LeaderAsks))
+	store, err := stores.New(conns, s.Places, stores.Duties, new(bus.LeaderAsks))
 	if err != nil {
 		return err
 	}
@@ -173,7 +171,7 @@ func (s Settings) keepWorking(ctx context.Context, held *Held, work Work) {
 }
 
 func (s Settings) workOnLogin(ctx context.Context, held *Held, work Work) error {
-	conn, release := s.Hold()
+	conns, release := s.Hold()
 	defer release()
 	ctx, stop := context.WithCancelCause(ctx)
 	var watching sync.WaitGroup
@@ -183,13 +181,13 @@ func (s Settings) workOnLogin(ctx context.Context, held *Held, work Work) error 
 		for s.Clock.Sleep(ctx, lookEvery) == nil {
 			standing, release := s.Hold()
 			release()
-			if standing != conn {
+			if standing != conns {
 				stop(errReplaced)
 				return
 			}
 		}
 	})
-	err := work(ctx, func() (*stores.Store, error) { return stores.New(conn, s.Places, stores.Duties, new(bus.LeaderAsks)) }, held)
+	err := work(ctx, func() (*stores.Store, error) { return stores.New(conns, s.Places, stores.Duties, new(bus.LeaderAsks)) }, held)
 	if errors.Is(context.Cause(ctx), errReplaced) {
 		return errReplaced
 	}
