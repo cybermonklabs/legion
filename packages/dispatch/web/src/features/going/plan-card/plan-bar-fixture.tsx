@@ -10,6 +10,7 @@ import { standInLine } from "../../../__tests__/line-stand-in";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
+import { APP_QUERY_DEFAULTS } from "../../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type { SearchResult } from "../../../api/types";
 import { SearchPalette } from "../../search/SearchPalette";
@@ -102,6 +103,7 @@ export function wordsOf(body: unknown): string {
 }
 
 export function openBar({
+  appDefaults = false,
   approvalMode = () => Promise.resolve({ mode: "ask" }),
   asks = false,
   canAnswer = asks,
@@ -110,6 +112,7 @@ export function openBar({
   conversations = [],
   hits = [],
 }: {
+  readonly appDefaults?: boolean;
   // The answer of the person's saved approval mode.
   readonly approvalMode?: () => Promise<{ readonly mode: ApprovalMode }>;
   readonly asks?: boolean;
@@ -245,7 +248,11 @@ export function openBar({
     }) as typeof api.get),
   ];
   const held = holdStreams();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: appDefaults ? { ...APP_QUERY_DEFAULTS, retry: false } : { retry: false },
+    },
+  });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   const signIn = (login: string) =>
     queryClient.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login });
