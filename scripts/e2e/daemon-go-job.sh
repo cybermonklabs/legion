@@ -24,7 +24,7 @@ daemon_go_io() {
 }
 retry() {
   local mode=any try result call
-  case "$1" in --snap | --once) mode=${1#--}; shift ;; esac
+  case "$1" in --snap | --once | --delete) mode=${1#--}; shift ;; esac
   call=$*
   case "$1" in daemon_go_gcloud | daemon_go_io) call="gcloud ${*:3}" ;; esac
   for ((try = 1; ; try++)); do
@@ -33,7 +33,12 @@ retry() {
       return 0
     fi
     if [ "$mode" = once ]; then return 1; fi
-    if [ "$mode" = snap ] && ! grep -q 'transient scope' "$work/retry.err"; then return 1; fi
+    # A credential plugin can print a snapd error even when kubectl gets an API refusal.
+    if [ "$mode" = delete ] &&
+      grep -Eq '^Error from server \(|^error: You must be logged in to the server \(' "$work/retry.err"; then
+      return 1
+    fi
+    if [ "$mode" != any ] && ! grep -q 'transient scope' "$work/retry.err"; then return 1; fi
     if [ "$try" -ge 5 ]; then
       echo "daemon-go-job: giving up after $try tries: $call" >&4
       return 1
@@ -42,6 +47,79 @@ retry() {
     sleep 15
   done
 }
+job_identity() {
+  jq -er --arg key "$label_domain/run" --arg attempt "$attempt" --arg namespace "$namespace" '
+    .metadata | select(.namespace == $namespace and .labels[$key] == $attempt) |
+    [.name, .uid] |
+    select((.[0] | type == "string" and test("^[a-z0-9][a-z0-9.-]*$")) and
+           (.[1] | type == "string" and test("^[a-zA-Z0-9-]+$"))) | @tsv'
+}
+matches_job() {
+  local identity
+  identity=$(job_identity <<<"$1") && [ "$identity" = "$job"$'\t'"$job_uid" ]
+}
+cancel_job() {
+  local fallback=${1:-} try current body last=false why='cannot read its state'
+  for ((try = 1; try <= 3; try++)); do
+    if ! current=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get job "$job" --ignore-not-found -o json); then
+      [ "$try" -eq 1 ] && [ -n "$fallback" ] || break
+      current=$fallback
+      last=true
+    elif [ -z "$current" ]; then
+      return 0
+    fi
+    if ! matches_job "$current"; then
+      echo "daemon-go-job: cannot confirm the identity of Job $job of attempt $attempt; left it in place" >&2
+      return 3
+    fi
+    if ! body=$(jq -ce '
+      (.status.conditions // []) as $conditions |
+      select($conditions | type == "array") |
+      if any($conditions[]; .status == "True" and
+        (.type == "Complete" or .type == "Failed" or .type == "SuccessCriteriaMet" or .type == "FailureTarget"))
+      then "finished"
+      else select(.metadata.resourceVersion | type == "string" and length > 0) |
+        {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background",
+         preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}
+      end' <<<"$current"); then
+      why='cannot confirm its state and resourceVersion'
+      break
+    fi
+    if [ "$body" = '"finished"' ]; then
+      echo "daemon-go-job: kept finished Job $job" >&2
+      return 0
+    fi
+    printf '%s\n' "$body" >"$work/delete.json" || return 3
+    if retry --delete kubectl --kubeconfig "$kube" --request-timeout=30s delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
+      echo "daemon-go-job: deleted unfinished Job $job" >&2
+      return 0
+    fi
+    why='the conditional delete was refused or failed'
+    if [ "$last" = true ] || ! grep -q '^Error from server (Conflict):' "$work/retry.err"; then break; fi
+    if [ "$try" -eq 3 ]; then
+      why='the conditional delete still conflicts after three reads'
+    else
+      why='cannot read its state after the delete conflict'
+    fi
+  done
+  printf 'daemon-go-job: Job %s stays: %s\n' "$job" "$why" >&2
+  if [ "$#" -gt 0 ]; then
+    printf 'daemon-go-job: Cancel with: TMPDIR=%q bash %q --cancel-job %q %q %q %q %q\n' \
+      "$TMPDIR" "$here/daemon-go-job.sh" "$kube_path" "$namespace" "$label_domain/run=$attempt" "$job" "$job_uid" >&2
+  fi
+  return 3
+}
+if [ "${1:-}" = --cancel-job ]; then
+  [ "$#" -eq 6 ] || refuse '--cancel-job needs a kubeconfig, namespace, attempt selector, Job name and UID'
+  kube=$2 namespace=$3 label_domain=${4%%/run=*} attempt=${4#*/run=} job=$5 job_uid=$6
+  [[ -n $kube && $namespace =~ ^[a-z0-9][a-z0-9-]*$ && $4 =~ ^[a-z0-9][a-z0-9.-]*/run=[a-zA-Z0-9][a-zA-Z0-9_.-]*$ &&
+    $job =~ ^[a-z0-9][a-z0-9.-]*$ && $job_uid =~ ^[a-zA-Z0-9-]+$ ]] || refuse 'invalid --cancel-job identity'
+  work=$(mktemp -d -- "$TMPDIR/daemon-go-cancel.XXXXXXXX") || refuse "cannot make a work directory in $TMPDIR"
+  trap 'rm -f -- "$work/retry.err" "$work/delete.json"; rmdir -- "$work"' EXIT
+  exec 4>&2
+  cancel_job || exit 3
+  exit 0
+fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --race) race=true; shift ;;
@@ -285,21 +363,10 @@ trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
 exec 4>&2
 mkdir -p -- "$out" || refuse "cannot make --out directory: $out"
 job='' job_uid='' state='' finished=false create_started=false ended=false ambiguous=false
-job_identity() {
-  jq -er --arg key "$label_domain/run" --arg attempt "$attempt" --arg namespace "$namespace" '
-    .metadata | select(.namespace == $namespace and .labels[$key] == $attempt) |
-    [.name, .uid] |
-    select((.[0] | type == "string" and test("^[a-z0-9][a-z0-9.-]*$")) and
-           (.[1] | type == "string" and test("^[a-zA-Z0-9-]+$"))) | @tsv'
-}
 set_job_identity() {
   local identity
   identity=$(job_identity <<<"$1") || return 1
   IFS=$'\t' read -r job job_uid <<<"$identity"
-}
-matches_job() {
-  local identity
-  identity=$(job_identity <<<"$1") && [ "$identity" = "$job"$'\t'"$job_uid" ]
 }
 run_jobs() {
   local found
@@ -318,45 +385,15 @@ adopt_job() {
     return 0
   else
     ambiguous=true
-    printf 'daemon-go-job: cannot identify a single Job of attempt %s. Matching Jobs: %s. Inspect with: kubectl --kubeconfig %q -n %q get jobs -l %q\n' \
-      "$attempt" "$(jq -r 'map(.metadata.name // "(unnamed)") | join(", ")' <<<"$jobs")" "$kube" "$namespace" "$selector" >&2
-    return 1
+    problem="cannot identify a single Job of attempt $attempt. Matching Jobs: $(jq -r 'map(.metadata.name // "(unnamed)") | join(", ")' <<<"$jobs")"
   fi
   printf 'daemon-go-job: %s\n' "$problem" >&2
-  if [ "${1:-}" = cleanup ]; then
-    printf 'daemon-go-job: if a Job of this attempt is still running, delete it: kubectl --kubeconfig %q -n %q delete job -l %q\n' \
-      "$kube" "$namespace" "$selector" >&2
+  if [ "${1:-}" = cleanup ] || [ "$ambiguous" = true ]; then
+    printf 'daemon-go-job: Inspect with: kubectl --kubeconfig %q -n %q get jobs -l %q -o json\n' \
+      "$kube_path" "$namespace" "$selector" >&2
+    echo 'daemon-go-job: Leave the Jobs in place unless you can confirm the intended name and UID from a create response or audit record. Use --cancel-job with that identity.' >&2
   fi
   return 1
-}
-# shellcheck disable=SC2329 # invoked by cleanup
-cancel_job() {
-  local try current last=false why='no read of it succeeded'
-  for ((try = 1; try <= 3; try++)); do
-    if ! current=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get job "$job" --ignore-not-found -o json); then
-      current=${state:-} last=true
-      [ -n "$current" ] || break
-    elif [ -z "$current" ]; then
-      return 0
-    fi
-    if ! matches_job "$current"; then
-      echo "daemon-go-job: cannot confirm the identity of Job $job of attempt $attempt; left it in place" >&2
-      return 0
-    fi
-    if jq -e '[.status.conditions[]? | select((.type == "Complete" or .type == "Failed" or .type == "SuccessCriteriaMet" or .type == "FailureTarget") and .status == "True")] | length > 0' <<<"$current" >/dev/null 2>&1; then
-      echo "daemon-go-job: kept finished Job $job" >&2
-      return 0
-    fi
-    jq -e 'select(.metadata.resourceVersion | type == "string" and length > 0) | {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' <<<"$current" > "$work/delete.json" 2>/dev/null || break
-    if retry --snap kubectl --kubeconfig "$kube" --request-timeout=30s delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
-      echo "daemon-go-job: deleted unfinished Job $job" >&2
-      return 0
-    fi
-    why='each delete of it, while a read showed it unfinished, was refused or failed'
-    [ "$last" = false ] || break
-  done
-  printf 'daemon-go-job: Job %s stays: %s; if it still runs, delete it: kubectl --kubeconfig %q -n %q delete job %q\n' \
-    "$job" "$why" "$kube" "$namespace" "$job" >&2
 }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
@@ -375,7 +412,7 @@ cleanup() {
     if [ "$ended" = true ]; then
       echo "daemon-go-job: kept finished Job $job" >&2
     else
-      cancel_job
+      cancel_job "$state" || true
     fi
   fi
   daemon_go_remove "$work"
@@ -421,6 +458,8 @@ label_domain=$(jq -r .labelDomain <<<"$settings")
 owner=$(jq -r .owner <<<"$settings")
 namespace=$(jq -r '.namespace // "builds"' <<<"$settings")
 kube=$(jq -r .managerKubeconfig <<<"$settings")
+kube_path=$kube
+[[ $kube_path = /* ]] || kube_path=$PWD/$kube_path
 node_selector=$(jq -c .nodeSelector <<<"$settings")
 cluster=$(jq -r '.worker.cluster // ""' <<<"$settings")
 io_bucket=$(jq -r '.worker.bucket // .bucket' <<<"$settings")
