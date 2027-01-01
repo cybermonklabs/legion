@@ -8,14 +8,16 @@ def psql(sql, may=False):
     if r.returncode and not may: print('PROVES NOTHING: a statement failed:', re.sub(r"'[^']{24,}'", "'…'", r.stderr)[:400]); sys.exit(2)
     return r.stdout.strip() if not r.returncode else 'REFUSED ' + r.stderr.strip()[:160]
 psql(r"""
+create or replace function z_places.at(positions smallint[], weights text[]) returns text language sql immutable parallel safe as $$ select case when positions is null then '' when 'D' = all(weights) then array_to_string(positions, ',')
+  else (select string_agg(p.a::text || case p.w when 'D' then '' else p.w end, ',' order by p.n) from unnest(positions, weights) with ordinality p(a, w, n)) end $$;
 create or replace function z_places.step(layout text, doc uuid, words tsvector, at timestamptz, out new_no int, out wrote int) language plpgsql as $$
 declare was z_places.numbers; begin
   select * into was from z_places.numbers where artifact_id = doc and present;
   new_no := nextval('z_places.next_no');
   insert into z_places.numbers (no, artifact_id, version, project_key, issue_key, created_at, is_doc, present) values (new_no, doc, was.version + 1, was.project_key, was.issue_key, at, was.is_doc, false);
-  if layout = 'W' then insert into z_places.words select lexeme, new_no, coalesce(array_to_string(positions, ','), '') from unnest(words);
-  else insert into z_places.parts select part, new_no, piece, string_agg(z_places.piece(word, places), ' ')::tsvector from (select (hashtext(lexeme) & 127)::smallint as part, lexeme as word, coalesce(array_to_string(positions, ','), '') as places,
-      (sum(octet_length(lexeme) + octet_length(coalesce(array_to_string(positions, ','), '')) + 8) over (partition by hashtext(lexeme) & 127 order by lexeme collate "C") / 1200)::smallint as piece from unnest(words)) x group by part, piece;
+  if layout = 'W' then insert into z_places.words select lexeme, new_no, z_places.at(positions, weights) from unnest(words);
+  else insert into z_places.parts select part, new_no, piece, string_agg(z_places.piece(word, places), ' ')::tsvector from (select (hashtext(lexeme) & 127)::smallint as part, lexeme as word, z_places.at(positions, weights) as places,
+      (sum(octet_length(lexeme) + octet_length(z_places.at(positions, weights)) + 8) over (partition by hashtext(lexeme) & 127 order by lexeme collate "C") / 1200)::smallint as piece from unnest(words)) x group by part, piece;
   end if;
   get diagnostics wrote = row_count;
   update z_places.numbers set present = false where no = was.no; update z_places.numbers set present = true where no = new_no;
@@ -72,7 +74,7 @@ def told(sql, limit=1800):
 size = lambda t: psql(f"select pg_table_size('z_places.{t}') || '|' || pg_indexes_size('z_places.{t}') || '|' || (select coalesce(n_dead_tup, 0) || '|' || autovacuum_count from pg_stat_all_tables where relid = 'z_places.{t}'::regclass)").split('|')
 print('SETTINGS', psql("select string_agg(name || ' ' || setting, ', ' order by name) from pg_settings where name in ('full_page_writes', 'wal_compression', 'fsync', 'synchronous_commit', 'autovacuum', 'shared_buffers', 'debug_io_direct')"))
 DOC = lambda n: f"(select artifact_id from z_places.large_docs where n = {n})"; TEXT = lambda n: f"(select markdown from z_places.large_docs where n = {n})"
-for n, name in ((14, 'of 12,000 words'), (1, 'of 1 MB')): told(f"call z_places.write_one('{name}', {DOC(n)}, {TEXT(n)});")
+for n, name in ((15, 'of 200 words'), (14, 'of 12,000 words'), (1, 'of 1 MB')): told(f"call z_places.write_one('{name}', {DOC(n)}, {TEXT(n)});")
 for layout, table in (('W', 'words'), ('K', 'parts')):
     told(f"vacuum z_places.{table};"); before = size(table)
     told(f"call z_places.edit_again('{layout}', {DOC(14)}, {TEXT(14)}, {int(opt.get('edits', 90))}, {float(opt.get('every', 2))}, 10);")
