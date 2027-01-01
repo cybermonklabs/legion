@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -178,7 +179,7 @@ func TestABrokerThatStoppedAnsweringHangsUntilReleased(t *testing.T) {
 	}
 	answered := make(chan error, 1)
 	go func() {
-		_, err := at.approver().PendingCount(t.Context(), owner)
+		_, err := at.approver().PendingCount(t.Context(), owner, "")
 		answered <- err
 	}()
 	select {
@@ -190,7 +191,7 @@ func TestABrokerThatStoppedAnsweringHangsUntilReleased(t *testing.T) {
 	if err := <-answered; err != nil {
 		t.Fatalf("the call that hung ended with %v, want its answer once the broker was released", err)
 	}
-	if got := count(t, &fakeHalf{at: at}, owner).String(); got != "200 {pending:0}" {
+	if got := count(t, &fakeHalf{at: at}, owner, "").String(); got != "200 {pending:0}" {
 		t.Errorf("a call after the release answered %s", got)
 	}
 }
@@ -199,13 +200,13 @@ func TestABrokerThatStoppedAnsweringDropsConnectionsUntilReleased(t *testing.T) 
 	t.Parallel()
 	broker, at := serve(t)
 	release := broker.StopAnswering(cipherfake.Drop)
-	_, err := at.approver().PendingCount(t.Context(), owner)
+	_, err := at.approver().PendingCount(t.Context(), owner, "")
 	var refused *ciphercontrol.RefusedError
 	if err == nil || errors.As(err, &refused) {
 		t.Fatalf("a call to a broker that drops connections ended with %v, want no answer", err)
 	}
 	release()
-	if _, err := at.approver().PendingCount(t.Context(), owner); err != nil {
+	if _, err := at.approver().PendingCount(t.Context(), owner, ""); err != nil {
 		t.Fatalf("a call after the release ended with %v", err)
 	}
 }
@@ -263,10 +264,10 @@ func TestARequestThatWaitsOnAnyoneIsInItsOperatorsInboxAndAnyoneDismissesIt(t *t
 		RecordID: unknownRecord, Kind: "agent_secret", State: "expired", RequestedAt: time.Now(),
 	}})
 	b := &fakeHalf{at: at}
-	if got := inbox(t, b, "eve@example.com", ciphercontrol.Page{}).ids("pending", "record_id"); len(got) != 0 {
+	if got := inbox(t, b, "eve@example.com").ids("pending", "record_id"); len(got) != 0 {
 		t.Errorf("another person's Inbox holds %v, want nothing", got)
 	}
-	if got := inbox(t, b, owner, ciphercontrol.Page{}).ids("pending", "record_id"); !slices.Equal(got, []string{unknownRecord}) {
+	if got := inbox(t, b, owner).ids("pending", "record_id"); !slices.Equal(got, []string{unknownRecord}) {
 		t.Errorf("the operator's Inbox holds %v, want the request", got)
 	}
 	if got := dismiss(t, b, unknownRecord, "eve@example.com"); got.status != http.StatusOK {
@@ -274,10 +275,43 @@ func TestARequestThatWaitsOnAnyoneIsInItsOperatorsInboxAndAnyoneDismissesIt(t *t
 	}
 }
 
+// The broker hides a request from a person only once it has read it, and no row of the conformance
+// table can have it hold one that it hides.
+func TestAPageReadsOnPastTheRequestsThatItHides(t *testing.T) {
+	t.Parallel()
+	const eve = "eve@example.com"
+	made := time.Now().Add(-time.Hour)
+	for name, row := range map[string]struct {
+		operators []string // of the requests, newest first
+		limit     int
+		ids       []string
+		sizes     []any
+	}{
+		"a page with one hidden is short":              {[]string{owner, eve, owner}, 2, []string{"request-0", "request-2"}, []any{1.0, 1.0}},
+		"a page with each one hidden is passed":        {[]string{eve, eve, owner, owner}, 1, []string{"request-2", "request-3"}, []any{1.0, 1.0}},
+		"a page with each one left hidden is the last": {[]string{owner, eve, eve}, 1, []string{"request-0"}, []any{1.0, 0.0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			broker, at := serve(t)
+			var rows []cipherfake.PendingRow
+			for i, operator := range row.operators {
+				rows = append(rows, cipherfake.PendingRow{Approver: cipherfake.Anyone, Operator: operator, PendingEntry: cipherwire.PendingEntry{
+					RecordID: fmt.Sprintf("request-%d", i), Kind: "agent_secret", State: "pending", RequestedAt: made.Add(-time.Duration(i) * time.Minute),
+				}})
+			}
+			broker.SetPending(rows...)
+			ids, sizes := readPages(t, &fakeHalf{at: at}, owner, ciphercontrol.PendingPage{Limit: row.limit})
+			if !slices.Equal(ids, row.ids) || !slices.Equal(sizes, row.sizes) {
+				t.Errorf("the pages hold %v of %v, want %v of %v", sizes, ids, row.sizes, row.ids)
+			}
+		})
+	}
+}
+
 func TestARefusalCarriesAnAnswerID(t *testing.T) {
 	t.Parallel()
 	_, at := serve(t)
-	_, err := at.approver().PendingCount(t.Context(), "")
+	_, err := at.approver().PendingCount(t.Context(), "", "")
 	var refused *ciphercontrol.RefusedError
 	if !errors.As(err, &refused) || refused.Refusal.AnswerID == "" {
 		t.Errorf("a refusal is %+v, want one with an answer_id", err)
@@ -300,7 +334,7 @@ func TestResetDropsWhatWasPutInAndKeepsTokens(t *testing.T) {
 	b.Reset()
 
 	for name, got := range map[string]string{
-		"200 {pending:[]}":     inbox(t, b, owner, ciphercontrol.Page{}).String(),
+		"200 {pending:[]}":     inbox(t, b, owner).String(),
 		"200 {grants:[]}":      grants(t, b, owner).String(),
 		"200 {credentials:[]}": machineLogins(t, b, owner).String(),
 		"200 {signins:[]}":     signIns(t, b, owner).String(),

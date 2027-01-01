@@ -62,7 +62,7 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []access.Br
 	for _, call := range calls {
 		declared := map[string]bool{}
 		for _, refusal := range call.Refusals {
-			declared[fmt.Sprintf("%d %s", refusal.Code.Status(), refusal.Code.Name())] = true
+			declared[fmt.Sprintf("%d %s", refusal.Code.Status(), access.BrokerNameForTest(refusal.Code))] = true
 		}
 		for _, account := range access.BrokerAccountRefusalsForTest {
 			declared[fmt.Sprintf("%d %s", account.BrokerStatus, account.Refusal.Code.Name())] = true
@@ -407,7 +407,6 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 		{"the grant list", "GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
 		{"a grant's revoke", "DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/grant1", nil, access.BrokerRevokeGrantCallForTest},
 		{"the request list", "GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},
-		{"the count of the requests", "GET /api/v2/credential-requests/waiting-count", "/api/v2/credential-requests/waiting-count", nil, access.BrokerPendingCountCallForTest},
 		{
 			"an approval", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
 			map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest,
@@ -423,6 +422,8 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, access.BrokerLookupCallForTest},
 		{"the machine-login list", "GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
 		{"a machine login's revoke", "DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/cred1", nil, access.BrokerRevokeMachineLoginCallForTest},
+		{"a page of the caller's requests", "GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests", nil, access.BrokerPendingCallForTest},
+		{"the count of the caller's requests", "GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests?limit=0", nil, access.BrokerPendingCountCallForTest},
 		{"the sign-in list", "GET /api/v2/me/signins", "/api/v2/me/signins", nil, access.BrokerSignInsCallForTest},
 		{"a sign-in's revoke", "DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/signin1", nil, access.BrokerRevokeSignInCallForTest},
 	} {

@@ -39,7 +39,7 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 		}
 		var answers []answered
 		for _, refusal := range call.Refusals {
-			answers = append(answers, answered{refusal.Code.Status(), refusal.Code.Name(), refusal.Code})
+			answers = append(answers, answered{refusal.Code.Status(), access.BrokerNameForTest(refusal.Code), refusal.Code})
 		}
 		for _, account := range access.BrokerAccountRefusalsForTest {
 			answers = append(answers, answered{account.BrokerStatus, account.Refusal.Code.Name(), account.Refusal.Code})
@@ -78,7 +78,7 @@ func brokerClientRefusal(t *testing.T, status int, body []byte) *ciphercontrol.R
 		_, _ = w.Write(body)
 	}))
 	defer upstream.Close()
-	_, err := cipher.New(upstream.URL, apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)).Pending(t.Context(), "alice", ciphercontrol.Page{})
+	_, err := cipher.New(upstream.URL, apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)).Pending(t.Context(), "alice")
 	var refusal *ciphercontrol.RefusedError
 	if !errors.As(err, &refusal) || refusal.Status != status || string(refusal.Body) != string(body) {
 		t.Fatalf("broker client error = %#v, want status %d and the upstream body", err, status)

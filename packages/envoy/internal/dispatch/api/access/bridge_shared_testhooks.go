@@ -76,6 +76,8 @@ var BrokerFixedMessagesForTest = BrokerFixedMessages
 
 var BrokerLookupCallForTest = BrokerLookupCall
 
+var BrokerNameForTest = brokerName
+
 type BrokerRefusalV2ForTest = BrokerRefusalV2
 
 type KnownSessionForTest = KnownSession

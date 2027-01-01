@@ -148,7 +148,7 @@ func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
-	answer, err := s.Deps.AgentSecrets.Pending(r.Context(), login, ciphercontrol.Page{})
+	answer, err := s.Deps.AgentSecrets.Pending(r.Context(), login)
 	s.RelayBrokerResponse(w, r, answer.Body, err)
 }
 

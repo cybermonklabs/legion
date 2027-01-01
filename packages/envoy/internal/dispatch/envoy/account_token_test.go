@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -133,7 +132,7 @@ func TestATokenFileNearItsExpiryIsRefusedByTheListenerAndTheBrokerClient(t *test
 			return err
 		}},
 		{"the broker client", func(url string) error {
-			_, err := cipher.New(url, path).Pending(context.Background(), "ada", ciphercontrol.Page{})
+			_, err := cipher.New(url, path).Pending(context.Background(), "ada")
 			return err
 		}},
 	} {

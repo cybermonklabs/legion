@@ -46,7 +46,6 @@ func init() {
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
-	copyRead("/credential-requests/waiting-count", "/credential-requests", "/credential-requests/waiting-count")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
 	copyRead("/events", "/events/log", "/events?after=0")
 	copyRead("/going-actions", strings.TrimPrefix(going.GoingCataloguePathForTest, "/api/v1"), "/going-actions")
@@ -68,6 +67,7 @@ func init() {
 	copyRead("/known-sessions", "/agents/known", "/known-sessions?id=$session")
 	copyRead("/limit-set", "/limits", "/limit-set")
 	copyRead("/me", "/whoami", "/me")
+	copyRead("/me/credential-requests", "/credential-requests", "/me/credential-requests")
 	copyRead("/me/signins", "/signins", "/me/signins")
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
 	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
@@ -185,7 +185,7 @@ func init() {
 	pods := apitest.GetWriteDrives["GET /api/v1/agents/pods"]
 	pods.Target = strings.Replace(pods.Target, "/api/v1", "/api/v2", 1)
 	apitest.GetWriteDrives["GET /api/v2/agents/pods"] = pods
-	for _, pattern := range []string{"/credential-grants", "/credential-requests", "/credential-requests/waiting-count"} {
+	for _, pattern := range []string{"/credential-grants", "/credential-requests", "/me/credential-requests"} {
 		key := "GET /api/v2" + pattern
 		drive := ReadRowDrives[key]
 		drive.Target, drive.Status = "/api/v2"+pattern, http.StatusNotFound

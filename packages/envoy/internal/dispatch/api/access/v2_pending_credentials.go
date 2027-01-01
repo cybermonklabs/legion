@@ -2,37 +2,65 @@ package access
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type credentialRequestsV2Query struct {
-	Limit int    `query:"limit"`
-	After string `query:"after"`
+const credentialRequestsListedText = "They are those naming the caller or a " +
+	"group whose last good read lists the caller and is at most two hours old, a shared secret's request that " +
+	"names the caller as the person responsible " +
+	"for the agent that made it, names no such person, or names one who may not see it, and a service's " +
+	"machine login, which anyone signed in decides (one an older broker opened naming a person is listed for " +
+	"that person alone). A secret request of a private project the caller may not see is " +
+	"left out, and one the broker cannot ask Dispatch about is left out while it cannot: a request for a " +
+	"secret tagged with a project whatever the broker kept, and any other unless the broker kept an answer " +
+	"from within the hour that showed the caller each project the request's session names or whose issue " +
+	"its reason names. A secret request's approve_url is " +
+	"the broker's own page where it is decided. The caller is the approver; no query names another. A " +
+	"caller Dispatch calls a restricted member is no approver of a secret or of a service's machine login, " +
+	"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
+	"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
+	"full member within the hour. "
+
+type myCredentialRequestsV2Query struct {
+	State     string         `query:"state" enum:"pending,expired"`
+	Sort      core.QuerySort `query:"sort" enum:"requested_at" default:"-requested_at"`
+	Limit     int            `query:"limit"`
+	PageToken *string        `query:"page_token"`
 }
 
-type credentialRequestsV2 struct {
-	core.LogPage[cipherwire.PendingEntry] `dispatch:"private"`
-	NextAfter                             string `json:"next_after,omitempty" description:"Present where the list goes on: what after takes for the next page, which the Link header names whole."`
+type myCredentialRequestsV2 struct {
+	Items []cipherwire.PendingEntry `json:"items"`
+	Total *int                      `json:"total" description:"How many requests the list holds in all, read only for limit=0. Null on every other page."`
+	Next  *string                   `json:"next" description:"The address of the next page, whole. Null on the last page and for limit=0."`
 }
 
-type credentialRequestsWaitingCountV2 struct {
-	Count             int        `json:"count"`
-	OldestRequestedAt *time.Time `json:"oldest_requested_at,omitempty" description:"When the oldest of them was requested. Left out where there is none, and by a secrets broker from before this field."`
-}
-
-func (s *Server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listMyCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
 	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
-	query := core.V2Query[credentialRequestsV2Query](r)
-	answer, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID), ciphercontrol.Page{Limit: query.Limit, After: query.After})
+	login := model.CanonicalLogin(actor.ID)
+	query := core.V2Query[myCredentialRequestsV2Query](r)
+	if query.Limit == 0 {
+		s.countMyCredentialRequestsV2(w, r, client, login, query.State)
+		return
+	}
+	page := ciphercontrol.PendingPage{State: query.State, OldestFirst: !query.Sort.Descending, Limit: query.Limit}
+	if query.PageToken != nil {
+		// The client leaves an empty place out, so the broker would answer the first page again.
+		if *query.PageToken == "" {
+			core.WriteError(w, r, apicode.PageTokenInvalid, BrokerFixedMessages[apicode.PageTokenInvalid])
+			return
+		}
+		page.After = *query.PageToken
+	}
+	answer, err := client.PendingPage(r.Context(), login, page)
 	if err != nil {
 		s.RelayBrokerRefusalV2(w, r, err, brokerPendingCall)
 		return
@@ -42,22 +70,20 @@ func (s *Server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	requests := myCredentialRequestsV2{Items: list.Pending}
+	if requests.Items == nil {
+		requests.Items = []cipherwire.PendingEntry{}
+	}
 	if list.NextAfter != "" {
 		decoded, _ := core.DecodedV2(r)
-		w.Header().Add("Link", continuation.CursorLink(r.URL.EscapedPath(), decoded.Values, "after", list.NextAfter))
+		next := continuation.NextTarget(r.URL.EscapedPath(), decoded.Values, list.NextAfter)
+		requests.Next = &next
 	}
-	core.WriteJSON(w, http.StatusOK, credentialRequestsV2{
-		LogPage:   core.LogPage[cipherwire.PendingEntry]{Items: append([]cipherwire.PendingEntry{}, list.Pending...), Limit: query.Limit},
-		NextAfter: list.NextAfter,
-	})
+	core.WriteJSON(w, http.StatusOK, requests)
 }
 
-func (s *Server) countCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	answer, err := client.PendingCount(r.Context(), model.CanonicalLogin(actor.ID))
+func (s *Server) countMyCredentialRequestsV2(w http.ResponseWriter, r *http.Request, client *ciphercontrol.Approver, login, state string) {
+	answer, err := client.PendingCount(r.Context(), login, state)
 	if err != nil {
 		s.RelayBrokerRefusalV2(w, r, err, brokerPendingCountCall)
 		return
@@ -67,5 +93,5 @@ func (s *Server) countCredentialRequestsV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, credentialRequestsWaitingCountV2{Count: count.Pending, OldestRequestedAt: count.OldestRequestedAt})
+	core.WriteJSON(w, http.StatusOK, myCredentialRequestsV2{Items: []cipherwire.PendingEntry{}, Total: &count.Pending})
 }

@@ -82,7 +82,7 @@ func assertPrivateAssigneeFallsBack(t *testing.T, broker *brokercontract.Broker,
 	recordID := requestSharedKey(t, broker, enrollment, key)
 	approver := ciphercontrol.NewApprover(broker.URL, func() (string, error) { return broker.DispatchToken, nil }, http.DefaultClient)
 	for _, reader := range []string{recordedApprover, recordedOther} {
-		answer, err := approver.Pending(t.Context(), reader, ciphercontrol.Page{})
+		answer, err := approver.Pending(t.Context(), reader)
 		if err != nil {
 			t.Fatal(err)
 		}

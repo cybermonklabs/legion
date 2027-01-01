@@ -20,7 +20,7 @@ var relayedCalls = []struct {
 	call func(ctx context.Context, client *ciphercontrol.Approver) error
 }{
 	{"GET /v1/pending", func(ctx context.Context, client *ciphercontrol.Approver) error {
-		_, err := client.Pending(ctx, "person@example.com", ciphercontrol.Page{})
+		_, err := client.Pending(ctx, "person@example.com")
 		return err
 	}},
 	{"POST /v1/grants/{id}/revoke-by-approver", func(ctx context.Context, client *ciphercontrol.Approver) error {
