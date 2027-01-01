@@ -125,7 +125,7 @@ export function TableBlock({
               issueLink(issue, true, "max-w-full")
             )}
             {facts.length === 0 ? null : (
-              <dl className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-xs">
+              <dl className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs">
                 {facts.map((column) => (
                   <div className="flex min-w-0 max-w-full gap-1" key={column}>
                     <dt className={`shrink-0 ${textMutedOnSurface}`}>{columnWords(column)}</dt>

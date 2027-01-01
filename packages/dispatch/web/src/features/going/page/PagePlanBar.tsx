@@ -88,7 +88,7 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
   return (
     <section
       aria-label="Planned changes"
-      className={`pointer-events-auto flex max-w-[min(44rem,calc(100vw-2rem))] flex-wrap items-center gap-3 rounded-lg border px-4 py-2.5 shadow-xl ${borderDefault} ${surfaceBg}`}
+      className={`pointer-events-auto flex max-w-[min(44rem,calc(100vw-2rem))] flex-wrap items-center gap-3 rounded-lg border px-4 py-3 shadow-xl ${borderDefault} ${surfaceBg}`}
       data-phase={model.phase}
       data-testid="going-page-bar"
       onKeyDown={(event) => {

@@ -74,7 +74,7 @@ function WaitingPlanItem({
   return (
     <article
       aria-label={said.join(" · ")}
-      className={`rounded-xl border-l-4 px-4 pt-3 pb-3 shadow-sm ${card} ${commandBarWaitBorder}`}
+      className={`rounded-lg border-l-4 px-4 pt-3 pb-3 shadow-sm ${card} ${commandBarWaitBorder}`}
       data-waiting-plan={plan.run}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
