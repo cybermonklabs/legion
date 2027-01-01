@@ -10,7 +10,6 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
                   daemon-rollback.yaml, the file the run used.
 """
 
-import collections
 import datetime
 import http.client
 import json
@@ -106,18 +105,13 @@ WAIT_SECONDS = 84 * 60
 # e5661271: a second template, stopped at an old version, applied 33 of 1). plan selects the template
 # replay for a change to the Go dependency closure of: replayPackages with their tests, read from the
 # checker's own source; each package under TESTPG, the test-database setup; and the checker, which
-# applies the migrations and which release-check-daemon-rollback.sh builds with `go build`, not Bazel, in
-# a checkout. `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that
-# the merge deletes from the base's closure counts: the replay's packages in the tree git archive writes,
-# as the replay's extractTree does, and the checker in the tree a checkout writes (check_out). When the set
-# cannot be computed, plan selects the template replay. The closure holds the files go reads to build, and
-# the .gitattributes files that git archive reads to write the tree. It also holds the files the replayed
-# tests read when they run: each file in the directory of a replayed package or below it, and each path
-# that the Go files of the closure name with a string literal, or with the string literals that start a
-# call of a Join function, from the directory of that file's package or of a replayed package, where the
-# test binary runs. So record's filepath.Join("..", "..", "..", "contracts", "fixtures",
-# "dedupe-keys.json") holds that fixture. A path that a test makes in another way, such as from a walk of
-# the tree or a variable between the literals of a Join, is not held.
+# applies the migrations and which release-check-daemon-rollback.sh builds with `go build`, not Bazel.
+# `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that the merge
+# deletes from the base's closure counts. When the set cannot be computed, plan selects the template
+# replay. The closure holds the files go reads to build, and the .gitattributes files that git archive
+# reads to write the tree. A file that a replayed test opens only when it runs counts only when it is in
+# the directory of a closure package, as a testdata file is: the fixtures under packages/contracts, which
+# record tests read, do not.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
 # The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form
@@ -127,53 +121,31 @@ REPLAY_DIRECTORY = re.compile(r'(?m)^const daemon = "([^"\\\n]+)"$')
 REPLAY_PACKAGES = re.compile(r"(?m)^var replayPackages = \[\]string\{\n((?:\t[^\n]*\n)*?)\}$")
 REPLAY_PACKAGE = re.compile(r'\t(replayModule \+ )?"([^"\\\n]+)",')
 # Each other mention of replayPackages in the checker's non-test files must only read it: `range
-# replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does
-# not take, through parentheses or not, and that no assignment or increment follows at the level of the
-# element's statement, before the statement ends. Any other mention leaves the closure unknown: an
-# assignment to it or to an element, a copy into it, a slice of it, its address, or a call that takes it
-# whole. plan reads the source as Go tokens, so a comment or a string that names it is no mention.
-REPLAY_PACKAGES_NAME = "replayPackages"
-GO_TOKEN = re.compile(r"""
-    (?P<space>[ \t\r]+)
-  | (?P<newline>\n)
-  | (?P<comment>//[^\n]*|/\*.*?\*/)
-  | (?P<literal>`[^`]*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\.?[0-9](?:[eEpP][-+]|[\w.])*)
-  | (?P<name>[^\W\d]\w*)
-  | (?P<operator>\.\.\.|<<=|>>=|&\^=|&&|\|\||<-|\+\+|--|==|!=|<=|>=|:=|<<|>>|&\^|[-+*/%&|^]=|[-+*/%&|^<>=!~()\[\]{},;.:])
-""", re.X | re.S)
-# The tokens after which go ends a statement at a line's end (the Go specification, Semicolons).
-GO_STATEMENT_END = {"break", "continue", "fallthrough", "return", "++", "--", ")", "]", "}"}
-GO_KEYWORDS = {"break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func",
-               "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct",
-               "switch", "type", "var"}
-GO_ASSIGNMENT = {"=", ":=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "&^="}
+# replayPackages`, `len(replayPackages)`, or an element `replayPackages[i]` that the statement does not
+# assign, increment or take the address of. Any other mention leaves the closure unknown: an assignment,
+# a copy into it, a slice of it, its address, a call that takes it whole, or a comment that names it.
+REPLAY_PACKAGES_NAME = re.compile(r"(?<![\w.])replayPackages(?!\w)")
+REPLAY_PACKAGES_READ = re.compile(r"(?:(?<![\w.])range |(?<![\w.])len\()$")
+REPLAY_PACKAGES_ELEMENT = re.compile(r"\[[^\]\[:\n]*\](?!\s*(?:\+\+|--|(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)))")
+# A statement, or the start of an argument list, whose left side holds an element among others:
+# `replayPackages[0], x = ...`.
+REPLAY_PACKAGES_ASSIGNED = re.compile(
+    r"\s*(?:[\w.*\[\]]+\s*,\s*)*replayPackages\[[^\]\n]*\]\s*(?:,\s*[\w.*\[\]]+\s*)*(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)")
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo. An empty GOFLAGS
 # is unset to go, which then reads GOFLAGS from its env file (`go env -w`); no runner writes one.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
-GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,GoFiles,CgoFiles"
+GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
-# unknown, and the template replay runs. On GitHub's runner the plan job's took 35 to 74 s with go's
-# module cache empty, and 7 to 51 s after an earlier listing; ci's wait's took 7 to 32 s, and 7 to
-# 16 s (#19718).
+# unknown, and the template replay runs. On GitHub's runner the plan job's took 50 to 66 s with go's
+# module cache empty, and 9 to 51 s after an earlier listing; ci's wait's took 19 to 30 s, and 10 to
+# 15 s (#19718).
 CLOSURE_SECONDS = 300
+# The names of the files that state a module's or a workspace's dependencies.
+GO_MODULE_FILES = ("go.mod", "go.sum", "go.work", "go.work.sum")
 # git archive, which writes both the replay's tree and plan's, applies each directory's attributes, such
 # as export-ignore, to that directory and the directories below it.
 GIT_ATTRIBUTES = ".gitattributes"
 JSON_SPACE = re.compile(r"\s*")
-# In Go source: a comment, a rune literal, or a string literal (group 1); or the start of a call of a function
-# named Join (group 2), such as filepath.Join. Comments and rune literals are matched only to skip them.
-GO_STRING = r"""(`[^`]*`|"(?:[^"\\\n]|\\.)*")"""
-GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\.Join\()", re.S)
-# One argument of such a call that is a string literal alone, and the comma or parenthesis after it.
-GO_GAP = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
-JOIN_ARGUMENT = re.compile(GO_GAP + GO_STRING + GO_GAP + "([,)])", re.S)
-GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\'"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))""")
-GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, "'": 39, '"': 34}
-# The files and directories of a closure, and what it reads, as frozensets of repository paths: the
-# directories of its packages; the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum); the
-# directories of the packages whose tests the replay builds and runs; and the paths its Go files name, which
-# those tests may read when they run (named_paths).
-Closure = collections.namedtuple("Closure", "directories files tested reads")
 
 
 def git(*args, env=None, data=None):
@@ -273,57 +245,6 @@ def package_directory(path, packages, modules, closure=frozenset()):
         directory = posixpath.dirname(directory)
 
 
-def go_string(literal):
-    """The value of a Go string literal, as go reads it: a raw one without its carriage returns, and an
-    interpreted one with its escapes decoded, its bytes read as UTF-8."""
-    if literal[0] == "`":
-        return literal[1:-1].replace("\r", "")
-    text, value, start = literal[1:-1], bytearray(), 0
-    for escape in GO_ESCAPE.finditer(text):
-        value += text[start:escape.start()].encode()
-        named, octal, byte, short, long = escape.groups()
-        if named:
-            value.append(GO_ESCAPED[named])
-        elif octal or byte:
-            value.append(int(octal, 8) if octal else int(byte, 16))
-        else:
-            value += chr(int(short or long, 16)).encode("utf-8", "surrogatepass")
-        start = escape.end()
-    value += text[start:].encode()
-    return value.decode("utf-8", "surrogateescape")
-
-
-def named_paths(source):
-    """The relative paths that source, Go code, may name: each string literal, and the string literals that
-    start the arguments of a call of a Join function, joined with slashes."""
-    names = set()
-    for match in GO_LITERAL.finditer(source):
-        literal, join = match.groups()
-        if literal:
-            names.add(go_string(literal))
-        elif join:
-            parts, position = [], match.end()
-            while argument := JOIN_ARGUMENT.match(source, position):
-                parts.append(go_string(argument[1]))
-                position = argument.end()
-                if argument[2] == ")":
-                    break
-            if len(parts) > 1:
-                names.add("/".join(parts))
-    return names
-
-
-def named_path(name, directory):
-    """The repository path that name, taken from directory, names. None for directory itself or a directory
-    above it, to which a test joins more before it reads a file, and for a path outside the repository."""
-    if not name or name.startswith("/") or "\0" in name:
-        return None
-    path = posixpath.normpath(posixpath.join(directory, name))
-    if path in (".", "..") or path.startswith("../") or path == directory or directory.startswith(path + "/"):
-        return None
-    return path
-
-
 def seconds_left(deadline):
     """The seconds before deadline, a time.monotonic() value; raise ClosureError when none are left."""
     left = deadline - time.monotonic()
@@ -350,50 +271,18 @@ def extract(commit, tree, beside, deadline):
         raise ClosureError(f"git archive {commit} exited {archived}, and tar {unpacked.returncode}")
 
 
-def check_out(commit, tree, deadline):
-    """Write commit's files into the new directory tree as a checkout writes them, as the release check
-    builds the checker, when git archive writes any of them another way: it leaves out a path that
-    export-ignore applies to, and rewrites a file that export-subst applies to (Reviewer19718's R2-L2).
-    Return whether it wrote the tree; when not, the tree that extract writes holds the same files."""
-    env = os.environ | {"GIT_INDEX_FILE": tree + ".index", "GIT_NO_LAZY_FETCH": "1"}
-
-    def run(*args, data=None):
-        return subprocess.run(["git", *args], env=env, input=data, stdout=subprocess.PIPE, check=True,
-                              timeout=seconds_left(deadline)).stdout
-
-    run("read-tree", commit)
-    paths = [path for path in run("ls-files", "-z").split(b"\0") if path]
-    # git archive asks for the attributes of each directory too, named with a slash at its end.
-    folders = set()
-    for path in paths:
-        end = path.rfind(b"/")
-        while end > 0 and path[:end + 1] not in folders:
-            folders.add(path[:end + 1])
-            end = path.rfind(b"/", 0, end)
-    # check-attr -z prints a path, an attribute and its state for each pair; archive acts on "set" alone.
-    states = run("check-attr", "--cached", "-z", "--stdin", "export-ignore", "export-subst",
-                 data=b"".join(path + b"\0" for path in [*paths, *sorted(folders)])).split(b"\0")[2::3]
-    if b"set" not in states:
-        return False
-    os.mkdir(tree)
-    run("--work-tree=" + tree, "checkout-index", "--all", "--force")
-    return True
-
-
 def replay_roots(tree):
     """Return (the directory the replay builds in, the packages it builds as it names them), from the
     checker's non-test Go files in tree."""
     checker = os.path.join(tree, CHECKER)
-    sources = [read_text(os.path.join(checker, name)) for name in sorted(os.listdir(checker))
-               if name.endswith(".go") and not name.endswith("_test.go")]
-    text = "\n".join(sources)
+    text = "\n".join(read_text(os.path.join(checker, name)) for name in sorted(os.listdir(checker))
+                     if name.endswith(".go") and not name.endswith("_test.go"))
     found = {name: pattern.findall(text) for name, pattern in (
         ("const replayModule", REPLAY_MODULE), ("const daemon", REPLAY_DIRECTORY), ("var replayPackages", REPLAY_PACKAGES))}
     for name, matches in found.items():
         if len(matches) != 1:
             raise ClosureError(f"{CHECKER} holds {len(matches)} declarations of the form `{name} = ...` that plan reads, not 1")
-    for source in sources:
-        replay_packages_read(source)
+    replay_packages_read(text)
     module, packages = found["const replayModule"][0], []
     for line in found["var replayPackages"][0].splitlines():
         element = REPLAY_PACKAGE.fullmatch(line)
@@ -406,70 +295,24 @@ def replay_roots(tree):
     return found["const daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
 
 
-def go_tokens(source):
-    """The tokens of source, Go code, without its comments, and with the semicolons that go inserts at the
-    end of a line (GO_STATEMENT_END). Raise ClosureError where source holds no Go token."""
-    tokens, position, ends = [], 0, False
-    while position < len(source):
-        match = GO_TOKEN.match(source, position)
-        if not match:
-            raise ClosureError(f"{CHECKER} holds text that is no Go token: {source[position:position + 40]!r}")
-        position, kind, word = match.end(), match.lastgroup, match[0]
-        if kind in ("newline", "comment") and "\n" in word:
-            if ends:
-                tokens.append(";")
-            ends = False
-        elif kind not in ("space", "comment"):
-            tokens.append(word)
-            ends = kind == "literal" or word in GO_STATEMENT_END or (kind == "name" and word not in GO_KEYWORDS)
-    return tokens
-
-
-def replay_packages_read(source):
-    """Raise ClosureError unless each mention of replayPackages in source, a non-test Go file of the
-    checker, other than its declaration, only reads it (REPLAY_PACKAGES_NAME). A field of that name, after
-    a dot, is no mention."""
-    tokens = go_tokens(source)
-    for at, word in enumerate(tokens):
-        if word != REPLAY_PACKAGES_NAME:
+def replay_packages_read(text):
+    """Raise ClosureError unless each mention of replayPackages in text, the checker's non-test Go
+    source, other than its declaration, only reads it (REPLAY_PACKAGES_NAME)."""
+    for mention in REPLAY_PACKAGES_NAME.finditer(text):
+        start, end = mention.span()
+        line_start = text.rfind("\n", 0, start) + 1
+        before = text[line_start:start]
+        if before == "var " and text.startswith(" = []string{", end):
             continue
-        before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
-        if (before == "." or (before == "var" and tokens[at + 1:at + 6] == ["=", "[", "]", "string", "{"])
-                or (before == "range" and after == "{") or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
-                or (after == "[" and element_read(tokens, at))):
+        if REPLAY_PACKAGES_READ.search(before) and (not before.endswith("len(") or text.startswith(")", end)):
             continue
-        raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
-
-
-def element_read(tokens, at):
-    """Whether the element of replayPackages that starts at tokens[at] is one its statement only reads."""
-    before = at - 1
-    while before >= 0 and tokens[before] == "(":
-        before -= 1
-    if before >= 0 and tokens[before] == "&":
-        return False
-    depth, end = 0, at + 1
-    # The index, up to its ]: a : in it makes a slice.
-    for end in range(at + 1, len(tokens)):
-        depth += (tokens[end] in ("(", "[", "{")) - (tokens[end] in (")", "]", "}"))
-        if tokens[end] == ":" and depth == 1:
-            return False
-        if not depth:
-            break
-    if depth:
-        return False
-    # The rest of the statement, at the element's level or outside its parentheses. A ] or } that closes
-    # a bracket or brace around the element ends it: the element is an index, or in a composite literal or
-    # a block, and what the statement assigns is not it.
-    for word in tokens[end + 1:]:
-        if depth <= 0 and word in GO_ASSIGNMENT:
-            return False
-        if depth <= 0 and word == ";":
-            return True
-        depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
-        if depth < 0 and word in ("]", "}"):
-            return True
-    return True
+        statement = max(text.rfind(mark, 0, start) for mark in "\n{;(") + 1
+        if (not before.endswith("&") and REPLAY_PACKAGES_ELEMENT.match(text, end)
+                and not REPLAY_PACKAGES_ASSIGNED.match(text, statement)):
+            continue
+        line_end = text.find("\n", end)
+        line = text[line_start:len(text) if line_end < 0 else line_end].strip()
+        raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {line!r}")
 
 
 def go_values(out, what):
@@ -497,29 +340,34 @@ def go_list(directory, deadline, *args):
     return os.fsdecode(result.stdout)
 
 
-def replay_closure(tree, checkout, deadline):
-    """Return the Closure of a commit, as repository paths, from two trees of its files: tree, which git
-    archive wrote, where the replay builds; and checkout, which a checkout wrote, where
-    release-check-daemon-rollback.sh builds the checker (tree itself when the two hold the same files).
-    Raise ClosureError when go cannot list all of it."""
+def replay_closure(tree, deadline):
+    """Return (directories, files, tested) of tree: the directories of the packages in the template
+    replay's closure, the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum), and the
+    directories of the packages whose tests it builds, as repository paths. Raise ClosureError when go
+    cannot list all of them."""
     try:
-        directory, packages = replay_roots(checkout)
+        directory, packages = replay_roots(tree)
     except (OSError, UnicodeError) as error:
         raise ClosureError(f"the checker's source cannot be read: {error}") from None
-    directories, files, tested, names, scanned = set(), set(), set(), {}, set()
+    module = os.path.join(tree, directory)
+    root = os.path.realpath(tree) + os.sep
+    directories, files, tested = set(), set(), set()
 
-    def inside(path, where):
-        root, path = os.path.realpath(where) + os.sep, os.path.realpath(path)
+    def inside(path):
+        path = os.path.realpath(path)
         return path[len(root):].replace(os.sep, "/") if path.startswith(root) else None
 
-    def listing(where, flags, roots):
-        listed = go_values(go_list(os.path.join(where, directory), deadline, "list", "-e", "-deps", *flags,
-                                   "-json=" + GO_LIST_FIELDS, *roots), "packages")
+    # The replay builds replayPackages with their tests. The release check builds the checker, as
+    # release-check-daemon-rollback.sh does with `go build`, and the tests build TESTPG's packages: both
+    # without their own tests.
+    listings = ((["-test"], packages), ([], [os.path.join(tree, TESTPG) + "...", os.path.join(tree, CHECKER.rstrip("/"))]))
+    for flags, roots in listings:
+        listed = go_values(go_list(module, deadline, "list", "-e", "-deps", *flags, "-json=" + GO_LIST_FIELDS, *roots), "packages")
         matched = set()
         for package in listed:
             # A package go cannot find has no Dir. A package it finds but cannot load, such as one with a
-            # file whose import block does not parse, keeps its Dir, and go sets its Error or DepsErrors and
-            # Incomplete. go list reads a file only up to its imports.
+            # file whose import block does not parse, keeps its Dir and is caught only by Incomplete, which
+            # go sets whenever it sets Error or DepsErrors. go list reads a file only up to its imports.
             if not isinstance(package, dict) or not package.get("ImportPath") or not package.get("Dir"):
                 raise ClosureError(f"go list printed a package without its import path or directory: {package!r:.200}")
             if package.get("Incomplete") or package.get("Error") or package.get("DepsErrors"):
@@ -528,7 +376,7 @@ def replay_closure(tree, checkout, deadline):
             matched.update(package.get("Match") or [])
             if package.get("Standard"):
                 continue
-            place = inside(package["Dir"], where)
+            place = inside(package["Dir"])
             if place is not None:
                 directories.add(place)
                 if flags and package.get("Match"):
@@ -538,84 +386,45 @@ def replay_closure(tree, checkout, deadline):
                 # and the replay builds no test of it.
                 for name in package.get("EmbedFiles") or []:
                     files.add(posixpath.join(place, name))
-                # The files go compiles into the package. A test variant's GoFiles hold its test files too.
-                for name in (package.get("GoFiles") or []) + (package.get("CgoFiles") or []):
-                    source = os.path.join(package["Dir"], name)
-                    if source not in scanned and inside(source, where) is not None:
-                        scanned.add(source)
-                        for named in named_paths(read_text(source)):
-                            names.setdefault(named, set()).add(place)
             # Outside vendor mode, go gives a replaced module the GoMod of its replacement (modload/build.go).
-            if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod, where)) is not None:
+            if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod)) is not None:
                 files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
         if missing := [pattern for pattern in roots if pattern not in matched]:
             raise ClosureError(f"go list listed no package for {', '.join(missing)}")
         # -deps prints each package that a listed package names in its Deps.
-        imports = {package["ImportPath"] for package in listed}
-        if unlisted := sorted({name for package in listed for name in package.get("Deps") or [] if name not in imports}):
+        names = {package["ImportPath"] for package in listed}
+        if unlisted := sorted({name for package in listed for name in package.get("Deps") or [] if name not in names}):
             raise ClosureError(f"go list printed no package for {len(unlisted)} of the dependencies it names, such as {unlisted[0]}")
-
-    def module_files(where):
-        module = os.path.join(where, directory)
-        workspace = go_list(module, deadline, "env", "GOWORK").strip()
-        if workspace not in ("", "off"):
-            if (work := inside(workspace, where)) is None:
-                raise ClosureError(f"go uses the workspace {workspace}, outside the tree")
-            files.update((work, work + ".sum"))
-        # Each module of the workspace, or the one main module. In workspace mode go builds with the replace
-        # lines of every workspace module's go.mod (modload/init.go), and checks sums in each one's go.sum.
-        for main in go_values(go_list(module, deadline, "list", "-m", "-json"), "modules"):
-            go_mod = main.get("GoMod") if isinstance(main, dict) else None
-            if not go_mod or (go_mod := inside(go_mod, where)) is None:
-                raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
-            files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
-
-    # The replay builds replayPackages with their tests, and with them TESTPG's packages. The release check
-    # builds the checker, as release-check-daemon-rollback.sh does with `go build`. Neither builds the tests
-    # of TESTPG or of the checker.
-    checker = [os.path.join(checkout, CHECKER.rstrip("/"))]
-    listing(tree, ["-test"], packages)
-    listing(tree, [], [os.path.join(tree, TESTPG) + "..."] + (checker if checkout == tree else []))
-    module_files(tree)
-    if checkout != tree:
-        listing(checkout, [], checker)
-        module_files(checkout)
-    # A test binary runs in the directory of its replayed package, and code finds the directory of its own
-    # file with runtime.Caller: plan takes each name from both.
-    reads = {path for named, places in names.items() for place in places | tested if (path := named_path(named, place))}
-    return Closure(frozenset(directories), frozenset(files), frozenset(tested), frozenset(reads))
+    workspace = go_list(module, deadline, "env", "GOWORK").strip()
+    if workspace not in ("", "off"):
+        if (work := inside(workspace)) is None:
+            raise ClosureError(f"go uses the workspace {workspace}, outside the tree")
+        files.update((work, work + ".sum"))
+    # Each module of the workspace, or the one main module. In workspace mode go builds with the replace
+    # lines of every workspace module's go.mod (modload/init.go), and checks sums in each one's go.sum.
+    for main in go_values(go_list(module, deadline, "list", "-m", "-json"), "modules"):
+        go_mod = main.get("GoMod") if isinstance(main, dict) else None
+        if not go_mod or (go_mod := inside(go_mod)) is None:
+            raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
+        files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
+    return frozenset(directories), frozenset(files), frozenset(tested)
 
 
-def holds(path, packages, modules, closure):
-    """Whether closure holds path: a file it embeds or builds with; a path its Go files name, or a file below
-    one; a file in or below the directory of a replayed package (package_directory); a file in or below the
-    directory of another closure package, but for its test files and its testdata, which by go's convention
-    only its tests read, and the replay runs none of them; or a .gitattributes that git archive applies to
-    such a file, or to a file in a directory at or below it that holds a closure package, an embedded file
-    or a named path (Reviewer19718's fix). go reads no Bazel file. go compiles none of those test files, but
-    it parses the package clause and imports of each: one it cannot parse makes go list fail, and the closure
-    is unknown."""
-    if path in closure.files:
+def holds(path, packages, modules, directories, files, tested):
+    """Whether a closure holds path: a file it embeds or builds with; a .gitattributes in the directory of
+    one of its packages or above it; or a file go reads in the directory of one of its packages
+    (package_directory). go reads no Bazel file, and no test file of a package whose tests the replay
+    does not build."""
+    if path in files:
         return True
-    above = path
-    while above:
-        if above in closure.reads:
-            return True
-        above = posixpath.dirname(above)
     name = posixpath.basename(path)
-    if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
-        return False
-    directory = package_directory(path, packages, modules, closure.directories)
-    if directory in closure.tested:
-        return True
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
-        places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
-        if any(not above or place == above or place.startswith(above + "/") for place in places):
-            return True
-    if directory not in closure.directories or name.endswith("_test.go"):
+        return any(not above or place == above or place.startswith(above + "/") for place in directories)
+    if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
-    return "testdata" not in posixpath.dirname(path)[len(directory):].split("/")
+    directory = package_directory(path, packages, modules, directories)
+    return directory in directories and (not name.endswith("_test.go") or directory in tested)
 
 
 def read_text(path):
@@ -623,34 +432,30 @@ def read_text(path):
         return file.read()
 
 
-def replayed_changes(base, merge, paths, unknown=True):
+def replayed_changes(base, merge, paths):
     """Return (whether the merge needs the template replay for its Go closure, reasons).
 
     A changed path needs it when the base's or the merge's closure holds it (closure_changes). A failure
-    to compute either closure, at any step, leaves it unknown, and the result is unknown: True, so the
-    template replay runs, in the plan job; None in ci's wait (run_wait)."""
+    to compute either closure, at any step, leaves it unknown, and the template replay runs."""
     try:
         selected = closure_changes(base, merge, paths)
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
-        then = "so it runs" if unknown else "so the wait needs the template replay where the Daemon rollback run ran it"
-        return unknown, [f"the template replay's Go closure is unknown, {then}: {error}"]
+        # One line: a line of go's error text that starts with :: would be a command to GitHub Actions.
+        reason = f"the template replay's Go closure is unknown, so it runs: {error}"
+        return True, [reason.replace("\r", "\\r").replace("\n", "\\n")]
     if not selected:
         return False, []
     return True, ["the template replay's Go closure changes: " + ", ".join(selected)]
 
 
-def one_line(reason):
-    """reason on one line: a line of go's error text, or of a path, that starts with :: would be a command
-    to GitHub Actions in the log that prints it."""
-    return reason.replace("\r", "\\r").replace("\n", "\\n")
-
-
 def closure_changes(base, merge, paths):
-    """Return the paths that the base's or the merge's closure holds (holds). A replayed test can name any
-    path, so each change but an empty one lists both closures."""
-    if not paths:
-        return []
+    """Return the paths that the base's or the merge's closure holds (holds). When no changed path is in
+    a package, or is a go.mod, go.sum, go.work, go.work.sum or .gitattributes, no closure can hold one,
+    and none is computed."""
     listings = {commit: go_directories(commit) for commit in (base, merge)}
+    if not any(posixpath.basename(path) in (*GO_MODULE_FILES, GIT_ATTRIBUTES)
+               or package_directory(path, *listings[commit]) is not None for path in paths for commit in listings):
+        return []
     selected, deadline = [], time.monotonic() + CLOSURE_SECONDS
     with tempfile.TemporaryDirectory() as scratch:
         beside = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
@@ -658,24 +463,22 @@ def closure_changes(base, merge, paths):
             tree = os.path.join(scratch, commit)
             try:
                 extract(commit, tree, beside, deadline)
-                checkout = tree + "-checkout" if check_out(commit, tree + "-checkout", deadline) else tree
-                closure = replay_closure(tree, checkout, deadline)
+                directories, files, tested = replay_closure(tree, deadline)
             except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
                 raise ClosureError(f"at {commit}: {error}") from None
             beside = commit
-            selected += [path for path in paths if path not in selected and holds(path, *listings[commit], closure)]
+            selected += [path for path in paths
+                         if path not in selected and holds(path, *listings[commit], directories, files, tested)]
             shutil.rmtree(tree, ignore_errors=True)
-            shutil.rmtree(tree + "-checkout", ignore_errors=True)
     return selected
 
 
-def plan(base, merge, unknown=True):
-    """Return (migrations, templates, reasons): which checks the merge needs, and why, each reason on one line.
+def plan(base, merge):
+    """Return (migrations, templates, reasons): which checks the merge needs, and why.
 
     The template replay runs with the migration jobs: a pull request that adds a migration usually adds
     a store test of it, which the next release's replay runs over one more migration. It also runs alone
-    for a change to the Go closure of what it builds (replayed_changes). templates is unknown, None, only
-    when unknown is None and the closure is unknown."""
+    for a change to the Go closure of what it builds (replayed_changes)."""
     paths = changed_paths(base, merge)
     reasons = []
     check = [path for path in paths if path.startswith(CHECK)]
@@ -700,10 +503,10 @@ def plan(base, merge, unknown=True):
     needed = bool(check or migrations)
     replayed = False
     if not needed:
-        replayed, closure = replayed_changes(base, merge, paths, unknown)
+        replayed, closure = replayed_changes(base, merge, paths)
         reasons += closure
-    templates = True if needed else replayed
-    return needed, templates, [one_line(reason) for reason in reasons]
+    templates = needed or replayed
+    return needed, templates, reasons
 
 
 def list_faults(merge):
@@ -925,8 +728,7 @@ def retry_delay(error):
 
 def needed_jobs(jobs, outputs):
     """The names of the jobs that the merge needs: each job that no output gates, and each job that a true
-    output gates. outputs is {key: value} of the base's plan; jobs is parse_workflow's, of the merge. A job
-    that a None output gates is not here: the merge needs it only where the run ran it (ran_jobs)."""
+    output gates. outputs is {key: value} of the base's plan; jobs is parse_workflow's, of the merge."""
     needed = []
     for name, key in jobs:
         if key is not None and key not in outputs:
@@ -940,18 +742,8 @@ def needed_jobs(jobs, outputs):
     return needed
 
 
-def ran_jobs(jobs, outputs):
-    """The names of the jobs that an unknown (None) output gates: the merge needs each where the run ran it.
-
-    Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure
-    (plan). The run's plan job listed the closure of the pull request's merge: it skips the template
-    replay only when that listing succeeded and found no change, and else runs it."""
-    return [name for name, key in jobs if key is not None and key in outputs and outputs[key] is None]
-
-
-def judge(run, jobs, needed, ran=()):
-    """Return the problems of a completed Daemon rollback run, or [] when the merge passes: each needed job
-    passed, and each job of ran that the run did not skip passed."""
+def judge(run, jobs, needed):
+    """Return the problems of a completed Daemon rollback run, or [] when the merge passes."""
     url = run.get("html_url", f"run {run['id']}")
     latest = {}
     attempt = run.get("run_attempt", 1)
@@ -966,19 +758,13 @@ def judge(run, jobs, needed, ran=()):
             problems.append(f"{url} has no job {name!r}, which this merge needs")
         elif (conclusion := latest[name].get("conclusion")) != "success":
             problems.append(f"{url}: job {name!r}, which this merge needs, concluded {conclusion}")
-    for name in ran:
-        if name in latest and (conclusion := latest[name].get("conclusion")) not in ("success", "skipped"):
-            problems.append(f"{url}: job {name!r}, which the run ran for this merge, concluded {conclusion}")
     if not problems and run.get("conclusion") != "success":
         problems.append(f"{url} concluded {run.get('conclusion')}")
     return problems
 
 
 def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
-    # Where the wait cannot list the template replay's Go closure, it takes the run's plan for that job
-    # (ran_jobs): a cause outside the merge, such as Go's module proxy, fails no pull request whose run
-    # skipped the job.
-    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"], unknown=None)
+    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"])
     if not reasons:
         print("The daemon rollback check does not apply: the merge changes no daemon migration, rollback check or "
               "Go closure of the template replay.")
@@ -987,14 +773,12 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
         print(f"The daemon rollback check applies: {reason}")
     try:
         title, jobs = read_workflow(env["TESTED_SHA"])
-        outputs = dict(zip(OUTPUTS, (migrations, templates)))
-        needed, ran = needed_jobs(jobs, outputs), ran_jobs(jobs, outputs)
+        needed = needed_jobs(jobs, dict(zip(OUTPUTS, (migrations, templates))))
     except WorkflowError as error:
         print(f"::error::{error}")
         return 1
     print(f"{WORKFLOW_PATH} at the merge names the jobs {', '.join(repr(name) for name, _ in jobs)}; "
-          f"this merge needs {', '.join(repr(name) for name in needed)}"
-          + "".join(f", and {name!r} if the run ran it" for name in ran))
+          f"this merge needs {', '.join(repr(name) for name in needed)}")
     call = call or client(env)
     repository, head, number = env["GITHUB_REPOSITORY"], env["PR_HEAD"], int(env["PR_NUMBER"])
     started = clock()
@@ -1018,7 +802,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
                             or any(job.get("run_attempt", 1) > attempt for job in jobs)):
                         print(f"Waiting for {run['html_url']}: an attempt after attempt {attempt} started")
                     else:
-                        problems = judge(run, jobs, needed, ran)
+                        problems = judge(run, jobs, needed)
                         for problem in problems:
                             print(f"::error::{problem}")
                         if problems:
@@ -1028,8 +812,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
                                   "run: a re-run of ci plans the head merged into the newest base, and that merge "
                                   "can need a job that the run skipped.")
                             return 1
-                        print(f"{run['html_url']} passed: {', '.join(needed)}"
-                              + "".join(f", and {name} where the run ran it" for name in ran))
+                        print(f"{run['html_url']} passed: {', '.join(needed)}")
                         return 0
                 else:
                     print(f"Waiting for {run['html_url']} ({run['status']}), which must pass: {', '.join(needed)}")
