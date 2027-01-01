@@ -135,6 +135,12 @@ func TestCheckEditsLetsAFileGoThatTheNewestBaselineCovers(t *testing.T) {
 	if want := "the base holds 0003_c.up.sql sha256:" + sha256Hex(craftedC) + " and this head has no migration of version 3"; len(check.Refusals) != 1 || !strings.Contains(check.Refusals[0].Error(), want) {
 		t.Errorf("refusals = %v; want one saying %q", check.Refusals, want)
 	}
+	edited := slices.Clone(covers[:2])
+	edited[0].Applied = sha256Hex("select 'an edit that 0001_a.up.sql accepts';\n")
+	record := loadSet(t, map[string]string{"0004_baseline.up.sql": baselineText(edited, "select 1;\n")})
+	if check := CheckEdits("dispatch", record, without(1, 2, 4)); len(check.Refusals) != 1 || !strings.Contains(check.Refusals[0].Error(), "the base holds 0004_baseline.up.sql") {
+		t.Errorf("refusals = %v; want one for 0004_baseline.up.sql, which records another applied text of 0001_a.up.sql", check.Refusals)
+	}
 	another := loadSet(t, withFile(craftedOrdinary(), "0001_a.up.sql", "select 'another text';\n"))
 	if check := CheckEdits("dispatch", another, without(1)); len(check.Refusals) != 1 || !strings.Contains(check.Refusals[0].Error(), "the base holds 0001_a.up.sql") {
 		t.Errorf("refusals = %v; want one for 0001_a.up.sql, of which the baseline covers another text", check.Refusals)

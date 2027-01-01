@@ -229,8 +229,8 @@ func TestDeployPointerRefusesADatabaseWithAMigrationStillToApplyAndAppliesNone(t
 		}
 		var out, errOut bytes.Buffer
 		code := deployPointerCommand(ctx, []string{"check"}, databaseURLOf(t, database), &out, &errOut)
-		if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "the first 20261211125128") || !strings.Contains(errOut.String(), store.ReleasesWithCoveredFiles) {
-			t.Errorf("deploy-pointer check exited %d and wrote\n%s%s\nwant 1 and a refusal naming version 20261211125128 and %s", code, &out, &errOut, store.ReleasesWithCoveredFiles)
+		if want := store.MissingCoversRefusal([]int{20261211125128}); code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), want) {
+			t.Errorf("deploy-pointer check exited %d and wrote\n%s%s\nwant 1 and the refusal %q", code, &out, &errOut, want)
 		}
 	})
 	pending := []string{deployReceiptsMigration + ".up.sql"}

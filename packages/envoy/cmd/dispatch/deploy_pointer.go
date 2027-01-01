@@ -97,8 +97,7 @@ func openDeployPointerStore(ctx context.Context, databaseURL string, errOut io.W
 		return nil, false
 	}
 	if len(check.Missing) > 0 {
-		fmt.Fprintf(errOut, "deploy-pointer: the database lacks versions that this build's baseline covers (%d, the first %d), and this build holds no file of them: run release %s on it, then a server of this build; see \"Migrations\" in the guide Running Dispatch\n",
-			len(check.Missing), check.Missing[0], store.ReleasesWithCoveredFiles)
+		fmt.Fprintf(errOut, "deploy-pointer: %s\n", store.MissingCoversRefusal(check.Missing))
 		return nil, false
 	}
 	if len(check.Pending) > 0 {

@@ -9721,7 +9721,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test","go",["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestBothBuildsWriteOneDatabaseAtOnce"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestEachBuildReadsEveryVersionTheOtherWrites"]	120	-
@@ -9768,7 +9768,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test","go",["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestBothBuildsWriteOneDatabaseAtOnce"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestEachBuildReadsEveryVersionTheOtherWrites"]	120	-
@@ -20693,9 +20693,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestDeregisterDeletesTheRow"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestDeregisterJoinsAHeartbeatCancelledBeforeRollback"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestExcerptRegistrationLiveAndFleetRead"]	300	-
+//packages/envoy/internal/dispatch/processes:processes_test	go	["TestExcerptRegistrationLiveAndFleetRead"]	300	["//packages/envoy/internal/dispatch/processes:processes_test","go",["TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]]
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestKeywordRegistrationLiveAndFleetRead"]	300	-
+//packages/envoy/internal/dispatch/processes:processes_test	go	["TestKeywordRegistrationLiveAndFleetRead"]	300	["//packages/envoy/internal/dispatch/processes:processes_test","go",["TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]]
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestLiveGoingRunShapeSerializesWithRegistration"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows"]	300	-
@@ -21040,7 +21040,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks"]	900	-
+//packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks"]	900	["//packages/envoy/internal/dispatch/refs:refs_test","go",["TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks"]]
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange"]	900	-
@@ -22127,7 +22127,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite"]	300	-
-//packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuild"]	300	-
+//packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuild"]	300	["//packages/envoy/internal/dispatch/textversions:textversions_test","go",["TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas"]]
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorSweepNamesAVectorThatChanged"]	300	-

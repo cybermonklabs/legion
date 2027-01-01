@@ -169,6 +169,14 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if len(unapplied) != 0 {
 		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
 	}
+	migrations, err := embeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := pgmigrate.CoveredWithoutFile(migrations)[0]
+	if _, err := read.Exec(ctx, `delete from schema_migrations where version = $1`, covered); err != nil {
+		t.Fatalf("take a covered version out of the record: %v", err)
+	}
 	var newest int
 	if err := read.QueryRow(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations) returning version`).Scan(&newest); err != nil {
 		t.Fatalf("take the newest version out of the record: %v", err)
@@ -176,10 +184,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	unapplied, err = UnappliedMigrations(ctx, read)
 	_ = read.Rollback(ctx)
 	if err != nil {
-		t.Fatalf("read the unapplied migrations without the newest version: %v", err)
+		t.Fatalf("read the unapplied migrations without the two versions: %v", err)
 	}
-	if !slices.Equal(unapplied, []int{newest}) {
-		t.Errorf("without the record of version %d the database owes the versions %v, want that one alone", newest, unapplied)
+	if !slices.Equal(unapplied, []int{covered, newest}) {
+		t.Errorf("without the records of the covered version %d and of version %d the database owes the versions %v, want those two alone", covered, newest, unapplied)
 	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {

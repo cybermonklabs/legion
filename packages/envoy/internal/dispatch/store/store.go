@@ -742,16 +742,23 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 // ReleasesWithCoveredFiles names, inside a sentence, the releases that still hold the files that this build's baseline covers.
 const ReleasesWithCoveredFiles = "legion-envoy-v80.1.0, or a later release before this one,"
 
+// MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
+// build's baseline covers and it holds no file of, and which releases to run on it first.
+func MissingCoversRefusal(missing []int) string {
+	return coveredRefusal(fmt.Sprintf("%s lacks versions that this build's baseline covers (%d, the first %d)", versionTable, len(missing), missing[0]))
+}
+
+func coveredRefusal(what string) string {
+	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, then this build", what, ReleasesWithCoveredFiles)
+}
+
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {
 	gone := pgmigrate.CoveredWithoutFile(migrations)
 	if len(recorded) == 0 || len(gone) == 0 {
 		return nil
 	}
-	refusal := func(what string) error {
-		return fmt.Errorf("migrations refused, none applied: %s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, then this build", what, ReleasesWithCoveredFiles)
-	}
 	if missing := pgmigrate.MissingCovers(migrations, recorded); len(missing) > 0 {
-		return refusal(fmt.Sprintf("%s lacks versions that this build's baseline covers (%d, the first %d)", versionTable, len(missing), missing[0]))
+		return errors.New("migrations refused, none applied: " + MissingCoversRefusal(missing))
 	}
 	declared, err := s.declaredIndexes(ctx, tx)
 	if err != nil {
@@ -759,7 +766,7 @@ func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgm
 	}
 	for _, index := range declared {
 		if slices.Contains(gone, index.Version) {
-			return refusal(fmt.Sprintf("the database still owes the build of the index %s of version %d, which this build's baseline covers", index.Name(), index.Version))
+			return errors.New("migrations refused, none applied: " + coveredRefusal(fmt.Sprintf("the database still owes the build of the index %s of version %d, which this build's baseline covers", index.Name(), index.Version)))
 		}
 	}
 	return nil
