@@ -345,6 +345,7 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
     std::thread_local! {
         /// What the next look of this thread at a directory finds, in place of what is there.
@@ -585,33 +586,42 @@ mod tests {
     }
 
     /// Others make names in a directory and take them away all the time, as all do in the one for temporary files. Nobody moves it, and no
-    /// look says so, also none in the middle of such a change. Where one change comes right after the other, between two looks, nobody can
-    /// tell a move from that. So there is a short rest behind each.
+    /// look says so, also none in the middle of such a change. Where a second change comes before the next look, nobody can tell a move from
+    /// that. So each change waits for a look that began after the one before, and then a little, each time another while.
     #[test]
     fn a_directory_in_which_names_come_and_go_was_not_away() {
         let at = ready("busy");
-        let is_over = std::sync::atomic::AtomicBool::new(false);
-        let (mut names, mut looks) = (Names::default(), 0);
+        let (is_over, looks) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let mut names = Names::default();
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                let (one, rests) = (at.join("one"), || std::thread::sleep(Duration::from_micros(50)));
-                while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                let one = at.join("one");
+                let mut turn = 0;
+                let mut waits = || {
+                    let had = looks.load(SeqCst);
+                    while looks.load(SeqCst) < had + 2 && !is_over.load(SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    turn = (turn + 7) % 500;
+                    (0..turn).for_each(|_| std::hint::spin_loop());
+                };
+                while !is_over.load(SeqCst) {
                     std::fs::write(&one, "").expect("a name comes");
-                    rests();
+                    waits();
                     std::fs::remove_file(&one).expect("a name goes");
-                    rests();
+                    waits();
                 }
             });
             names.dir(bytes(&at));
             let began = std::time::Instant::now();
             while began.elapsed().as_secs() < 2 {
                 names.look_again(bytes(&at));
-                looks += 1;
+                looks.fetch_add(1, SeqCst);
             }
-            is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+            is_over.store(true, SeqCst);
         });
         names.swapped.retain(|one| one.dir == bytes(&at));
-        println!("{} of {looks} looks say that it was away", names.swapped.len());
+        println!("{} of {looks:?} looks say that it was away", names.swapped.len());
         assert_eq!(names.swapped, []);
         std::fs::remove_dir_all(at).expect("it goes");
     }
