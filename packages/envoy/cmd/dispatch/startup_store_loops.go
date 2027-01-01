@@ -155,6 +155,9 @@ func (startup *startupState) startStoreLoops() {
 			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.leftBlockIndexes, boot.LeaseInterval)
 		}
 	})
+	runner.startJob(jobObjectNodes, func() {
+		documentService.RunObjectNodes(ctx, leases.jobs[jobObjectNodes], boot.LeaseInterval)
+	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})

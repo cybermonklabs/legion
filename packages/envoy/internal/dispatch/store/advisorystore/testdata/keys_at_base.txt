@@ -158,3 +158,6 @@ dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|
 workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
+# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
+person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
+person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
