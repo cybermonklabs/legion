@@ -29,6 +29,7 @@ import {
   watchOutput,
 } from "./local-instance-support";
 import { processLogFile, type StartProcessOptions } from "./process-control";
+import { tearDown } from "./teardown-errors";
 
 const named = "e2e/harness-start.ts";
 
@@ -245,13 +246,23 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   options.signal?.addEventListener("abort", interrupt, { once: true });
   if (options.signal?.aborted) interrupt();
   let keeperDir: string | undefined;
-  const stop = async () => {
-    await supervisor.stop();
-    if (keeperDir !== undefined) {
-      rmSync(keeperDir, { force: true, recursive: true });
-      stopReaping(directoryKey(keeperDir));
-    }
-  };
+  const stop = () =>
+    tearDown(
+      undefined,
+      [
+        ["the stop of its processes", () => supervisor.stop()],
+        [
+          "the removal of its port keepers' directory",
+          () => {
+            if (keeperDir === undefined) return;
+            rmSync(keeperDir, { force: true, recursive: true });
+            // Only after the removal: the reaper removes a directory that is left.
+            stopReaping(directoryKey(keeperDir));
+          },
+        ],
+      ],
+      `${who}: the harness did not stop cleanly`
+    );
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
@@ -325,8 +336,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       }
     }
   } catch (error) {
-    await stop();
-    throw error;
+    return await tearDown({ error }, [["the stop of a harness that did not start", stop]], who);
   } finally {
     options.signal?.removeEventListener("abort", interrupt);
   }
@@ -455,8 +465,16 @@ function createProcessControl(
     try {
       await serving(watched, state.givenPort, supervisor, who);
     } catch (error) {
-      await supervisor.stopOne(running.child);
-      throw error;
+      return await tearDown(
+        { error },
+        [
+          [
+            `the stop of ${state.listener.name}, which did not serve`,
+            () => supervisor.stopOne(running.child),
+          ],
+        ],
+        who
+      );
     }
     state.current = watched;
     state.overrides = overrides;
@@ -465,16 +483,26 @@ function createProcessControl(
     await notifyProxy("started", target);
   };
 
-  const restoreUnlocked = async (leaveStopped?: DispatchProcess): Promise<void> => {
-    for (const target of dispatchProcesses.slice(0, harnessProcessCount)) {
-      const state = managedAs(target);
-      // stopUnlocked clears current; a process that exited by itself keeps it and starts again.
-      if (target === leaveStopped && state.current === undefined) continue;
-      if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
-        await startUnlocked(target, undefined);
-      }
-    }
-  };
+  // Restores each process, also after another failed to restore, and throws each failure.
+  const restoreUnlocked = (leaveStopped?: DispatchProcess): Promise<void> =>
+    tearDown(
+      undefined,
+      dispatchProcesses.slice(0, harnessProcessCount).map(
+        (target) =>
+          [
+            `the restore of Dispatch ${target.toUpperCase()}`,
+            async () => {
+              const state = managedAs(target);
+              // stopUnlocked clears current; a process that exited by itself keeps it and starts again.
+              if (target === leaveStopped && state.current === undefined) return;
+              if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
+                await startUnlocked(target, undefined);
+              }
+            },
+          ] as const
+      ),
+      `${who}: the stack was not restored`
+    );
 
   return {
     kill: (target) =>

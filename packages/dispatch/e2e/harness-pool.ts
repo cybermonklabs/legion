@@ -35,6 +35,7 @@ import {
   type StartProcessOptions,
 } from "./process-control";
 import { armsStopListener } from "./signal-ignores";
+import { joinErrors, messageOf } from "./teardown-errors";
 
 const named = "e2e/harness-pool.ts";
 const execFileAsync = promisify(execFile);
@@ -122,15 +123,14 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
       : await Promise.race([starting, sleep(terminateGraceMs).then(() => undefined)]);
   if (failure !== undefined) {
     try {
-      writeSync(
-        2,
-        `${named}: the start ended: ${failure instanceof Error ? failure.message : String(failure)}\n`
-      );
+      writeSync(2, `${named}: the start ended: ${messageOf(failure)}\n`);
     } catch {}
   }
   try {
     await stopStacks(true, false);
   } catch (error) {
+    // The process ends by `signal` next, whatever the stop did, so stderr is the failure's one
+    // reader; a failed write to it has no other place to go.
     try {
       writeSync(2, `${named}: the stop after ${signal} failed: ${messageOf(error)}\n`);
     } catch {}
@@ -320,8 +320,10 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     const operation = handle(req, res)
       .catch((error: unknown) => {
         if (!res.headersSent) {
-          sendControl(res, 500, error instanceof Error ? error.message : String(error));
+          sendControl(res, 500, messageOf(error));
         } else {
+          // The client already has its answer, so the failure can only go to stderr.
+          console.error(`${named}: a control request failed after its answer: ${messageOf(error)}`);
           res.end();
         }
       })
@@ -336,9 +338,11 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     close: async () => {
       closing = true;
       const closed = Promise.withResolvers<void>();
-      server.close(() => closed.resolve());
+      server.close((error) => (error === undefined ? closed.resolve() : closed.reject(error)));
       server.closeAllConnections?.();
-      await Promise.allSettled([closed.promise, ...inFlight]);
+      // Each request answers its own failure above, so only the close itself can reject.
+      const [close] = await Promise.allSettled([closed.promise, ...inFlight]);
+      if (close?.status === "rejected") throw close.reason;
     },
     port,
   };
@@ -392,21 +396,42 @@ function clearRunDir(keepLogs: boolean): void {
     (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
       stacks.some((stack) => stack.logDir !== undefined));
   const entries = keep ? entriesOf(root) : [];
-  const removed = keep
-    ? (entries ?? []).flatMap((entry) => [
-        join(root, entry, "pgdata"),
-        join(root, entry, "nats-store"),
-      ])
-    : [root];
-  for (const path of removed) {
-    try {
-      rmSync(path, { force: true, recursive: true });
-    } catch (error) {
-      console.error(`${named}: ${path} is left behind: ${(error as Error).message}`);
-    }
-  }
-  stopReaping(directoryKey(root));
   if (keep && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
+  clearDirectory(
+    root,
+    keep
+      ? (entries ?? []).flatMap((entry) => [
+          join(root, entry, "pgdata"),
+          join(root, entry, "nats-store"),
+        ])
+      : [root]
+  );
+}
+
+// Removes each of `paths`, also after another removal failed, and then ends the reaper's watch on
+// `root` only if every removal succeeded: the reaper removes what is left once this process is
+// gone (reapRunDir). Throws each failure.
+export function clearDirectory(
+  root: string,
+  paths: readonly string[],
+  remove: (path: string) => void = (path) => rmSync(path, { force: true, recursive: true }),
+  release: (root: string) => void = (directory) => stopReaping(directoryKey(directory))
+): void {
+  const failures = paths.flatMap((path) => {
+    try {
+      remove(path);
+      return [];
+    } catch (error) {
+      return [
+        new Error(`the removal of ${path} failed, so the reaper keeps it: ${messageOf(error)}`, {
+          cause: error,
+        }),
+      ];
+    }
+  });
+  const [first, ...rest] = failures;
+  if (failures.length > 0) throw joinErrors(first, rest, `${root} was not cleared`);
+  release(root);
 }
 
 function entriesOf(root: string): string[] | undefined {
@@ -562,8 +587,13 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       Array.from({ length: count }, (_, index) => startStack(index))
     );
     stacks.sort((first, second) => first.index - second.index);
-    const failed = started.find((stack) => stack.status === "rejected");
-    if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
+    const failures = started.flatMap((stack) =>
+      stack.status === "rejected" ? [stack.reason] : []
+    );
+    const [first, ...rest] = failures;
+    if (failures.length > 0) {
+      throw joinErrors(first, rest, `${failures.length} of ${count} stacks did not start`);
+    }
     if (stopping.signal.aborted) throw new Interrupted();
 
     if (postgres !== undefined)
@@ -585,6 +615,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     }
     console.error(`${named}: ${stacks.length} stacks for ${count} workers`);
 
+    // A process that exits while its stack serves is reported here. While the stacks stop
+    // (stopped), each exit is the stop's own doing, and the stop throws what fails in it.
     for (const stack of stacks) {
       stack.harness.firstExit().catch((error: Error) => {
         if (!stopped) console.error(`${named}: stack ${stack.index}: ${error.message}`);
@@ -631,20 +663,6 @@ export interface StackParts {
   readonly harness?: { stop(): Promise<void> } | undefined;
   readonly bus?: { stop(): Promise<void> } | undefined;
   readonly database?: { stop(printContainerLogs: boolean): Promise<void> } | undefined;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-// `first` unchanged when no other error came after it, else an AggregateError that lists each.
-export function joinErrors(first: unknown, rest: readonly unknown[], what: string): unknown {
-  if (rest.length === 0) return first;
-  const errors = [first, ...rest];
-  return new AggregateError(
-    errors,
-    `${what}: ${errors.length} failures:\n${errors.map((error, at) => `${at + 1}. ${messageOf(error)}`).join("\n")}`
-  );
 }
 
 // Stops the control servers beside the harnesses, then the buses, then the databases. Every stop

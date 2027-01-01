@@ -20,6 +20,7 @@ import {
   startTimeOf,
   stopReaping,
 } from "./harness-reaper";
+import { tearDown, withTeardown } from "./teardown-errors";
 
 const signals = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const;
 const browserStopGraceMs = 2_000;
@@ -76,7 +77,10 @@ export async function runWithPrivateStack(
     try {
       return await start(cancellation.signal);
     } catch (error) {
-      if (!cancellation.signal.aborted) {
+      if (cancellation.signal.aborted) {
+        // The run fails already: its browser command ended, or a signal came, before the stack did.
+        console.error(`cross-build private stack start ended after the run was canceled: ${error}`);
+      } else {
         stackFailed = true;
         console.error(`cross-build private stack failed: ${error}`);
         terminate();
@@ -127,6 +131,7 @@ export async function runWithPrivateStack(
     });
   });
   for (const signal of signals) process.on(signal, shutdown);
+  let failure: { readonly error: unknown } | undefined;
   try {
     if (tracked !== undefined) {
       reapIfAbandoned(tracked, { group: pid, start: birth, reapGroupAfterLeaderExit: true });
@@ -138,22 +143,58 @@ export async function runWithPrivateStack(
     } else {
       status = code ?? (signal === null ? 1 : 128 + constants.signals[signal]);
     }
-  } finally {
-    terminate();
-    if (externalSignal === undefined) handOffOnTimeout(cleanupGraceMs, status || 1);
-    const stoppedBrowser = Promise.allSettled([exit]).then(() => {
-      clearTimeout(killTimer);
-      signalGroup("SIGKILL");
-    });
-    try {
-      await Promise.all([stoppedBrowser, stopStack(status !== 0)]);
-    } finally {
-      clearTimeout(cleanupTimer);
-      if (tracked !== undefined) stopReaping(tracked);
-      for (const signal of signals) process.off(signal, shutdown);
-    }
+  } catch (error) {
+    failure = { error };
   }
+  terminate();
+  if (externalSignal === undefined) handOffOnTimeout(cleanupGraceMs, status || 1);
+  // The browser command and the stack stop side by side; the steps below wait for each.
+  const browserStopped = Promise.allSettled([exit]).then(() => {
+    clearTimeout(killTimer);
+    signalGroup("SIGKILL");
+    // Only after the group is gone: the reaper ends a group this process could not.
+    if (tracked !== undefined) stopReaping(tracked);
+  });
+  const stackStopped = stopStack(status !== 0);
+  await tearDown(
+    failure,
+    [
+      ["the stop of the browser command", () => browserStopped],
+      ["the stop of the private stack", () => stackStopped],
+      [
+        "the removal of the cleanup deadline and the signal handlers",
+        () => {
+          clearTimeout(cleanupTimer);
+          for (const signal of signals) process.off(signal, shutdown);
+        },
+      ],
+    ],
+    "cross-build-run"
+  );
   return externalSignal === undefined ? status : 128 + constants.signals[externalSignal];
+}
+
+// Runs `run` with Playwright's transform cache in `cache`, then removes the cache, also after `run`
+// failed, and throws each failure, the run's own first. The reaper removes a cache left behind.
+export function withTransformCache<T>(
+  cache: string,
+  run: () => Promise<T>,
+  remove: (path: string) => void = (path) => rmSync(path, { force: true, recursive: true })
+): Promise<T> {
+  const key = directoryKey(cache);
+  return withTeardown("cross-build-run", async () => {
+    reapIfAbandoned(key, { commands: [["rm", "-rf", "--", cache]] });
+    return await run();
+  }, [
+    [
+      `the removal of Playwright's transform cache ${cache}`,
+      () => {
+        remove(cache);
+        // Only after the removal: the reaper removes a cache that is left.
+        stopReaping(key);
+      },
+    ],
+  ]);
 }
 
 export function requireExecutedCases(
@@ -253,13 +294,11 @@ if (import.meta.main) {
     // Bazel's Bun runner removes its TMPDIR at exit, possibly before the reaper reads its list.
     void reaperStarted("/tmp");
     const cache = mkdtempSync("/dev/shm/dispatch-e2e-pw-cache-");
-    const cacheKey = directoryKey(cache);
-    try {
-      reapIfAbandoned(cacheKey, { commands: [["rm", "-rf", "--", cache]] });
+    process.exitCode = await withTransformCache(cache, async () => {
       process.env.PWTEST_CACHE_DIR = cache;
       console.error(`startup phase ${Date.now() / 1000} Playwright transform cache ${cache}`);
       let stopPool: ((keepLogs: boolean) => Promise<void>) | undefined;
-      process.exitCode = await runWithPrivateStack(
+      return await runWithPrivateStack(
         command,
         async (signal) => {
           console.error(`startup phase ${Date.now() / 1000} private stack boot begin`);
@@ -280,10 +319,7 @@ if (import.meta.main) {
           await stopPool?.(keepLogs);
         }
       );
-    } finally {
-      rmSync(cache, { force: true, recursive: true });
-      stopReaping(cacheKey);
-    }
+    });
     if (process.exitCode === 0 && process.env.DISPATCH_E2E_REQUIRE_ALL_CASES === "1") {
       const report: JSONReport = await Bun.file(
         `${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/playwright-report.json`

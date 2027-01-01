@@ -102,6 +102,7 @@ import {
 } from "./safe-delete";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
+import { tearDown } from "./teardown-errors";
 import {
   type APIResponse,
   type Browser,
@@ -266,7 +267,7 @@ async function splitContext(
     await signIn(context, "alice");
   } catch (error) {
     // The caller never gets this context to close: tearDown closes it and throws the failure.
-    await tearDown({ error }, [
+    return await tearDown({ error }, [
       ["the close of a context that was not set up", () => context.close()],
     ]);
   }
@@ -2351,33 +2352,6 @@ async function ageEarlierPageReads(page: Page): Promise<void> {
 
 // Set by the targets that run one returning-tab case each (packages/dispatch/BUILD.bazel).
 const terminalCase = process.env.DISPATCH_E2E_TERMINAL_CASE === "1";
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-// Runs every teardown step, also after the case or an earlier step failed, and throws every
-// failure: the case's own first, then each step's in order.
-async function tearDown(
-  failure: { readonly error: unknown } | undefined,
-  steps: readonly (readonly [what: string, step: () => Promise<unknown>])[]
-): Promise<void> {
-  const errors: unknown[] = failure === undefined ? [] : [failure.error];
-  for (const [what, step] of steps) {
-    try {
-      await step();
-    } catch (error) {
-      errors.push(new Error(`${what} failed: ${messageOf(error)}`, { cause: error }));
-    }
-  }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) {
-    throw new AggregateError(
-      errors,
-      `${errors.length} failures:\n${errors.map((error, at) => `${at + 1}. ${messageOf(error)}`).join("\n")}`
-    );
-  }
-}
 
 // SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
 async function returningTab(browser: Browser, restored: boolean): Promise<void> {
