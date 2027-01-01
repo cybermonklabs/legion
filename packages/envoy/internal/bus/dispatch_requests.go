@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -148,10 +149,10 @@ func (s *roleSends) end(send roleSend, verdictRead bool) (alone bool) {
 }
 
 // EndpointRequester asks Envoy's endpoints for Dispatch on a core connection of its own: the requester
-// behind envoybus.RoleService and envoybus.DispatchSessions. It is no Client, whose own JetStream
-// requests could be refused beside a request and hide the server's refusal of it. A presence read
-// shares the connection, so its refusal can hide that of a request beside it, which then waits for its
-// answer.
+// behind envoybus.RoleService, envoybus.DispatchSessions and envoybus.DispatchFanout. It is no Client,
+// whose own JetStream requests could be refused beside a request and hide the server's refusal of it. A
+// presence read shares the connection, so its refusal can hide that of a request beside it, which then
+// waits for its answer.
 //
 // NATS answers no SUB, and reports a refused one only as an error of the connection. So on each
 // connection the requester probes the reply prefix before it lets a request out: it subscribes
@@ -173,6 +174,7 @@ type EndpointRequester struct {
 	dial        func() (*nats.Conn, error)
 	inboxPrefix string
 	clock       clock.Clock
+	logger      *slog.Logger
 	running     context.Context
 	stop        context.CancelFunc
 	ended       chan struct{}
@@ -186,11 +188,13 @@ type EndpointRequester struct {
 const (
 	refusedRepliesReopenEvery = 30 * time.Second
 	roleWriteDeadline         = 5 * time.Second
+	unreadAnswersKept         = 64
 )
 
 // ConnectEndpointRequester refuses a reply prefix that is no subject, the empty one included, then
 // opens the connection in the background. The connection logs no refused publish: Request answers each
-// one, and its caller says how often. WithClock gives the clock of the reopenings.
+// one, and its caller says how often. WithClock gives the clock of the reopenings and of RequestEach's
+// window.
 func ConnectEndpointRequester(name string, urls []string, environment func(string) (string, bool), inboxPrefix string, options ...DialOption) (*EndpointRequester, error) {
 	if !validSubject(inboxPrefix) {
 		return nil, fmt.Errorf("reply prefix %q refused: Envoy answers Dispatch under its own reply prefix alone, so the connection needs that one", inboxPrefix)
@@ -201,9 +205,10 @@ func ConnectEndpointRequester(name string, urls []string, environment func(strin
 	if err != nil {
 		return nil, err
 	}
+	opts := parseConnectOptions(options)
 	ctx, stop := context.WithCancel(context.Background())
 	r := &EndpointRequester{
-		dial: dial, inboxPrefix: inboxPrefix, clock: parseConnectOptions(options).clock,
+		dial: dial, inboxPrefix: inboxPrefix, clock: opts.clock, logger: opts.logger,
 		running: ctx, stop: stop, ended: make(chan struct{}),
 		replies: roleReplies{state: RepliesNotConnected, changed: make(chan struct{})},
 	}
@@ -241,6 +246,9 @@ func (r *EndpointRequester) WasConfirmed() bool {
 // MaxPayload is the server's limit for one message as the last probed connection had it, or 0 before
 // the first probe. It takes no lock of nats.go's, which a handshake can hold for seconds.
 func (r *EndpointRequester) MaxPayload() int64 { return r.readReplies().maxPayload }
+
+// Logger is the logger of WithLogger, to which a caller also writes what it finds in the answers.
+func (r *EndpointRequester) Logger() *slog.Logger { return r.logger }
 
 // AwaitReplies returns nil once the state is RepliesConfirmed or RepliesRefused, ctx's error where
 // ctx ends first, and ErrRequestLostWithConnection where the requester is closed first.
@@ -379,6 +387,28 @@ func (r *EndpointRequester) awaitNextConnection(ctx context.Context, watch connW
 // ErrRoomsClosed (made after Close). It may have taken it under ctx's own error and
 // ErrRequestLostWithConnection.
 func (r *EndpointRequester) Request(ctx context.Context, subject string, body []byte, limitPassed func() bool) (reply string, answer *nats.Msg, err error) {
+	reply, err = r.request(ctx, subject, body, nats.RequestChanLen, limitPassed, func(first *nats.Msg) bool {
+		answer = first
+		return true
+	})
+	if err != nil {
+		return reply, nil, err
+	}
+	return reply, answer, nil
+}
+
+// RequestEach is Request for a question that several clients answer. each reads the body of every answer,
+// one after another, until it is done or until window has passed on the requester's clock, the wait for
+// the connection included. It is not called after RequestEach has returned. The error is nil only where
+// each was done.
+func (r *EndpointRequester) RequestEach(ctx context.Context, window time.Duration, subject string, body []byte, each func(body []byte) (done bool)) error {
+	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, window)
+	defer cancel()
+	_, err := r.request(ctx, subject, body, unreadAnswersKept, nil, func(answer *nats.Msg) bool { return each(answer.Data) })
+	return err
+}
+
+func (r *EndpointRequester) request(ctx context.Context, subject string, body []byte, unreadKept int, limitPassed func() bool, each func(*nats.Msg) (done bool)) (reply string, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
@@ -387,18 +417,18 @@ func (r *EndpointRequester) Request(ctx context.Context, subject string, body []
 	request := &nats.Msg{Subject: subject, Reply: r.inboxPrefix + "." + nuid.Next(), Data: body}
 	select {
 	case <-r.ended:
-		return request.Reply, nil, roleClientClosed{}
+		return request.Reply, roleClientClosed{}
 	default:
 	}
 	for {
 		watch, err := r.awaitConfirmed(ctx)
 		if err != nil {
-			return request.Reply, nil, err
+			return request.Reply, err
 		}
 		var doubt atomic.Pointer[error]
-		answer, err := r.requestUntilClose(ctx, watch, request, limitPassed, &doubt)
+		err = r.requestUntilClose(ctx, watch, request, unreadKept, limitPassed, &doubt, each)
 		if !sentNothingWhileDown(ctx, err) {
-			return request.Reply, answer, roleRequestError(ctx, request.Subject, err, doubt.Load())
+			return request.Reply, roleRequestError(ctx, request.Subject, err, doubt.Load())
 		}
 	}
 }
@@ -447,22 +477,33 @@ func (r *EndpointRequester) awaitConfirmed(ctx context.Context) (connWatch, erro
 	}
 }
 
-func (r *EndpointRequester) requestUntilClose(ctx context.Context, watch connWatch, request *nats.Msg, limitPassed func() bool, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
+func (r *EndpointRequester) requestUntilClose(ctx context.Context, watch connWatch, request *nats.Msg, unreadKept int, limitPassed func() bool, doubt *atomic.Pointer[error], each func(*nats.Msg) (done bool)) error {
 	asking, stopAsking := context.WithCancel(ctx)
 	defer stopAsking()
 	defer context.AfterFunc(r.running, stopAsking)()
-	answer, _, err := Bounded(asking, nil, func() (*nats.Msg, error) {
-		return r.requestOnItsReply(asking, watch, request, limitPassed, doubt)
+	var reading sync.Mutex
+	returned := false
+	defer func() {
+		reading.Lock()
+		defer reading.Unlock()
+		returned = true
+	}()
+	_, _, err := Bounded(asking, nil, func() (struct{}, error) {
+		return struct{}{}, r.requestOnItsReply(asking, watch, request, unreadKept, limitPassed, doubt, func(answer *nats.Msg) bool {
+			reading.Lock()
+			defer reading.Unlock()
+			return returned || each(answer)
+		})
 	})
-	return answer, err
+	return err
 }
 
-func (r *EndpointRequester) requestOnItsReply(ctx context.Context, watch connWatch, request *nats.Msg, limitPassed func() bool, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
+func (r *EndpointRequester) requestOnItsReply(ctx context.Context, watch connWatch, request *nats.Msg, unreadKept int, limitPassed func() bool, doubt *atomic.Pointer[error], each func(*nats.Msg) (done bool)) error {
 	var unowned *Client
 	if err := payloadTooLarge(int64(MessageBytes(request)), watch.conn.MaxPayload()); err != nil {
-		return nil, err
+		return err
 	}
-	answer, err := unowned.requestCoreOn(ctx, watch, request,
+	err := unowned.requestCoreOn(ctx, watch, request, unreadKept,
 		func(requestCtx context.Context, message *nats.Msg) error {
 			if limitPassed != nil && limitPassed() {
 				return ErrRequestLimitPassed
@@ -478,14 +519,14 @@ func (r *EndpointRequester) requestOnItsReply(ctx context.Context, watch connWat
 				return fmt.Errorf("%w: %v", ErrPublishUnconfirmed, sent)
 			}
 			return sent
-		})
+		}, each)
 	if errors.Is(err, nats.ErrNoResponders) {
-		return nil, ErrNobodyListens
+		return ErrNobodyListens
 	}
 	if ended := ctx.Err(); ended != nil && (errors.Is(err, ErrPublishUnconfirmed) || errors.Is(err, ErrNoReply)) {
 		err = ended
 	}
-	return answer, err
+	return err
 }
 
 // PresenceReader names the type for envoybus, which imports no NATS package.

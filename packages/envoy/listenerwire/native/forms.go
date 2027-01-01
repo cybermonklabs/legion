@@ -133,6 +133,17 @@ func (r *recordReader) envelope(key string, max int) string {
 	return text
 }
 
+// MissingFanoutSlices is the slices from which answers holds no answer, a refusal being none.
+func MissingFanoutSlices(answers []FanoutAnswer) []int {
+	var missing []int
+	for slice := range FanoutSlices {
+		if !slices.ContainsFunc(answers, func(a FanoutAnswer) bool { return a.Refusal == nil && a.Slice == uint64(slice) }) {
+			missing = append(missing, slice)
+		}
+	}
+	return missing
+}
+
 func fanoutSliceKey(prefix string, slice int) (string, error) {
 	if slice < 0 || slice >= FanoutSlices {
 		return "", fmt.Errorf("native: fanout slice %d is not from 0 to %d", slice, FanoutSlices-1)

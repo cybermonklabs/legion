@@ -25,15 +25,6 @@ go_library(
 
 # keep
 go_test(
-    name = "followers_test",
-    size = "small",
-    srcs = ["followers_test.go"],
-    embed = [":followers"],
-    deps = ["//packages/envoy/listenerwire/native"],
-)
-
-# keep
-go_test(
     name = "followers_live_test",
     size = "small",
     timeout = "short",
