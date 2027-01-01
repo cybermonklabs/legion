@@ -198,9 +198,11 @@ function withPictures<Block>(
   blocks: readonly Block[],
   content: (shown: readonly Block[]) => string,
 ): string | readonly ClaudeStreamPart[] {
-  const pictures = blocks.flatMap((block) => picturePart(block) ?? [])
-  if (pictures.length === 0) return content(blocks)
-  const text = content(blocks.filter((block) => picturePart(block) === undefined))
+  const isPicture = (block: Block) =>
+    typeof block === "object" && block !== null && "type" in block && block.type === "image"
+  if (!blocks.some((block) => picturePart(block) !== undefined)) return content(blocks)
+  const text = content(blocks.filter((block) => !isPicture(block)))
+  const pictures = blocks.filter(isPicture).map((block) => picturePart(block) ?? { type: "image" })
   return [...(text === "" ? [] : [{ text, type: "text" }]), ...pictures]
 }
 

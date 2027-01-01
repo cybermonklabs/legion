@@ -399,6 +399,60 @@ test("a picture that the mod posted without its bytes goes out as its type and s
 const ENVOY_CARD =
   "The claude-envoy plugin sent a message:\nenvoy:\n  from: Alice\n  message: Look at the screen."
 
+test.each(["a prompt", "a tool result"])(
+  "a picture that the record of %s keeps only as a file gets no answer, and never the bytes of the picture beside it",
+  async (row) => {
+    const { configDir, path } = await transcriptFile("")
+    const size = {
+      source: { bytes: 3_300_000, media_type: "image/png", type: "base64" },
+      type: "image",
+    }
+    const file = { source: { file_id: "file_1", type: "file" }, type: "image" }
+    const live = start(configDir)
+    const shown = () =>
+      row === "a prompt"
+        ? messageImages(live.frames(SESSION), "u:two")
+        : resultImages(live.frames(SESSION))
+    try {
+      await watchedFirstRow(live, path)
+      if (row === "a prompt") {
+        live.mod.push(promptEvent("two", [size, size], 10))
+        await appendFile(path, promptLine("two", "ready", 10, [file, picture(NEAR)]))
+      } else {
+        const result = (content: readonly unknown[]) => [
+          { content, tool_use_id: CALL.id, type: "tool_result" },
+        ]
+        const [prompt, step, ended] = liveEvents
+        if (prompt === undefined || step === undefined || ended?.kind !== "append") {
+          throw new Error("the live events changed")
+        }
+        live.mod.push(prompt, step, {
+          ...ended,
+          message: { ...ended.message, content: result([size, size]) },
+        })
+        await appendFile(
+          path,
+          promptLine("picture", "ready", 10, PROMPT) +
+            callLine("read-call", "picture", 11) +
+            resultLine("read-result", "read-call", 12, {
+              message: { content: result([file, picture(NEAR)]), role: "user" },
+            }),
+        )
+      }
+      const [missing, beside] = await until("the two pictures", () => {
+        const images = shown()
+        return images?.length === 2 ? images : undefined
+      })
+      const reply = nextReply()
+      await live.control(SESSION, historyRequest(missing?.cursor ?? ""), reply)
+      expect(await bytesOf(live, beside)).toBe(NEAR)
+      expect(live.answered(reply)).toBeUndefined()
+    } finally {
+      stop(live)
+    }
+  },
+)
+
 test("a picture in an Envoy card's prompt shows with the card, live and from the record", async () => {
   const { configDir, path } = await transcriptFile("")
   const content = [{ text: ENVOY_CARD, type: "text" }, picture(ICON)]

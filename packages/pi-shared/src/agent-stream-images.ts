@@ -366,7 +366,7 @@ export function imageData(
 ): string | undefined {
   if (!Array.isArray(content)) return undefined;
   const placed = dataOf(content[part], digest);
-  if (placed !== undefined) return placed;
+  if (placed !== undefined || digest.startsWith(SIZE_DIGEST)) return placed;
   for (const [index, raw] of content.entries()) {
     const moved = index === part ? undefined : dataOf(raw, digest);
     if (moved !== undefined) return moved;
