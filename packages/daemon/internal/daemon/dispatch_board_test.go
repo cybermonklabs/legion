@@ -598,6 +598,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.takeCloseRequest(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/close":
 		b.showCloseState(key, req, w)
+	case servedRanOutQuestion(b.t, w, req):
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
