@@ -1,5 +1,5 @@
 import { Chip } from "@legion/design/ui";
-import type { SortingState, Table } from "@tanstack/react-table";
+import type { Table } from "@tanstack/react-table";
 import {
   type ReactNode,
   type RefObject,
@@ -36,11 +36,10 @@ import {
   ISSUE_ROWS_WAIT,
   type Item,
   isDefaultStatus,
-  readUrl,
   runningIssueStatuses,
   UNCLAIMED_FACET,
-  writeUrl,
 } from "./issues-table-model";
+import { type IssuesAddress, issuesGrammar } from "./issues-table-view";
 
 const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
 
@@ -232,15 +231,13 @@ export function IssueTableStatusWaiting({
 type ToolbarPanel = "flags" | "view";
 
 export function IssueTableToolbar({
-  defaultSorting,
+  address,
   selection,
-  stateKey,
   table,
   unclaimedUnchecked,
 }: {
-  defaultSorting?: SortingState;
+  address: IssuesAddress;
   selection?: FilterChip;
-  stateKey?: string;
   table: Table<Item>;
   unclaimedUnchecked: "refilling" | "unreachable" | undefined;
 }): ReactNode {
@@ -297,9 +294,13 @@ export function IssueTableToolbar({
     }
     return picks.length === 0 ? [] : [columnFilterChip(column, picks)];
   });
-  const ownFilters =
-    filters.length === 1 && filters[0]?.id === "status" && isDefaultStatus(filters[0].value);
-  const narrowed = !ownFilters || search !== "" || flags.needsYou || flags.unread;
+  const ownFilters = address.view === "done" ? [] : defaultView.filters;
+  const narrowed =
+    filters.length !== ownFilters.length ||
+    filters.some(({ id, value }) => id !== "status" || !isDefaultStatus(value)) ||
+    search !== "" ||
+    flags.needsYou ||
+    flags.unread;
   const chips: FilterChip[] = [
     ...(selection === undefined ? [] : [selection]),
     ...flagged,
@@ -307,17 +308,13 @@ export function IssueTableToolbar({
   ];
   const clearFilters = () =>
     update((current) => {
-      const next = writeUrl(
-        current,
-        {
-          ...readUrl(current, stateKey, defaultSorting),
-          filters: defaultView.filters,
-          search: "",
-          page: 0,
-        },
-        stateKey,
-        defaultSorting
-      );
+      const grammar = issuesGrammar(address);
+      const next = grammar.write(current, {
+        ...grammar.read(current),
+        filters: ownFilters,
+        search: "",
+        page: 0,
+      });
       for (const flag of ["needs-you", "unread"]) next.delete(flag);
       return next;
     });
