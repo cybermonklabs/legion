@@ -162,7 +162,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 		change.SessionResume = !change.Resumed && record.SessionStop(change.Actor)
 	}
 	shown := missedEventSnapshot(snapshot, fact)
-	if event.Parent != "" && shown.Parent == nil {
+	if event.Parent != "" && shown.Parent == nil && !claim.IsTreeRoot(local.Key, local.Tree) {
 		shown.Parent = &dispatch.WorkflowTaskReference{Issue: event.Parent}
 	}
 	stop := change.Parked || change.RemovedLabel
