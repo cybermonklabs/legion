@@ -90,7 +90,7 @@ export const NO_FILTER_VALUE = "none";
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
 
-export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply"] as const;
+export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply", "check-in"] as const;
 export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
 
 // The address and the Type field use the same value for all three non-ask thread types.
