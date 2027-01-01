@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  Dispatch keeps the time of the first try of an event's copy for a role for 96 hours after the event was sent,
+  rather than 24. Envoy's full role service keeps a copy for 72 hours, and the comment about a copy that no
+  session took gives that time.
+
+  Where a person's Retry of a comment or a message to a role ends undelivered, and a session had answered an
+  earlier attempt with an error, the comment says that an earlier try may have arrived. It said that Dispatch
+  did not deliver the message.
+
+  Where an older Dispatch may have tried an event's copy for a role, the comment about the copy's end says that
+  Dispatch does not know whether it arrived. It said that Dispatch did not deliver it.
+
+  Where a Dispatch process loses its turn to send before it records that Envoy keeps an event's copy for a role,
+  the next one sends the copy again. The late record could count the event as sent after Envoy had dropped the
+  copy, and then nobody was told.
+
+  Where Dispatch sends to roles through the listener, a comment's copies for its followers no longer wait while
+  a person's Retry of the comment is on its way to another session.
+time: 2027-01-01T11:20:00Z
+custom:
+  Issue: INFRA-9354
