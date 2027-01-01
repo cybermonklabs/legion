@@ -2,11 +2,12 @@
  *  every issue: with a parent or none, open or done, with a written spec or none. Each view keeps
  *  its address, Back returns to the view before, and a written document stays readable beside the
  *  requirements of the tree. The bare address of an issue with nothing written opens the whole
- *  conversation. */
+ *  conversation. Back from another page returns to the line that was read. */
 
 import {
   baseUrl,
   createAsk,
+  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -299,6 +300,148 @@ test("views-plan: the Plan view holds the whole written plan, its tables and its
     plan.getByTestId("plan-task-serves").getByRole("link", { exact: true, name: SPEC })
   ).toHaveAttribute("href", `/issues/${key}/spec#b-r1`);
 });
+
+function longText(of: string): string {
+  return Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the ${of}.`).join("\n\n");
+}
+
+async function longPlan(key: string): Promise<void> {
+  const steps = Array.from(
+    { length: 8 },
+    (_, at) => `:::plan_task{#t${at}}\nWrite photo ${at} to the log.\n:::`
+  );
+  await createIssueArtifact(key, {
+    content: `${longText("plan")}\n\n${steps.join("\n\n")}\n`,
+    name: "plan.md",
+  });
+}
+
+async function longConversation(key: string): Promise<string> {
+  const first = await postIn(key, "The log loses photos.");
+  for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
+  return first;
+}
+
+const LEFT_PAGES: readonly {
+  readonly what: string;
+  readonly words: string;
+  readonly open: (key: string) => Promise<string>;
+}[] = [
+  {
+    open: async () => "spec",
+    what: "the written spec",
+    words: "Line 30 of the spec.",
+  },
+  {
+    open: async (key) => {
+      await createIssueArtifact(key, { content: longText("checks"), name: "verification.md" });
+      return "verification";
+    },
+    what: "the written verification",
+    words: "Line 30 of the checks.",
+  },
+  {
+    open: async (key) => {
+      await longPlan(key);
+      return "plan";
+    },
+    what: "the plan",
+    words: "Line 30 of the plan.",
+  },
+  {
+    open: async (key) => {
+      await longPlan(key);
+      return "plan?task=t2";
+    },
+    what: "the plan, opened at a task",
+    words: "Line 30 of the plan.",
+  },
+  {
+    open: async (key) => {
+      const { artifact } = await createIssueArtifact(key, {
+        content: longText("notes"),
+        name: "notes.md",
+      });
+      return `artifacts/${artifact.slug}`;
+    },
+    what: "a document",
+    words: "Line 30 of the notes.",
+  },
+  {
+    open: async (key) => {
+      const quote = "Line 2 of the spec.";
+      const { id } = await createComment(key, {
+        anchor: { artifact: "spec", quote },
+        body: "Which log?",
+      });
+      return `spec?comment=${id}`;
+    },
+    what: "the written spec, opened at a comment",
+    words: "Line 30 of the spec.",
+  },
+  {
+    open: async (key) => {
+      const question =
+        ':::ask{#which urgency="med" multiple="false"}\nWhich log?\n\n- The old log\n- The new log\n:::';
+      const { artifact } = await createIssueArtifact(key, {
+        content: `${question}\n\n${longText("notes")}`,
+        name: "notes.md",
+      });
+      return `artifacts/${artifact.slug}#b-which`;
+    },
+    what: "a document, opened at the block of its question",
+    words: "Line 30 of the notes.",
+  },
+  {
+    open: async (key) => {
+      await longConversation(key);
+      return "conversation";
+    },
+    what: "the whole conversation",
+    words: "Thought 25 about the log.",
+  },
+  {
+    open: async (key) =>
+      `conversation?conversation=tree&row=comment/${await longConversation(key)}`,
+    what: "the whole conversation, opened at a row",
+    words: "Thought 25 about the log.",
+  },
+];
+
+for (const { open, what, words } of LEFT_PAGES) {
+  // SLOW(>=2s): one issue with a text longer than the window, a page load, the Inbox, and Back twice.
+  test(`views-return: Back from the Inbox returns to the line that was read in ${what}`, async ({
+    page,
+  }) => {
+    const { key } = await createIssue({
+      project: PROJECT,
+      spec: `:::requirement{#r1}\n${SPEC}\n:::\n\n${longText("spec")}\n`,
+      title: "Keep the log",
+    });
+    await page.goto(`/issues/${key}/${await open(key)}`);
+    const line = page
+      .locator("article, [data-tree-row]")
+      .getByText(words, { exact: true })
+      .filter({ visible: true });
+    const drawn = page
+      .locator("[data-document-drawn], [data-tree-row]:focus")
+      .filter({ visible: true });
+    const placeOf = async () => Math.round((await line.boundingBox())?.y ?? Number.NaN);
+    await expect(line).toBeVisible();
+    await expect(drawn).toHaveCount(1);
+    await line.evaluate((each) => each.scrollIntoView({ block: "center" }));
+    await page.evaluate(() => new Promise((next) => requestAnimationFrame(next)));
+    const read = await placeOf();
+    for (const visit of ["first", "second"]) {
+      await page.getByRole("link", { name: /^Inbox/ }).click();
+      await expect(page).toHaveURL((url) => url.pathname === "/");
+      await expect(line).toHaveCount(0);
+      await page.goBack();
+      await expect(drawn).toHaveCount(1);
+      await expect.poll(placeOf, `the line after the ${visit} Back`).toBe(read);
+    }
+  });
+}
 
 for (const width of [390, 800, 1280]) {
   // SLOW(>=2s): one issue and a page load.

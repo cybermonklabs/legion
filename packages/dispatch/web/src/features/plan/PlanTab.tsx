@@ -21,6 +21,7 @@ import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   StepHistory,
   StepReadNotice,
@@ -142,7 +143,7 @@ function RunDisclosure({
     };
     placed.current = position;
     if (position.readerMoved || addressPosition?.readerMoved) return;
-    if (addressPosition !== undefined && theReaderIsScrolling()) {
+    if (addressPosition !== undefined && (theReaderIsScrolling() || theReaderCameBack())) {
       addressPosition.readerMoved = true;
       return;
     }

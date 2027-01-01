@@ -24,6 +24,7 @@ import {
 } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
@@ -614,6 +615,62 @@ for (const { linked, site, title } of lateLandings) {
     }
   });
 }
+
+test.each([
+  { by: "a link", linked: comment, lands: ["mark m-1"], what: "a comment" },
+  { by: "Back from another page", linked: comment, lands: [], what: "a comment" },
+  {
+    by: "a link",
+    linked: orphanedComment,
+    lands: ["block block-1", "mark m-1"],
+    what: "a comment whose words are gone",
+  },
+  {
+    by: "Back from another page",
+    linked: orphanedComment,
+    lands: [],
+    what: "a comment whose words are gone",
+  },
+])(
+  "the address of $what, reached by $by, selects its card and brings $lands into the document's view",
+  async ({ by, lands, linked }) => {
+    const leave = by === "a link" ? undefined : comeBackFromAnotherPage();
+    const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      entries: [],
+      open_questions: [],
+    });
+    const restoreViewport = stubViewport(DESKTOP_WIDTH);
+    const asked: string[] = [];
+    const report: { current: (() => void) | undefined } = { current: undefined };
+    const path = `${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${linked.id}`;
+    const view = render(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={landingClient([linked])}>
+          <MarginProvider>
+            <RecordingDocument asked={asked} report={report} />
+            <SelectedItemLabel />
+            <Margin />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(linked.id)
+      );
+      await act(async () => report.current?.());
+      await marginSettled();
+      expect([...new Set(asked)]).toEqual([...lands]);
+    } finally {
+      view.unmount();
+      restoreViewport();
+      getIssueDecisions.mockRestore();
+      leave?.();
+    }
+  }
+);
 
 test("a project document read that answers after the reader's first act leaves the phone's review panel closed", async () => {
   const user = userEvent.setup();

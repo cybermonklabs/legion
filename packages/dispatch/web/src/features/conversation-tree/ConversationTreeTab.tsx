@@ -26,6 +26,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { takesText } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
   answerRowId,
@@ -45,6 +46,7 @@ import {
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
+import { ROW_ATTRIBUTE } from "./row-name";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 
@@ -58,14 +60,7 @@ import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
-import {
-  READING_PAPER,
-  ROW_ATTRIBUTE,
-  type RowAct,
-  type RowHands,
-  rowDomId,
-  TreeRowItem,
-} from "./TreeRow";
+import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import {
   drawnItems,
   editedRow,
@@ -423,7 +418,7 @@ function ReadersTree({
         target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
-        focusRowSoon(id, true);
+        focusRowSoon(id, !theReaderCameBack());
       }
     }
   }, [
@@ -447,7 +442,7 @@ function ReadersTree({
     }
     if (!visible || target === shownTarget.current || !tree.rows.has(target)) return;
     shownTarget.current = target;
-    showRow(target);
+    if (!theReaderCameBack()) showRow(target);
   }, [showRow, target, tree.rows, visible]);
 
   const changesAnswer = useCallback(

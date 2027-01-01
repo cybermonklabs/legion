@@ -19,6 +19,7 @@ import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { focusOnDocument } from "../shell/roving";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
@@ -580,8 +581,8 @@ export function useMarginSheet(
       return;
     }
     selectedBlockFocus.current = blockId;
-    focusBlock(blockId);
-  }, [focusBlock, marginItems, selectedItemId]);
+    if (selectedItemId !== routeItemId || !theReaderCameBack()) focusBlock(blockId);
+  }, [focusBlock, marginItems, routeItemId, selectedItemId]);
   const onSelectCard = useCallback(
     (id: string) => {
       selectMarginItem(id);
@@ -624,7 +625,7 @@ export function useMarginSheet(
       return;
     }
     focusedRouteMark.current = `${routeItemKey}:${markId}`;
-    documentBridge.focusMark(markId);
+    if (!theReaderCameBack()) documentBridge.focusMark(markId);
   }, [
     addressActs,
     documentBridge,
