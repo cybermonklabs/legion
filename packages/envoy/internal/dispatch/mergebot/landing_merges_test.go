@@ -303,7 +303,7 @@ func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
 			}
 			return cutoff
 		}
-		r.landSteps(t, g, 4)
+		r.landSteps(t, g, 5)
 		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 1 {
 			t.Fatalf("a first merge that landed before the cutoff, after the landing read #1, did not land the group on its own: merges=%v failure=%q journal=\n%s",
 				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
