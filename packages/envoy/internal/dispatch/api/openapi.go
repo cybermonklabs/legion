@@ -796,7 +796,12 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route)
-	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
+	extensions := Extensions(mountedPolicy(route), facts)
+	if name == "POST /api/v2/deploys" {
+		codes, _ := extensions["x-refusal-codes"].(map[string]any)
+		delete(codes, "DEPLOYS_ONLY_TOKEN")
+	}
+	operation.WithMapOfAnything(extensions)
 	if route.AtInternal() {
 		operation.WithMapOfAnythingItem("x-programs", route.Internal.Programs)
 	}
