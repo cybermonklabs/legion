@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -360,7 +361,7 @@ func QueueDirectReplyBlocks(b *pgx.Batch, who model.Actor, visibility []byte, re
 	if err != nil {
 		return err
 	}
-	b.Queue(query, replyIDs, VisibilityArg(who), visibility).Query(func(rows pgx.Rows) error {
+	b.Queue(query, replyIDs, VisibilityArg(who), json.RawMessage(visibility)).Query(func(rows pgx.Rows) error {
 		var err error
 		*blocks, err = scanReplyBlocks(rows, ItemComment, nil)
 		return err

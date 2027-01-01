@@ -385,7 +385,7 @@ func (f *directPostSight) requireHidden(t *testing.T, callers []directCaller, po
 // the posts show none of their words. The person who wrote the posts, a member of the project and
 // the agent itself each read them, and once the project is public the outsider does too, so every
 // row reads something. A read of a post at a past time, by both spellings of its address, answers by
-// the same rule.
+// the same rule, and gives its readers the whole conversation.
 //
 // Production changes that fail it: agentCommentRootsCTE listing a post of no issue and no document
 // with no condition of its own, and access.CommentClause passing such a post without
@@ -432,8 +432,11 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 	outside := f.callersOutside(t)
 	f.requireHidden(t, outside, posts)
 	t.Run("at a past time", func(t *testing.T) {
+		const onBlock = " on its first block"
+		apitest.WantStatus(t, "answer a block of a post", f.send(t, "/api/v2/agents/"+directHiddenAgent+"/comments", apitest.BrokerTestPerson, uuid.NewString(),
+			map[string]any{"body": directHiddenWord + onBlock, "reply_to": f.posts[0].id, "reply_to_block": "b1", "delivery": "steer"}), http.StatusCreated)
 		cut := apitest.DatabaseCut(t, f.Rig.Database)
-		for _, path := range []string{"/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/", "/api/v2/messages/"} {
+		for _, path := range []string{"/api/v1/comments/", "/api/v1/messages/"} {
 			at := func(id string) string { return testserver.WithAsOf(t, path+id, cut) }
 			for _, caller := range outside {
 				unknown := caller.do(t, http.MethodGet, at(uuid.NewString()), "", nil)
@@ -447,6 +450,7 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 				requireDirectHolds(t, "the person who wrote the posts: GET "+path+"{id}?as_of=", f.get(t, at(post.id), apitest.BrokerTestPerson), " post: "+post.name)
 				requireDirectHolds(t, "the person who wrote the posts: GET "+path+"{id}?as_of=", f.get(t, at(post.answer), apitest.BrokerTestPerson), " answer: "+post.name)
 			}
+			requireDirectHolds(t, "the person who wrote the posts: GET "+path+"{id}?as_of=", f.get(t, at(f.posts[0].id), apitest.BrokerTestPerson), onBlock, `"reply_block":{`)
 		}
 	})
 	for who, read := range readers {

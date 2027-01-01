@@ -421,7 +421,7 @@ func queueWithheldAttempts(ctx context.Context, b *pgx.Batch, posts []model.Comm
 		return func() {}
 	}
 	var hidden map[string]bool
-	b.Queue(hiddenOfAttemptsQuery, ids, access.VisibilityArgument(viewer)).Query(func(rows pgx.Rows) (err error) {
+	b.Queue(hiddenOfAttemptsQuery, ids, json.RawMessage(access.VisibilityArgument(viewer))).Query(func(rows pgx.Rows) (err error) {
 		hidden, err = scanHiddenDirectPosts(rows)
 		return err
 	})
