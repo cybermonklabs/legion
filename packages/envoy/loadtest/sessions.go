@@ -147,10 +147,6 @@ func (r *registrar) register(ctx context.Context, i int) error {
 	body := r.bodies[i]
 	body.Delivery = r.relay.delivery(i)
 	ans, err := r.listener.Subscribe(ctx, body)
-	var refusal *listenerclient.Refusal
-	if errors.As(err, &refusal) {
-		return fmt.Errorf("%d %s", refusal.Status, trunc(refusal.Body))
-	}
 	if err != nil {
 		return err
 	}

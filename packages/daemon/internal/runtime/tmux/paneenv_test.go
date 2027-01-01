@@ -576,7 +576,7 @@ func TestAPaneIsToldTheCheckTheDaemonResolvedOnItsOwnMachine(t *testing.T) {
 				Visibility: func(context.Context, string) (leakguard.Visibility, error) { return leakguard.Public, nil },
 				Env:        []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(), "PUBLIC_LEAK_CHECK=" + told},
 			})
-			if err := guard.Text(context.Background(), leakguard.TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}); err == nil {
+			if err := guard.Text(context.Background(), leakguard.TextRequest{Text: "a clean title\n"}); err == nil {
 				t.Errorf("a pane guard told PUBLIC_LEAK_CHECK=%s and no checker cleared a write; want it refused for the broken setup", told)
 			}
 		})
