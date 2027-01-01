@@ -1084,6 +1084,16 @@
       "capture_account": ""
     },
     {
+      "pattern": "notifications.envoy.kept.delivery-permit.>",
+      "writer_accounts": ["CLIENTS"],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.kept.delivery-duplicate.>",
+      "writer_accounts": ["CLIENTS"],
+      "capture_account": ""
+    },
+    {
       "pattern": "notifications.envoy.takeover.>",
       "writer_accounts": ["CLIENTS"],
       "capture_account": ""
