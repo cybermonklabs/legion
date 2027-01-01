@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"strconv"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -38,17 +39,24 @@ func BuildUnder(schema pmdoc.Schema, sum [32]byte, markdown string, mode pmdoc.D
 	default:
 		return pmdoc.DisplayJSONUnder(schema, sum, markdown, mode)
 	}
-	built, _, _ := builds.Do(schema.Digest()+markdown, func() (any, error) {
+	built, _, _ := builds.Do(runningUnder(schema, markdown), func() (any, error) {
 		return pmdoc.DisplayJSONUnder(schema, sum, markdown, mode), nil
 	})
 	tree, _ := built.(json.RawMessage)
 	return tree
 }
 
+// runningUnder is the key under which readers share one build of text. It names the install and not the
+// schema's content: a build that two installs overtook has read the text under both, also where the second
+// one brought the first content back.
+func runningUnder(schema pmdoc.Schema, text string) string {
+	return strconv.FormatUint(schema.Serial(), 10) + ":" + text
+}
+
 var exactJudgements singleflight.Group
 
 func judgedExactUnder(schema pmdoc.Schema, sum [32]byte, markdown string) bool {
-	judged, _, _ := exactJudgements.Do(schema.Digest()+string(sum[:]), func() (any, error) {
+	judged, _, _ := exactJudgements.Do(runningUnder(schema, string(sum[:])), func() (any, error) {
 		return pmdoc.DisplayExactUnder(schema, sum, markdown), nil
 	})
 	exact, _ := judged.(bool)
@@ -130,6 +138,8 @@ type readText struct {
 	exact     []**bool
 	projected []displayProjection
 	verdict   bool
+	inMemory  bool
+	judged    bool
 }
 
 type displayProjection struct {
@@ -259,7 +269,8 @@ func (r *Reader) resolve(readStored func([]Key) map[Key]json.RawMessage) {
 	missing, schema, err := pmdoc.UnderOneSchema(r.ctx, func(schema pmdoc.Schema) ([]int, error) {
 		r.schema = schema
 		for index := range r.Texts {
-			r.Texts[index].tree = nil
+			slot := &r.Texts[index]
+			slot.tree, slot.inMemory, slot.judged = nil, false, false
 		}
 		missing := r.resolveUnder(schema, readStored)
 		for index := range r.Texts {
@@ -276,8 +287,10 @@ func (r *Reader) resolve(readStored func([]Key) map[Key]json.RawMessage) {
 	}
 	for index := range r.Texts {
 		slot := &r.Texts[index]
-		pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
-		if len(slot.exact) > 0 {
+		if !slot.inMemory {
+			pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
+		}
+		if slot.judged {
 			pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
 		}
 	}
@@ -307,7 +320,7 @@ func (r *Reader) resolveUnder(schema pmdoc.Schema, readStored func([]Key) map[Ke
 	for index := range r.Texts {
 		slot := &r.Texts[index]
 		if tree, held := pmdoc.HeldDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode); held {
-			slot.tree = tree
+			slot.tree, slot.inMemory = tree, true
 			continue
 		}
 		if ask == nil {
@@ -348,7 +361,7 @@ func (r *Reader) resolveUnder(schema pmdoc.Schema, readStored func([]Key) map[Ke
 	}
 	buildEach(len(judged), func(at int) {
 		slot := &r.Texts[judged[at]]
-		slot.verdict = judgedExactUnder(schema, slot.key.Sum, slot.text)
+		slot.verdict, slot.judged = judgedExactUnder(schema, slot.key.Sum, slot.text), true
 	})
 	return missing
 }

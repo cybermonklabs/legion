@@ -861,7 +861,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Stored display trees and version-text shortcuts carry the effective schema's content digest, never a process-local serial.
   The key of a display tree is the text's sum qualified by that digest, so a process finds only the trees that its own schema made, also while two builds serve side by side.
-  A document version with an empty digest names no schema: where its text differs from the document's, it is read back and compared with the document.
+  The background passes over a document compare the digest of its stored version too: a version that another schema made, or that names none (an empty digest), is read back where its text differs from the document's.
+  An edit and the carry of an approval compare the texts alone.
   The rows that a process keeps of a comment list hold display trees, so they are kept under the block schema that was served before the list was read.
 
 - A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).

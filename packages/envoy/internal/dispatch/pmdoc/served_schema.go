@@ -17,7 +17,7 @@ func contentDigest(source []byte) string {
 // Schema is one block schema manifest this process installed. An installed manifest never
 // changes, so what is made under one (a rendering, a parse, a cached answer) can name it, and two
 // Schemas are equal exactly when they name the same installed manifest. Install keeps the served
-// manifest when the store's schema encodes to the same content, and serves a new manifest, with
+// manifest when the store's schema has the same content (Digest), and serves a new manifest, with
 // a higher serial, for any other content, the content of a schema served before included; no
 // production path serves an older manifest again (the test hooks' restore alone does). So a
 // Schema taken at an operation's start equals ServedSchema at its end exactly when no install
@@ -43,14 +43,6 @@ func (s Schema) Digest() string {
 		return ""
 	}
 	return s.manifest.digest
-}
-
-// Version is the declared version of this captured schema, or zero for the zero Schema.
-func (s Schema) Version() int {
-	if s.manifest == nil {
-		return 0
-	}
-	return s.manifest.schema.Version
 }
 
 // DisplaySumDomain separates schema-qualified display keys from ordinary text sums.

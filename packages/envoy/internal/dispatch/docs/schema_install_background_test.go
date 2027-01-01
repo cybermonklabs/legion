@@ -75,20 +75,6 @@ func latestVersionDigest(t *testing.T, service *Service, id string) string {
 	return digest
 }
 
-func stampVersion(t *testing.T, database *store.Store, artifactID string) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), `
-		with stamped as (
-			update artifact_versions set renderer_version = $2 where artifact_id = $1 returning id
-		)
-		insert into artifact_version_forms (version_id, schema_version, schema_digest)
-		select id, $3, $4 from stamped
-	`, artifactID, pmdoc.RendererVersion, pmdoc.ServedSchema().Version(), pmdoc.ServedSchema().Digest())
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("stamp the version with this renderer and the served schema: %v, %v", tag, err)
-	}
-}
-
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
 func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
 	type pass struct {
