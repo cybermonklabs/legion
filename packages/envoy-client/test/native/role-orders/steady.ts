@@ -382,7 +382,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
       if (given.result === "held" || given.result === "lease") isMissing.delete("release");
       const isOurs = given.result === "lease" && given.holder === HOLDS_IT;
       if (isOurs && !named.has(given.holder_epoch)) foundAt.push(now);
-      if ("holder_epoch" in given) named.add(given.holder_epoch);
+      if ("holder_epoch" in given && given.holder_epoch !== undefined) named.add(given.holder_epoch);
       if (given.result === "unavailable") pausedUntil.set(verb, now + given.retry_after_ms);
       else look.isAnswered = true;
       answer(given);
