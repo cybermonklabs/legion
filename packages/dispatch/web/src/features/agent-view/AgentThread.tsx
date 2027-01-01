@@ -223,6 +223,7 @@ function SendMark({
             sendAgain.press(body, turn, event.nativeEvent);
           }}
           pending={sendAgain.held || sendAgain.pending.has(turn)}
+          size="compact"
         >
           Send again
         </Button>
