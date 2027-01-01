@@ -32,7 +32,7 @@ func TestTheAskAtTheBackoffBoundaryReachesTheServerPastALateRefusalReport(t *tes
 	if err != nil {
 		t.Fatalf("hold an earlier refusal of the probe's subject: %v", err)
 	}
-	restore := m.consumers.BeforeConfirmedPublishForTest(func() {
+	restore := m.consumers.BeforePublishForTest(func() {
 		if err := deliver(); err != nil {
 			t.Errorf("deliver the earlier refusal as a publish begins: %v", err)
 		}
