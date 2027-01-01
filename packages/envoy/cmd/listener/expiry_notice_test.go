@@ -169,6 +169,65 @@ func TestALossAndAFrontGapAtOneSequenceAreTwoNotices(t *testing.T) {
 	rig.requireNoLoss(t, "at the front gap's confirmation", back.confirming(front))
 }
 
+func TestALossToldByItsNumberIsNotToldAgainByTheFront(t *testing.T) {
+	t.Parallel()
+	lose := func(t *testing.T) (*expiryRig, uint64, expiryReturn) {
+		t.Helper()
+		rig := newExpiryRig(t)
+		lost := rig.store(t, rig.inbox())
+		if lost != rig.resume+1 {
+			t.Fatalf("UNKNOWN: the lost message is at %d, want it right after the session's position %d", lost, rig.resume)
+		}
+		rig.pass(t, walkedAge)
+		rig.ageOut(t, lost)
+		rig.writePlace(t, func(walk *session.ExpiryWalk) { walk.KnownFrom = lost + 1 })
+		return rig, lost, expiryReturn{resume: &rig.resume}
+	}
+	takes := func(t *testing.T, rig *expiryRig, _ *expiryReturn) { rig.takes(t) }
+	for _, row := range []struct {
+		name     string
+		repeated bool
+		then     func(t *testing.T, rig *expiryRig, back *expiryReturn)
+	}{
+		{"after the session's next answer", false, takes},
+		{"after the session's next answer, where a registration had repeated the notice", true, takes},
+		{"at the return after a stop", false, func(t *testing.T, rig *expiryRig, back *expiryReturn) {
+			rig.leave(t)
+			back.epoch = "epoch-2"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, lost, back := lose(t)
+			told := rig.requireLoss(t, "with no resume point", expiryReturn{}, lost)
+			if named, want := rig.reported(t, rig.sessionID, *told), []session.ExpiryKey{{StreamID: rig.streamID(t), Sequence: lost}}; !slices.Equal(named, want) {
+				t.Fatalf("UNKNOWN: the notice %+v names %+v, want the lost message alone, %+v", *told, named, want)
+			}
+			if row.repeated {
+				if again := rig.requireLoss(t, "with a resume point right before the loss, unconfirmed", back, lost); *again != *told {
+					t.Fatalf("the unconfirmed loss is told under %+v, want %+v", *again, *told)
+				}
+			}
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+			row.then(t, rig, &back)
+			rig.requireNoLoss(t, row.name, back)
+			gone := rig.loseUnseen(t)
+			front := rig.requireFront(t, "after more mail left unseen", back, gone)
+			rig.requireNoLoss(t, "at the front gap's confirmation", back.confirming(front))
+			rig.takes(t)
+			rig.requireNoLoss(t, "after the answer behind that", back)
+		})
+	}
+	t.Run("to a host that confirms nothing", func(t *testing.T) {
+		t.Parallel()
+		rig, _, back := lose(t)
+		rig.requireGaps(t, "with no resume point", expiryReturn{}, true)
+		rig.requireGaps(t, "with a resume point right before the loss", back, false, false)
+		rig.loseUnseen(t)
+		rig.requireGaps(t, "after more mail left unseen", back, true, false)
+	})
+}
+
 func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("on the full path", func(t *testing.T) {
