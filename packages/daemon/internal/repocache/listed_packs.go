@@ -26,7 +26,7 @@ const retireAfter = 2 * signedLife
 const signConcurrency = 8
 
 type listedSet struct {
-	store   *bucket
+	store   bucketStore
 	refs    json.RawMessage
 	objects []listedObject
 }
@@ -60,8 +60,8 @@ type packDigest struct {
 }
 
 type absence struct {
-	since      time.Time
-	generation int64
+	since   time.Time
+	version objectVersion
 }
 
 func (c *cache) syncPacks(ctx context.Context) {
@@ -83,7 +83,7 @@ func (c *cache) syncUnlisted(ctx context.Context) {
 
 func (c *cache) publishPacks(ctx context.Context) error {
 	if c.store == nil {
-		store, err := openBucket(ctx, c.opts.Bucket, c.opts.Repo)
+		store, err := openCacheBucket(ctx, c.opts.Bucket, c.opts.Repo)
 		if err != nil {
 			return fmt.Errorf("open bucket %s: %w", c.opts.Bucket, err)
 		}
@@ -132,7 +132,7 @@ func (c *cache) listBucket(ctx context.Context) map[string]storedObject {
 	for _, name := range foreign {
 		if !c.foreign[name] {
 			c.foreign[name] = true
-			c.opts.Log(fmt.Sprintf("bucket %s holds %s under the repository's prefix, which is no pack or index the cache writes: it is left as it is", c.store.name, name))
+			c.opts.Log(fmt.Sprintf("bucket %s holds %s under the repository's prefix, which is no pack or index the cache writes: it is left as it is", c.opts.Bucket, name))
 		}
 	}
 	return stored
@@ -273,19 +273,22 @@ func (c *cache) retire(ctx context.Context, set *listedSet, inventory map[string
 			continue
 		}
 		record, ok := c.absent[name]
-		if !ok || record.generation != object.Generation {
-			record = absence{since: switched, generation: object.Generation}
+		if !ok || record.version != object.objectVersion {
+			record = absence{since: switched, version: object.objectVersion}
 			c.absent[name] = record
 		}
 		if switched.Sub(record.since) < retireAfter {
 			continue
 		}
-		if err := set.store.delete(ctx, name, object.Generation); err != nil {
-			c.opts.Log(fmt.Sprintf("retire %s from bucket %s failed; tried again at the next sync: %s", name, set.store.name, oneLine(err)))
+		deleted, err := set.store.deleteObject(ctx, object)
+		if err != nil {
+			c.opts.Log(fmt.Sprintf("retire %s from bucket %s failed; tried again at the next sync: %s", name, c.opts.Bucket, oneLine(err)))
 			continue
 		}
 		delete(c.absent, name)
-		c.opts.Log(fmt.Sprintf("deleted %s from bucket %s: neither the clone nor the listed set has held it since %s", name, set.store.name, record.since.UTC().Format(time.RFC3339)))
+		if deleted {
+			c.opts.Log(fmt.Sprintf("deleted %s from bucket %s: neither the clone nor the listed set has held it since %s", name, c.opts.Bucket, record.since.UTC().Format(time.RFC3339)))
+		}
 	}
 }
 
@@ -337,7 +340,7 @@ func (c *cache) servePacks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the repository cache cannot sign its packs' addresses now", http.StatusServiceUnavailable)
 		return
 	}
-	body, err := json.Marshal(packsAnswer{Bucket: set.store.name, Refs: set.refs, Objects: objects})
+	body, err := json.Marshal(packsAnswer{Bucket: c.opts.Bucket, Refs: set.refs, Objects: objects})
 	if err != nil {
 		c.opts.Log("encode the packs' answer for " + r.RemoteAddr + ": " + oneLine(err))
 		http.Error(w, "the repository cache cannot encode its packs' answer", http.StatusInternalServerError)

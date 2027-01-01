@@ -17,8 +17,8 @@ import { useNatsServerDirectory } from "../../test/nats-server";
 import { deliverSubject } from "../consumer-delivery";
 import { brokerSignIn } from "../native/broker-sign-in";
 import { type NativeClock, systemClock } from "../native/clock";
-import { RoleLinks } from "../native/role-links";
-import { RoleMail } from "../native/role-mail";
+import { MailLinks } from "../native/mail-links";
+import { NativeMail } from "../native/native-mail";
 import type { NatsToken } from "../nats-credential";
 import { createTransportPath } from "./transport-path";
 
@@ -101,7 +101,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
         throw new Error("no answer selects the relay");
       },
       startNative: async ({ tokens, connection: report }) => {
-        const links = new RoleLinks({
+        const links = new MailLinks({
           session: SESSION,
           process: HUB_PRESENCE.client_instance_id,
           signIn: brokerSignIn({
@@ -232,7 +232,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
         return { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
       },
       startNative: async ({ tokens, connection: report }) => {
-        const links = new RoleLinks({
+        const links = new MailLinks({
           session: SESSION,
           process: HUB_PRESENCE.client_instance_id,
           signIn: brokerSignIn({
@@ -248,7 +248,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
           log: (_level, line) => logged.push(line),
           presence: () => HUB_PRESENCE,
         });
-        const mail = new RoleMail({
+        const mail = new NativeMail({
           session: SESSION,
           process: HUB_PRESENCE.client_instance_id,
           wire: links,
@@ -264,11 +264,11 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
           log: () => {},
         });
         links.start({
-          up: () => {
+          up: (under) => {
             told.push("up");
             isUp = true;
             report(true);
-            mail.up();
+            mail.up(under);
           },
           down: () => {
             told.push("down");
@@ -281,11 +281,11 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
             told.push("rights end");
             mail.rightsEnd();
           },
-          rights: () => {
+          rights: (under) => {
             told.push("rights");
             isUp = true;
             report(true);
-            mail.rights();
+            mail.rights(under);
           },
           noRights: () => mail.noRights(),
           push: (role, epoch) => mail.push(role, epoch),

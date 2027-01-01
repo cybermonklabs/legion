@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -61,17 +62,18 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 		"an import.",
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, core.ParentDepthCap,
 		core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
-	),
+	) + " " + core.PointerIndexOwedDescription,
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).createIssue(arg0, arg1)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/issues"),
-	WriteClass: core.ScopeProjectInBodyForAPI,
+	AuthorizeStoredSuccess: (*core.Server).AuthorizeStoredIssue,
+	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
+	WriteClass:             core.ScopeProjectInBodyForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: model.Issue{}, Request: core.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: model.Issue{}, Request: issuekit.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
 		Refusals: []core.RouteAnswer{
-			{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},
+			{Status: http.StatusConflict, Body: issuekit.IssueDuplicateError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},
 	},

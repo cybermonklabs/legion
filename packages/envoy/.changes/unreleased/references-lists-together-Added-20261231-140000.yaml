@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/references` answers several of an issue's lists in one read:
+  `relation=members,links,linked_from` holds them one after the other, and `total` counts the rows of all.
+  Each row names its list in `relation`.
+time: 2026-12-31T14:00:00.000000000Z
+custom:
+    Issue: INFRA-10465

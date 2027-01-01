@@ -106,7 +106,9 @@ var isAPIFrame = hasPrefix(apiFramePrefixes()...)
 // apiSubpackages are the packages under api that hold its subjects and their shared core: a frame in
 // one of them is an API frame, and a frame in a test-support package beside them is not.
 var apiSubpackages = []string{"core", "github", "platform", "access", "search", "graph", "inbox",
-	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases"}
+	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases", "asks",
+	"core/documentkit", "core/conversationkit", "core/legionkit", "core/checkkit", "core/requestkit",
+	"search/searchkit", "graph/graphkit", "issues/issuekit"}
 
 func apiFramePrefixes() []string {
 	prefixes := []string{apiPkg}
@@ -215,7 +217,7 @@ var subsystemRules = []subsystemRule{
 	{"goldmark (markdown)", false, hasPrefix("github.com/yuin/goldmark")},
 	{"dispatch/events (SSE stream)", false, hasPrefix(dispatchPkg + "events.")},
 	{"NATS client", false, hasPrefix("github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego")},
-	{"refreshAnchors", true, hasSuffix(".refreshAnchors")},
+	{"refreshAnchors", true, hasSuffix(".refreshAnchorsOf")},
 	{"pmdoc.walkNode", true, hasSuffix("/pmdoc.walkNode")},
 	{"len16", true, hasSuffix("/pmdoc.len16", "/text.Units16")},
 	{"MarkQuote/MarkSpans", true, hasSuffix(".MarkQuote", ".MarkSpans")},

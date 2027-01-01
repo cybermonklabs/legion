@@ -9,8 +9,10 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // What the tests of graph alone borrow of this package's private parts. Each goes when the code it
@@ -22,9 +24,13 @@ func QueueNodeStateChangedForTest(v *server, ctx context.Context, tx pgx.Tx, wri
 
 var ServerActingReaderForTest = (*server).ActingReader
 
-var ServerDocumentVersionAtForTest = (*server).DocumentVersionAt
+var ServerDocumentVersionAtForTest = func(s *server, ctx context.Context, artifactID string, version int) (versions.Stored, error) {
+	return graphkit.Of(s.Server).DocumentVersionAt(ctx, artifactID, version)
+}
 
-var ServerInSettingsReadForTest = (*server).InSettingsRead
+var ServerInSettingsReadForTest = func(s *server, ctx context.Context, settings string, read func(pgx.Tx) error) error {
+	return graphkit.Of(s.Server).InSettingsRead(ctx, settings, read)
+}
 
 var ServerListReferenceReadsForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request) {
 	(&graph.Server{Server: s.Server}).ListReferenceReads(arg0, arg1)

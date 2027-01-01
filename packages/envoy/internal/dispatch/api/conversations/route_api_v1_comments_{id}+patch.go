@@ -22,18 +22,24 @@ var RoutePatchV1CommentsId = core.DeclareRoute(core.RouteDecl{
 		"instead. blocks without base_revision returns 400 INVALID_COMMENT. At the current revision, a " +
 		"nonexistent or repeated block ID, an offset outside body or an offset out of order returns the same " +
 		"error and names the field. The successor is PATCH /api/v2/comments/{id}. It also returns 403 " +
-		"NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. This PATCH " +
-		"holds the edit to no revision: it writes over whatever the comment holds. PUT " +
-		"/api/v2/comments/{id}/body holds the edit to the body its editor read.",
+		"NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. words_revision " +
+		"names the revision of the comment's words that the edit was made over. Where the comment has another one " +
+		"now, the PATCH returns 409 NODE_CHANGED and writes nothing. That answer gives the comment's address in " +
+		"node and the comment's words_revision now in current_words_revision. Without words_revision, the edit is " +
+		"written over whatever the comment holds. base_revision refuses no edit. The answer gives the new " +
+		"words_revision. PUT /api/v2/comments/{id}/body holds the edit to the body its editor read.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).editComment(arg0, arg1)
 	},
 	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-		(&Server{Server: s}).rereadComment(arg0, arg1, arg2, arg3, arg4)
+		(&Server{Server: s}).rereadEditedComment(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
-	Shape:      core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}, Request: EditCommentInput{}},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: displaymodel.EditedComment{}, Request: EditCommentInput{},
+		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
+	},
 })

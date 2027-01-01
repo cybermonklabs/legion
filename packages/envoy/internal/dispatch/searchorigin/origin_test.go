@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -70,7 +72,7 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 			fields{"/api/v1/search", "anonymous", "", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", searchorigin.V2SearchResults, "/api/v2/search-results",
 			accesslog.KindSession, long, long,
-			fields{"/api/v2/search-results", "session", accesslog.Clip(long), accesslog.Clip(long), accesslog.Clip(long)}},
+			fields{"/api/v2/search-results", "session", accesslog.ClipID(long), accesslog.ClipID(long), accesslog.ClipID(long)}},
 		{"a caller id and a User-Agent that are not UTF-8", searchorigin.V1Search, "/api/v1/search",
 			accesslog.KindUser, latin1, latin1,
 			fields{"/api/v1/search", "user", keptLatin1, "", keptLatin1}},
@@ -90,6 +92,16 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 				t.Error("FromRoute's origin is not valid")
 			}
 		})
+	}
+}
+
+func TestAnOriginMasksItsClientAndNeverWhoTheCallerIs(t *testing.T) {
+	token := credentialformtest.Planteds(t)[0].Text
+	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
+		origin := served(request(http.MethodGet, "/api/v2/search-results", "client/1 "+token), accesslog.KindSession, id, fromRoute(searchorigin.V2SearchResults))
+		if got, want := fieldsOf(origin), (fields{"/api/v2/search-results", "session", id, id, "client/1 " + credentialform.Mark}); got != want {
+			t.Errorf("the search of %s has the origin %+v, want %+v", id, got, want)
+		}
 	}
 }
 
@@ -131,7 +143,7 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 			fields{"answerer", "anonymous", "", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", "/api/v2/going-requests",
 			accesslog.KindSession, long, long,
-			fields{"answerer", "session", accesslog.Clip(long), accesslog.Clip(long), accesslog.Clip(long)}},
+			fields{"answerer", "session", accesslog.ClipID(long), accesslog.ClipID(long), accesslog.ClipID(long)}},
 		{"a caller id and a User-Agent that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindUser, latin1, latin1,
 			fields{"answerer", "user", keptLatin1, "", keptLatin1}},

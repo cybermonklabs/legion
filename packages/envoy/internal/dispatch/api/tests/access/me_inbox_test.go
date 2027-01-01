@@ -40,7 +40,7 @@ func seedMeInbox(t *testing.T) http.Handler {
 	if replied := reply("The dashboard is under Reports."); replied.Code != http.StatusCreated {
 		t.Fatalf("reply to the direct message: status=%d body=%s", replied.Code, replied.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice"); response.Code != http.StatusCreated {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create CORE: status=%d body=%s", response.Code, response.Body.String())
 	}
 	issue := func(fields map[string]any) map[string]any {

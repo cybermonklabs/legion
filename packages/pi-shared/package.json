@@ -49,6 +49,10 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-intent": {
+      "types": "./src/host-intent.ts",
+      "bun": "./src/host-intent.ts"
+    },
     "./host-agent-registry": {
       "types": "./src/host-agent-registry.ts",
       "bun": "./src/host-agent-registry.ts"
@@ -116,6 +120,10 @@
     "./legion-phase-ops": {
       "types": "./src/legion-phase-ops.ts",
       "bun": "./src/legion-phase-ops.ts"
+    },
+    "./task-report-store": {
+      "types": "./src/task-report-store.ts",
+      "bun": "./src/task-report-store.ts"
     },
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",

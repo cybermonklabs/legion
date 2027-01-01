@@ -2,11 +2,9 @@ import { EVENTS, type OrderEvent, play } from "./events";
 import { mailStart, RIGHTS_STARTS } from "./mail-starts";
 import { STARTS, startAt } from "./starts";
 import { wayOutAlone } from "./way-out";
+import { wayOf } from "./ways";
 import type { World } from "./world";
-
-/** @internal The one start that no event of the search makes: the service refuses the first read of a connection as
- * `bad_request` by a plan, and not for a fault of the library. */
-export const PLANNED_REFUSAL = "a read refused by a plan";
+import { answersWith } from "./world-wire";
 
 const NO_EVENTS: Readonly<Record<string, true>> = { "at the start": true, "all is healed": true };
 
@@ -18,12 +16,24 @@ function plays(world: World, ...order: readonly OrderEvent[]): World {
   return world;
 }
 
+function hasToWait(verb: "receipt" | "refuse", ms: number, ...order: readonly OrderEvent[]): World {
+  const world = plays(startAt("idle"), ...order);
+  const at = wayOf(world, "request", verb);
+  answersWith(world, at, { code: "unavailable", retry_after_ms: ms });
+  return world;
+}
+
+/** @internal No event of the search names these waits. */
+const WAITING_STARTS: Readonly<Record<string, () => World>> = {
+  "a refusal by the library itself that has to wait for a second": () =>
+    hasToWait("refuse", 1_000, "the host takes other modes", "a message for a mode comes live"),
+  "a receipt that has to wait for a minute": () =>
+    hasToWait("receipt", 60_000, "a copy comes live", "the host handles the oldest"),
+};
+
 function begins(start: string): World {
-  if (start === PLANNED_REFUSAL) {
-    const world = plays(startAt("idle"), "the connection breaks");
-    world.service.plan("mail", { answer: "bad_request" });
-    return plays(world, "a connection stands", "mail is answered");
-  }
+  const waiting = WAITING_STARTS[start]?.();
+  if (waiting !== undefined) return waiting;
   const later = RIGHTS_STARTS.find((name) => name === start);
   const world = later === undefined ? undefined : mailStart(later);
   if (world !== undefined) return world;

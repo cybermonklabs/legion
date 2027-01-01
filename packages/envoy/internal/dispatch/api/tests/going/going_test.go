@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -274,21 +275,23 @@ func TestTheNextFrameReadsTwoIndexProbes(t *testing.T) {
 		name string
 		plan json.RawMessage
 	}{{"the next frame's read", custom}, {"the next frame's read under a generic plan", generic}} {
-		for _, relation := range []string{"going_events", "going_requests"} {
+		for _, relation := range []string{"graph_tuples", "going_requests"} {
 			if explaintest.SeqScansRelation(t, planned.plan, relation) {
 				t.Errorf("%s scans %s:\n%s", planned.name, relation, planned.plan)
 			}
 		}
-		probed := map[string]bool{}
+		var probes int
 		for _, scan := range explaintest.IndexScans(t, planned.plan) {
-			if scan.Relation == "going_events" && strings.Contains(scan.Cond, "request_id") {
-				probed[scan.Index] = true
+			if scan.Relation != "graph_tuples" {
+				continue
+			}
+			probes++
+			if scan.Index != "graph_tuples_values" || !strings.Contains(scan.Cond, "from_id") {
+				t.Errorf("%s reads %s on `%s`, want a probe of graph_tuples_values keyed by the run:\n%s", planned.name, scan, scan.Cond, planned.plan)
 			}
 		}
-		for _, index := range []string{"going_events_request_id_sequence_key", "going_events_terminal"} {
-			if !probed[index] {
-				t.Errorf("%s reads no probe of %s keyed by the run:\n%s", planned.name, index, planned.plan)
-			}
+		if probes != 2 {
+			t.Errorf("%s reads graph_tuples %d times, want one probe for the next number and one for the ending:\n%s", planned.name, probes, planned.plan)
 		}
 		for _, node := range explaintest.Nodes(t, planned.plan) {
 			if node.Type == "Aggregate" {
@@ -303,7 +306,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	rig := newGoingRig(t)
 	abandoned := rig.Record(t, "nobody is answering this")
 	rig.Age(t, abandoned.ID, time.Minute, time.Second)
-	api.MaintenancePassForTest(context.Background(), rig.Database.Pool)
+	usecases.MaintenancePassForTest(context.Background(), rig.Database.Pool)
 	if _, state, err := api.ServerReadGoingStreamForTest(rig.Server, context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
 		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
 	}

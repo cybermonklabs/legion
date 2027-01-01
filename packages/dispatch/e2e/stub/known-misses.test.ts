@@ -202,12 +202,12 @@ describe("unknownMisses", () => {
     const asks = knownMisses({
       project: "stub",
       request: `GET //stub/api/v1/issues/CORE-1/asks?document=${document}`,
-      row: "the Plan tab draws its tasks",
+      row: "the Plan view draws its tasks",
     });
     const same = { method: "GET", url: `${origin}/api/v1/issues/CORE-1/asks?document=${document}` };
     const another = { method: "GET", url: `${origin}/api/v1/issues/CORE-1/asks?document=${other}` };
-    expect(unknownMisses([same], asks, "stub", "the Plan tab draws its tasks")).toEqual([]);
-    expect(unknownMisses([another], asks, "stub", "the Plan tab draws its tasks")).toEqual([
+    expect(unknownMisses([same], asks, "stub", "the Plan view draws its tasks")).toEqual([]);
+    expect(unknownMisses([another], asks, "stub", "the Plan view draws its tasks")).toEqual([
       another,
     ]);
   });

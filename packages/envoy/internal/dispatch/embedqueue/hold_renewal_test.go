@@ -24,8 +24,8 @@ import (
 func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "HELD", "HELD-1", "A title behind a long owner lock")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
 	if err != nil || len(rows) != 1 || rows[0].id != "HELD-1" {
@@ -110,8 +110,8 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "TBLK", "TBLK-1", "A title behind a long table lock")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
 	if err != nil || len(rows) != 1 || rows[0].id != "TBLK-1" {
@@ -129,12 +129,10 @@ func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
 	t.Cleanup(func() { releaseTestQueue(t, hold) })
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	deps := Deps{Store: writing, Embedder: &fakeEmbedder{}, Holder: holder}
 
 	table, err := database.Pool.Begin(ctx)
@@ -194,9 +192,9 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "SKIP", "SKIP-1", "A first title")
 	seedIssue(t, database, "SKIP", "SKIP-2", "A second title")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	model := newPlaceEmbedder(configuredIdentity)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: model})
@@ -215,12 +213,10 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -294,10 +290,10 @@ func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "WOWN", "WOWN-1", "An issue whose document a pass windows")
 	seedIssue(t, database, "WOWN", "WOWN-2", "An issue written beside it")
 	document := seedSpec(t, database.Pool, "WOWN", "WOWN-1", "## Summary\n\nThe windowed document.\n")
+	activateTestQueue(t, database)
 	enqueueWindow(t, database.Pool, "document_block", document, "b1", "spec.md\n\nThe windowed document.", "b1")
 	enqueueLegacyFixtures(t, database)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
@@ -333,12 +329,10 @@ func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -386,11 +380,11 @@ func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
 func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.Open(t)
-	activateTestQueue(t, database)
+	database := openBeforeUpkeepSwitch(t)
 	seedIssue(t, database, "CVRH", "CVRH-1", "An issue whose coverage row the refresh holds")
 	seedIssue(t, database, "CVRH", "CVRH-2", "An issue written beside it")
 	recountCounts(t, database)
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	rows, _, err := scanPending(ctx, deps, nil, scanStart)
@@ -409,12 +403,10 @@ func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -471,12 +463,12 @@ func recountBesideAHeldWindow(t *testing.T, owner bool) {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "RWIN", "RWIN-1", "An issue whose document the recount repairs")
 	seedIssue(t, database, "RWIN", "RWIN-2", "An issue whose document a pass windows")
 	free := seedSpec(t, database.Pool, "RWIN", "RWIN-1", "## Summary\n\nThe repaired document.\n") + "#b1"
 	heldDocument := seedSpec(t, database.Pool, "RWIN", "RWIN-2", "## Summary\n\nThe windowed document.\n")
 	held := heldDocument + "#b1"
+	activateTestQueue(t, database)
 	for _, window := range []string{free, held} {
 		mustExec(t, database.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
 		embedRowAs(t, database.Pool, "document_block", window, configuredIdentity)
@@ -509,12 +501,10 @@ func recountBesideAHeldWindow(t *testing.T, owner bool) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the repair's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the repair's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	repair := func(db *store.Store) <-chan error {
 		done := make(chan error, 1)
 		go func() {
@@ -577,9 +567,9 @@ func TestAScanWalksPastAPageOfHeldIssuesRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "WALK", "WALK-1", "A title due first")
 	seedIssue(t, database, "WALK", "WALK-2", "A title due after")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	mustExec(t, database.Pool, `update embedding_queue set next_attempt_at = now() - interval '1 hour' where kind = 'issue' and id = 'WALK-1'`)
 	model := newPlaceEmbedder(configuredIdentity)

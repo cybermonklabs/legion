@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,10 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -698,4 +702,197 @@ func (r *tasksRig) restartAttestation() {
 	for _, c := range r.claims {
 		c.reconnect()
 	}
+}
+
+func TestUncheckedDefaultUpgradeKeepsRunningWorkAndRecoversAfterConfigChange(t *testing.T) {
+	t.Parallel()
+	nats := workflowNATS(t)
+	proof := newLiveProofOn(t, nats)
+	r := newTasksPodRig(t, &proof, false)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
+	dispatchDB, err := pgx.Connect(t.Context(), board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dispatchDB.Close(context.Background()) })
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 2, config.Project{}, nil)
+	r.cfg.DispatchTokenBroker = true
+	r.cfg.DispatchTokenFile = ""
+	client := typedPlanDispatchClient(t, r.cfg)
+	pool := r.st.Pool()
+	recordOutboxWrites(t, pool)
+
+	implementer := dispatch.WorkflowTask{ID: "implementer", Role: "implementer", Type: "implementation", Needs: []string{}}
+	reviewer := dispatch.WorkflowTask{ID: "reviewer", Role: "reviewer", Type: "review",
+		Needs: []string{"implementer"}, Attests: []string{"implementer"}}
+	acceptance := dispatch.WorkflowTask{ID: "acceptance", Role: "acceptance", Type: "review", Agent: "owner",
+		Needs: []string{"implementer"}}
+	checkedAcceptance := acceptance
+	checkedAcceptance.Needs = []string{"reviewer"}
+	legacy, unrelated := r.issues[0].key, r.issues[1].key
+	for _, seed := range []struct {
+		issue string
+		tasks []dispatch.WorkflowTask
+	}{
+		{legacy, []dispatch.WorkflowTask{implementer, acceptance}},
+		{unrelated, []dispatch.WorkflowTask{implementer, reviewer, checkedAcceptance}},
+	} {
+		plan, err := client.PutTaskPlan(t.Context(), seed.issue, workflow.PlanID(seed.issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: seed.tasks,
+		})
+		if err != nil || plan.Source != "default" || len(plan.Tasks) != len(seed.tasks) {
+			t.Fatalf("seed the selected default of %s: %+v, %v", seed.issue, plan, err)
+		}
+	}
+
+	startsOf := func(issue string) int {
+		var starts int
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == claim.RoleImplementer {
+				starts++
+			}
+		}
+		return starts
+	}
+	type runningWork struct {
+		agent   *stepClaimant
+		start   reportTaskIdentity
+		launch  savedTaskLaunch
+		plan    *dispatch.WorkflowPlan
+		process api.OperatorClaim
+		stops   int
+	}
+	requireBinding := func(agent *stepClaimant, start reportTaskIdentity) dispatch.WorkflowSnapshot {
+		t.Helper()
+		view := readTypedPlan(t, client, agent.issue)
+		slot := typedPlanSlot(t, view, "implementer")
+		attempts := slices.DeleteFunc(view.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.TaskKey != slot.Key })
+		if slot.Attempt != start.Run || len(attempts) != 1 || attempts[0].ID != start.Run || !attempts[0].Current ||
+			len(attempts[0].Launches) != 1 {
+			t.Fatalf("Dispatch holds %+v for %s, want one current attempt %s with one launch", attempts, agent.issue, start.Run)
+		}
+		binding := attempts[0].Launches[0]
+		if binding.Number != start.Launch || binding.Session != agent.session || binding.Retired ||
+			binding.EndedAt != nil || binding.ScopeEndedAt != nil {
+			t.Fatalf("Dispatch holds %+v for %s, want the live launch %d to session %s", binding, agent.issue, start.Launch, agent.session)
+		}
+		var id string
+		err := dispatchDB.QueryRow(t.Context(), `select binding_id::text from workflow_run_launches
+			where issue_key = $1 and run_id = $2 and launch = $3`, agent.issue, start.Run, start.Launch).Scan(&id)
+		if err != nil || id != start.BindingID {
+			t.Fatalf("Dispatch's binding ID for %s is %q, %v, want %q", agent.issue, id, err, start.BindingID)
+		}
+		return view
+	}
+	r.boot()
+	r.registerArchitects()
+	var running []runningWork
+	for _, issue := range []string{legacy, unrelated} {
+		r.on(issue)
+		approveTypedPlan(r)
+		agent, start := takeTypedPlanTask(r, "implementer")
+		view := requireBinding(agent, start)
+		if view.Plan == nil || view.Plan.Source != "default" {
+			t.Fatalf("setup of %s selected %+v, want the seeded default plan", issue, view.Plan)
+		}
+		process := r.d.claim(agent.token)
+		launch := launchOfAttempt(t, pool, issue, start.Run)
+		if process.Locator == nil || process.Session != agent.session || process.Generation != launch.generation ||
+			launch.ended || launch.binding != start.BindingID || startsOf(issue) != 1 {
+			t.Fatalf("setup of %s did not leave one live bound implementer: process %+v, launch %+v", issue, process, launch)
+		}
+		running = append(running, runningWork{agent, start, launch, view.Plan, process, processEndsOf(r.rt, agent.token)})
+	}
+	requireRetained := func() {
+		t.Helper()
+		for _, old := range running {
+			agent := old.agent
+			view := requireBinding(agent, old.start)
+			if view.Plan == nil || view.Plan.ID != old.plan.ID || view.Plan.Source != old.plan.Source ||
+				!slices.EqualFunc(view.Plan.Tasks, old.plan.Tasks, func(a, b dispatch.WorkflowTask) bool {
+					return a.ID == b.ID && a.Role == b.Role && a.Agent == b.Agent && slices.Equal(a.Needs, b.Needs) && slices.Equal(a.Attests, b.Attests)
+				}) {
+				t.Fatalf("%s's selected plan changed across restart from %+v to %+v", agent.issue, old.plan, view.Plan)
+			}
+			if launch := launchOfAttempt(t, pool, agent.issue, old.start.Run); launch != old.launch {
+				t.Fatalf("%s's stored launch changed across restart from %+v to %+v", agent.issue, old.launch, launch)
+			}
+			process := r.d.claim(agent.token)
+			if process.ProcessGone || process.Session != old.process.Session || process.Generation != old.process.Generation ||
+				process.Locator == nil || process.Locator.Incarnation != old.process.Locator.Incarnation ||
+				startsOf(agent.issue) != 1 || processEndsOf(r.rt, agent.token) != old.stops {
+				t.Fatalf("%s's original process did not survive: before %+v, after %+v, %d starts and %d stops",
+					agent.issue, old.process, process, startsOf(agent.issue), processEndsOf(r.rt, agent.token))
+			}
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	restartWithDefaults := func(steps string) {
+		t.Helper()
+		template := strings.ReplaceAll(stateGoldenSettingsFile, "LEGION", r.cfg.Project)
+		body := strings.Replace(template, "  "+r.cfg.Project+": {}", "  "+r.cfg.Project+": {default_steps: "+steps+"}", 1)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		loaded, err := config.Load(path, func(string) string { return "" })
+		if err != nil {
+			t.Fatalf("load defaults %s for the restart: %v", steps, err)
+		}
+		r.d.stop()
+		r.cfg.Projects = loaded.Projects
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+		testwait.Eventually(t, "the daemon to finish boot with defaults "+steps, func() bool {
+			return logLine(r.d.logs.String(), "legion daemon started") != ""
+		})
+	}
+	restartWithDefaults("[implementer, acceptance:owner]")
+	requireRetained()
+
+	fresh, _ := r.approvedIssue("New work needs a checked default")
+	r.issues = append(r.issues, walkIssue{key: fresh.Key})
+	r.person(http.MethodPatch, "/api/v1/issues/"+fresh.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	awaitDispatchStatus(t, board.base, fresh.Key, "in_progress")
+	r.workerOf(fresh.Key, claim.RoleArchitect)
+	wantReason := "projects." + r.cfg.Project + ".default_steps: no task checks implementer. Add a task whose attests names implementer."
+	notices := func() []record.Notice { return writtenNotices(t, pool, fresh.Key, "plan-not-taken") }
+	testwait.Eventually(t, "the refusal of the new issue's unchecked default", func() bool { return len(notices()) != 0 })
+	requireOneNotice := func() {
+		t.Helper()
+		if got := notices(); len(got) != 1 || got[0].Role != claim.RoleArchitect || got[0].Reason != wantReason {
+			t.Fatalf("refusal notices for %s = %+v, want one to the architect with reason %q", fresh.Key, got, wantReason)
+		}
+	}
+	requireOneNotice()
+	if view := readTypedPlan(t, client, fresh.Key); view.Plan != nil || startsOf(fresh.Key) != 0 {
+		t.Fatalf("new issue %s with unchecked defaults has plan %+v and %d implementer starts",
+			fresh.Key, view.Plan, startsOf(fresh.Key))
+	}
+	consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", consumernames.DaemonConsumerName(r.cfg.Project, consumernames.DaemonDispatch))
+	if err != nil {
+		t.Fatalf("read the daemon's Dispatch consumer: %v", err)
+	}
+	testwait.Eventually(t, "Dispatch deliveries to be acknowledged before restarting", func() bool {
+		info, err := consumer.Info(t.Context())
+		return err == nil && info.AckFloor.Consumer > 0 && info.NumPending == 0 && info.NumAckPending == 0
+	})
+
+	restartWithDefaults("[implementer, reviewer, acceptance:owner]")
+	testwait.Eventually(t, "the restarted daemon to start the new implementer from its boot read", func() bool {
+		return startsOf(fresh.Key) != 0
+	})
+	r.on(fresh.Key)
+	agent, start := takeTypedPlanTask(r, "implementer")
+	view := requireBinding(agent, start)
+	if view.Plan == nil || view.Plan.Source != "default" || !slices.ContainsFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool {
+		return task.ID == "reviewer" && slices.Equal(task.Attests, []string{"implementer"})
+	}) {
+		t.Fatalf("selected plan after the config change = %+v, want a default whose reviewer attests the implementer", view.Plan)
+	}
+	if starts := startsOf(fresh.Key); starts != 1 {
+		t.Fatalf("%s started %d implementers, want exactly one after restart", fresh.Key, starts)
+	}
+	requireOneNotice()
+	requireRetained()
 }

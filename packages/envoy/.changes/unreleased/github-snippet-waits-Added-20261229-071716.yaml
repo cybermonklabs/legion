@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `/metrics` reports each snippet request's GitHub token-refresh and repository-authority
+  recheck waits separately from access time, with bounded operation labels and histogram
+  counts and buckets for p99, including failed calls and requests waiting for shared work.
+time: 2026-12-29T07:17:16Z
+custom:
+  Issue: github-snippet-waits

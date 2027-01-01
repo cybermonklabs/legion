@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -14,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -128,18 +126,7 @@ func requireRegisters(t *testing.T, pool *store.Pool, schemaVersion int) {
 // its message, word for word.
 func requireFloorRefusal(t *testing.T, err error, schemaVersion int) {
 	t.Helper()
-	if err == nil {
-		t.Fatalf("a process at block schema %d registered while a stored plan needs another issue; want SQLSTATE %s %q",
-			schemaVersion, pgerrcode.CheckViolation, floorRefusal(schemaVersion))
-	}
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the registration at block schema %d failed with %v, which is no Postgres error; want SQLSTATE %s", schemaVersion, err, pgerrcode.CheckViolation)
-	}
-	if refusal.Code != pgerrcode.CheckViolation || refusal.Message != floorRefusal(schemaVersion) {
-		t.Fatalf("the registration at block schema %d failed with SQLSTATE %s %q; want SQLSTATE %s %q",
-			schemaVersion, refusal.Code, refusal.Message, pgerrcode.CheckViolation, floorRefusal(schemaVersion))
-	}
+	requirePgError(t, fmt.Sprintf("the registration at block schema %d", schemaVersion), err, pgerrcode.CheckViolation, floorRefusal(schemaVersion))
 }
 
 var planWriter = model.Actor{Kind: "session", ID: "legion-daemon:LEG"}
@@ -579,15 +566,8 @@ const earlierHeartbeat = `update server_processes set heartbeat_at = now() where
 // requirePgError requires err to be a Postgres error with SQLSTATE code and message, word for word.
 func requirePgError(t *testing.T, what string, err error, code, message string) {
 	t.Helper()
-	if err == nil {
-		t.Fatalf("%s succeeded; want SQLSTATE %s %q", what, code, message)
-	}
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("%s failed with %v, which is no Postgres error; want SQLSTATE %s %q", what, err, code, message)
-	}
-	if refusal.Code != code || refusal.Message != message {
-		t.Fatalf("%s failed with SQLSTATE %s %q; want SQLSTATE %s %q", what, refusal.Code, refusal.Message, code, message)
+	if refusal := store.ReadSQLState(err); !refusal.Is(code) || refusal.PgError().Message != message {
+		t.Fatalf("%s answered %v; want SQLSTATE %s %q", what, err, code, message)
 	}
 }
 

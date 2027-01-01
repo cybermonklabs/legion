@@ -27,7 +27,7 @@ func TestABatchGateThatFindsNoStreamWritesOneLineForItsRead(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	w := client.WindowUntil(nil)
 	for _, batch := range []string{"the batch that reads the stream", "the next batch of the window, which reads nothing"} {
-		if outcome := testwait.Receive(t, batch, w.PublishBatchAsync(t.Context(), internalBatchItems()).Outcome); outcome.Err == nil || outcome.Sent != 0 {
+		if outcome := testwait.Receive(t, batch, w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems())).Outcome); outcome.Err == nil || outcome.Sent != 0 {
 			t.Fatalf("%s: %+v, want it stopped with nothing sent", batch, outcome)
 		}
 	}

@@ -57,12 +57,31 @@ func inboxReplyMatchQuery(source, mark string) string {
 
 var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "replied_at")
 
+const agentVisibility = `(select arg from agent_visibility)`
+
+func agentVisibilityOf(credential string) string {
+	return `,
+	agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
+}
+
 func inboxAgentRootsQuery(roots, replies, match string) string {
-	return roots + `
-	select r.root_id::text, agent.session_id, ` + replies + `, ` + inboxAgentNewestReply +
-		inboxsql.MyAgentRootsWithFacts + `
-	where ` + match + `
-	order by r.root_id`
+	return roots + agentVisibilityOf("$5") + `,
+	matched as materialized (
+		select r.root_id, agent.session_id, ` + replies + ` as replies, ` + inboxAgentNewestReply + ` as newest` +
+		inboxsql.MyAgentRootsWithFacts(agentVisibility) + `
+		where ` + match + `
+	)
+	select root_id::text, session_id, replies, newest from matched
+	order by root_id`
+}
+
+func inboxSeenAgentRootsQuery(roots, replies, match string) string {
+	return inboxAgentRootsQuery(roots, replies, match+` and `+agentRootSeen("r.root_id", agentVisibility))
+}
+
+func agentRootSeen(root, viewer string) string {
+	return `case when ` + access.EveryRowSeen(viewer) + ` then true else exists (
+			select from messages root where root.id = ` + root + ` and ` + access.ConversationClause("root", viewer) + ` offset 0) end`
 }
 
 const (
@@ -71,8 +90,8 @@ const (
 	inboxAgentNewestReply    = `agent.reply_id::text`
 )
 
-var inboxReadAgentThreads = inboxAgentRootsQuery(
-	inboxsql.MyAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
+	inboxsql.MyAgentUnreadRoots(""), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 const inboxReadLockThreads = `
 	select 1 from user_threads
@@ -314,9 +333,9 @@ func (s *Server) markInboxReadUnder(
 //  5. a writer under the revision fence (R23 of this change: the version write, the
 //     block index reconciliation tick and the backfill) takes the document's owner lock, through
 //     lockArtifactOwner or events.LockOwnerRows, then the document's document_block_versions row
-//     `for no key update` (indexOwedDocument, refs' queueStand, graphcensus's
-//     lockBlockDocuments, and a document settlement's lockSettlementFence, which takes it before
-//     the asks the settlement opens are followed), before it writes a node, a tuple or a
+//     `for no key update` (refs' queueStand, graphcensus's lockBlockDocuments, and
+//     lockSettlementFence in the block index's pass and in a document settlement, which takes it
+//     before the asks the settlement opens are followed), before it writes a node, a tuple or a
 //     projection row, so two passes over one document queue at the fence and the one that loses
 //     it has written nothing.
 //
@@ -366,12 +385,11 @@ func (s *Server) markInboxReadUnder(
 // the going_events foreign key takes, appends the frame value tuple and writes the going_events
 // row. No frame takes the revision fence. A run is readable for one hour; then the sweep states it
 // gone in a transaction of its own (goRunGone), in the frame's order: the run's interaction node
-// row `for no key update` (lockGoingRun, which writes the node of a run with no node first, as a
-// frame does), one graphstore.WriteState of that node, and then the delete of the run's
+// row `for no key update` (lockGoingRun), one graphstore.WriteState of that node, and then the delete of the run's
 // going_requests row, whose foreign key cascades to its going_events rows. It deletes no row of
 // graph_nodes or graph_tuples.
 //
-// A write made for a run (store.WithRun, which withinGoingRun puts on a request that names its
+// A write made for a run (store.WithRun, which WithinGoingRun puts on a request that names its
 // run, and which every write phase built for that request carries) adds no statement and no
 // lock: the append graphstore.QueueWrite and graphstore.QueueCaused queue reads, in its own
 // statement, which of the nodes the write marks changed already hold that run's changed_by_run
@@ -396,13 +414,11 @@ func (s *Server) markInboxReadThreads(
 	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
 	ctx := r.Context()
-	if scope.wantsReplyThreads() {
-		credential, err := s.RequestCredentialArgument(r)
-		if err != nil {
-			return 0, nil, err
-		}
-		scope.replyCredential = credential
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		return 0, nil, err
 	}
+	scope.credential = credential
 	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -482,12 +498,12 @@ func readInboxReadThreads(
 	if scope.wantsReplyThreads() {
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
-			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
+			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.credential); err != nil {
 			return read, err
 		}
 	}
 	if scope.wantsAgentThreads() {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark)
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark, scope.credential)
 		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, args); err != nil {
 			return read, err
 		}

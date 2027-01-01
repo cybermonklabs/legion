@@ -41,7 +41,11 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, event := range []going.Event{going.Text(marker), going.Item(going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key})} {
+		hit := going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key}
+		if err := api.ServerRecordGoingSourcesForTest(f.Served, ctx, asked.ID, []going.Hit{hit}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range []going.Event{going.Text(marker), going.Item(hit)} {
 			if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, asked.ID, event); err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +94,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 						contract.Hold(t, route, response)
 						frames = apitest.DecodeBody[apigraph.ReferencesV2ForTest](t, response).Node.Frames
 					} else {
-						frames = apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node.Frames
+						frames = apitest.DecodeBody[apigraph.GraphReferencesReadForTest](t, response).Node.Frames
 					}
 					if last := len(frames) - 1; trees && last >= 0 {
 						ending := frames[last]

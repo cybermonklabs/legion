@@ -256,7 +256,7 @@ func (w *heldStopWatcher) Stop() error {
 func emptyKeyList(bucket string) *testnats.PipeServer {
 	return testnats.NewPipeServer(func(subject string) (string, bool) {
 		if subject == "$JS.API.STREAM.INFO.KV_"+bucket {
-			return `{"total":0,"state":{"messages":0,"first_seq":0,"last_seq":0},"cluster":{"leader":"stand-in"}}`, true
+			return `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_` + bucket + `"},"total":0,"state":{"messages":0,"first_seq":0,"last_seq":0},"cluster":{"leader":"stand-in"}}`, true
 		}
 		return `{"error":{"code":503,"description":"the stand-in answers only the list of the bucket's keys"}}`, true
 	})

@@ -6,19 +6,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
@@ -39,14 +44,30 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 	f.Decline(t, declined, new("Keep the queue here."))
 	comment := f.Comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
 	message := f.Message(t, map[string]any{"body": "The private queue needs a vacuum."}, "alice")
+	direct := f.Write(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+		map[string]any{"body": "Which queue is next?", "delivery": "btw"}, "alice")
 	f.PublishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
 
+	const inTheProject, ofNobody, nowhere = "a session placed in the project", "a session placed nowhere and tied to nobody", "a session placed nowhere"
 	for _, reader := range []struct {
-		login string
-		want  int
-	}{{"alice", 5}, {"bob", 0}} {
-		t.Run(reader.login, func(t *testing.T) {
+		login, session string
+		want           int
+	}{
+		{"alice", inTheProject, 6},
+		{"bob", inTheProject, 0},
+		{"alice", ofNobody, 0},
+		{"bob", ofNobody, 0},
+		{"alice", nowhere, 6},
+		{"bob", nowhere, 1},
+	} {
+		t.Run(reader.login+" of "+reader.session, func(t *testing.T) {
+			switch reader.session {
+			case ofNobody:
+				placeAnswersSessionNowhere(t, f)
+			case nowhere:
+				tieAnswersSession(t, f)
+			}
 			read := func(t *testing.T, path string) *httptest.ResponseRecorder {
 				t.Helper()
 				return apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, reader.login)
@@ -83,9 +104,13 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 						}
 					}
 				}
-				for _, id := range []string{issueAsk, docAsk, declined, comment, message} {
+				ids := []string{direct}
+				if reader.login == "alice" {
+					ids = []string{issueAsk, docAsk, declined, comment, message, direct}
+				}
+				for _, id := range ids {
 					if !got[id] {
-						t.Errorf("member did not get item %s", id)
+						t.Errorf("%s did not get item %s", reader.login, id)
 					}
 				}
 			})
@@ -97,6 +122,9 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
 	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
+	if _, err := access.TieSession(t.Context(), f.Database.Pool, apitest.AnswersSession, "bob", access.ProofHeld); err != nil {
+		t.Fatal(err)
+	}
 	token := apitest.MintPersonalToken(t, f.Handler, "alice", "answers-reader", nil).Token
 	cursor := f.List(t, apitest.AnswersSession, "").Cursor
 	const words = "Review the transfer with me."
@@ -162,37 +190,114 @@ func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing
 	}
 }
 
-func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
+func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewAsOfRig(t)
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
-	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
-	testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
-	f.Route(t, "session:"+apitest.AnswersSession)
-	ask := f.Ask(t, apitest.AnswersSession, "Which database backs the private queue?")
-	f.Answer(t, ask, []string{"Postgres"}, "Postgres", nil)
-	f.Comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
-	f.Message(t, map[string]any{"body": "The private queue needs a vacuum."}, "alice")
-	makeAnswersProjectPrivate(t, f)
-	rig.Settle(t)
-	cut := apitest.DatabaseCut(t, f.Database)
-	f.PublishOutboxItself(t)
-
-	target := testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", cut)
-	member := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, "alice")
-	if absent := member.Header().Get(contracts.DispatchAsOfAbsentHeader); member.Code != http.StatusOK ||
-		absent != "/items,/total" {
-		t.Fatalf("member's read: status=%d absent=%q body=%s, want publication unknown", member.Code, absent, member.Body)
+	f := testserver.NewAnswersFixture(t)
+	for _, login := range []string{"alice", "bob"} {
+		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
 	}
-	for _, at := range []asof.Cut{cut, apitest.DatabaseCut(t, f.Database)} {
-		nonmember := apitest.DispatchRequest(t, f.Handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", at), nil, "bob")
-		if absent := nonmember.Header().Get(contracts.DispatchAsOfAbsentHeader); nonmember.Code != http.StatusOK || absent != "" {
-			t.Fatalf("nonmember at %s: status=%d absent=%q body=%s, want an empty list", at, nonmember.Code, absent, nonmember.Body)
+	f.Route(t, "session:"+apitest.AnswersSession)
+	cursor := f.List(t, apitest.AnswersSession, "").Cursor
+	f.Comment(t, map[string]any{"body": "The public queue needs an index."}, "alice")
+	f.PublishOutbox(t)
+	read := func(login string) func(t *testing.T, path string) *httptest.ResponseRecorder {
+		return func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, login)
 		}
-		list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, nonmember)
-		if list.Items == nil || len(list.Items) != 0 || list.Total != 0 {
-			t.Fatalf("nonmember at %s: %s, want an empty list", at, nonmember.Body)
+	}
+	apitest.CreateInteractionIssue(t, f.Handler, "HID", "A project of its own", "The issue's spec.")
+	apitest.SeedExec(t, f.Database, "record the session", `insert into agent_sessions (id) values ($1) on conflict do nothing`, apitest.AnswersSession)
+	makeProjectPrivate(t, f, "HID")
+	for _, login := range []string{"alice", "bob"} {
+		t.Run("before the session is placed "+login, func(t *testing.T) {
+			checkAnswerAccessReads(t, apitest.AnswersSession, cursor, read(login), 1, nil)
+		})
+	}
+	apitest.SeedExec(t, f.Database, "place the session in the private project",
+		`insert into session_projects (session_id, project_key) values ($1, 'HID')`, apitest.AnswersSession)
+	for login, want := range map[string]int{"alice": 1, "bob": 0} {
+		t.Run("once it is placed "+login, func(t *testing.T) {
+			checkAnswerAccessReads(t, apitest.AnswersSession, cursor, read(login), want, nil)
+		})
+		viewer, err := api.ServerViewerOfForTest(f.Served, t.Context(), model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true})
+		if err != nil {
+			t.Fatalf("resolve the viewer of %s: %v", login, err)
 		}
+		t.Run("the list itself judges the session "+login, func(t *testing.T) {
+			items, err := sessionanswers.List(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, time.Now().Add(-time.Hour), false)
+			if err != nil || len(items) != want {
+				t.Fatalf("the list gives %s %d items (%v), want %d: %+v", login, len(items), err, want, items)
+			}
+		})
+		t.Run("the changes themselves judge the session "+login, func(t *testing.T) {
+			after, err := sessionanswers.ParseCursor(cursor)
+			if err != nil {
+				t.Fatalf("parse the cursor %q: %v", cursor, err)
+			}
+			newest, _ := f.NewestEvent(t)
+			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false)
+			if err != nil || len(change.Changed) != want {
+				t.Fatalf("the changes give %s %d items (%v), want %d: %+v", login, len(change.Changed), err, want, change.Changed)
+			}
+		})
+	}
+}
+
+func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
+	t.Parallel()
+	for placed, outsiders := range map[string][]string{
+		"a session placed in the project": {},
+		"a session placed nowhere":        {"Which queue is next?"},
+	} {
+		t.Run(placed, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
+			f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
+			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
+			f.Route(t, "session:"+apitest.AnswersSession)
+			ask := f.Ask(t, apitest.AnswersSession, "Which database backs the private queue?")
+			f.Answer(t, ask, []string{"Postgres"}, "Postgres", nil)
+			f.Comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
+			f.Message(t, map[string]any{"body": "The private queue needs a vacuum."}, "alice")
+			f.Write(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+				map[string]any{"body": "Which queue is next?", "delivery": "btw"}, "alice")
+			makeAnswersProjectPrivate(t, f)
+			if len(outsiders) != 0 {
+				placeAnswersSessionNowhere(t, f)
+				tieAnswersSession(t, f)
+			}
+			rig.Settle(t)
+			cut := apitest.DatabaseCut(t, f.Database)
+			f.PublishOutboxItself(t)
+
+			read := func(login string, at asof.Cut) []string {
+				t.Helper()
+				answer := apitest.DispatchRequest(t, f.Handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", at), nil, login)
+				if absent := answer.Header().Get(contracts.DispatchAsOfAbsentHeader); answer.Code != http.StatusOK || absent != "" {
+					t.Fatalf("%s at %s: status=%d absent=%q body=%s, want a list with nothing absent", login, at, answer.Code, absent, answer.Body)
+				}
+				list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answer)
+				if list.Items == nil || list.Total != len(list.Items) {
+					t.Fatalf("%s at %s: %s, want a list and its own total", login, at, answer.Body)
+				}
+				texts := []string{}
+				for _, item := range list.Items {
+					texts = append(texts, item.Text)
+				}
+				slices.Sort(texts)
+				return texts
+			}
+			members := []string{"Postgres", "The private queue needs a vacuum.", "The private queue needs an index.", "Which queue is next?"}
+			if got := read("alice", cut); !slices.Equal(got, members) {
+				t.Fatalf("the member reads %q, want %q", got, members)
+			}
+			for _, at := range []asof.Cut{cut, apitest.DatabaseCut(t, f.Database)} {
+				if got := read("bob", at); !slices.Equal(got, outsiders) {
+					t.Fatalf("the nonmember reads %q at %s, want %q", got, at, outsiders)
+				}
+			}
+		})
 	}
 }
 
@@ -200,12 +305,17 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAsOfRig(t)
 	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served}
-	testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
+	for _, login := range []string{"alice", "bob"} {
+		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
+	}
+	apitest.SeedExec(t, f.Database, "record the session that reads its answers", `insert into agent_sessions (id) values ($1)`, apitest.AnswersSession)
+	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	apitest.SeedExec(t, f.Database, "a comment on one session's file, delivered to another session", `
 		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
 		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
 		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.AnswersSession))
+	f.PublishedRecipient(t, "comment.created", comment, apitest.AnswersSession)
 	rig.Settle(t)
 	target := testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", apitest.DatabaseCut(t, f.Database))
 	requireListed := func(when, login string, want int) {
@@ -218,10 +328,64 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 	requireListed("before the file's session is placed", "bob", 1)
 	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "A project made after the cut", "The issue's spec.")
 	makeProjectPrivate(t, f, "LATER")
+	requireListed("once the later project is private", "bob", 1)
 	apitest.SeedExec(t, f.Database, "place the file's session in the later project",
 		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, apitest.ConversationSession)
 	requireListed("once the file's session works in a later private project", "bob", 0)
 	requireListed("once the file's session works in a later private project", "alice", 1)
+}
+
+func TestATokenWithoutAPersonFindsAHiddenAgentsAnswersAsThoseOfAnAgentWithoutARecord(t *testing.T) {
+	t.Parallel()
+	const hidden, unknown = apitest.AnswersSession, apitest.AnswersOther
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Public deploys", "The issue's spec.")
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
+	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "The hidden agent's project", "The issue's spec.")
+	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+	cursor := f.List(t, unknown, "").Cursor
+	comment := f.Comment(t, map[string]any{"body": "The deploy is done."}, "alice")
+	apitest.SeedExec(t, f.Database, "the comment, delivered to both agents", `
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations)
+		select issue_key, 1000, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text, $3::text]
+		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(hidden), contracts.LegacyAgentSubject(unknown))
+	apitest.SeedExec(t, f.Database, "both agents as that event's recipients", `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select e.id, $2, agent, $3, 1, true, false, e.created_at
+		from events e cross join unnest(array[$4::text, $5::text]) agent
+		where e.issue_key = $1 and e.seq = 1000`, issue.Key, model.RecipientKindSession, model.RecipientReasonPublished, hidden, unknown)
+	rig.Settle(t)
+	cut := apitest.DatabaseCut(t, f.Database)
+	read := func(t *testing.T, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.AgentRequest(t, f.Handler, http.MethodGet, path, nil, "agent-token")
+	}
+	requireListed := func(when, agent string, want int) {
+		t.Helper()
+		requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+			t.Helper()
+			if items[0].ID != comment {
+				t.Errorf("%s %s lists %+v, want the comment %s", agent, when, items[0], comment)
+			}
+		}
+		checkAnswerAccessReads(t, agent, cursor, read, want, requireComment)
+		path := testserver.WithAsOf(t, "/api/v1/agents/"+agent+"/answers", cut)
+		past := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, path+" "+when, read(t, path), http.StatusOK))
+		if past.Total != want || len(past.Items) != want {
+			t.Errorf("%s %s lists %+v of %d, want %d", path, when, past.Items, past.Total, want)
+		}
+	}
+	for _, agent := range []string{hidden, unknown} {
+		requireListed("while every project is public", agent, 1)
+	}
+	makeProjectPrivate(t, f, "LATER")
+	apitest.SeedExec(t, f.Database, "place the hidden agent in the private project",
+		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, hidden)
+	for _, agent := range []string{hidden, unknown} {
+		requireListed("while a project is private", agent, 0)
+	}
+	apitest.SeedExec(t, f.Database, "put the unknown agent on record", `insert into agent_sessions (id) values ($1)`, unknown)
+	requireListed("once the agent is on record", unknown, 1)
 }
 
 func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) {
@@ -229,6 +393,7 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 	f := testserver.NewAnswersFixture(t)
 	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
 	token := apitest.MintPersonalToken(t, f.Handler, "alice", "conversation-answers", nil).Token
+	facts.LetRowsDiffer(t, f.Database.Pool)
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	makeAnswersProjectPrivate(t, f)
 	cursor := f.List(t, apitest.ConversationSession, "").Cursor
@@ -255,6 +420,7 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 			union all
 			select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
 		) written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
+	f.CatchUpAnswers(t)
 
 	checkAnswerAccessReads(t, apitest.ConversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return apitest.BearerTokenRequest(t, f.Handler, http.MethodGet, path, token, nil)
@@ -287,6 +453,7 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
 		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
 		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.ConversationSession))
+	f.CatchUpAnswers(t)
 
 	requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		t.Helper()
@@ -302,6 +469,24 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 func makeAnswersProjectPrivate(t *testing.T, f *testserver.AnswersFixture) {
 	t.Helper()
 	makeProjectPrivate(t, f, "ANS")
+}
+
+func placeAnswersSessionNowhere(t *testing.T, f *testserver.AnswersFixture) {
+	t.Helper()
+	for _, forget := range []string{
+		`delete from session_projects where session_id = $1`,
+		`delete from session_reached_projects where session_id = $1`,
+		`delete from agent_sessions where id = $1`,
+	} {
+		apitest.SeedExec(t, f.Database, "place the session nowhere", forget, apitest.AnswersSession)
+	}
+}
+
+func tieAnswersSession(t *testing.T, f *testserver.AnswersFixture) {
+	t.Helper()
+	if _, err := access.TieSession(t.Context(), f.Database.Pool, apitest.AnswersSession, "bob", access.ProofHeld); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func makeProjectPrivate(t *testing.T, f *testserver.AnswersFixture, key string) {

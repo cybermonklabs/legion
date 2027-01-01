@@ -27,7 +27,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/references"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.IssueReferencesRead{}, Params: issueReferencesQuery{},
+		Status: http.StatusOK, Response: IssueReferencesRead{}, Params: issueReferencesQuery{},
 		Also: []core.RouteAnswer{
 			{Status: http.StatusOK, Body: issueReferenceCounts{}},
 			{Status: http.StatusOK, Body: core.Page[referenceDisclosureRow]{}},

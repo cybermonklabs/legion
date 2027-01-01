@@ -39,6 +39,8 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	rooted := rig.Issue(t, apitest.BrokerTestProject, "Work whose tree is no text", nil)
 	hiddenAsk := apitest.CreateReferenceAPIAsk(t, rig.Handler, hidden, "Which way does the hidden work go?").ID
 	seenAsk := apitest.CreateReferenceAPIAsk(t, rig.Handler, seen, "Which way does the visible work go?").ID
+	hiddenDocument := testserver.CreateProjectDocument(t, rig.Handler, apitest.PrivateTestProject, "hidden.md", "Hidden").ID
+	seenDocument := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "seen.md", "Seen").ID
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, moved, legion.FieldTree, fmt.Sprintf(`%q`, hidden), at.Add(-2*time.Hour))
 	for index, row := range []struct{ issue, field, value string }{
@@ -60,6 +62,8 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 		{seen, legion.FieldSlot, `1`},
 		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "ask", "ask": %q}`, hiddenAsk)},
 		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "ask", "ask": %q, "unknownMember": %q}`, seenAsk, hidden)},
+		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "gate", "artifactId": %q, "gateVersion": 2}`, hiddenDocument)},
+		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "gate", "artifactId": %q, "gateVersion": 2}`, seenDocument)},
 		{seen, legion.ClaimFieldPrefix + "implementer", `"running"`},
 		{seen, legion.InTurnFieldPrefix + "implementer", `true`},
 		{seen, "unknown_field", fmt.Sprintf(`{"issue": %q}`, hidden)},
@@ -107,7 +111,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 		t.Errorf("the route changes the answer of a member of both projects: %s, want %s", body, public)
 	}
 	body, answer := read("", false)
-	for _, named := range []string{hidden, otherHidden, hiddenAsk, "[" + apitest.PrivateTestProject + "]", "some_new_field"} {
+	for _, named := range []string{hidden, otherHidden, hiddenAsk, hiddenDocument, "[" + apitest.PrivateTestProject + "]", "some_new_field"} {
 		if strings.Contains(body, named) {
 			t.Errorf("the route names %s to a reader outside its project: %s", named, body)
 		}
@@ -120,7 +124,8 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 		fmt.Sprintf(`admission {"active":[%[1]q],"blocked":[{"issue":%[1]q}],"cap":2,"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}},"waiting":[%[1]q]}`, seen),
 		fmt.Sprintf(`admission {"active":[%q],"cap":2}`, seen),
 		`phase "testing"`, `phase null`, `tree null`, fmt.Sprintf(`tree %q`, seen), `tree null`, `tree null`, `slot 1`,
-		`waiting_on null`, fmt.Sprintf(`waiting_on {"ask":%q,"kind":"ask"}`, seenAsk), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
+		`waiting_on null`, fmt.Sprintf(`waiting_on {"ask":%q,"kind":"ask"}`, seenAsk),
+		`waiting_on null`, fmt.Sprintf(`waiting_on {"artifactId":%q,"gateVersion":2,"kind":"gate"}`, seenDocument), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("the route gives a reader outside\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

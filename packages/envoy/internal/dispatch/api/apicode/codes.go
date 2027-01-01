@@ -85,9 +85,7 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError avoids a selector named Internal: the leak guard's private-host rule
-	// (.github/private-names.toml, private_host_rule) reads that selector followed by a method
-	// call as a host under the internal domain and refuses the push.
+	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -209,12 +207,12 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream.")
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it starts no new work and takes no new subscription to Dispatch's event stream.")
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
 
 	//carry:part documents_codes.go
-	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it, a plan-document write could not lock the plan holder's changing issue in time, or a v1 plan-document write finds that the plan holder or its authority is no longer current. A stale-mark answer carries the current state.")
+	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
@@ -319,6 +317,8 @@ var (
 
 var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound, "No /api/v2 route serves the method and path; GET /api/v2 lists every route.")
+
+	APIRouteEnded = v2Only("API_ROUTE_ENDED", http.StatusGone, "/api/v2 had a route for the method and path and has it no longer; the answer names the route that took its place, if one did.")
 
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest, "A log's after or before does not have the form of the log's position, or after is beyond the last position written; the error names the parameter and the position.")
 	//carry:part legion_codes.go

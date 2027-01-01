@@ -15,6 +15,7 @@ var RoutePostV1IssuesKeyNodesIdPointers = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).writePointer(arg0, arg1)
 	},
+	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/nodes/{id}/pointers"),
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
 	Shape: core.RouteShape{

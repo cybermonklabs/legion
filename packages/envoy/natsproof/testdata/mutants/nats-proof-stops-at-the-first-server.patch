@@ -3,8 +3,8 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -171,6 +171,9 @@
- 	}
+@@ -177,6 +177,9 @@
+ 	causes = append(undeclared, causes...)
  	if r.complete {
  		for _, name := range servers {
 +			if len(r.found) > 0 {

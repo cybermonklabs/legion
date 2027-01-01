@@ -13,7 +13,7 @@ func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *sett
 	var err error
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
-	boot.CreateHeldPlanFields, err = strictOnOffSetting(env, "DISPATCH_CREATE_HELD_PLAN_FIELDS")
+	boot.CreateHeldPlanFields, err = settingOn(env, "DISPATCH_CREATE_HELD_PLAN_FIELDS")
 	problems.invalid("DISPATCH_CREATE_HELD_PLAN_FIELDS", err)
 	return boot
 }

@@ -160,6 +160,77 @@ func driveSlowReads(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, 
 	return at
 }
 
+func driveOpenReads(t *testing.T, fake *clocktest.Fake, start time.Time, limit, delay time.Duration, sent func(read int, at time.Time, limit time.Duration)) (answered time.Time, reads int) {
+	t.Helper()
+	at, answered := start, start.Add(delay)
+	for read := 1; ; read++ {
+		sent(read, at, limit)
+		at = at.Add(limit)
+		if !at.Before(answered) {
+			fake.Set(answered)
+			return answered, read
+		}
+		limit = min(2*limit, RequestTimeout)
+		fake.Set(at)
+	}
+}
+
+func TestAReadSentAgainTakesTheFirstAnswerOfAnyOfItsSends(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		firstEnds  error
+		firstAfter time.Duration
+		delay      time.Duration
+		sends      int
+	}{
+		{"each send answered after 1 s", nil, 0, time.Second, 2},
+		{"each send answered after 4 s", nil, 0, 4 * time.Second, 3},
+		{"each send answered after 8 s", nil, 0, 8 * time.Second, 4},
+		{"the first send lost and each later one answered after 4 s", nats.ErrTimeout, time.Hour, 4 * time.Second, 4},
+		{"the first send given up after the second was sent", nats.ErrTimeout, time.Second, 4 * time.Second, 4},
+		{"the first send ended by a reconnect after the second was sent", ErrReconnecting, time.Second, 4 * time.Second, 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, end := context.WithCancel(withReadLimit(context.Background()))
+				defer end()
+				var sent atomic.Int32
+				read := func() (int, error) {
+					send := int(sent.Add(1))
+					if send == 1 && row.firstEnds != nil {
+						select {
+						case <-time.After(row.firstAfter):
+						case <-ctx.Done():
+						}
+						return 0, row.firstEnds
+					}
+					time.Sleep(row.delay)
+					return send, nil
+				}
+				began := time.Now()
+				got, err := readAgain(ctx, slog.New(slog.DiscardHandler), "SLOW STREAM.INFO", readLimitOf(ctx), read)
+				counts, want := 1, row.delay
+				if row.firstEnds != nil {
+					counts, want = 2, firstReadLimit+bucketAppliedInterval+row.delay
+				}
+				if took := time.Since(began); err != nil || got != counts || took != want {
+					t.Errorf("the read took the answer of send %d after %s (%v), want that of send %d after %s", got, took, err, counts, want)
+				}
+				if sends := int(sent.Load()); sends != row.sends {
+					t.Errorf("the read was sent %d times, want %d", sends, row.sends)
+				}
+				if _, err := readAgain(ctx, slog.New(slog.DiscardHandler), "SLOW STREAM.INFO", readLimitOf(ctx), read); err != nil {
+					t.Errorf("the next read = %v, want it answered", err)
+				}
+				if sends := int(sent.Load()) - row.sends; sends != 1 {
+					t.Errorf("the next read was sent %d times, want once: the first one's answer set its limit above the delay", sends)
+				}
+			})
+		})
+	}
+}
+
 func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -175,12 +246,14 @@ func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 		t.Fatalf("readDelay %s must lie between the first read limit %s and RequestTimeout %s for this row to hold anything", readDelay, firstReadLimit, RequestTimeout)
 	}
 	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, slow, config) })
-	driveSlowReads(t, fake, slow.began, opened.ended, start, readDelay, 1)
+	driveOpenReads(t, fake, start, firstReadLimit, readDelay, func(read int, at time.Time, limit time.Duration) {
+		readAt(t, fake, slow.began, opened.ended, at, limit, fmt.Sprintf("lookup %d", read))
+	})
 	if _, err := opened.await(t, "the start to open the bucket once a lookup was answered"); err != nil {
 		t.Fatalf("a start whose every lookup is answered %s late = %v, want it to open the bucket", readDelay, err)
 	}
 	if lookups := slow.lookups.Load(); lookups < 2 {
-		t.Fatalf("lookups sent = %d, want the ones the first limits cut and the one that was waited for", lookups)
+		t.Fatalf("lookups sent = %d, want the one that was answered late and one sent before its answer", lookups)
 	}
 }
 
@@ -386,8 +459,55 @@ func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 		}
 		return struct{}{}, nil
 	})
-	answeredAt := driveSlowReads(t, fake, reads.began, steps.ended, start, reads.delay, 2)
+	answeredAt, _ := driveOpenReads(t, fake, start, firstReadLimit, reads.delay, func(read int, at time.Time, limit time.Duration) {
+		readAt(t, fake, reads.began, steps.ended, at, limit, fmt.Sprintf("read %d of the first step", read))
+	})
+	readAt(t, fake, reads.began, steps.ended, answeredAt, 3*reads.delay, "the leader wait's read")
+	fake.Set(answeredAt.Add(reads.delay))
 	if _, err := steps.await(t, "the two steps to end once the leader was read"); err != nil {
 		t.Fatalf("%v after %s", err, answeredAt.Sub(start))
+	}
+}
+
+func TestARefusedResendEndsTheWaitOnlyWithNoEarlierSendOpen(t *testing.T) {
+	t.Parallel()
+	for _, refusal := range []error{ErrReconnecting, nats.ErrReconnectBufExceeded} {
+		for _, row := range []struct {
+			name      string
+			firstTook time.Duration
+			firstErr  error
+			want      time.Duration
+			wantErr   error
+			sends     int32
+		}{
+			{"the first send is answered later", time.Second, nil, time.Second, nil, 2},
+			{"the first send has ended", 100 * time.Millisecond, nats.ErrTimeout, 100*time.Millisecond + bucketAppliedInterval, refusal, 2},
+			{"the first send ends later without an answer", time.Second, nats.ErrTimeout, time.Second + bucketAppliedInterval, nil, 3},
+		} {
+			t.Run(refusal.Error()+", "+row.name, func(t *testing.T) {
+				testwait.Bubble(t, func(t testing.TB) {
+					ctx := withReadLimit(context.Background())
+					var sent atomic.Int32
+					began := time.Now()
+					_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "REFUSED STREAM.INFO", readLimitOf(ctx), func() (int, error) {
+						switch send := int(sent.Add(1)); send {
+						case 1:
+							time.Sleep(row.firstTook)
+							return send, row.firstErr
+						case 2:
+							return 0, refusal
+						default:
+							return send, nil
+						}
+					})
+					if took := time.Since(began); took != row.want || !errors.Is(err, row.wantErr) {
+						t.Errorf("the read ended after %s with %v, want %s and %v", took, err, row.want, row.wantErr)
+					}
+					if sends := sent.Load(); sends != row.sends {
+						t.Errorf("the read was sent %d times, want %d", sends, row.sends)
+					}
+				})
+			})
+		}
 	}
 }

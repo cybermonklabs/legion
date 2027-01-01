@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -53,34 +54,40 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 	}
 }
 
-func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T) {
-	for _, filled := range []bool{false, true} {
-		t.Run(fmt.Sprint(filled), func(t *testing.T) {
-			database, _ := openSessionTuplesStore(t)
-			if filled {
-				changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
-			}
-			sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
-				t.Fatalf("first use with 14000 tuples: %v", err)
-			}
-			projectCtx, cancelProject := context.WithTimeout(t.Context(), time.Second)
-			defer cancelProject()
-			settled, err := RecordSessionUse(projectCtx, database.Pool, SessionUse{Session: "crowded", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true})
-			if err != nil || !settled {
-				t.Fatalf("first project with 14000 tuples: settled=%t error=%v", settled, err)
-			}
-			if !sessionTupleMarked(t, database, "crowded") {
-				t.Fatal("large first placement committed without its mark")
-			}
-			if got := drainSessionTupleTest(t, database, "crowded", 100); got != 14000 {
-				t.Fatalf("walk updated %d tuples, want 14000", got)
-			}
-			requireSessionTupleProject(t, database, "crowded", "ALPHA")
-		})
+//nolint:paralleltest // each use of its session must commit within 1 s of real time, a wall-clock bound the load of parallel tests could push past.
+func TestSessionTuplesProof01LargeSessionCommitsBeforeFill(t *testing.T) {
+	requireLargeSessionCommits(t, false)
+}
+
+//nolint:paralleltest // each use of its session must commit within 1 s of real time, a wall-clock bound the load of parallel tests could push past.
+func TestSessionTuplesProof01LargeSessionCommitsAfterFill(t *testing.T) {
+	requireLargeSessionCommits(t, true)
+}
+
+func requireLargeSessionCommits(t *testing.T, filled bool) {
+	database, _ := openSessionTuplesStore(t)
+	if filled {
+		changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 	}
+	sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
+		t.Fatalf("first use with 14000 tuples: %v", err)
+	}
+	projectCtx, cancelProject := context.WithTimeout(t.Context(), time.Second)
+	defer cancelProject()
+	settled, err := RecordSessionUse(projectCtx, database.Pool, SessionUse{Session: "crowded", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true})
+	if err != nil || !settled {
+		t.Fatalf("first project with 14000 tuples: settled=%t error=%v", settled, err)
+	}
+	if !sessionTupleMarked(t, database, "crowded") {
+		t.Fatal("large first placement committed without its mark")
+	}
+	if got := drainSessionTupleTest(t, database, "crowded", 100); got != 14000 {
+		t.Fatalf("walk updated %d tuples, want 14000", got)
+	}
+	requireSessionTupleProject(t, database, "crowded", "ALPHA")
 }
 
 func TestASessionTupleStepEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
@@ -329,13 +336,13 @@ func TestSessionTuplesStepRequiresPositiveTestRows(t *testing.T) {
 func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
 	database := openTestStore(t)
 	changeRow(t, database, `insert into session_tuple_marks(session_id) values('server-only')`)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Open: true})
 	for _, query := range []string{`select * from session_tuple_marks`, `update session_tuple_marks set done=1`, `delete from session_tuple_marks`, `insert into session_tuple_marks(session_id) values('request')`} {
-		if _, err := request.Exec(ctx, query); !ReadSQLState(err).Is("42501") {
+		if _, err := request.Exec(ctx, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Fatalf("request %s: %v, want 42501", query, err)
 		}
 	}

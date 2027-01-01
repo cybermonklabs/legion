@@ -22,7 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -175,7 +175,7 @@ func TestAnAnswerReadWithTreesKeepsTheBytesOfItsFrames(t *testing.T) {
 				var frames []model.GraphFrame
 				switch read.route {
 				case "":
-					frames = apitest.DecodeBody[core.GraphReferencesReadForTest](t, answer).Node.Frames
+					frames = apitest.DecodeBody[graph.GraphReferencesReadForTest](t, answer).Node.Frames
 				case "GET /api/v2/references":
 					frames = apitest.DecodeBody[graph.ReferencesV2ForTest](t, answer).Node.Frames
 				default:

@@ -15,7 +15,8 @@ export interface Flight {
   isServed: boolean;
   isSettled: boolean;
   isPutOff: boolean;
-  isFromBeforeRestore: boolean;
+  putOffAfter?: number;
+  isSlowLook: boolean;
   served: RoleAnswer | undefined;
   servedAt?: number;
   turn?: number;
@@ -23,12 +24,16 @@ export interface Flight {
 
 const HOLDING: readonly Verb[] = ["claim", "read", "release"];
 const OPEN_MS = 5_000;
-const SETTLES_MS = 5_000;
+export const SETTLES_MS = 5_000;
+export const SETTLES_AT_END_MS = 10_000;
 
 export const asksWho = ({ request }: Flight): boolean => HOLDING.includes(request.verb);
 
 export const epochOf = ({ request }: Flight): bigint | undefined =>
   "holder_epoch" in request.request ? request.request.holder_epoch : undefined;
+
+const isAnswered = ({ served, isSettled, isPutOff }: Flight): boolean =>
+  served !== undefined && isSettled && !isPutOff;
 
 export class Calls {
   readonly all: Flight[] = [];
@@ -50,7 +55,7 @@ export class Calls {
       isServed: false,
       isSettled: false,
       isPutOff: false,
-      isFromBeforeRestore: false,
+      isSlowLook: false,
       served: undefined,
     };
     this.all.push(flight);
@@ -89,15 +94,29 @@ export class Calls {
     return !isServed && !isSettled;
   }
 
-  isAskedAfter({ sentAt: claimedAt }: Flight): boolean {
-    return this.of("read").some(({ served, isSettled, isPutOff, sentAt }) => {
-      const isAnswered = served !== undefined && isSettled && !isPutOff;
-      return isAnswered && sentAt - claimedAt >= SETTLES_MS;
+  isAskedAfter({ sentAt: claimedAt }: Flight, margin = SETTLES_MS): boolean {
+    const isLater = ({ sentAt }: Flight) => sentAt - claimedAt >= margin;
+    return this.of("read").some((read) => isAnswered(read) && isLater(read));
+  }
+
+  claimsOut(margin: number): Flight[] {
+    const shown = [...this.of("read"), ...this.of("claim")].filter(isAnswered);
+    return this.of("claim").filter((claim) => {
+      const { putOffAfter = Number.POSITIVE_INFINITY } = claim;
+      const isPast = ({ id, sentAt }: Flight) =>
+        sentAt - claim.sentAt >= margin || id > putOffAfter;
+      return !isAnswered(claim) && !shown.some(isPast);
     });
   }
 
   areClaimsSettled(): boolean {
     return this.of("claim").every((claim) => claim.isSettled || this.isAskedAfter(claim));
+  }
+
+  canStillWin(): boolean {
+    const isOver = (claim: Flight) =>
+      (claim.isSettled && !claim.isPutOff) || this.isAskedAfter(claim, SETTLES_AT_END_MS);
+    return !this.of("claim").every(isOver);
   }
 
   oldClaim(): Flight | undefined {

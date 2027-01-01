@@ -41,8 +41,6 @@ func (*ciIntakeHooks) runAfterBatch(int) {}
 
 func (*ciIntakeHooks) runAfterWatch() {}
 
-func (*ciIntakeHooks) runBeforePublish() error { return nil }
-
 func (*ciIntakeHooks) runBeforeCreate() error { return nil }
 
 type deliveryHooks struct{}

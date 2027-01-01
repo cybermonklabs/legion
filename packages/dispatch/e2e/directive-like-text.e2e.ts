@@ -32,7 +32,7 @@ test("a line :0{x} typed in a priority's description reads back as typed after a
     title: "Read every line back",
   });
   const stored = async () =>
-    (await listPriorities({}, { headers: { "Dispatch-Trees": "1" } })).priorities?.find(
+    (await listPriorities({ headers: { "Dispatch-Trees": "1" } })).find(
       (one) => one.id === priority.id
     );
   const context = await asUser(browser, "alice");

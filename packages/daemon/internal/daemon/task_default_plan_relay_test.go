@@ -73,7 +73,7 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", TeamRun: take.TeamRun, Attempt: attempt},
 		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamRun: take.TeamRun, TeamProject: "LEGION"}},
 	}
-	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}, {Name: "reviewer", Type: "review"}}
 	_ = work.applyTaskSnapshot(ctx, snapshot, client, defaults)
 	select {
 	case got := <-writes:
@@ -114,6 +114,27 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 	}
 	if _, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: actor, At: time.Now()}); err != nil {
 		t.Fatal(err)
+	}
+	recordOutboxWrites(t, st.Pool())
+	unselected := snapshot
+	unselected.PlanTask, unselected.Attempts, unselected.People = nil, nil, nil
+	unchecked := []taskgraph.Role{
+		{Name: "implementer", Type: "implementation"},
+		{Name: "acceptance", Agent: "owner"},
+	}
+	for range 2 {
+		if err := work.applyTaskSnapshot(ctx, unselected, client, unchecked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case got := <-writes:
+		t.Fatalf("an unchecked default reached Dispatch before plan custody: %+v", got)
+	default:
+	}
+	const reason = "projects.LEGION.default_steps: no task checks implementer. Add a task whose attests names implementer."
+	if notices := writtenNotices(t, st.Pool(), issue, "plan-not-taken"); len(notices) != 1 || notices[0].Reason != reason {
+		t.Fatalf("notices for the unchecked default = %+v, want one notice with %q", notices, reason)
 	}
 	if err := work.applyTaskSnapshot(ctx, snapshot, client, defaults); err != nil {
 		t.Fatal(err)

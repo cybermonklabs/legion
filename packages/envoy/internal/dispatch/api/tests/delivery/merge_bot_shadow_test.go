@@ -126,7 +126,7 @@ func (run shadowRun) item() map[string]any {
 	return item
 }
 
-func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun) (http.Handler, *store.Store) {
+func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun, serving ...func(*testserver.TestServerOptions)) (http.Handler, *store.Store) {
 	t.Helper()
 	available := slices.Clone(groupRuns)
 	for _, run := range otherRuns {
@@ -180,11 +180,15 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	options := testserver.TestServerOptions{
 		App:              &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
 		GithubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		MergeWindowRepos: []string{shadowRepo},
-	})
+	}
+	for _, serve := range serving {
+		serve(&options)
+	}
+	handler, database, _ := testserver.NewTestServer(t, options)
 	records.Seed(t, database)
 	return handler, database
 }
@@ -787,33 +791,6 @@ func TestTheShadowReportComparesAnEarlyRunWithTheGroupCarriedFromYesterday(t *te
 		return f.Kind == apidelivery.ShadowNoGroupForTest
 	}) {
 		t.Fatalf("a carried group must not count as a group recorded today: %+v", report)
-	}
-}
-
-func TestTheShadowReportUsesTheMembershipReadInsteadOfTheRunsClock(t *testing.T) {
-	t.Parallel()
-	first, second := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	records := &shadowRecords{
-		groups: []mergebot.Group{
-			{Repo: shadowRepo, ID: first, PassAt: shadowAt(0, 30), BaseSHA: "old-base", Size: 4, Mode: mergebot.ModePrint,
-				Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
-			{Repo: shadowRepo, ID: second, PassAt: shadowAt(1, 30), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint,
-				Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
-			{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(2, 0), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint},
-		},
-		reads: []mergebot.QueueRead{
-			shadowQueueRead(shadowAt(0, 50), "old-group", 1),
-			{Repo: shadowRepo, ReadAt: shadowAt(1, 10)},
-			shadowQueueRead(shadowAt(1, 30), "g1", 1),
-			{Repo: shadowRepo, ReadAt: shadowAt(1, 40)},
-		},
-		bases: map[string]string{"g1": "new-base"},
-	}
-	handler, _ := shadowServer(t, records, []shadowRun{
-		{id: 101, attempt: 2, sha: "g1", created: shadowAt(1, 0), started: shadowAt(3, 0), conclusion: "success"},
-	}, nil)
-	if run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101); run.BotGroup == nil || *run.BotGroup != second.String() || run.BotVerdict != "lands" {
-		t.Fatalf("run = %+v, want the proposal at its database membership read, %s", run, second)
 	}
 }
 

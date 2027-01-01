@@ -21,13 +21,13 @@ import {
   getIssueEvents,
   getMyState,
   latestVersion,
-  patchIssue,
   requestApproval,
   slowWrites,
   userHeaders,
   withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { openWithRefusedMoves, seedRefusedMoves } from "./foot-floats";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { askControls, inboxPane, selectRow } from "./inbox-pane";
 import {
@@ -48,8 +48,11 @@ import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { openSignOut } from "./shell";
 import { expect, type Locator, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
+
+const AFTER_A_NEW_VERSION_MS = 1_100;
 
 test("a routed answer whose fetch fails reaches the server once and is listed as failed", async ({
   browser,
@@ -470,8 +473,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
 });
 
 for (const way of ["its Retry", "a reload"] as const) {
-  // SLOW(>=2s): an issue page load with its document, a second one in the reload's row, and between
-  // them a real edit of the document, which Dispatch must have saved before the review goes again.
+  // SLOW(>=2s): an issue page load with its document, a second one in the reload's row, and between them a real edit of the document, which Dispatch must have saved before the review goes again.
   test(`an Approve that never reached Dispatch, sent again by ${way} once a newer version was saved, approves nothing and says so until a later review is recorded`, async ({
     browser,
   }) => {
@@ -559,8 +561,7 @@ for (const { label, press, recorded, refusal, stopped } of [
   },
 ] as const) {
   for (const way of ["its Retry", "a reload"] as const) {
-    // SLOW(>=2s): an Inbox load with its card, a second one in the reload's row, and between them
-    // a real edit of the document, which Dispatch must have saved before the answer goes again.
+    // SLOW(>=2s): an Inbox load with its card, a second one in the reload's row, and between them a real edit of the document, which Dispatch must have saved before the answer goes again.
     test(`${press} on the Inbox card that never reached Dispatch, sent again by ${way} once a newer version was saved, records nothing for the old version`, async ({
       browser,
     }) => {
@@ -626,6 +627,7 @@ for (const { label, press, recorded, refusal, stopped } of [
         });
         expect((await getAsk(ask.id)).ask.state).toBe("open");
 
+        await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
         await card.getByRole("button", { exact: true, name: press }).click();
         await expect
           .poll(async () => (await getArtifact(spec)).approval)
@@ -1163,7 +1165,7 @@ test("a sign-out confirmed with a write queued behind a held one sends nothing a
     const [signingOut] = tabs;
     if (signingOut === undefined) throw new Error("no tab was opened");
     await signingOut.bringToFront();
-    await signingOut.getByRole("button", { name: "Sign out" }).click();
+    await (await openSignOut(signingOut)).click();
     await expect(signingOut.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     expect(confirmedAt).toEqual(expect.any(Number));
     for (const page of tabs) {
@@ -1225,7 +1227,7 @@ for (const landed of [false, true]) {
       await pickFromList(headerStatus(holding), "Backlog");
       await expect(pendingWrites(holding).getByRole("status")).toHaveText("Saving 1 change…");
       await signingOut.bringToFront();
-      await signingOut.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(signingOut)).click();
       await sent.promise;
       await expect(pendingWrites(holding)).toContainText("Waiting for a sign-out in another tab");
       if (landed) {
@@ -1436,41 +1438,22 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
     await alice.close();
   }
 });
-// SLOW(>=2s): refusing eight bulk writes so Pending changes overflows its list and walking every
+// SLOW(>=2s): eight Start next writes refused one at a time so that Pending changes overflows its list, then a walk over every Tab stop.
 test("the pending changes list makes no unnamed Tab stop @firefox", async ({ browser }) => {
-  await createProject({ key: "KW", name: "Keyed writes" });
-  const epic = await createIssue({ project: "KW", title: "Pending list epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const children = await Promise.all(
-    Array.from({ length: 8 }, (_unused, index) =>
-      createIssue({ parent: epic.key, project: "KW", title: `Refused write ${index + 1}` })
-    )
-  );
+  const moves = await seedRefusedMoves(8);
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
     await page.setViewportSize({ height: 800, width: 1280 });
-    await page.route("**/api/v1/issues/KW-*", async (route) => {
-      if (route.request().method() === "PATCH") {
-        await route.fulfill({ json: { error: "Move refused" }, status: 403 });
-      } else {
-        await route.fallback();
-      }
-    });
-    await page.goto("/projects/KW/issues");
-    for (const child of children) {
-      await page.getByRole("checkbox", { exact: true, name: `Select ${child.key}` }).check();
-    }
-    await page
-      .getByRole("toolbar")
-      .getByRole("button", { name: "Take out of epic" })
-      .click({ timeout: 5_000 });
+    await openWithRefusedMoves(
+      page,
+      moves.map(({ key }) => key),
+      "/"
+    );
     const indicator = pendingWrites(page);
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(
-      children.length
+      moves.length
     );
-
-    await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
     const listBox = indicator.locator(".overflow-y-auto");
     await expect(listBox, "the pending changes list box is not drawn").toBeVisible();

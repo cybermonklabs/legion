@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,4 +78,25 @@ func TestASearchBuildHoldsTheMeaningVectorAndRetirementKeysUntilItEnds(t *testin
 type searchBuildAnswer struct {
 	built []SearchIndexBuildResult
 	err   error
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the builds' lines.
+func TestABM25BuildLogsTheRepackForRowsThatCameAfterAnEarlierBuildOfItsPass(t *testing.T) {
+	store := withoutSearchIndexes(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	const empty, filled = "search_items_bm25_ask", "search_items_bm25_comment"
+	store.searchIndexHooks.afterStatement = func(_ context.Context, statement string) error {
+		if strings.Contains(statement, empty) {
+			commentBM25Index(t, store)
+		}
+		return nil
+	}
+	built, err := store.buildSearchIndexes(context.Background(), []SearchIndex{searchIndexNamed(t, empty), searchIndexNamed(t, filled)})
+	if err != nil || len(built) != 2 {
+		t.Fatalf("the pass answered %+v, %v; want both indexes built", built, err)
+	}
+	if named := loggedAttr(t, oneLine(t, records, searchIndexBM25RepackLine), "index").String(); named != filled {
+		t.Errorf("the repack line names %q, want %q, the one index built over rows", named, filled)
+	}
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -189,7 +190,7 @@ func (w *answerWatch) requireClosedWithNoAnswer(t *testing.T, who string, code i
 
 func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	atBase := other.StateVector()
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, text, nil) })
@@ -198,14 +199,14 @@ func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 
 func parkedEditBase(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	return crdt.EncodeStateAsUpdateV1(other, nil)
 }
 
 func parkedDeletion(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
 	inserted := other.StateVector()
 	other.Transact(func(txn *crdt.Transaction) { otherText.Delete(txn, 0, 4) })
@@ -214,7 +215,7 @@ func parkedDeletion(client crdt.ClientID) []byte {
 
 func parkedDeletionTarget(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
 	return crdt.EncodeStateAsUpdateV1(other, nil)
 }
@@ -678,6 +679,60 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		answers.requireClosedWithNoAnswer(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
 		rig.requireDroppedByClose(t)
 		rig.requireNotStored(t, receiptParked, "after their append failed")
+	})
+
+	t.Run("a writer's receipt follows the settlement that stores its edit", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
+		room := rig.artifactID
+		writer := rig.writerSocket(t)
+		answers := watchAnswers(writer)
+		instance := rig.awaitLiveInstance(t, nil)
+		if err := rig.service.HoldRoomPersistence(room, time.Hour); err != nil {
+			t.Fatalf("hold the writer's append: %v", err)
+		}
+		testcleanup.Add(t, func() { rig.service.hooks.releasePersistenceHold(room) })
+
+		reached := make(chan struct{})
+		var once sync.Once
+		rig.service.beforeSettleCommit = func(settling string) {
+			if settling == room {
+				once.Do(func() { close(reached) })
+			}
+		}
+		rig.switches.Set(safedeletehooks.Settings{SettlementCommitPause: room})
+		sendUpdate(t, writer, room, typedParagraph(t, heldEdit))
+		rig.roomHoldsUnstored(t, heldEdit)
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			settleNow(rig.service, room)
+		}()
+		receiveWithin(t, "the settlement to stage the edit before committing", reached)
+		if len(inFlightVersions(&instance.cursor)) == 0 {
+			t.Fatal("the settlement staged no document update")
+		}
+		rig.requireNotStored(t, heldEdit, "before the settlement commits")
+		rig.service.hooks.releasePersistenceHold(room)
+		early := within(t, "the writer's append to wait behind the settlement or answer early", func() (bool, bool) {
+			if len(answers.statuses()) > 0 {
+				return true, true
+			}
+			return false, lockWaits(t, t.Context(), rig.database, "%pg_advisory_xact_lock(hashtext%") > 0
+		})
+		if early {
+			t.Fatal("the writer got a receipt before its settlement committed")
+		}
+		answers.pingAnsweredFirst(t, writer, room, "the writer's Ping is answered while the settlement is held",
+			"the writer got a receipt before its settlement committed")
+		rig.requireNotStored(t, heldEdit, "while the settlement is still held")
+
+		rig.switches.Set(safedeletehooks.Settings{})
+		receiveWithin(t, "the settlement to commit", settled)
+		if status := answers.awaitStatus(t, 1, "the writer's receipt once the settlement committed"); status != 1 {
+			t.Fatalf("the writer got receipt %d after its settlement committed, want 1", status)
+		}
+		rig.requireStored(t, heldEdit, "after the writer's receipt")
 	})
 
 	t.Run("a frame that integrates and parks while a settlement holds the document's lock does not deadlock its room", func(t *testing.T) {

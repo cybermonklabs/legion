@@ -20,6 +20,7 @@
 # repositories (with deliveries, workflows, references and priorities) and operations.
 access_group_members none issues
 access_groups none issues
+access_losses server issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
@@ -85,7 +86,11 @@ ci_merged_head_runs link repositories
 ci_receipt_debts server repositories
 ci_receipt_uncovered open repositories
 ci_reconcile_passes server repositories
+ci_repair_looks server repositories
 ci_repair_needs open repositories
+ci_repair_outbox server repositories
+ci_repair_passes server repositories
+ci_repair_turns server repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
 comment_block_refs link repositories
@@ -150,6 +155,7 @@ document_block_versions owned content
 document_blocks owned content
 document_edit_notices owned content
 document_indexed_versions owned content
+document_scope_questions server content
 document_search owned content
 dpop_proofs server content
 duty_holds server repositories
@@ -187,6 +193,9 @@ going_events link content
 going_plan_landings link content
 going_plan_rows link content
 going_plans link content
+going_request_facts asker content
+going_request_nodes asker content
+going_request_parts asker content
 going_request_posts link content
 going_request_sources link content
 going_requests link content
@@ -245,6 +254,7 @@ meaning_vectors_residency_epochs none content
 meaning_vectors_stale_sweep server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
+merge_bot_marks server repositories
 merge_bot_merges owned repositories
 merge_bot_outcome_claims server repositories
 merge_bot_outcomes link repositories
@@ -381,6 +391,7 @@ search_items server content
 search_items_bm25_terms server content
 search_items_bm25_terms_fill server content
 search_items_queue server content
+search_items_unwritten server content
 search_opened_hits link content
 search_records link content
 search_term_queue server content

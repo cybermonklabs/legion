@@ -10,6 +10,9 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
@@ -17,11 +20,11 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type CapabilityCheckRequestForTest = capabilityCheckRequest
-
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
-var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
+var ServerFetchHolderLivenessForTest = func(s *server, ctx context.Context, q core.Queryer, holder model.IssueClaim, viewer model.Viewer) (issuekit.HolderLiveness, error) {
+	return issuekit.Of(s.Server).FetchHolderLiveness(ctx, q, holder, viewer)
+}
 
 var ServerQueueUndeliveredForTest = func(s *server, arg0 context.Context, arg1 pgx.Tx, arg2 rolesend.End) (model.CommitComment, error) {
 	return (&conversations.Server{Server: s.Server}).QueueUndelivered(arg0, arg1, arg2)
@@ -49,7 +52,7 @@ var ServerSettleUndeliverableMentionForTest = func(s *server, arg0 context.Conte
 
 func ServerSweepBatchForTest(v *server) *int { return &v.SweepBatch }
 
-var ServerSweepBatchSizeForTest = (*server).SweepBatchSize
+var ServerSweepBatchSizeForTest = func(s *server) int { return conversationkit.Of(s.Server).SweepBatchSize() }
 
 var ServerUndeliverableDeliveriesForTest = func(s *server, arg0 context.Context) ([]conversations.UndeliverableAttempt, bool, error) {
 	return (&conversations.Server{Server: s.Server}).UndeliverableDeliveries(arg0)

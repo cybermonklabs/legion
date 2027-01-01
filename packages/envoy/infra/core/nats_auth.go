@@ -73,7 +73,7 @@ func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions
 		}
 		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDispatch:
-		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantListener), true
+		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantDispatch), true
 	case KindDaemon:
 		return DaemonPermissions(), true
 	case KindClickHouse:
@@ -104,26 +104,16 @@ type Rules struct {
 // beside a callout each static user but the auth service's renders without a stream create, update,
 // delete or restore (renderedPublish), and the auth service's is refused a grant wider than the
 // auth service needs, since it renders as given.
-// Layout is the account layout step the render declares, natslayout.StepNone for the
-// single-account text, and EdgeMachines are the edge listeners' machine ids whose inbox prefixes
-// the step's delivery exports name, refused without Layout. Held renders the held render, which
-// gives each static writer with no stop path its held grant for a hold's length and writes
-// HeldRenderMarker, so its pod template carries HeldRenderAnnotation. StaticPublishDeny are publish
-// denies the render adds to every user's rules that lacks them, after the held render gives its
-// grants, so a held grant keeps them too (WithPublishDeny). No aws:Authorization input and no start
-// script sets StreamsOperatorMade, Layout, EdgeMachines, Held or StaticPublishDeny.
+// Layout declares a step of the account layout. EdgeMachines names the edge listeners whose
+// inbox prefixes that step exports. Held restricts static writers that have no stop path.
+// StaticPublishDeny adds denies after the held grants, so they apply in either render.
 //
-// LoginLevel is the login level of the hub (natslevel), written in three places: the queue in the
-// login user's subscribe entry, the server's metadata and the last name of auth_users. nats-server
-// refuses a whole reload that changes auth_users, so a server takes a level only when it starts. Nil
-// writes none of the three, and 0 writes them: a hub that has had a level is lowered to 0. No
-// aws:Authorization input and no gcp:NatsHub input sets it.
+// LoginLevel is written in the login user's subscribe queue, server metadata and auth_users.
+// A server takes a new level when it starts. Nil omits the level. Set 0 to lower a hub's level, and nil
+// only to take its first raise back (infra/docs/nats-hub.md, "The login level").
 //
-// PrivateProjectsDaemon names the one user, beside the auth service's, that PrivateProjects takes:
-// the login that daemons share until its key is gone. It holds at most a daemon's rights
-// (natsgrant.Daemon) and two that such a login has kept from earlier daemons, so it reads every
-// message, those of private projects too. Empty, PrivateProjects takes the auth service's user
-// alone. No aws:Authorization input and no gcp:NatsHub input sets it.
+// PrivateProjectsDaemon names the optional static daemon login alongside the callout service.
+// It retains its daemon permissions and reads all projects, including private projects.
 type Authorization struct {
 	Users                 []User          `json:"users"`
 	NoAuthUser            string          `json:"noAuthUser"`
@@ -205,6 +195,8 @@ func (a Authorization) validateFallback() error {
 		return fmt.Errorf("noAuthUser %q names no user", a.NoAuthUser)
 	case u.NKey == "":
 		return fmt.Errorf("noAuthUser %q names a pending user (no nkey); a client presenting no credential becomes a user the server knows", a.NoAuthUser)
+	case u.HasSeed && u.Kind == KindClickHouse:
+		return fmt.Errorf("noAuthUser %q is a ClickHouse reader and needs its own credential; omit noAuthUser or name a dedicated fallback user", a.NoAuthUser)
 	case u.HasSeed:
 		return fmt.Errorf("noAuthUser %q names a user with a seed (hasSeed); it is the identity of a client presenting no credential, which no seed authenticates", a.NoAuthUser)
 	}
@@ -533,14 +525,46 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 
 // AWSStartScript renders the AWS NATS TCP startup script with authorization and a scoped fallback.
 func (a *Authorization) AWSStartScript(configHeader, serverArgs []string, configPath string) (string, error) {
-	return a.startScript(configHeader, serverArgs, configPath, Authorization.render, true)
+	if a == nil {
+		return "", InputErrorf("authorization", "authorization is required for the NATS client port")
+	}
+	config, err := a.AWSConfig(configHeader)
+	if err != nil {
+		return "", err
+	}
+	if err := checkStartScriptArgs(serverArgs, configPath); err != nil {
+		return "", err
+	}
+	return natsStartCommand(config, configPath, serverArgs), nil
+}
+
+// AWSConfig renders the complete authorization used by a Fargate NATS member.
+func (a Authorization) AWSConfig(header []string) (string, error) {
+	granted, err := a.validated()
+	if err != nil {
+		return "", InputErrorf("authorization", "authorization: %w", err)
+	}
+	if err := granted.validateFallbackScope(); err != nil {
+		return "", err
+	}
+	if err := checkHeader(header); err != nil {
+		return "", InputErrorf("configHeader", "configHeader: %w", err)
+	}
+	config, err := a.Render(header)
+	if err != nil {
+		return "", InputErrorf("authorization", "authorization: %w", err)
+	}
+	if a.PrivateProjects {
+		config += privateMonitorLines
+	}
+	return config, nil
 }
 
 func (a Authorization) startScriptUsing(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string) (string, error) {
-	return a.startScript(configHeader, serverArgs, configPath, render, false)
+	return a.startScript(configHeader, serverArgs, configPath, render)
 }
 
-func (a *Authorization) startScript(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string, requireScopedFallback bool) (string, error) {
+func (a *Authorization) startScript(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string) (string, error) {
 	if a == nil {
 		return "", InputErrorf("authorization", "authorization is required for the NATS client port")
 	}
@@ -548,20 +572,8 @@ func (a *Authorization) startScript(configHeader, serverArgs []string, configPat
 	if err != nil {
 		return "", InputErrorf("authorization", "authorization: %w", err)
 	}
-	if configPath == "" {
-		return "", InputErrorf("configPath", "configPath is required with authorization: the start script writes the configuration there")
-	}
-	if bus.HoldsSeed(configPath) {
-		return "", InputErrorf("configPath", "%w", SeedRefusal("configPath"))
-	}
-	for i, arg := range serverArgs {
-		if bus.HoldsSeed(arg) {
-			return "", InputErrorf("serverArgs", "%w", SeedRefusal(fmt.Sprintf("serverArgs[%d]", i)))
-		}
-		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-		if why, ok := authorizationFlags[name]; ok && strings.HasPrefix(arg, "-") {
-			return "", InputErrorf("serverArgs", "serverArgs[%d] sets nats-server's -%s, which %s", i, name, why)
-		}
+	if err := checkStartScriptArgs(serverArgs, configPath); err != nil {
+		return "", err
 	}
 	if err := checkHeader(configHeader); err != nil {
 		return "", InputErrorf("configHeader", "configHeader: %w", err)
@@ -573,13 +585,31 @@ func (a *Authorization) startScript(configHeader, serverArgs []string, configPat
 	if err := RenderedHubConfigRefusal(config, nil); err != nil {
 		return "", err
 	}
-	if requireScopedFallback {
-		if err := granted.validateFallbackScope(); err != nil {
-			return "", err
+	return natsStartCommand(config, configPath, serverArgs), nil
+}
+
+func checkStartScriptArgs(serverArgs []string, configPath string) error {
+	if configPath == "" {
+		return InputErrorf("configPath", "configPath is required with authorization: the start script writes the configuration there")
+	}
+	if bus.HoldsSeed(configPath) {
+		return InputErrorf("configPath", "%w", SeedRefusal("configPath"))
+	}
+	for i, arg := range serverArgs {
+		if bus.HoldsSeed(arg) {
+			return InputErrorf("serverArgs", "%w", SeedRefusal(fmt.Sprintf("serverArgs[%d]", i)))
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if why, ok := authorizationFlags[name]; ok && strings.HasPrefix(arg, "-") {
+			return InputErrorf("serverArgs", "serverArgs[%d] sets nats-server's -%s, which %s", i, name, why)
 		}
 	}
+	return nil
+}
+
+func natsStartCommand(config, configPath string, serverArgs []string) string {
 	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
-	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil
+	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command)
 }
 
 const PrivateMonitorHost = "127.0.0.1"

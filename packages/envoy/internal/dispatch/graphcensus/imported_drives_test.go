@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -48,8 +49,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Address string `json:"address"`
 	}
 	return append([]graphcensus.StoreDrive{{
-		Name: "api/core/issue_create.go#CreateIssueFrom", Database: r.database,
-		Sites: []string{"api/core/issue_create.go#CreateIssueFrom", "refs/blocks.go#Queue"},
+		Name: "api/issues/issuekit/issue_create.go#CreateIssueFrom", Database: r.database,
+		Sites: []string{"api/issues/issuekit/issue_create.go#CreateIssueFrom", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			created := decoded[struct {
 				Key     string `json:"key"`
@@ -61,8 +62,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
-		Name: "api/core/artifacts.go#storeArtifact", Database: r.database,
-		Sites: []string{"api/core/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
+		Name: "api/documents/artifacts.go#storeArtifact", Database: r.database,
+		Sites: []string{"api/documents/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			notes := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -73,8 +74,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindArtifact)),
 	}, {
-		Name: "api/core/artifacts.go#CommitArtifactVersionEvent", Database: r.database,
-		Sites: []string{"api/core/artifacts.go#CommitArtifactVersionEvent", "refs/blocks.go#Queue"},
+		Name: "api/core/documentkit/artifacts.go#CommitArtifactVersionEvent", Database: r.database,
+		Sites: []string{"api/core/documentkit/artifacts.go#CommitArtifactVersionEvent", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A paragraph the edit adds."}},
@@ -82,8 +83,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: newBlockCounted,
 	}, {
-		Name: "api/core/comment_create.go#QueueCommentRow, on an issue", Database: r.database,
-		Sites: comment("api/core/comment_create.go#QueueCommentRow", "api/core/comment_create.go#QueueCommentCreated"),
+		Name: "api/core/conversationkit/comment_create.go#QueueCommentRow, on an issue", Database: r.database,
+		Sites: comment("api/core/conversationkit/comment_create.go#QueueCommentRow", "api/core/conversationkit/comment_create.go#QueueCommentCreated"),
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark on the issue."}, "alice", http.StatusCreated)
@@ -102,8 +103,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A comment anchored to the notes, whose mention resolves to the held session: the
 		// listener holds that send, so what the comment's create appends is read before its settle
 		// runs.
-		Name: "api/core/comment_create.go#QueueCommentRow, anchored to a document, mentioning a session", Database: r.database,
-		Sites: comment("api/core/comment_create.go#QueueCommentRow", "api/core/comment_create.go#QueueCommentCreated"),
+		Name: "api/core/conversationkit/comment_create.go#QueueCommentRow, anchored to a document, mentioning a session", Database: r.database,
+		Sites: comment("api/core/conversationkit/comment_create.go#QueueCommentRow", "api/core/conversationkit/comment_create.go#QueueCommentCreated"),
 		Drive: func(t *testing.T) {
 			r.mentioned = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Does this ship, @" + heldSession + "?", "mentions": []map[string]any{{"target": "session:" + heldSession}},
@@ -184,7 +185,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// send of at once: the message's node, in the issue's project, and the session's node the
 		// relay's settle of its attempt records.
 		Name: "api/conversations/relay_intent.go#SettleRelayIntent, over a targeted message", Database: r.database,
-		Sites: []string{"api/conversations/relay_intent.go#SettleRelayIntent", "api/core/messages.go#PrepareStoredMessage",
+		Sites: []string{"api/conversations/relay_intent.go#SettleRelayIntent", "api/core/conversationkit/messages.go#PrepareStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
@@ -228,8 +229,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
 		},
 	}, {
-		Name:  "api/core/task_dependent_notices.go#AppendTaskNoticeMessages",
-		Sites: []string{"api/core/task_dependent_notices.go#AppendTaskNoticeMessages"}, Database: r.database,
+		Name:  "api/core/legionkit/task_dependent_notices.go#AppendTaskNoticeMessages",
+		Sites: []string{"api/core/legionkit/task_dependent_notices.go#AppendTaskNoticeMessages"}, Database: r.database,
 		Ready: func(t *testing.T) {
 			plan, attempt := uuid.NewString(), uuid.NewString()
 			r.putTaskPlan(t, plan, map[string]any{
@@ -394,7 +395,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// trigger), and the tick's pass indexes it. A tick first runs through whatever the drives
 		// before left owed, so the one that is read indexes this document alone.
 		Name: "docs/block_index.go#indexOwedDocument", Database: r.database,
-		Sites: []string{"docs/block_index.go#indexStoredVersion", "refs/blocks.go#Queue"},
+		Sites: []string{"docs/block_index.go#statePass", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 				t.Fatalf("run the block-index tick over what the drives before left owed: %v", err)
@@ -444,28 +445,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Drive:  func(t *testing.T) { r.askRun(t, "What do the writers write?") },
 		Counts: runNodeCounted,
 	}, {
-		// A run a process of the release before recorded with no node and left past its window
-		// with no terminal frame: a pass of the maintenance sweep ends it with the deadline's error,
-		// and that frame's write gives the run its node from its row first (lockGoingRun,
-		// graphstore.WriteRun).
-		Name: "api/going/going.go#lockGoingRun, a run an older pod recorded", Database: r.database,
-		Sites: []string{"api/going/going.go#lockGoingRun", "graphstore/interaction.go#WriteRun", "api/going/going.go#appendGoingEvent"},
-		Ready: func(t *testing.T) {
-			if _, err := r.database.Pool.Exec(ctx, `
-				insert into going_requests (author, project, words, created_at, ends_at)
-				values ('{"kind":"user","id":"alice"}', 'SIZE', 'Who answered this?', now() - interval '1 minute', now() - interval '30 seconds')
-			`); err != nil {
-				t.Fatalf("record a run as an older pod does, with no node: %v", err)
-			}
-		},
-		Drive: func(t *testing.T) {
-			r.sweepUntil(t, "the maintenance sweep ending the older pod's run", `
-				select exists (select 1 from going_events e join going_requests q on q.id = e.request_id
-				               where q.words = 'Who answered this?')
-			`)
-		},
-		Counts: runNodeCounted,
-	}, {
 		// A run alice asked an hour and a minute ago, ended with the no-model error: a pass of the
 		// maintenance sweep states its interaction node gone and removes its rows (goRunGone, under
 		// its node's row, which lockGoingRun takes), which appends the node's state tuple alone.
@@ -473,12 +452,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Sites: []string{"api/going/going.go#goRunGone", "api/going/going.go#lockGoingRun"},
 		Ready: func(t *testing.T) {
 			swept = r.askRun(t, "Which run goes after an hour?")
-			if _, err := r.database.Pool.Exec(ctx, `
+			facts.Exec(t, r.database.Pool, `
 				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
 				where id = $1::uuid
-			`, swept); err != nil {
-				t.Fatalf("date run %s an hour and a minute back: %v", swept, err)
-			}
+			`, swept)
 		},
 		Drive: func(t *testing.T) {
 			r.sweepUntil(t, "the maintenance sweep stating run "+swept+" gone and removing its rows", `
@@ -490,7 +467,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issues/issue_patch.go#patchIssue, made for a run", Database: r.database,
-		Sites: []string{"api/core/issue_patch.go#PrepareIssueWrite"},
+		Sites: []string{"api/issues/issuekit/issue_patch.go#PrepareIssueWrite"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,
@@ -572,8 +549,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: changedByRunCounted(graphstore.KindMessage),
 	}, {
 		// A trade-off lens on the spec with its verdict and one finding, as alice invokes it.
-		Name: "api/core/reasoning_write.go#WriteReasoningNodes, a lens and its finding", Database: r.database,
-		Sites: []string{"api/core/reasoning_write.go#WriteReasoningNodes"},
+		Name: "api/issues/issuekit/reasoning_write.go#WriteReasoningNodes, a lens and its finding", Database: r.database,
+		Sites: []string{"api/issues/issuekit/reasoning_write.go#WriteReasoningNodes"},
 		Drive: func(t *testing.T) {
 			lens = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
 				"on": "dispatch://" + r.issue + "/spec", "kind": "trade-off", "verdict": "Keep one store.",
@@ -583,8 +560,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: merged(lensCounted, findingCounted),
 	}, {
 		// A finding added to that lens on its own.
-		Name: "api/core/reasoning_write.go#WriteReasoningNodes, a finding", Database: r.database,
-		Sites: []string{"api/core/reasoning_write.go#WriteReasoningNodes"},
+		Name: "api/issues/issuekit/reasoning_write.go#WriteReasoningNodes, a finding", Database: r.database,
+		Sites: []string{"api/issues/issuekit/reasoning_write.go#WriteReasoningNodes"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(r.issue, lens, "findings"),
 				map[string]any{"text": "Two stores double the reads."}, "alice", http.StatusCreated)
@@ -592,8 +569,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: findingCounted,
 	}, {
 		// A risk under a pre-mortem lens of the spec.
-		Name: "api/core/reasoning_write.go#WriteReasoningNodes, a risk", Database: r.database,
-		Sites: []string{"api/core/reasoning_write.go#WriteReasoningNodes"},
+		Name: "api/issues/issuekit/reasoning_write.go#WriteReasoningNodes, a risk", Database: r.database,
+		Sites: []string{"api/issues/issuekit/reasoning_write.go#WriteReasoningNodes"},
 		Ready: func(t *testing.T) {
 			premortem = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
 				"on": "dispatch://" + r.issue + "/spec", "kind": graphstore.LensKindPreMortem,
@@ -618,8 +595,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A constraint under an issue whose spec holds a requirement, which the drive after this
 		// one points at it.
-		Name: "api/core/reasoning_write.go#WriteReasoningNodes, a constraint", Database: r.database,
-		Sites: []string{"api/core/reasoning_write.go#WriteReasoningNodes"},
+		Name: "api/issues/issuekit/reasoning_write.go#WriteReasoningNodes, a constraint", Database: r.database,
+		Sites: []string{"api/issues/issuekit/reasoning_write.go#WriteReasoningNodes"},
 		Ready: func(t *testing.T) {
 			requiring = decoded[struct {
 				Key string `json:"key"`
@@ -643,8 +620,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 	}, {
 		// The requirement's constrained_by appended to that constraint.
-		Name: "api/core/reasoning_write.go#WriteReasoningPointer, an append", Database: r.database,
-		Sites: []string{"api/core/reasoning_write.go#WriteReasoningPointer"},
+		Name: "api/issues/issuekit/reasoning_write.go#WriteReasoningPointer, an append", Database: r.database,
+		Sites: []string{"api/issues/issuekit/reasoning_write.go#WriteReasoningPointer"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(requiring, refs.BlockRef("dispatch://"+requiring+"/spec", "r1"), "pointers"), map[string]any{
 				"kind": graphstore.TupleConstrainedBy, "action": "append", "to": constraint,
@@ -653,8 +630,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: map[graphcensus.StoredKind][]string{{refs.BlockNodeKind, graphstore.TupleConstrainedBy}: {graphstore.KindConstraint}},
 	}, {
 		// The trade-off lens's has_kind moved to another kind of the catalogue (graphstore.Retarget).
-		Name: "api/core/reasoning_write.go#WriteReasoningPointer, a retarget", Database: r.database,
-		Sites: []string{"api/core/reasoning_write.go#WriteReasoningPointer", "graphstore/reasoning.go#Retarget"},
+		Name: "api/issues/issuekit/reasoning_write.go#WriteReasoningPointer, a retarget", Database: r.database,
+		Sites: []string{"api/issues/issuekit/reasoning_write.go#WriteReasoningPointer", "graphstore/reasoning.go#Retarget"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(r.issue, lens, "pointers"), map[string]any{
 				"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec",

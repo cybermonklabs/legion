@@ -11,12 +11,19 @@ import {
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import type { EnvoyModule } from "./envoy-module";
-import { createPi, rowSessionShutdown, sessionContext, settle } from "./extension-harness";
+import {
+  createPi,
+  plainIntervals,
+  rowSessionShutdown,
+  sessionContext,
+  settle,
+} from "./extension-harness";
 import { natsState, response, rowCheck, standInFetch, stillOn } from "./listener-stand-in";
 import type { SessionContext } from "./stand-in-host";
 
@@ -298,6 +305,7 @@ export interface RecordedHostOptions {
     request: ListenerRequest
   ) => Promise<Response | undefined> | undefined;
   readonly refusesRegistrations?: () => boolean;
+  readonly listener?: FollowListener;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
@@ -360,6 +368,7 @@ export async function bootRecordedHost(
     readonly confirmedGap: unknown;
   }[] = [];
   const releases: string[] = [];
+  const leftAtListener: (readonly string[])[] = [];
   const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
@@ -370,7 +379,10 @@ export async function bootRecordedHost(
       const refusal = await met;
       if (refusal !== undefined) return refusal;
     }
-    if (init?.method === "DELETE") await options.leaving;
+    if (init?.method === "DELETE") {
+      await options.leaving;
+      await options.listener?.leave();
+    }
     const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
     const row = { session_id: id, machine_id: "test", dir: body.dir ?? "/tmp" };
     if (url.pathname === "/v1/interests/subscribe") {
@@ -378,6 +390,8 @@ export async function bootRecordedHost(
         return Response.json({ error: "the listener takes no registration" }, { status: 400 });
       }
       const topics = body.topics ?? [];
+      const failure = options.listener?.failure(topics);
+      if (failure !== undefined) return failure;
       registrations.push({ session: id, topics, confirmedGap: body.delivery?.confirmed_gap });
       const kept = listed.get(id) ?? new Set<string>();
       listed.set(id, kept);
@@ -386,12 +400,16 @@ export async function bootRecordedHost(
         ...row,
         topics,
         delivery: consumerDelivery(id, { streamID: RECORDED_STREAM }),
+        ...options.listener?.warnings(id),
         ...(options.subagentDirect && { subagent_direct: true }),
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
+      const failure = options.listener?.failure();
+      if (failure !== undefined) return failure;
       for (const topic of body.topics ?? []) listed.get(id)?.delete(topic);
       releases.push(...(body.topics ?? []));
+      leftAtListener.push([...(listed.get(id) ?? [])]);
       return response({});
     }
     if (url.pathname.startsWith("/v1/interests/")) {
@@ -425,7 +443,6 @@ export async function bootRecordedHost(
   stillOn(ownRow, "starting the session on its journal");
   const fixture = createPi();
   let journal = first;
-  let started = false;
   let busy = false;
   let inboxes = 0;
   const queued: QueuedInput[] = [];
@@ -439,11 +456,12 @@ export async function bootRecordedHost(
     getBranch: () => journal.readBranch(),
     getEntries: () => [...journal.rows],
     getEntry: (id: string) => journal.rows.find((row) => row.id === id),
-    getLeafId: () => journal.branch().at(-1)?.id ?? null,
+    getLeafId: () => {
+      if (!journal.isReadable()) throw journal.refusal();
+      return journal.branch().at(-1)?.id ?? null;
+    },
     getSessionFile: () => join(sessionDirectory, `${journal.sessionId}.jsonl`),
     getSessionId: () => journal.sessionId,
-    isHistoryLoaded: () => journal.isReadable(),
-    loadHistory: () => Promise.reject(journal.refusal()),
     ensureOnDisk: async () => {
       onDisk.add(journal.sessionId);
     },
@@ -526,7 +544,6 @@ export async function bootRecordedHost(
     sendUserInput: options.sendUserInput ?? sendUserInput,
   } as unknown as PiApi);
   const stop = rowSessionShutdown(fixture, context);
-  started = true;
   await emit("session_start");
   await settle();
 
@@ -551,6 +568,7 @@ export async function bootRecordedHost(
     dispatch,
     registrations,
     releases,
+    leftAtListener,
     typed,
     journal: () => journal,
     shown: (text: string) =>
@@ -558,6 +576,7 @@ export async function bootRecordedHost(
         ({ content, customType }) => customType === "envoy-message" && content.includes(text)
       ),
     listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
+    listedTopics: (): readonly string[] => [...(listed.get(journal.sessionId) ?? [])],
     queued: (tag: string) => queued.some((input) => input.tag === tag),
     queuedCards: () => queued.filter(({ tag }) => tag === undefined).length,
     replies: published,
@@ -647,6 +666,8 @@ export async function bootRecordedHost(
       return () => stopAnswers(inbox).flatMap((answer) => answer.withdrawn ?? []);
     },
     stopAnswers: () => (stopInbox === undefined ? [] : stopAnswers(stopInbox)),
+    callTool: (name: string, parameters: Record<string, unknown>) =>
+      useTool(fixture, context, name, parameters),
     follow: (topic: string | readonly string[], signal?: AbortSignal) =>
       useTool(fixture, context, "envoy_subscribe", { topics: [topic].flat() }, signal),
     unfollow: (topic: string, signal?: AbortSignal) =>
@@ -664,7 +685,7 @@ export async function bootRecordedHost(
     },
     beat: async (): Promise<void> => {
       stillOn(ownRow, "ticking the heartbeat");
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await settle();
     },
     shutDown: stop,

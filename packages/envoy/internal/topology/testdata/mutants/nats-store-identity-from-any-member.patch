@@ -1,0 +1,16 @@
+# nats-store-identity-from-any-member: the step sends back the older configuration of a member that knows no leader.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsNoneThatAnOlderConfigurationHolds/a_member_that_knows_no_leader_holds_none
+# must fail: TestAStoresIdentity/IsNoneThatAnOlderConfigurationHolds/a_member_that_knows_no_leader_holds_the_one_before_the_recovery
+# must fail: TestAStoresIdentity/IsNoneThatAnOlderConfigurationHolds/a_member_that_knows_no_leader_answers_after_the_refused_create
+--- a/packages/envoy/internal/topology/check.go
++++ b/packages/envoy/internal/topology/check.go
+@@ -120,7 +120,7 @@
+ 	if err != nil {
+ 		return comparison[nats.StreamConfig]{}, err
+ 	}
+-	if store.CarriesStreamID() {
++	if false {
+ 		if err := bus.AnsweredByLeader(held.Cluster, deployed.Replicas); err != nil {
+ 			return comparison[nats.StreamConfig]{}, err
+ 		}

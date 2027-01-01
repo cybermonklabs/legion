@@ -11,23 +11,21 @@ import {
   epochOf,
   free,
   held,
+  holdOf,
+  LOST,
   newBench,
   runTo,
   THIRD_SESSION,
   takeOver,
+  told,
 } from "../../test/native/role-cases";
 import type { Fault } from "../../test/native/role-service";
 
-const LOST = "reviewer lost to ";
-const told = (seconds: number) => ({
-  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
-});
 const LONG = told(30 * MINUTE);
 const SILENT: Fault = { answer: "lost" };
 const SLOW: Fault = { answer: { lateBy: 5_500 } };
 const lostFor = (tries: number): readonly Fault[] =>
   Array.from({ length: tries }, () => ({ request: "lost" }));
-const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
 const about = (seconds: readonly number[]) => seconds.map((at) => expect.closeTo(at, 0));
 const beats = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => 90 * (from + i));
@@ -125,6 +123,25 @@ describe("the release of an epoch that is over is told to wait", () => {
       release,
       release,
       "read reviewer",
+      "claim reviewer soft",
+    ]);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("rule 10: both its tries have no answer, a look that comes late says nobody, and the claim goes at once", async () => {
+    const { bench, release } = await restored();
+    bench.random = 0.999;
+    bench.service.plan("release", SILENT, SILENT);
+    bench.service.plan("read", SLOW);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(0.5);
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(10.5);
+    expect(bench.asked("claim", "read", "release")).toEqual([
+      "claim reviewer soft",
+      release,
+      "read reviewer",
+      release,
       "claim reviewer soft",
     ]);
     expect(bench.hears()).toEqual(["reviewer held"]);
@@ -253,11 +270,12 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     await bench.run(0.5);
     expect(holdOf(bench)).toBeUndefined();
     bench.service.role("reviewer").restore(before);
-    await bench.run(2 * MINUTE);
+    await runTo(bench, 18 * MINUTE + 1);
     expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual([]);
   });
 
-  test("rule 8: a heartbeat between the late done and the answer of the look that crossed it takes back no look", async () => {
+  test("rule 8: a heartbeat comes between a late done and the answer of the look that crossed it, and the lease that came back is released too", async () => {
     const bench = newBench();
     bench.start({ roles: [] });
     await bench.run(88.5);
@@ -275,8 +293,70 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     bench.service.role("reviewer").restore(before);
     await bench.run(0.5);
     void bench.program.mail.holder(REVIEWER);
-    await bench.run(10 * MINUTE);
+    await bench.run(6.5 * MINUTE);
     expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("rule 8: a late claim_again for a release that a look has crossed is not the last word, and the older lease that came back between them is released within seven minutes", async () => {
+    const bench = newBench();
+    bench.start({ roles: [] });
+    await bench.run(88.5);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    const before = holdOf(bench);
+    if (before === undefined) throw new Error("the role is not held");
+    bench.random = 0.999;
+    await runTo(bench, 807);
+    bench.service.loseLeases();
+    bench.service.plan("release", { answer: { lateBy: 5_300 } });
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(0.5);
+    bench.service.role("reviewer").restore(before);
+    await bench.run(7 * MINUTE);
+    expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("rule 8: a late claim_again answers a receipt from before the release, a look has crossed it, and the older lease that came back between them is released within seven minutes", async () => {
+    const bench = await held();
+    const before = holdOf(bench);
+    if (before === undefined) throw new Error("the role is not held");
+    bench.random = 0;
+    await runTo(bench, 715);
+    bench.service.plan("receipt", { answer: "lost" }, { answer: { lateBy: 5_500 } });
+    bench.service.store("m1");
+    await runTo(bench, 718.8);
+    bench.service.loseLeases();
+    await runTo(bench, 719.7);
+    void bench.program.mail.release(REVIEWER, "release");
+    await runTo(bench, 720.6);
+    bench.service.role("reviewer").restore(before);
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(7 * MINUTE);
+    expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["m1"]);
+  });
+
+  test("rule 8: a look from before the release arrives only once the release is done and the older lease has come back, and that one is released within seven minutes", async () => {
+    const bench = await held();
+    const before = holdOf(bench);
+    if (before === undefined) throw new Error("the role is not held");
+    bench.random = 0.999;
+    await runTo(bench, 719.6);
+    bench.service.plan("receipt", { answer: "lost" });
+    bench.service.plan("read", { request: { lateBy: 5_900 } });
+    bench.service.store("m1");
+    await bench.run(0.1);
+    void bench.program.mail.release(REVIEWER, "release");
+    await runTo(bench, 720.6);
+    void bench.program.mail.holder(REVIEWER);
+    await runTo(bench, 726.4);
+    expect(holdOf(bench)).toBeUndefined();
+    bench.service.role("reviewer").restore(before);
+    await bench.run(7 * MINUTE);
+    expect(holdOf(bench)).toBeUndefined();
+    expect(bench.hears()).toEqual(["m1"]);
   });
 
   test("rule 2: a late superseded for the release of an old epoch ends only that try, and the lease that a look has named again since is released", async () => {

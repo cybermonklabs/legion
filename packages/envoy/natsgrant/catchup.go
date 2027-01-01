@@ -19,6 +19,9 @@ const (
 	CatchupQueue = "envoy-catchup"
 	// CatchupStoreInbox is separate from every session and operator reply address.
 	CatchupStoreInbox = ReplyRoot + "._catchup_store"
+	// CatchupAnswerInbox is the inbox prefix (nats.CustomInboxPrefix) of the read service's answering
+	// login, under which the server says when that login ends (LoginSubject).
+	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 )
 
 // CatchupStore grants leader reads without store administration or reply publication.
@@ -33,7 +36,7 @@ func CatchupStore() Permissions {
 		native.DeadLetterPrefix + "*.*",
 		"notifications.envoy.notice.>",
 	}
-	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.MarksBucket, kvStream + native.TransfersBucket} {
+	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket, kvStream + native.PresenceBucket} {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
 	}
 	return built(Permissions{
@@ -44,13 +47,14 @@ func CatchupStore() Permissions {
 }
 
 // CatchupAnswer cannot publish into a store or answer outside the dedicated session prefix.
+// It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
 func CatchupAnswer() Permissions {
 	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue}
 	for _, verb := range []string{"list", "mail", "receipt", "refuse", "read"} {
 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
 	}
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
-		Subscribe: subscribe,
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
+		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
 	})
 }

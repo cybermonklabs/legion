@@ -177,6 +177,7 @@ type stateEvent struct {
 	StateEventWire
 
 	observations []Observation
+	raw          json.RawMessage
 }
 
 // The fields a change event names (packages/contracts' legionStateChange).
@@ -247,15 +248,21 @@ func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage
 // that decoded), and fills each event's observations (observe): a message's as it arrives, and a
 // held part's as it was held.
 func decodeEvents(raw json.RawMessage) ([]stateEvent, error) {
-	var events []stateEvent
+	var raws []json.RawMessage
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &events); err != nil {
+		if err := json.Unmarshal(raw, &raws); err != nil {
 			return nil, fmt.Errorf("decode the events: %w", err)
 		}
 	}
+	events := make([]stateEvent, len(raws))
 	for index := range events {
-		if err := events[index].observe(); err != nil {
-			return nil, fmt.Errorf("event %d: %w", events[index].Seq, err)
+		event := &events[index]
+		if err := json.Unmarshal(raws[index], &event.StateEventWire); err != nil {
+			return nil, fmt.Errorf("decode the events: %w", err)
+		}
+		event.raw = raws[index]
+		if err := event.observe(); err != nil {
+			return nil, fmt.Errorf("event %d: %w", event.Seq, err)
 		}
 	}
 	return events, nil

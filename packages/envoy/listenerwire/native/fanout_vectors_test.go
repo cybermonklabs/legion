@@ -5,6 +5,7 @@ package native_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -673,7 +674,11 @@ func TestFanoutMaximumValues(t *testing.T) {
 	for i := range counts {
 		counts[i] = native.FanoutNameCount{Count: seq, LastSeq: seq}
 	}
-	body := native.CopyBody{FirstAt: native.JSONSequenceMax, PublicationDigest: digest, Publisher: native.CopyPublisherLegionDaemon, MentionDedupeKeys: map[string]string{"s": strings.Repeat("m", native.CopyMentionKeysMaxBytes-8)}, OriginSubject: strings.Repeat("\"", native.SubjectMaxBytes), OriginProject: "A123456789", Body: strings.Repeat("b", native.CopyTextMaxBytes-2)}
+	protecting := make([]string, native.CopyProtectedProjectsMax)
+	for i := range protecting {
+		protecting[i] = fmt.Sprintf("A%09d", i)
+	}
+	body := native.CopyBody{FirstAt: native.JSONSequenceMax, PublicationDigest: digest, Publisher: native.CopyPublisherLegionDaemon, MentionDedupeKeys: map[string]string{"s": strings.Repeat("m", native.CopyMentionKeysMaxBytes-8)}, OriginSubject: strings.Repeat("\"", native.SubjectMaxBytes), OriginProject: "A123456789", ProtectedProjects: protecting, Body: strings.Repeat("b", native.CopyTextMaxBytes-2)}
 	logSign := native.FanoutSign{Store: store, Bucket: store, Seq: seq, PublicationDigest: digest, StoredAt: ns}
 	entrySign := native.FanoutSign{Store: store, Bucket: store, Seq: seq, WriteID: id, StoredAt: ns}
 	shorter := len(`"publication_digest":"`+digest+`"`) - len(`"write_id":"`+id+`"`)
@@ -742,7 +747,6 @@ func TestFanoutMaximumValues(t *testing.T) {
 		{func() (string, error) { return native.FanoutOwnerKey(last) }, native.FanoutOwnerSubjectMaxBytes},
 		{func() (string, error) { return native.FanoutSignKey(last) }, native.FanoutSignSubjectMaxBytes},
 		{func() (string, error) { return native.FanoutLossKey(native.FanoutLossStoreMailboxes) }, native.FanoutLossSubjectMaxBytes},
-		{func() (string, error) { return native.MailKey(strings.Repeat("a", native.MarkOwnerMaxBytes), sid) }, native.FanoutMailSubjectMaxBytes},
 	} {
 		value, err := key.build()
 		if subject := "$KV." + native.FanoutBucket + "." + value; err != nil || len(subject) != key.max {

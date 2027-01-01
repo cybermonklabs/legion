@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The daemon no longer reports a lag that is too high while NATS still counts the messages that wait
+  for its consumer, for example after the consumer's leader changed. The lag is then unknown, and the
+  reason says that NATS is still counting. That number also no longer makes the daemon's read of the
+  last stored Dispatch event fail.
+time: 2026-12-30T09:30:00Z
+custom:
+  Issue: INFRA-7052

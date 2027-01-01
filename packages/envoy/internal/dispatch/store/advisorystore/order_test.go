@@ -226,7 +226,7 @@ func TestTheOrderPutsADocumentRoomBeforeSpecTerms(t *testing.T) {
 func TestAnUnlistedCycleFails(t *testing.T) {
 	t.Parallel()
 	listed := []Record{
-		took("api/core/issue_create.go CreateIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
+		took("api/issues/issuekit/issue_create.go CreateIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
 		took("api/core/issue_patch_rank.go WriteIssue", []string{IssueRank.Name}, OwnerIssue.Name),
 		took("api/inbox/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
 	}

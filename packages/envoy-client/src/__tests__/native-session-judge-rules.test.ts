@@ -15,6 +15,18 @@ test("after_bad_request: another request waits for the regular heartbeat", () =>
   expect(has(b, "after_bad_request")).toBe(true);
 });
 
+test("after_bad_request: the request may go as the regular heartbeat goes out, and no answer to a heartbeat lets it go", () => {
+  for (const isSent of [true, false]) {
+    const b = new Bench();
+    b.signed();
+    b.refuse(b.send(read), "bad_request");
+    if (isSent) b.judge.regular(b.now);
+    else b.judge.beaten(undefined);
+    b.send(read);
+    expect(has(b, "after_bad_request")).toBe(!isSent);
+  }
+});
+
 test("reach: a read cannot invent a highest heard number", () => {
   const b = new Bench();
   b.signed();
