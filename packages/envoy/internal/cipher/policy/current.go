@@ -1646,8 +1646,7 @@ func (c *Current) mayCheck(check appCheck, name string, cause readCause, passed 
 				return false
 			}
 			cause.activation[check] = true
-		case now.Sub(run.triedAt) < parkedCheckEvery:
-			return false
+		// MUTANT: a parked check runs at every load and reread, with no hour between its tries.
 		case now.Sub(run.parkedAt) > parkedCheckHourly && !c.staged.Load() && cause.reread != name && version == run.version:
 			return false
 		}
