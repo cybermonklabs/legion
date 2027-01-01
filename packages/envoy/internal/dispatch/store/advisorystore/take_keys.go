@@ -340,11 +340,11 @@ where case when shared then pg_advisory_xact_lock_shared(` + key + `) else pg_ad
 // time its wait. It wraps no other error, so a caller that reads a SQLSTATE from Err finds none.
 var ErrNotRun = errors.New("advisorystore: the statement over keys holds no key: it did not run, or its connection ended before it answered")
 
-// ErrNotRead is the error that KeyAnswer.Err answers for a statement over keys that Postgres may
-// have run but whose answer the registry cannot read (Batch.QueueKeys says when), such as one
-// behind a failure that a caller's callback met on the client, which pgx in its default mode hands
-// on to every later read of the batch. The statement may hold its keys, which the registry neither
-// times nor records, so roll the transaction back. It wraps no other error.
+// ErrNotRead is the error that KeyAnswer.Err answers for a statement over keys whose answer the
+// registry cannot read and that it cannot tell Postgres did not run (Batch.QueueKeys says when),
+// such as one behind a failure that a caller's callback met on the client, which pgx in its default
+// mode hands on to every later read of the batch. The statement may hold its keys, which the
+// registry neither times nor records, so roll the transaction back. It wraps no other error.
 var ErrNotRead = errors.New("advisorystore: the statement over keys may have run but its answer could not be read, so its keys may be held: roll the transaction back")
 
 var keyProbeSQL = `select 1`
@@ -447,16 +447,18 @@ func (a *KeyAnswer) grants(member string) bool {
 //     the results alone.
 //   - The probe answers a failure on a connection that pgx has closed: the session ended, and s
 //     answers ErrNotRun.
-//   - The probe answers a failure that pgx met before it sent anything of the pgx batch
-//     (pgconn.SafeToRetry), such as the part's context that ended before the send: pgx never sent
-//     that pgx batch, and s answers ErrNotRun. In pgx's modes that hand a failure on, all but
-//     QueryExecModeExec and QueryExecModeSimpleProtocol, pgx runs no callback of a pgx batch it
-//     never sent, so there such a failure counts only where no callback of the caller's before the
-//     probe met a failure, which pgx could have handed on.
-//   - The probe answers any other failure, such as one that a caller's callback met on the client,
-//     of whatever type, which pgx in its default mode hands on to the reads after it, or the part's
-//     ended context while pgx still reads results it holds: Postgres may have run s, and s answers
-//     ErrNotRead.
+//   - In QueryExecModeExec and QueryExecModeSimpleProtocol, the probe answers a failure that pgx
+//     met before it sent anything of the pgx batch (pgconn.SafeToRetry), such as the part's context
+//     that ended before the send: pgx never sent that pgx batch, and s answers ErrNotRun. Those
+//     modes hand no callback's failure on to the reads after it, so the probe's is pgx's own. The
+//     modes that send the pgx batch as a pipeline hand a callback's failure on, of whatever type,
+//     and run no callback of a pgx batch they never sent.
+//   - The probe answers any other failure: the registry cannot tell that Postgres did not run s,
+//     and s answers ErrNotRead. Such are a failure that a caller's callback met on the client, which
+//     the modes that hand a callback's failure on hand to the probe; the part's ended context while
+//     pgx still reads results it holds; and, in QueryExecModeExec, pgconn's failure to encode a
+//     message of the pgx batch, such as a statement of more than 65535 parameters: pgx meets it
+//     before the send, but nothing marks it so.
 //   - pgx's reading of the batch stops before the probe: where pgx ran no callback of the pgx batch
 //     that carries s, it never sent that pgx batch, as where it cannot encode an argument, or a
 //     statement of it with no callback failed first, and s answers ErrNotRun; elsewhere s answers
@@ -549,15 +551,10 @@ func (a *KeyAnswer) unrun(err error) {
 	switch {
 	case a.conn == nil, a.conn.IsClosed(), a.part.calls == a.calls,
 		errors.As(err, &server) && !a.part.seen,
-		pgconn.SafeToRetry(err) && (!a.part.seen || !handsOn(a.conn)):
+		pgconn.SafeToRetry(err) && !pipelined(a.conn):
 		a.outcome = keyNotRun
 	}
 	a.part.unrun(&a.attempt, a.state(), err)
-}
-
-func handsOn(conn *pgx.Conn) bool {
-	mode := conn.Config().DefaultQueryExecMode
-	return mode != pgx.QueryExecModeExec && mode != pgx.QueryExecModeSimpleProtocol
 }
 
 func (a *KeyAnswer) state() *connection {

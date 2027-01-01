@@ -108,7 +108,7 @@ const (
 )
 
 func prepareUnderLift(ctx context.Context, conn *pgx.Conn, statements []*pgx.QueuedQuery) error {
-	if !preparesApart(conn) {
+	if !pipelined(conn) {
 		return nil
 	}
 	cold := unprepared(ctx, conn, statements)
@@ -175,17 +175,17 @@ func unprepared(ctx context.Context, conn *pgx.Conn, statements []*pgx.QueuedQue
 	return cold
 }
 
-const preparesApartKey = "dispatch.advisory.prepares-apart"
+const pipelinedKey = "dispatch.advisory.pipelined"
 
-func preparesApart(conn *pgx.Conn) bool {
+func pipelined(conn *pgx.Conn) bool {
 	data := conn.PgConn().CustomData()
-	apart, read := data[preparesApartKey].(bool)
+	pipeline, read := data[pipelinedKey].(bool)
 	if !read {
 		mode := conn.Config().DefaultQueryExecMode
-		apart = mode != pgx.QueryExecModeExec && mode != pgx.QueryExecModeSimpleProtocol
-		data[preparesApartKey] = apart
+		pipeline = mode != pgx.QueryExecModeExec && mode != pgx.QueryExecModeSimpleProtocol
+		data[pipelinedKey] = pipeline
 	}
-	return apart
+	return pipeline
 }
 
 const preparedUnderLiftKey = "dispatch.advisory.prepared-under-lift"
