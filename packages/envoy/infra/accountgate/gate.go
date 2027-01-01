@@ -222,7 +222,7 @@ func (g gate) due(ctx context.Context, held natsproof.ConfigMap, last Passed, hu
 		return "the proof of them is of another file", nil
 	case !last.sees(hub):
 		return g.name() + " is not the one of the last comparison that passed in a deploy", nil
-	case held.Data[natsproof.LayoutRunKey] != last.Run:
+	case last.Run == "" || held.Data[natsproof.LayoutRunKey] != last.Run:
 		return "the proof of them is not from the last comparison that passed in a deploy", nil
 	case g.request.Stores == nil:
 		return "", nil

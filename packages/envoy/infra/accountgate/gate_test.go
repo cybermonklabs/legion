@@ -257,7 +257,8 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 
 // A deploy that was killed after its comparison had passed and before Pulumi saved the gate's state leaves a
 // proof that the state does not know, though the StatefulSet and the Job that makes stores are the state's.
-// The way back compares, since that proof is of the comparison before another Job.
+// The way back compares, since that proof is of the comparison before another Job. A state without the mark of
+// a run knows no proof, also not one that stands without a mark.
 func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -273,4 +274,8 @@ func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
 	s.last, s.stores.Hash = saved, "first"
 	s.requireCompared(text)
 	s.requireNothing(text)
+
+	s.last.Run = ""
+	s.SetProofs(accountgatetest.Namespace, map[string]string{"other": "kept", natsproof.LayoutKey: s.Digest(text)})
+	s.requireCompared(text)
 }
