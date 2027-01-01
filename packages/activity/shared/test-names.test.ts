@@ -435,7 +435,7 @@ const reviewedScripts = {
   build: "vite build",
   "build:server": "bun server/build.ts",
   start: "bun server/index.ts",
-  test: "bun test --timeout 22000",
+  test: "bun test",
   typecheck: "bun x --no-install tsgo --noEmit",
 };
 

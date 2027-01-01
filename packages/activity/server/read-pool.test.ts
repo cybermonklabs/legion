@@ -178,11 +178,6 @@ test("main routes take no read model, sources or store in their dependency type"
 
 const dispatchOrigin = "http://dispatch.example.test";
 
-// The hook guard of a setup that starts read worker processes and waits for them to load. Pinned
-// to two CPUs beside other copies of this file and busy loops, such setups took up to 7.7 s (the
-// service) and 2.9 s (a recorded pool) when no guard cut them. It is at least twice that.
-const workerSetupMs = 16_000;
-
 processRowWithSetup(
   "the service gives main routes only their configured origin, visibility lookup and child launcher",
   async () => {
@@ -272,8 +267,7 @@ processRowWithSetup(
       await service.stop();
     }
   },
-  (service) => service.stop(),
-  { hookMs: workerSetupMs }
+  (service) => service.stop()
 );
 
 processRow(
@@ -364,8 +358,7 @@ processRowWithSetup(
       await stop();
     }
   },
-  ({ stop }) => stop(),
-  { hookMs: workerSetupMs }
+  ({ stop }) => stop()
 );
 
 processRow(
@@ -604,8 +597,7 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
       await stop();
     }
   },
-  ({ stop }) => stop(),
-  { hookMs: workerSetupMs }
+  ({ stop }) => stop()
 );
 
 processRow(
