@@ -242,6 +242,13 @@ async function withPhysicalFixture(
         end $$`,
     ]);
     timings.physicalCopyMs = performance.now() - step;
+    await sqlAt(destination, [
+      "set session_replication_role = replica",
+      `update public.comment_list_marks m set seq = w.seq + 1
+       from public.comments c, public.comment_watermarks w
+       where (m.comment_id, m.issue_key) = (c.id, c.issue_key) and w.issue_key = c.issue_key
+         and c.issue_key = 'CORE-1' and c.body = 'Mirror root 1'`,
+    ]);
     step = performance.now();
     const actual = await test.step("dump the copied fixture", () =>
       dumpFixture(destination, logDir));
