@@ -13,12 +13,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -455,5 +458,30 @@ func TestAWriteOfTheBarThatHandsOverNoCheckAtCommitIsRefused(t *testing.T) {
 	answer, _, _ = apiMoveGoing.ServeGoingWriteForTest(listener.S, t.Context(), caller, call, nil, func(context.Context, pgx.Tx) error { return nil })
 	if title := w.IssueTitle(t, key); answer.Status != http.StatusOK || title != renamedTitle {
 		t.Fatalf("control: the same write with a check that passes answered %d %s and left %s titled %q; want 200 and %q", answer.Status, answer.Body, key, title, renamedTitle)
+	}
+}
+
+func TestAWriteOfTheBarThatActsOutsideTheDatabaseWithoutItsMarkIsRefused(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+		options.AgentStream = stream
+	})
+	interrupts := "/api/v2" + apitest.InterruptTestPath
+	path, _ := w.Propose(t, "interrupt the agent", apitest.CommandCall(t, http.MethodPost, interrupts, map[string]any{"turn_id": "turn"}))
+	_, listener := testserver.AgentOf(w.Server, t.Context())
+	alice := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredential, Proven: true}
+	caller := apiMoveGoing.GoingBarCaller(alice, true, runIDOf(path))
+	call := goingplan.Call{Method: http.MethodPost, Path: interrupts, Body: []byte(`{"turn_id":"turn"}`)}
+	passes := func(context.Context, pgx.Tx) error { return nil }
+	answer, _, _ := apiMoveGoing.ServeGoingWriteForTest(listener.S, t.Context(), caller, call, nil, passes)
+	if sent := len(stream.Interrupts(apitest.InterruptTestSession)); answer.Status != http.StatusInternalServerError || sent != 0 {
+		t.Fatalf("an interrupt the bar sent with no mark of its row answered %d %s and sent the agent %d stops; want 500 and none", answer.Status, answer.Body, sent)
+	}
+	marked := core.WithGoingOutsideAct(t.Context(), passes, new(atomic.Bool))
+	answer, _, _ = apiMoveGoing.ServeGoingWriteForTest(listener.S, marked, caller, call, nil, passes)
+	if sent := len(stream.Interrupts(apitest.InterruptTestSession)); answer.Status != http.StatusOK || sent != 1 {
+		t.Fatalf("control: the same interrupt with the mark of its row answered %d %s and sent the agent %d stops; want 200 and one", answer.Status, answer.Body, sent)
 	}
 }

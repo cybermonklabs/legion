@@ -403,7 +403,7 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 	if err != nil {
 		return Call{}, err
 	}
-	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed}
+	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed, Outside: operation.Outside}
 	if call.Body != nil || operation.BodyRequired {
 		body := call.Body
 		if body == nil {

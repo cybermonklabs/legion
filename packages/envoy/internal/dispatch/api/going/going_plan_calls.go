@@ -269,6 +269,8 @@ func goingMentionsSent(ctx context.Context, q core.Queryer, run, post string) (b
 
 const goingRowUnknownWords = "Dispatch lost the answer while it wrote this change, so the change may have been made. Check before you ask for it again."
 
+const goingRowBegunWords = "Dispatch began this change and did not finish it, so the change may have been made. Check before you ask for it again."
+
 func (s *Server) goingGrantAtCommit(run, token string) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if err := goingrun.LockLease(ctx, tx, run, token); errors.Is(err, pgx.ErrNoRows) {
@@ -460,14 +462,25 @@ func (a *AgentListener) carryOutCall(
 			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
-	serving := ctx
+	serving, began := ctx, new(atomic.Bool)
 	if guard != nil {
 		serving = store.WithBeforeCommit(ctx, guard.check)
 	}
+	if call.Outside {
+		serving = core.WithGoingOutsideAct(serving, func(ctx context.Context, tx pgx.Tx) error {
+			if began.Load() || !call.Keyed {
+				return nil
+			}
+			return goingplan.MarkSent(ctx, tx, request.Run, plan, row.Number)
+		}, began)
+	}
 	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, request.LeaseToken, plan, caller.Actor.ID))
+	if began.Load() && (answer.Status < 200 || answer.Status >= 300) {
+		return a.finishUnknownCall(ctx, request, landing, goingRowBegunWords)
+	}
 	if guard != nil && guard.lost.Load() {
 		if guard.passed.Load() {
-			return a.finishUnknownCall(ctx, request, landing)
+			return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 		}
 		if !call.Keyed {
 			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
@@ -515,13 +528,13 @@ func (a *AgentListener) carryOutCall(
 		landing.Answer = goingCallAnswer(http.StatusOK, nil)
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyInFlight && try.final:
-		return a.finishUnknownCall(ctx, request, landing)
+		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 	case code == apicode.SigninUnavailable:
 		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || goingPassingCodes[code])):
 		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
-		return a.finishUnknownCall(ctx, request, landing)
+		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 	case !named && answer.Status >= 500 && !try.final:
 		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
@@ -572,9 +585,9 @@ func (g *goingWordsGuard) lostIn(ctx context.Context, backend *PlanBackend, run 
 	return nil
 }
 
-func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, words string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	landing.Answer = agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
-		Body: apirefusal.AgentBody(apicode.AgentCallUnknown, goingRowUnknownWords)}
+		Body: apirefusal.AgentBody(apicode.AgentCallUnknown, words)}
 	return a.keepCallLanding(ctx, request, landing, "unknown")
 }
 
