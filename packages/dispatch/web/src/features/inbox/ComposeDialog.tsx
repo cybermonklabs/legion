@@ -23,7 +23,6 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
   secondaryButtonBorder,
@@ -73,7 +72,7 @@ import {
 } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
-import { AppDialog } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
@@ -662,8 +661,7 @@ export function ComposeDialog({
       restoreFocusTo={restoreFocusTo}
       width="2xl"
     >
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
+      <AppDialogTitle>New message</AppDialogTitle>
       {sent !== null ? (
         <SentOutcomes
           doneRef={doneRef}
@@ -742,11 +740,11 @@ export function ComposeDialog({
               }}
             />
           ) : null}
-          <div className="flex justify-end">
+          <AppDialogActions>
             <Button onClick={closeOrAsk} pending={sending}>
               Cancel
             </Button>
-          </div>
+          </AppDialogActions>
         </div>
       )}
     </AppDialog>

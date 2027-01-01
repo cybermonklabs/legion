@@ -60,9 +60,12 @@ func directPost(id string) string {
 // source counts as no reference of what it names. Its links are stored all the same, as what the
 // post itself names, and an older server that runs beside this one stores them too, so each
 // statement that lists or counts the sources of a target asks this, or its caller drops the post.
+//
+// The post's id is a subquery of its own. Under a row rule Postgres looks a comment up by a value it
+// already holds, and reads every comment for an id that it computes in the same condition.
 func DirectPostSource(kindExpr, idExpr string) string {
 	return `(case when ` + kindExpr + ` in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') then ` +
-		directPost(store.CanonicalUUID(idExpr)) + ` else false end)`
+		directPost(`(select `+store.CanonicalUUID(idExpr)+`)`) + ` else false end)`
 }
 
 func directPostsAmong(ids string) string {

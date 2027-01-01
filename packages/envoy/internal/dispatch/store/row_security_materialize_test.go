@@ -41,7 +41,9 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	for name, render := range map[string]func() (string, error){
 		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
-		"20270101140200_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
+		"20270101161000_reply_event_keys":    RowSecurityReplyPreviewsSQL,
+		"20270101182100_comment_act_tables":  RowSecurityCommentActTablesSQL,
 		"20270101200000_messages_left": func() (string, error) {
 			held, err := os.ReadFile("migrations/20270101200000_messages_left.up.sql")
 			if err != nil {

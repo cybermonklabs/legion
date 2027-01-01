@@ -50,6 +50,9 @@ from unnest(array['message_block_state', 'message_blocks', 'message_deliveries',
 on conflict (table_name) do update
   set started_at = coalesce(key_fills.started_at, excluded.started_at), done_at = coalesce(key_fills.done_at, excluded.done_at);
 
+-- This step walked the messages and walks the comments from here on. Its place counts the blocks of the table, so it starts again.
+update public.key_fills set next_block = 0, stale = 0 where table_name = 'messages_reply_previews' and done_at is null;
+
 -- No step of the fill: the build before opened it for the pass over what the messages say of their writers, which has ended.
 insert into public.key_fills (table_name, done_at) values ('moved_post_writers', now())
 on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, excluded.done_at);

@@ -39,8 +39,15 @@ Set `Late` on an edge where a save can write the row before its source: the inse
 In a table with `Writer`, an entry that names no project takes the project of a session: of the agent that wrote it, or of the agent whose conversation a file is put into. A delivery also takes the project of the agent that wrote its error text, and a definition that of the agent that answered it (`awaitedTextAuthorStep`). While that session has no row in `agent_sessions`, or a row without a project, the entry keeps no keys (`awaitedSessionStep`).
 The key fill makes the rows of the sessions and gives them their projects before it begins the entry's table. From that beginning on (`key_fills.started_at` of the table) a session without a project is known to have none, and the entry belongs to its writer alone.
 A function that reads `agent_sessions` needs an entry in `sessionEntries` (`row_security_awaited_session_test.go`), or a reason why the lack of a row decides nothing.
-The source of an issue that an agent holds has no target projects while its request stores no source of the kind `session` (`unnamedHolderStep`): the answer can name that agent, and once the agent lets the issue go, no row says who held it.
+
+**A row of the command bar that nobody can place is closed.**
+Every other table leaves a row without second projects until its source has keys, and every full member reads a row without them.
+In the tables of the command bar (`ClosedUnplaced`) the source of some rows never comes, so such a row takes the closed mark when it is written: the source of an issue that an agent holds while its request names no agent (`unnamedHolder`), what a run stored before runs noted their sources (`GoingRunShapeWithSources`), and each row that copies a closed one (`closedCopies`).
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
+
+**A `message.*` event of a reply holds the first words of the post that it answers (`reply_body`), so it takes that post's keys beside those of the reply.**
+The step `messages_reply_previews` of the key fill adds them to the events from before, because the step of `events` passes over an event that has keys.
+It walks the comments that were messages.
 
 **A post reaches the agent that it is addressed to, also where its writer may not see that agent.**
 A post to an agent takes the project of the agent only where its writer may see the agent.
@@ -1136,7 +1143,8 @@ It takes the locks on the tables that requests use at the very end and for about
 A server of the build before that starts after the drop stops its fill at a table that is gone. Once it has left, this build lifts that stop too, and leaves every other stop as it is.
 The eight steps that walked the message tables have a `done_at` and, once the fill has begun, a `started_at`, so the build before passes over them (`StepsOfMessages`).
 `comment_deliveries_error_receipts` gets no such mark, although the build before reads `messages` in it: this build still walks it, and without it an error's text in `events` would stay open to more readers than its attempt.
-So where that step is open, the key fill of a server that goes back stops there with `42P01`, and nothing is opened. The next server of this build lifts that stop at its start, as it does for each stop on a table or column that is gone.
+`messages_reply_previews` gets none either: this build walks the comments in it, from the first on, where the build before walked `messages`.
+So where one of these two is open, the key fill of a server that goes back stops there with `42P01`, and nothing is opened. The next server of this build lifts that stop at its start, as it does for each stop on a table or column that is gone.
 A change that takes the drop back for good first puts back what the migration changed, and ends the hold of the fill last.
 
 Once a server has run that records no session's use, begin the steps below again, also where the fill was paused at that time or had ended:

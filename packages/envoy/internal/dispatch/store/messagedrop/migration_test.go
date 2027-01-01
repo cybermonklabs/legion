@@ -79,6 +79,24 @@ func TestTheMigrationRefusesInThreeStates(t *testing.T) {
 	})
 }
 
+// TestAWalkOfTheMessagesGoesOnFromTheFirstComment: the step of the reply previews counts the blocks of the table that it
+// walks. A place in the messages names other rows in the comments, so a step that has begun starts again, and a step that
+// has ended stays ended.
+func TestAWalkOfTheMessagesGoesOnFromTheFirstComment(t *testing.T) {
+	t.Parallel()
+	for done, want := range map[string]string{"null": "0 0", "now()": "7 3"} {
+		database := released(t, "release_one_rows.sql")
+		run(t, database, `insert into key_fills (table_name, next_block, stale, started_at, done_at) values ('messages_reply_previews', 7, 3, now(), `+done+`)
+			on conflict (table_name) do update set next_block = excluded.next_block, stale = excluded.stale, started_at = excluded.started_at, done_at = excluded.done_at`)
+		if err := database.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if place := read[string](t, database, `select concat_ws(' ', next_block, stale) from key_fills where table_name = 'messages_reply_previews'`); place != want {
+			t.Errorf("a step done at %s stands at %q after the migration, want %q", done, place, want)
+		}
+	}
+}
+
 func TestAStartOfTheFillIsRefusedWhileAMessageTableStands(t *testing.T) {
 	t.Parallel()
 	const start = `update key_fill_control set paused = false`

@@ -28,12 +28,11 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	return earlier
 }
 
-// contentWithDirectPosts is what the files up to 20270101140100_direct_posts_fill install.
-func contentWithDirectPosts() RowSecurityList {
+func contentBeforeCommentActs() RowSecurityList {
 	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(RowSecurityClasses))))
 }
 
-const commentActTablesHead = `-- 20270101140200_comment_act_tables.up.sql: what became of a comment is for who reads the comment.
+const commentActTablesHead = `-- 20270101182100_comment_act_tables.up.sql: what became of a comment is for who reads the comment.
 -- Three tables say it: somebody took the comment, it was sent under a key, a person put its thread away. Each row stores the
 -- keys of its comment. An event of an agent that took a comment, or gave it back, takes the keys of the comment and of that
 -- delivery. Any other type that no rule names is for readers of every project alone.
@@ -48,7 +47,7 @@ const commentActTablesHead = `-- 20270101140200_comment_act_tables.up.sql: what 
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
 	classes := contentBeforeMessagesLeft()
-	changed, err := changedStatements(contentWithDirectPosts(), classes)
+	changed, err := changedStatements(contentBeforeCommentActs(), classes)
 	if err != nil {
 		return "", err
 	}

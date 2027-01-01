@@ -1084,7 +1084,7 @@ test("Close on New thread with a started comment asks first, as Escape in the co
   expect(await screen.findByText("Discard draft?")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Keep" }));
   expect(screen.queryByText("Discard draft?")).toBeNull();
-  expect(screen.getByRole("textbox", { name: /comment/i })).toHaveTextContent(
+  expect(screen.getByRole("textbox", { name: /comment/i })).toHaveValue(
     "The mirror's clock needs a better name."
   );
   await user.click(screen.getByRole("button", { name: "Close" }));

@@ -182,6 +182,6 @@
 20270101140032_direct_post_policy_comment_blocks.up.sql
 20270101140033_direct_post_policy_comment_block_texts.up.sql
 20270101140034_direct_post_policy_comment_block_state.up.sql
-20270101140200_comment_act_tables.up.sql
+20270101182100_comment_act_tables.up.sql
 20270101200000_messages_left.up.sql
 20270101200002_messages_left_triggers.up.sql

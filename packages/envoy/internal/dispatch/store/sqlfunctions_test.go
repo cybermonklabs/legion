@@ -41,7 +41,7 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 	}
 }
 
-const lastWithMessages = 20270101140200
+const lastWithMessages = 20270101182100
 
 const messageTablesGone = 20270101210000
 

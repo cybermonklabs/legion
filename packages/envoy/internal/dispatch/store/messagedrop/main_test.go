@@ -11,7 +11,7 @@ import (
 
 const (
 	theFillOfPosts     = 20270101140100
-	beforeTheMigration = 20270101140200
+	beforeTheMigration = 20270101182100
 	theMigration       = 20270101200000
 )
 
