@@ -42,6 +42,13 @@ func TestEventWaitProblemRefusesWhatNoWaitCanAnswer(t *testing.T) {
 			w.Match = []EventField{{Path: "check_run.head_sha", Value: ""}}
 			w.Contains = []EventField{{Path: "body", Value: "key"}}
 		}, false},
+		{"a CI event and its action", func(w *EventWait) { w.Subject = "notifications.github.example.repo.ci.check_run.completed" }, false},
+		{"every CI event", func(w *EventWait) { w.Subject = "notifications.github.example.repo.ci.>" }, false},
+		{"any CI event's completion", func(w *EventWait) { w.Subject = "notifications.github.example.repo.ci.*.completed" }, false},
+		{"Envoy's repair lane of the ci kind", func(w *EventWait) { w.Subject = "notifications.github.example.repo.ci.repair" }, true},
+		{"Envoy's receipt lane of the ci kind", func(w *EventWait) { w.Subject = "notifications.github.example.repo.ci.receipt" }, true},
+		{"one wildcard token after ci", func(w *EventWait) { w.Subject = "notifications.github.example.repo.ci.*" }, true},
+		{"a CI event with no action", func(w *EventWait) { w.Subject = "notifications.github.example.repo.ci.check_run" }, true},
 		{"a Dispatch subject", func(w *EventWait) { w.Subject = "notifications.dispatch.issues.42" }, true},
 		{"GitHub's lane with no kind", func(w *EventWait) { w.Subject = "notifications.github" }, true},
 		{"an empty token", func(w *EventWait) { w.Subject = "notifications.github.example..pr" }, true},

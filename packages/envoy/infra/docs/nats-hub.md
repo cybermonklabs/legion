@@ -352,12 +352,18 @@ the event wait's read of the CI copy stream (`natsgrant.ciCopyWaitCalls`): the c
 through the create subject that names its one filter,
 `$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.*.envoy.ci.copies.>`, and the info, next-message pull and
 delete of `$JS.API.CONSUMER.<call>.ENVOY_CI_COPIES.*`. `EdgePermissions`, `DispatchPermissions`, a
-`machineId` user and a `sessionUser` user hold none of them, and the auth service takes them away on
-`dispatch-ci`. An edge listener's event wait on a `ci` subject answers `503` `event_wait_unavailable`.
-Until a listener's grant carries them, its event wait on a `ci` subject answers `503`
-`event_wait_unavailable`; every other wait is unchanged. Render the hubs' users with the calls, and,
-where listeners connect through the auth callout, move the auth service to a release that grants
-them; a listener takes them with the grant of its next connection.
+`machineId` user and a `sessionUser` user hold none of them. The auth service takes the create, pull
+and delete of Dispatch's consumer `dispatch-ci` away from every listener; the consumer's info stays
+readable, as Dispatch's consumers on `ENVOY_NOTIFICATIONS` are. An edge listener's event wait on a
+`ci` subject answers `503` `event_wait_unavailable`, after the `410` of an absent or truncated copy
+stream, since `EdgePermissions` reads the stream's state. At the layout step `containment`
+`ENVOY_CI_COPIES` sits in `STORE`, which exports no consumer create to `CLIENTS`, so there every
+listener's event wait on a `ci` subject answers `503`; a hub without a layout step, or at
+`first-hold`, serves it. Until a listener's grant carries the calls, its event wait on a `ci`
+subject answers `503` `event_wait_unavailable`; every other wait is unchanged. Render the hubs'
+users with the calls, and, where listeners connect through the auth callout, move the auth service
+to a release that grants them; a listener takes them with the grant of its next connection. To roll
+back, render and release the grant without them: a `ci` wait answers `503` again.
 
 The listener's send route asks whether a session's plugin still holds a NATS connection with one
 core request on the session's relay subject, `notifications.envoy.deliver.<session id>`, answered

@@ -64,6 +64,8 @@ func (w EventWait) Problem() string {
 	switch {
 	case !eventWaitSubject(w.Subject):
 		return "subject must be a NATS subject under notifications.github. of at most 512 bytes, with * or > only as whole tokens and > only last"
+	case !eventWaitCISubject(w.Subject):
+		return "a subject of the ci kind names a CI event and its action, as ci.check_run.completed, or ends in ci.>: Envoy's own ci lanes carry no GitHub event"
 	case len(w.Match)+len(w.Contains) > eventWaitMaxFields:
 		return "a wait names at most 16 match and contains fields in all"
 	case !eventWaitFields(w.Match, false) || !eventWaitFields(w.Contains, true):
@@ -78,6 +80,17 @@ func (w EventWait) Problem() string {
 
 func eventWaitSubject(subject string) bool {
 	return len(subject) <= eventWaitMaxSubject && strings.HasPrefix(subject, eventWaitSubjectPrefix) && native.ValidFollowedSubject(subject)
+}
+
+// eventWaitCISubject reports whether subject, one of GitHub's lane, can name a CI copy where its kind is ci: the kind is
+// followed by an event and at least one more token, or by > alone. Envoy's one-token lanes of the kind, ci.repair and
+// ci.receipt, carry Dispatch's and Envoy's own envelopes, which no wait matches.
+func eventWaitCISubject(subject string) bool {
+	tokens := strings.Split(strings.TrimPrefix(subject, eventWaitSubjectPrefix), ".")
+	if len(tokens) < 3 || tokens[2] != "ci" {
+		return true
+	}
+	return len(tokens) >= 5 || (len(tokens) == 4 && tokens[3] == ">")
 }
 
 func eventWaitFields(fields []EventField, text bool) bool {

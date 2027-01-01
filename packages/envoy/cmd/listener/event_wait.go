@@ -52,7 +52,7 @@ func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 			return
 		}
 		projects, edge := heldProjects(r)
-		access := eventWaitAccess{projects: projects, edge: edge, repositories: d.repositories}
+		access := waitAccess{projects: projects, edge: edge, repositories: d.repositories}
 		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, func(ctx context.Context) ([]byte, func(), error) {
 			if err := access.checkSubject(ctx, wait.Subject); err != nil {
 				return nil, nil, err
@@ -155,8 +155,8 @@ func ciCopyFrame(msg *nats.Msg) (string, []byte, bool) {
 
 // ciCopyFilter is the subject of the CI copy stream for a subject of GitHub's lane whose kind is ci and that can name a
 // copy (an event and a further token, or >): its owner, repository and further tokens under cievidence.CopiesSubjectPrefix.
-// It reports false for any other subject, as for Envoy's own one-token lanes of the ci kind (ci.repair, ci.receipt), which
-// the notification stream holds.
+// It reports false for any other subject. listenerwire.EventWait.Problem refuses a subject of the ci kind that names no
+// copy, as Envoy's own one-token lanes of the kind (ci.repair, ci.receipt), whose envelopes no wait matches.
 func ciCopyFilter(subject string) (string, bool) {
 	rest, ok := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
 	parts := strings.SplitN(rest, ".", 4)
@@ -176,15 +176,15 @@ func ciCopyLaneSubject(subject string) (string, bool) {
 	return contracts.GithubTopicPrefix + parts[0] + "." + parts[1] + "." + contracts.GithubCIKind + "." + parts[2], true
 }
 
-// ciCopiesHoldSince refuses a wait with errEventWaitUnstored where the CI copy stream is absent, or has removed a copy that
-// could have been stored at or after since: its oldest copy is newer than since, or, where it holds none, its last one was
-// stored at or after since. A stream that removed nothing holds every copy.
+// ciCopiesHoldSince refuses a wait with errEventWaitUnstored where the CI copy stream is absent, was created after since
+// (as one deleted and created again), or has removed a copy that could have been stored at or after since: its oldest copy
+// is newer than since, or, where it holds none, its last one was stored at or after since. A stream that removed nothing
+// holds every copy. It reads the stream's state with one STREAM.INFO that ends as soon as NATS refuses it, so a grant
+// without that call answers as a lost subscription, not at the wait's deadline.
 func ciCopiesHoldSince(ctx context.Context, client *bus.Client, since time.Time) error {
-	info, _, err := bus.BoundedOnConnection(ctx, client, func() (*nats.StreamInfo, error) {
-		return client.JS().StreamInfo(cievidence.CopiesStream, nats.Context(ctx))
-	})
+	state, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
 	switch {
-	case errors.Is(err, nats.ErrStreamNotFound):
+	case errors.Is(err, jetstream.ErrStreamNotFound):
 		return fmt.Errorf("%w: this Envoy stores no CI copies (%s is absent)", errEventWaitUnstored, cievidence.CopiesStream)
 	case err != nil:
 		if ctx.Err() != nil {
@@ -192,25 +192,22 @@ func ciCopiesHoldSince(ctx context.Context, client *bus.Client, since time.Time)
 		}
 		return fmt.Errorf("%w: read %s: %w", errCheckWaitLost, cievidence.CopiesStream, err)
 	}
-	state := info.State
-	switch {
+	held := state.FirstSeq <= state.LastSeq
+	switch created := time.UnixMicro(state.Epoch); {
+	case state.Epoch > 0 && since.Before(created):
+		return fmt.Errorf("%w: the CI copy stream was created at %s", errEventWaitUnstored, created.UTC().Format(time.RFC3339Nano))
 	case state.FirstSeq <= 1:
 		return nil
-	case state.Msgs == 0 && !since.After(state.LastTime):
+	case !held && !since.After(state.LastTime):
 		return fmt.Errorf("%w: every CI copy up to %s was removed", errEventWaitUnstored, state.LastTime.UTC().Format(time.RFC3339Nano))
-	case state.Msgs > 0 && since.Before(state.FirstTime):
+	case held && since.Before(state.FirstTime):
 		return fmt.Errorf("%w: the oldest CI copy it holds was stored at %s", errEventWaitUnstored, state.FirstTime.UTC().Format(time.RFC3339Nano))
 	}
 	return nil
 }
 
-type eventWaitAccess struct {
-	projects     []string
-	edge         bool
-	repositories *edgeRepositories
-}
-
-func (a eventWaitAccess) checkSubject(ctx context.Context, subject string) error {
+// checkSubject refuses, at an edge listener, a subject that names no single repository of the caller's projects.
+func (a waitAccess) checkSubject(ctx context.Context, subject string) error {
 	if !a.edge {
 		return nil
 	}
@@ -221,7 +218,9 @@ func (a eventWaitAccess) checkSubject(ctx context.Context, subject string) error
 	return a.requireRepository(ctx, func(repositories []string) bool { return repositoryAmong(repositories, owner, name) })
 }
 
-func (a eventWaitAccess) shows(ctx context.Context, subject string, data []byte) (bool, error) {
+// shows reports whether an edge listener may show the caller an event on subject with data: the repository it names is
+// one of the caller's projects.
+func (a waitAccess) shows(ctx context.Context, subject string, data []byte) (bool, error) {
 	if !a.edge {
 		return true, nil
 	}
@@ -237,17 +236,4 @@ func (a eventWaitAccess) shows(ctx context.Context, subject string, data []byte)
 		return false, nil
 	}
 	return err == nil, err
-}
-
-func (a eventWaitAccess) requireRepository(ctx context.Context, wanted func([]string) bool) error {
-	if a.repositories == nil {
-		return errRepositoriesUnknown
-	}
-	return waitForCheckAuthorization(ctx, func() error {
-		repositories, err := a.repositories.readFresh(ctx, a.projects)
-		if err == nil && !wanted(repositories) {
-			return errCheckWaitRepository
-		}
-		return err
-	})
 }

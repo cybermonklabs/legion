@@ -33,7 +33,7 @@ func newEventsWaitCommand(stdout, stderr io.Writer) *cobra.Command {
 		Long: "Read Envoy's stored events from --since and print, as one line of JSON, the first envelope on --subject whose payload matches every --match and --contains.\n" +
 			"--subject is a subject under notifications.github.; * and > stand for whole tokens. A kind a subscriber gets only by naming it is read only where the subject names it.\n" +
 			"A ci subject that names an event, such as ci.check_run.completed, or ci.>, is read from Envoy's CI copy stream, which holds each CI delivery's copy while Envoy copies them, for the stream's retention (12h as Envoy declares it). " +
-			"Where Envoy copies none, the wait ends at its deadline (exit 3), or at once with exit 4 where the copy stream does not exist. Envoy's own ci.repair and ci.receipt lanes are read by their names; ci.> does not read them.\n" +
+			"Where Envoy copies none, the wait ends at its deadline (exit 3), or at once with exit 4 where the copy stream does not exist. A ci subject must name an event and its action, or end in ci.>: Envoy's own ci.repair and ci.receipt lanes carry no GitHub event, and a wait on them is refused (exit 2).\n" +
 			"--since is an RFC 3339 time at most 24h back, compared with the time Envoy stored each event, inclusive: an event stored between your write and this wait is returned. Envoy's NATS server clock sets that time, so take --since a few seconds before your write.\n" +
 			"--match FIELD=VALUE takes a dotted path of payload keys whose string, number or boolean reads VALUE. --contains FIELD=TEXT takes one whose string holds TEXT.\n" +
 			"The wait sends no request to GitHub. The deadline defaults to 10m and accepts up to 24h. Envoy credential expiry can end the wait sooner.\n" +
@@ -116,6 +116,7 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 		end:              end,
 		connectionFailed: "Envoy event wait connection failed",
 		closedEarly:      "Envoy event wait closed before sending the event",
+		noMatch:          "Envoy returned no matching event",
 		refused: func(status int, body io.Reader) int {
 			if status == http.StatusRequestTimeout {
 				return end(context.DeadlineExceeded, "")
@@ -146,17 +147,19 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 			}
 			return end(ctx.Err(), "Envoy event wait unavailable ("+unavailable+")")
 		},
-		read: func(_ context.Context, _ time.Time, body []byte) int {
+		match: func(body []byte) func() int {
 			body = bytes.TrimSpace(body)
 			envelope, err := listenerwire.DecodeEnvelope(body)
 			if err != nil || len(body) > listenerwire.EventWaitMaxPayload || !wait.Matches(envelope) {
-				return end(ctx.Err(), "Envoy returned no matching event")
+				return nil
 			}
-			if _, err := fmt.Fprintln(stdout, string(body)); err != nil {
-				fmt.Fprintln(stderr, "legion events wait: could not write the event")
-				return 1
+			return func() int {
+				if _, err := fmt.Fprintln(stdout, string(body)); err != nil {
+					fmt.Fprintln(stderr, "legion events wait: could not write the event")
+					return 1
+				}
+				return 0
 			}
-			return 0
 		},
 	}.run(ctx, stderr)
 }

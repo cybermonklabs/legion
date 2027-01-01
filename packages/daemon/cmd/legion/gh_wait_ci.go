@@ -52,6 +52,7 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		end:              func(err error, message string) int { return ghWaitEnd(err, wait, stderr, message) },
 		connectionFailed: "Envoy subscription connection failed",
 		closedEarly:      "Envoy subscription closed before sending the result",
+		noMatch:          "Envoy returned no matching settlement",
 		refused: func(status int, body io.Reader) int {
 			if status == http.StatusRequestTimeout {
 				fmt.Fprintf(stderr, "legion gh wait-ci: timed out waiting for %s #%s at %s\n", wait.Repo, wait.PR, wait.SHA)
@@ -66,26 +67,22 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			}
 			return ghWaitEnd(ctx.Err(), wait, stderr, fmt.Sprintf("Envoy subscription unavailable (HTTP %d)", status))
 		},
-		read: func(waitCtx context.Context, waitUntil time.Time, body []byte) int {
+		match: func(body []byte) func() int {
 			settlement, ok := wait.Match(body)
-			if !time.Now().Before(waitUntil) {
-				return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
-			}
-			if err := waitCtx.Err(); err != nil {
-				return ghWaitEnd(err, wait, stderr, "")
-			}
 			if !ok {
-				return ghWaitEnd(ctx.Err(), wait, stderr, "Envoy returned no matching settlement")
+				return nil
 			}
-			if _, err := fmt.Fprintln(stdout, string(bytes.TrimSpace(body))); err != nil {
-				fmt.Fprintln(stderr, "legion gh wait-ci: could not write the settlement")
-				return 1
+			return func() int {
+				if _, err := fmt.Fprintln(stdout, string(bytes.TrimSpace(body))); err != nil {
+					fmt.Fprintln(stderr, "legion gh wait-ci: could not write the settlement")
+					return 1
+				}
+				if settlement.Cancelled.Count > 0 {
+					fmt.Fprintf(stderr, "legion gh wait-ci: checks cancelled for %s #%s at %s\n", wait.Repo, wait.PR, wait.SHA)
+					return 3
+				}
+				return 0
 			}
-			if settlement.Cancelled.Count > 0 {
-				fmt.Fprintf(stderr, "legion gh wait-ci: checks cancelled for %s #%s at %s\n", wait.Repo, wait.PR, wait.SHA)
-				return 3
-			}
-			return 0
 		},
 	}.run(ctx, stderr)
 }

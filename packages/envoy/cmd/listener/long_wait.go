@@ -112,6 +112,37 @@ func (route longWaitRoute) serve(w http.ResponseWriter, r *http.Request, d *list
 	}
 }
 
+// waitAccess is whom a long-poll wait answers: at an edge listener (edge), a caller of projects, whose repositories the
+// edge's reader names; anywhere else, every caller.
+type waitAccess struct {
+	projects     []string
+	edge         bool
+	repositories *edgeRepositories
+}
+
+// requireNamed refuses, at an edge listener, a repository owner/name outside the caller's projects.
+func (a waitAccess) requireNamed(ctx context.Context, owner, name string) error {
+	if !a.edge {
+		return nil
+	}
+	return a.requireRepository(ctx, func(repositories []string) bool { return repositoryNamed(repositories, owner, name) })
+}
+
+// requireRepository reads the caller's repositories afresh, within ctx, and refuses them with errCheckWaitRepository
+// unless wanted takes them. Without the edge's reader it answers errRepositoriesUnknown.
+func (a waitAccess) requireRepository(ctx context.Context, wanted func([]string) bool) error {
+	if a.repositories == nil {
+		return errRepositoriesUnknown
+	}
+	return waitForCheckAuthorization(ctx, func() error {
+		repositories, err := a.repositories.readFresh(ctx, a.projects)
+		if err == nil && !wanted(repositories) {
+			return errCheckWaitRepository
+		}
+		return err
+	})
+}
+
 // waitPull is the temporary pull consumer of one wait: the prefix of its name, its configuration, and the calls that make
 // and remove it on its stream.
 type waitPull struct {

@@ -26,13 +26,15 @@ type envoyLongPoll struct {
 	query func(timeout time.Duration, deadline time.Time) url.Values
 	// end prints why the wait ended and returns the exit code. err is the context error that sets the code, if any.
 	end func(err error, message string) int
-	// connectionFailed and closedEarly are what end prints when the connection fails, or the reply ends before its body.
-	connectionFailed, closedEarly string
+	// connectionFailed and closedEarly are what end prints when the connection fails, or the reply ends before its body;
+	// noMatch is what it prints when a 200 OK reply holds nothing the wait asked for.
+	connectionFailed, closedEarly, noMatch string
 	// refused answers a reply other than 200 OK from its status and body, and returns the exit code.
 	refused func(status int, body io.Reader) int
-	// read answers a 200 OK reply from its body, read up to one byte past maxPayload, and returns the exit code. The
-	// wait's context and deadline stay live until read returns.
-	read func(waitCtx context.Context, waitUntil time.Time, body []byte) int
+	// match reads a 200 OK reply's body, read up to one byte past maxPayload. It returns nil where the body holds nothing
+	// the wait asked for, and otherwise accept, which prints the answer and returns the exit code. run calls accept only
+	// while the wait's deadline has not passed and its context is live.
+	match func(body []byte) (accept func() int)
 }
 
 // run sends the wait to the listener that ENVOY_URL names, with a credential from dispatch envoy-credential, and returns
@@ -90,7 +92,17 @@ func (poll envoyLongPoll) run(ctx context.Context, stderr io.Writer) int {
 	if err != nil {
 		return poll.end(waitCtx.Err(), poll.closedEarly)
 	}
-	return poll.read(waitCtx, waitUntil, body)
+	accept := poll.match(body)
+	if !time.Now().Before(waitUntil) {
+		return poll.end(context.DeadlineExceeded, "")
+	}
+	if err := waitCtx.Err(); err != nil {
+		return poll.end(err, "")
+	}
+	if accept == nil {
+		return poll.end(ctx.Err(), poll.noMatch)
+	}
+	return accept()
 }
 
 func authorizeGhWait(req *http.Request) error {

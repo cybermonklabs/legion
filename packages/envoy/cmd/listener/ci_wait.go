@@ -46,22 +46,9 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		owner, repo, _ := strings.Cut(wait.Repo, "/")
 		subject := contracts.GithubSubject(owner, repo, "pr."+wait.PR+".checks")
 		checkWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, func(ctx context.Context) ([]byte, func(), error) {
-			authorized := func() error {
-				projects, edge := heldProjects(r)
-				if !edge {
-					return nil
-				}
-				if d.repositories == nil {
-					return errRepositoriesUnknown
-				}
-				return waitForCheckAuthorization(ctx, func() error {
-					repositories, err := d.repositories.readFresh(ctx, projects)
-					if err == nil && !repositoryNamed(repositories, owner, repo) {
-						return errCheckWaitRepository
-					}
-					return err
-				})
-			}
+			projects, edge := heldProjects(r)
+			access := waitAccess{projects: projects, edge: edge, repositories: d.repositories}
+			authorized := func() error { return access.requireNamed(ctx, owner, repo) }
 			if err := authorized(); err != nil {
 				return nil, nil, err
 			}

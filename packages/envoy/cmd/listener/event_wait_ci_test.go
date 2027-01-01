@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -70,12 +71,12 @@ func TestEventWaitReadsACIKindFromTheCopyStream(t *testing.T) {
 		deliver(t, 4, checkRunDelivery("deploy", 13))
 		requireCheckRunCopy(t, testwait.Receive(t, "the live copy", answer), 13)
 	})
-	t.Run("Envoy's own one-token lane of the ci kind, which the notification stream holds", func(t *testing.T) {
-		const repair = "notifications.github.acme.widgets.ci.repair"
-		want, _ := publishEventWaitFixture(t, client, repair, `{"repo":"acme/widgets","key":"repair"}`)
-		reply := serveEventWait(mux, eventWaitPath(repair, since, "5s", "match", "key=repair"))
-		if reply.Code != http.StatusOK || strings.TrimSpace(reply.Body.String()) != want {
-			t.Fatalf("HTTP %d %s, want %s", reply.Code, reply.Body, want)
+	t.Run("Envoy's own one-token lanes of the ci kind, which carry no GitHub event", func(t *testing.T) {
+		for _, lane := range []string{"notifications.github.acme.widgets.ci.repair", "notifications.github.acme.widgets.ci.receipt", "notifications.github.acme.widgets.ci.*"} {
+			reply := serveEventWait(mux, eventWaitPath(lane, since, "5s", "match", "key=repair"))
+			if reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), "ci.check_run.completed") {
+				t.Fatalf("%s: HTTP %d %s, want 400 naming a CI event and its action", lane, reply.Code, reply.Body)
+			}
 		}
 	})
 }
@@ -145,6 +146,38 @@ func TestEventWaitReportsADeniedCopyConsumerGrant(t *testing.T) {
 	}
 }
 
+// A ci wait through a NATS grant that lacks the CI copy stream's STREAM.INFO answers 503 event_wait_unavailable as soon
+// as NATS refuses that read, not 408 at the wait's deadline.
+func TestEventWaitReportsARefusedCopyStreamInfo(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.StartConfig(t, `jetstream {}
+authorization {
+  users = [
+    { user: admin, password: admin, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } },
+    { user: noinfo, password: noinfo, permissions: { publish: { allow: [">"], deny: ["$JS.API.STREAM.INFO.`+cievidence.CopiesStream+`"] }, subscribe: { allow: [">"] } } }
+  ]
+}
+`, []string{"-js"}, false)
+	admin := setupPublishTestClientOn(t, asUser(t, uri, "admin"))
+	addEventWaitCopyStreams(t, admin.JS())
+	since := time.Now()
+	eventWaitGitHub(t, admin, true)(t, 1, checkRunDelivery("lint", 10))
+	client, err := bus.Connect([]string{asUser(t, uri, "noinfo")}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	started := time.Now()
+	reply := serveEventWait(eventWaitMux(client), eventWaitPath(eventWaitCopySubject, since, "20s", "match", "check_run.name=lint"))
+	const want = `{"code":"event_wait_unavailable","error":"event subscription unavailable"}`
+	if took := time.Since(started); reply.Code != http.StatusServiceUnavailable || strings.TrimSpace(reply.Body.String()) != want || took > 10*time.Second {
+		t.Fatalf("HTTP %d %s after %s, want 503 %s before the deadline", reply.Code, reply.Body, took, want)
+	}
+	testwait.Eventually(t, "NATS to deny the copy stream's info", func() bool {
+		return strings.Contains(strings.Join(violations(server.Log()), "\n"), "$JS.API.STREAM.INFO."+cievidence.CopiesStream)
+	})
+}
+
 // A wait whose start lies before a copy the stream has removed is refused with 410; one that starts after it is answered.
 func TestEventWaitRefusesAStartBeforeTheCopiesTheStreamRemoved(t *testing.T) {
 	t.Parallel()
@@ -180,6 +213,42 @@ func TestEventWaitRefusesAStartBeforeTheCopiesTheStreamRemoved(t *testing.T) {
 	})
 	t.Run("a start at the oldest copy held", func(t *testing.T) {
 		requireCheckRunCopy(t, serveEventWait(mux, eventWaitPath(eventWaitCopySubject, oldest, "5s", "match", "check_run.name=lint")), 11)
+	})
+}
+
+// A copy stream created after a wait's start, as one deleted and created again, cannot hold every copy since that start:
+// the wait is refused with 410 whether the new stream holds nothing or a later copy. A start at its creation is answered.
+func TestEventWaitRefusesAStartBeforeTheCopyStreamWasCreated(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	mux := eventWaitMux(client)
+	js := client.JS()
+	addEventWaitCopyStreams(t, js)
+	deliver := eventWaitGitHub(t, client, true)
+	before := time.Now()
+	deliver(t, 1, checkRunDelivery("lint", 10))
+	requireCheckRunCopy(t, serveEventWait(mux, eventWaitPath(eventWaitCopySubject, before, "5s", "match", "check_run.name=lint")), 10)
+	if err := js.DeleteStream(cievidence.CopiesStream); err != nil {
+		t.Fatalf("delete the stream of CI copies: %v", err)
+	}
+	addCICopies(t, js, 0)
+	info, err := js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := info.Created
+	refused := func(t *testing.T) {
+		t.Helper()
+		reply := serveEventWait(mux, eventWaitPath(eventWaitCopySubject, before, "5s", "match", "check_run.name=lint"))
+		if reply.Code != http.StatusGone || !strings.Contains(reply.Body.String(), "was created") {
+			t.Fatalf("HTTP %d %s, want 410 naming the stream's creation", reply.Code, reply.Body)
+		}
+	}
+	t.Run("the new stream holds nothing", refused)
+	deliver(t, 2, checkRunDelivery("lint", 11))
+	t.Run("the new stream holds a later copy", refused)
+	t.Run("a start at the new stream's creation", func(t *testing.T) {
+		requireCheckRunCopy(t, serveEventWait(mux, eventWaitPath(eventWaitCopySubject, created, "5s", "match", "check_run.name=lint")), 11)
 	})
 }
 

@@ -91,7 +91,8 @@ func sessionConsumerCalls() []string {
 // and the read, pull and delete of a consumer. No call acknowledges, so the consumer takes no acknowledgement. A NATS
 // wildcard matches a whole token, so these name any consumer of the stream: the auth service issues the grant through
 // ProtectedConsumers.Deny, which takes the create, pull and delete of Dispatch's consumer (bus.DispatchCIDurable) away
-// from every listener, and the messages a consumer reads are those the stream's MSG.GET already reads.
+// from every listener and leaves its info readable, as on the notification stream; the messages a consumer reads are those
+// the stream's MSG.GET already reads.
 func ciCopyWaitCalls() []string {
 	stream := topology.CICopiesStream
 	return []string{

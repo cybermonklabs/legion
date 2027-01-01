@@ -270,6 +270,7 @@ func TestEventWaitThroughLegionSendsNoGitHubRequest(t *testing.T) {
 	})
 	t.Run("a CI copy from GitHub's signed delivery", func(t *testing.T) {
 		addEventWaitCopyStreams(t, client.JS())
+		since = time.Now().UTC() // a copy stream created after a wait's start is refused with 410
 		eventWaitGitHub(t, client, true)(t, 1, checkRunDelivery("lint", 10))
 		stdout, stderr, code := run(t, eventWaitCopySubject, "--deadline", "5s", "--match", "check_run.name=lint", "--match", "check_run.head_sha="+eventWaitCopyHead)
 		envelope, err := listenerwire.DecodeEnvelope([]byte(strings.TrimSpace(stdout)))
