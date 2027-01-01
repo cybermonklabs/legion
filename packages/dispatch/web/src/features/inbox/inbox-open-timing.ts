@@ -24,7 +24,7 @@ export interface InboxOpenTiming {
   result?: object;
 }
 
-interface InboxOpenSelection {
+export interface InboxOpenSelection {
   readonly id: string;
   readonly priorReads: ReadonlySet<string>;
   readonly timing: InboxOpenTiming;

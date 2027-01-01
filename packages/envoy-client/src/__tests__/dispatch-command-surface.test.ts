@@ -111,7 +111,7 @@ function answerFor(
     }
     case "GET /api/v1/issues/resolve":
       return response({ key: ISSUE });
-    case "POST /api/v1/issues":
+    case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v1/issues":
       return query.has("limit")
@@ -250,21 +250,25 @@ function answerFor(
       );
     }
     if (rest === "" && method === "PATCH") {
-      const sent: { needs_add?: string[]; needs_remove?: string[] } =
-        typeof body === "string" ? JSON.parse(body) : {};
+      const sent: {
+        status?: string;
+        include_children?: true;
+        unlink_children?: true;
+        needs_add?: string[];
+        needs_remove?: string[];
+      } = typeof body === "string" ? JSON.parse(body) : {};
+      if (sent.include_children === true || sent.unlink_children === true) {
+        return response({
+          changed: [{ key: segments[3], status: sent.status, parent: null }],
+          issue: { ...issueBody(segments[3]), status: sent.status },
+        });
+      }
       if (sent.needs_add !== undefined || sent.needs_remove !== undefined) {
         return response(needsChangeBody(segments[3] ?? ISSUE, sent));
       }
     }
     if (rest === "" && (method === "GET" || method === "PATCH")) {
       return response(issueBody(segments[3]));
-    }
-    if (rest === "status-change" && method === "POST") {
-      const sent = JSON.parse(String(body)) as { status: string };
-      return response({
-        changed: [{ key: segments[3], status: sent.status, parent: null }],
-        issue: { ...issueBody(segments[3]), status: sent.status },
-      });
     }
     if (rest === "claim") {
       return response({
