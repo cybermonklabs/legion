@@ -592,9 +592,9 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	return selected, eligibility, nil
 }
 
-// A plan write does not stop a worker, so a merger it cancels keeps holding the work it merges
-// until the end of its launch is recorded. When that end came first, the cancel ends the hold.
 func (s *Server) releaseCancelledMergers(ctx context.Context, tx pgx.Tx, write planSelection, selected *workflowstore.Plan) ([]model.Event, error) {
+	// A plan write does not stop a worker, so a merger it cancels keeps holding the work it merges
+	// until the end of its launch is recorded. When that end came first, the cancel ends the hold.
 	if !write.previous.TaskForm() {
 		return nil, nil
 	}

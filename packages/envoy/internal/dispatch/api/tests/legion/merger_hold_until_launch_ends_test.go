@@ -252,6 +252,8 @@ func TestAMergerRetiredWhileItsIssueIsClosedReleasesTheFailureAtTheReopen(t *tes
 	t.Parallel()
 	m := newBoundMergerFixture(t)
 	_, cancel, reopen := cancelThroughParent(t, m.TaskWorkflowRig, "in_progress")
+	apitest.SeedExec(t, m.Database, "the check-state settler has read the new parent's Verification", `
+		update check_state_serials set parent_verification_owed = null where issue_key = $1`, m.Issue.Key)
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
 	cancel()
