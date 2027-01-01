@@ -125,14 +125,19 @@ func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue reco
 		return err
 	}
 	failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: issue.Phase, Failure: noticeFailure(fact),
-		Reason: fmt.Sprintf("%[1]s's own architect failed. The daemon retries the failed claim after its retry delay. "+
-			"If the failure persists across starts, use your managing architect session to move %[1]s to Backlog in Dispatch and stop its local team.", issue.Key),
+		Reason:                ChildArchitectFailureReason(issue.Key),
 		ChildArchitectFailure: &record.ChildArchitectFailure{Generation: issue.Generation, Launch: fact.Launch}}
 	if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
 		return err
 	}
 	_, err = e.queueFailedChildArchitect(ctx, tx, issue, run)
 	return err
+}
+
+// ChildArchitectFailureReason tells a parent how the daemon retries a failed child architect.
+func ChildArchitectFailureReason(issue string) string {
+	return fmt.Sprintf("%[1]s's own architect failed. The daemon retries the failed claim after its retry delay. "+
+		"If the failure persists across starts, use your managing architect session to move %[1]s to Backlog in Dispatch and stop its local team.", issue)
 }
 
 // RetryFailedChildArchitect repairs a missing start for a failure a previous boot already recorded.

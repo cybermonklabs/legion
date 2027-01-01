@@ -88,9 +88,10 @@ type noticeRoute struct {
 
 type treeSnapshot struct {
 	noticeRoute
-	earlier   []record.OutboxRow
-	phaseRead *closeWaitRead
-	goalPlan  record.PlanVersion
+	earlier      []record.OutboxRow
+	phaseRead    *closeWaitRead
+	goalPlan     record.PlanVersion
+	childFailure *record.ChildArchitectFailure
 }
 
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
@@ -142,8 +143,15 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
-		if payload.ChildArchitectFailure != nil {
-			if err := r.childArchitectFailureHolds(ctx, tx, issue, tree.root, payload.ChildArchitectFailure); err != nil {
+		tree.childFailure = payload.ChildArchitectFailure
+		if legacyChildArchitectFailure(issue.Key, payload) {
+			tree.childFailure, err = r.readLegacyChildArchitectFailure(ctx, tx, issue, row.CreatedAt, payload.Failure)
+			if err != nil {
+				return err
+			}
+		}
+		if tree.childFailure != nil {
+			if err := r.childArchitectFailureHolds(ctx, tx, issue, tree.root, tree.childFailure); err != nil {
 				return err
 			}
 		}
@@ -185,6 +193,37 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
 	return issue, tree, recomposed, nil
+}
+
+// Earlier workflow daemons gave their child-owner failure a fixed prefix. A named task launch has its
+// own explanation and does not carry this form, even when its worker has the architect role.
+func legacyChildArchitectFailure(issue string, notice record.Notice) bool {
+	if notice.ChildArchitectFailure != nil || notice.Kind != "worker-died" || notice.Role != claim.RoleArchitect || notice.Claim != "" {
+		return false
+	}
+	reason, found := strings.CutPrefix(notice.Reason, issue+"'s own architect failed")
+	return found && (strings.HasPrefix(reason, "; its notices come to you") || strings.HasPrefix(reason, " at its acceptance,"))
+}
+
+func (r *outbox) readLegacyChildArchitectFailure(ctx context.Context, tx pgx.Tx, child record.Issue, queuedAt time.Time, failure *record.NoticeFailure) (*record.ChildArchitectFailure, error) {
+	if failure == nil || failure.Cause == "" || child.Generation == 0 {
+		return nil, errChildArchitectFailureEnded
+	}
+	token, err := record.OwnerClaim(child)
+	if err != nil {
+		return nil, err
+	}
+	held, err := r.heldClaim(ctx, tx, token)
+	if err != nil {
+		return nil, err
+	}
+	// The older notice carries no launch number. It can describe the current failure only if the
+	// claim still holds that failure and the failure was already recorded when the notice was queued.
+	if held.State != supervise.StateFailed || held.Generation == 0 || held.FailedAt.IsZero() ||
+		held.FailedAt.After(queuedAt) || failure.Cause != string(held.FailureCause) || failure.Detail != held.Failure {
+		return nil, errChildArchitectFailureEnded
+	}
+	return &record.ChildArchitectFailure{Generation: child.Generation, Launch: held.Generation}, nil
 }
 
 func (r *outbox) childArchitectFailureHolds(ctx context.Context, tx pgx.Tx, child, root record.Issue, failure *record.ChildArchitectFailure) error {
@@ -346,7 +385,7 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.ChildArchitectFailure != nil {
+	if notice.ChildArchitectFailure != nil || legacyChildArchitectFailure(issue.Key, notice) {
 		if issue.Parent == nil || *issue.Parent == issue.Key || tree[*issue.Parent].Key == "" {
 			return "", nil
 		}

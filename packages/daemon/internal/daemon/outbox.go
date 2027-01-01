@@ -2301,6 +2301,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
+	legacyChildFailure := payload.ChildArchitectFailure == nil && tree.childFailure != nil
+	if legacyChildFailure {
+		payload.ChildArchitectFailure = tree.childFailure
+		payload.Reason = workflow.ChildArchitectFailureReason(issue.Key)
+	}
 	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.ownerRuns(tree.coming))
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
@@ -2493,7 +2498,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	var firstTopic string
 	if payload.ChildArchitectFailure != nil {
 		firstTopic = topic
-		if row.FirstPublish != nil && row.FirstPublish.Topic != topic {
+		// An earlier daemon did not keep the topic. Keep that first publication's key on
+		// replay, and still recheck the child's current failure and parent before sending it.
+		if row.FirstPublish != nil && row.FirstPublish.Topic != topic && (!legacyChildFailure || row.FirstPublish.Topic != "") {
 			payload.ResendOf = 0
 			next, err := record.NewOutboxRow(row.Issue, payload, r.now())
 			if err != nil {
