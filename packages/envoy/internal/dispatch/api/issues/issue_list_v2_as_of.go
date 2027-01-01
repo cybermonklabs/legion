@@ -110,9 +110,9 @@ func issueListV2AtCutQuery(k issueListV2AtCutKey) string {
 	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
 	values := listingValuesSeenV2
 	values.RankRevision = store.StoredIssueRankRevision("i.key")
-	ordered, closedAsked := `i.key, i.status, i.rank, i.created_at`, listingClosedAskedAtCut
+	ordered, closedAsked := k.order.columns(), listingClosedAskedAtCut
 	if k.order.closed() {
-		ordered, closedAsked = issueOrderedColumns, `true`
+		closedAsked = `true`
 	}
 	return `with recursive ` + issuekit.PrioritiesLiveAtCutTerm + `, ` +
 		IssueAdvancesFilterTermsWalking(`priorities_live_at_cut n on n.id = newest.to_id`, true, issueSeenV2("$19")) + `, ` +

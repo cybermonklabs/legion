@@ -1113,7 +1113,7 @@ func issueFilteredListingV2Query(k v2IssueListTextKey) string {
 		where ` + k.order.keyset().After(last+3)
 	}
 	pageTerms := fmt.Sprintf(`listed as materialized (
-		select i.key, i.status, i.rank, i.created_at
+		select %[6]s
 		from filtered i%[2]s
 		order by %[3]s
 		limit $%[4]d offset $%[5]d
@@ -1121,7 +1121,7 @@ func issueFilteredListingV2Query(k v2IssueListTextKey) string {
 		select i.key, %[1]s as place from listed i
 		order by %[3]s
 		limit $%[4]d::bigint - 1
-	)`, k.order.place(), behind, k.order.terms(), last+1, last+2)
+	)`, k.order.place(), behind, k.order.terms(), last+1, last+2, k.order.columns())
 	columns := fmt.Sprintf("(select count(*) from filtered) as total,\n\t       (select count(*) from listed) = $%d as more,\n\t       page.place,\n\t       ", last+1) +
 		issueSummaryColumnsV2 + ",\n\t       " + issueLastEventIDColumn("i")
 
