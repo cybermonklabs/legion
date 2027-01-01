@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
@@ -9,7 +10,6 @@ import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { capabilitiesForTarget } from "../conversation/delivery";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";

@@ -787,6 +787,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-token', null)`},
 			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
 		},
+		Unread: map[string]string{
+			"events":         "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+			"session_owners": "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+		},
 	},
 	"dispatch_session_recorded": {
 		Rows: []string{catalogueListedSessions, catalogueListedWrites, catalogueTiedSession},

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
@@ -94,12 +95,12 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 76, 0},
-		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 141, 51},
-		{roles.Of(roles.API, roles.Rooms), 76, 0},
-		{roles.Of(roles.API, roles.Worker), 141, 51},
-		{roles.Of(roles.Rooms, roles.Worker), 141, 51},
+		{rolestest.Of(roles.API), 76, 0},
+		{rolestest.Of(roles.Rooms), 70, 0},
+		{rolestest.Of(roles.Worker), 141, 51},
+		{rolestest.Of(roles.API, roles.Rooms), 76, 0},
+		{rolestest.Of(roles.API, roles.Worker), 141, 51},
+		{rolestest.Of(roles.Rooms, roles.Worker), 141, 51},
 		{roles.All, 141, 51},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
@@ -120,10 +121,10 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 				{roomsPool, roles.All},
 				{roomAppendsPool, roles.All},
 				{compactionPool, roles.All},
-				{horizonPool, roles.Of(roles.API, roles.Worker)},
-				{outboxPool, roles.Of(roles.Worker)},
-				{textTreesPool, roles.Of(roles.Worker)},
-				{leasesPool, roles.Of(roles.Worker)},
+				{horizonPool, rolestest.Of(roles.API, roles.Worker)},
+				{outboxPool, rolestest.Of(roles.Worker)},
+				{textTreesPool, rolestest.Of(roles.Worker)},
+				{leasesPool, rolestest.Of(roles.Worker)},
 			} {
 				row := poolTable[change.kind]
 				opened := tc.set&change.openedBy != 0
@@ -179,7 +180,7 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 109 {
+	if got := ConnectionsFor(rolestest.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 109 {
 		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 109", got)
 	}
 }
@@ -285,7 +286,7 @@ func TestAConnectionLifetimeInTheDatabaseURLReplacesTheDefault(t *testing.T) {
 func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 	t.Parallel()
 	dsn := testDatabaseURL(t)
-	api, rooms, worker := roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.Worker)
+	api, rooms, worker := rolestest.Of(roles.API), rolestest.Of(roles.Rooms), rolestest.Of(roles.Worker)
 	for _, set := range []roles.Set{api, rooms, worker, api | rooms, api | worker, rooms | worker, roles.All} {
 		byDefault, smallest := int32(48), 5
 		if set.Has(roles.Worker) {
@@ -315,7 +316,7 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 func TestAServersTwoPoolsHoldTheSharedPoolTogether(t *testing.T) {
 	t.Parallel()
 	dsn := openTestStore(t).Pool.Config().ConnConfig.ConnString()
-	api, rooms, worker := roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.Worker)
+	api, rooms, worker := rolestest.Of(roles.API), rolestest.Of(roles.Rooms), rolestest.Of(roles.Worker)
 	for _, tc := range []struct {
 		name            string
 		set             roles.Set
@@ -355,17 +356,17 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 		shared, request, system int
 	}{
 		{roles.All, 48, 4, 38},
-		{roles.Of(roles.API, roles.Rooms), 48, 4, 44},
-		{roles.Of(roles.Rooms), 48, 4, 44},
-		{roles.Of(roles.API, roles.Rooms), 7, 4, 3},
-		{roles.Of(roles.API, roles.Rooms), 6, 3, 3},
-		{roles.Of(roles.API, roles.Rooms), 5, 2, 3},
-		{roles.Of(roles.API, roles.Worker), 102, 4, 92},
+		{rolestest.Of(roles.API, roles.Rooms), 48, 4, 44},
+		{rolestest.Of(roles.Rooms), 48, 4, 44},
+		{rolestest.Of(roles.API, roles.Rooms), 7, 4, 3},
+		{rolestest.Of(roles.API, roles.Rooms), 6, 3, 3},
+		{rolestest.Of(roles.API, roles.Rooms), 5, 2, 3},
+		{rolestest.Of(roles.API, roles.Worker), 102, 4, 92},
 		{roles.All, 13, 4, 3},
 		{roles.All, 11, 2, 3},
-		{roles.Of(roles.Worker), 48, 2, 40},
-		{roles.Of(roles.Worker), 12, 2, 4},
-		{roles.Of(roles.Worker), 11, 2, 3},
+		{rolestest.Of(roles.Worker), 48, 2, 40},
+		{rolestest.Of(roles.Worker), 12, 2, 4},
+		{rolestest.Of(roles.Worker), 11, 2, 3},
 	} {
 		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
 			t.Errorf("%s with a shared pool of %d: %d for requests and %d for the server's own work, want %d and %d",
@@ -384,8 +385,8 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		words []string
 	}{
 		{sharedPool, roles.All, 11, workerShared},
-		{sharedPool, roles.Of(roles.Worker), 11, workerShared},
-		{sharedPool, roles.Of(roles.API), 5, nil},
+		{sharedPool, rolestest.Of(roles.Worker), 11, workerShared},
+		{sharedPool, rolestest.Of(roles.API), 5, nil},
 		{roomsPool, roles.All, 1, nil},
 		{roomAppendsPool, roles.All, 1, nil},
 		{compactionPool, roles.All, 1, nil},
@@ -393,8 +394,8 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		{outboxPool, roles.All, 2, nil},
 		{textTreesPool, roles.All, 1, nil},
 		{leasesPool, roles.All, LeaseCallersFor(roles.All), nil},
-		{leasesPool, roles.Of(roles.Worker), LeaseCallersFor(roles.Of(roles.Worker)), nil},
-		{leasesPool, roles.Of(roles.API), LeaseCallersFor(roles.Of(roles.API)), nil},
+		{leasesPool, rolestest.Of(roles.Worker), LeaseCallersFor(rolestest.Of(roles.Worker)), nil},
+		{leasesPool, rolestest.Of(roles.API), LeaseCallersFor(rolestest.Of(roles.API)), nil},
 	} {
 		row := poolTable[tc.kind]
 		t.Run(row.Name+"/"+tc.set.String(), func(t *testing.T) {
@@ -412,10 +413,10 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		kind poolKind
 		set  roles.Set
 	}{
-		{outboxPool, roles.Of(roles.API)},
-		{horizonPool, roles.Of(roles.Rooms)},
-		{leasesPool, roles.Of(roles.API)},
-		{leasesPool, roles.Of(roles.API, roles.Rooms)},
+		{outboxPool, rolestest.Of(roles.API)},
+		{horizonPool, rolestest.Of(roles.Rooms)},
+		{leasesPool, rolestest.Of(roles.API)},
+		{leasesPool, rolestest.Of(roles.API, roles.Rooms)},
 	} {
 		row := poolTable[tc.kind]
 		t.Run(row.Name+" outside "+tc.set.String(), func(t *testing.T) {
@@ -442,7 +443,7 @@ func TestOpenRefusesAPoolSizeInTheURLAndNamesItsSetting(t *testing.T) {
 func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	worker := roles.Of(roles.Worker)
+	worker := rolestest.Of(roles.Worker)
 	callers := NewLeaseCallers(worker)
 	leases, err := callers.For("search text versions fill")
 	if err != nil {
@@ -471,7 +472,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	if workerPool.leases != nil {
 		t.Fatal("attaching a lease registry opened its database pool before first use")
 	}
-	if err := workerPool.UseLeaseCallers(NewLeaseCallers(roles.Of(roles.Rooms))); err == nil {
+	if err := workerPool.UseLeaseCallers(NewLeaseCallers(rolestest.Of(roles.Rooms))); err == nil {
 		t.Fatal("a worker pool accepted a rooms registry")
 	}
 	if _, err := workerPool.TextTrees(); err != nil {
@@ -497,7 +498,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 		t.Fatalf("reserve undeclared name for Complete to check: %v", err)
 	}
 	checkLeaseRefusal(t, callers.Complete(declared), worker, callers.Reserved(), declared, `undeclared: ["delivery resume"]`)
-	for _, set := range []roles.Set{roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.API, roles.Rooms)} {
+	for _, set := range []roles.Set{rolestest.Of(roles.API), rolestest.Of(roles.Rooms), rolestest.Of(roles.API, roles.Rooms)} {
 		pool := openRolePoolStore(t, dsn, WithRoles(set)).Pool
 		registry, err := pool.Leases()
 		if err != nil {
@@ -513,7 +514,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 			t.Errorf("%s opened a lease pool or has a nonzero lease default/floor", set)
 		}
 	}
-	api := roles.Of(roles.API)
+	api := rolestest.Of(roles.API)
 	apiPool := openRolePoolStore(t, dsn, WithRoles(api)).Pool
 	_, err = apiPool.TextTrees()
 	checkOutsideRoles(t, err, "display tree fill", api)
@@ -525,7 +526,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(apiPool.Rooms) })
 	openTestPool(t, apiPool.Horizon)
 
-	rooms := roles.Of(roles.Rooms)
+	rooms := rolestest.Of(roles.Rooms)
 	roomsPool := openRolePoolStore(t, dsn, WithRoles(rooms)).Pool
 	_, err = roomsPool.Horizon()
 	checkOutsideRoles(t, err, "event horizon", rooms)

@@ -47,7 +47,7 @@ func RequireSearchTimedOut(t *testing.T, answer *httptest.ResponseRecorder, boun
 		t.Fatalf("search under a statement the server ends: status=%d body=%s, want 503 SEARCH_TIMEOUT",
 			answer.Code, answer.Body.String())
 	}
-	refusal := DecodeBody[ApiErrorBody](t, answer)
+	refusal := DecodeBody[RefusalAnswer](t, answer)
 	if want := "the search did not finish within its " + bound.String() + " bound, so its result is unknown: this is not an empty result"; refusal.Code != apicode.SearchTimeout.V1Name() || !strings.Contains(refusal.Error, want) {
 		t.Fatalf("search under a statement the server ends answered %s, want the code SEARCH_TIMEOUT and an error "+
 			"naming the %s bound in force and saying its result is unknown (%q)", answer.Body.String(), bound, want)
