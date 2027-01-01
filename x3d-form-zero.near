@@ -1,7 +1,14 @@
 file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
 file form-zero.py ea8593f965ad136432819e96d6121de2246db3499f823a4729a7c28006bc1a86
+file form-zero-phrases.py a2eb4c290ca3b69a23ac3ce06feb4229458d208ae21e553492d8f0f243f55fa8
 file one-word-statement.sql c29354c03c201c0d6e2355e60f4a60ab8e3adadc4c6dab4911af78fda762584c
+file phrase-count.py 051f1e76f6f0ee4e1a13c6ea2229dd90da58b3c2c7149e930f342b415022b639
+file pairs-build.py d9a6dfe2008adbddda44498d86bea06207fa700256a52b04e099146c5a7f8a20
+file pairs.sql f437accff6ac26946291736b97968f01ab17d3663369d5baac0dbf513545f4f0
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
 step script server187.py is is=18.7 db=z_own_ends
 step script form-zero.py answers db=z_own_ends sql=one-word-statement.sql do=answers
 step script form-zero.py time db=z_own_ends sql=one-word-statement.sql do=time
+step script pairs-build.py allfour db=z_own_ends make=all
+step script form-zero-phrases.py phrases db=z_own_ends sql=one-word-statement.sql do=phrases numbers=111,75,43,36,35 rounds=3
+step script pairs-build.py dropfour db=z_own_ends make=drop
