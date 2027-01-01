@@ -236,6 +236,11 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 		if shown.Detail != "" {
 			shown.Detail = "Dispatch holds them with this staging"
 		}
+		if cause != nil && cause.UnprovenCheck {
+			// The check is one of the lower layer's issue, which can be private, and the pull request
+			// can be public.
+			cause.Test = "Dispatch holds it with this staging"
+		}
 		body, err := mergeBotTellCausedBody(shown, mode, cause)
 		if err != nil {
 			return false, pullRequestNotice{}, err
