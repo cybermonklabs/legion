@@ -1298,7 +1298,7 @@ func (b *step3Bench) controls(searches []step3Search) {
 		}
 	}
 	lost := step3Vocabulary()[200]
-	b.exec("keep the word's rows", with(fmt.Sprintf(`create table proof.kept as select * from proof.pack_@ where words @> array['%s']`, lost)))
+	b.exec("keep the word's rows", with(fmt.Sprintf(`create table proof.kept as select * from proof.pack_@ where '%s' = any (words)`, lost)))
 	b.exec("lose one word", strings.ReplaceAll(`update proof.pack_@ set words = array_replace(words, '`+lost+`', '') where '`+lost+`' = any (words)`, "@", strconv.Itoa(cut)))
 	different, _ := b.differing(searches, step3Forms[1:2])
 	asked := []int{}
