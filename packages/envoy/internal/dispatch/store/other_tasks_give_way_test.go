@@ -154,8 +154,8 @@ func TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop(t *testing.T) 
 	if err := testwait.Receive(t, "the second drop to give way", answered); !errors.Is(err, ErrIndexBuildGaveWay) || !slices.Equal(dropped, repeatKeyIndexes[:1]) {
 		t.Fatalf("the cancelled retirement dropped %q (%v), want %q and ErrIndexBuildGaveWay", dropped, err, repeatKeyIndexes[:1])
 	}
-	requireReplacedIndexState(t, database, repeatKeyIndexes[0], false, false)
-	requireReplacedIndexState(t, database, repeatKeyIndexes[1], true, false)
+	requireIndexState(t, database, repeatKeyIndexes[0], false, false)
+	requireIndexState(t, database, repeatKeyIndexes[1], true, false)
 	refusesEach("after the cancelled drop")
 	otherTaskConnExec(t, holder, "rollback")
 	if dropped, err := database.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, repeatKeyIndexes[1:]) {
