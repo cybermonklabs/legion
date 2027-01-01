@@ -261,14 +261,14 @@ func TestCommentThreadPagesOfPeopleAndOfNoPersonSplitTheThreads(t *testing.T) {
 	for i := range 25 {
 		agents = append([]string{create(fmt.Sprintf("New agent comment %d", i), "", nil, 11+i)}, agents...)
 	}
-	apitest.SeedPeople(t, db, "alice")
+	apitest.SeedPeople(t, db, apitest.MentionBob)
 	named := create("An agent's root that a reply names a person in", "", nil, 36)
-	naming := create("[@Alice](dispatch://person/alice), the replay reads the last checkpoint.", "",
+	naming := create("[@Bob](dispatch://person/"+apitest.MentionBob+"), the replay reads the last checkpoint.", "",
 		map[string]any{"reply_to": named, "actor": replier}, 37)
 	var recorded bool
-	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid and login = 'alice')`,
-		naming).Scan(&recorded); err != nil || !recorded {
-		t.Fatalf("the fixture decides nothing: the agent's reply names alice, recorded %t (%v)", recorded, err)
+	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid and login = $2)`,
+		naming, apitest.MentionBob).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("the fixture decides nothing: the agent's reply names %s, recorded %t (%v)", apitest.MentionBob, recorded, err)
 	}
 	mentioning := create("An agent's root that a reply mentions an agent in", "", nil, 38)
 	mention := create("@agent-replier, is the replay done?", "", map[string]any{

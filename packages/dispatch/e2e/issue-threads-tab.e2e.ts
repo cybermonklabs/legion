@@ -2852,9 +2852,10 @@ async function seedAgentThreads(count: number): Promise<{
   const person = await createComment(issue.key, {
     body: "The mirror's clock setting needs a better name.",
   });
+  await sql("insert into people (email) values ('dana@example.test')");
   const named = await createComment(
     issue.key,
-    { body: "[@Alice](dispatch://person/alice), the replay reads the last checkpoint." },
+    { body: "[@Dana](dispatch://person/dana@example.test), the replay reads the last checkpoint." },
     asSession()
   );
   const created: string[] = [];
