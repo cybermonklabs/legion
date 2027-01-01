@@ -242,6 +242,11 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 		}
 		r.Outputs[outRan] = output{"text": saysOf(record)}
 	}
+	if w.kind != aStart {
+		if err := p.note(b.program, name, r.Unit, record.Ran); err != nil {
+			fmt.Fprintf(os.Stderr, "gotests: %s leaves no note of what ran: %v\n", r.Unit, err)
+		}
+	}
 	return nil
 }
 

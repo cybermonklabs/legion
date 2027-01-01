@@ -95,7 +95,12 @@ type plugin struct {
 	binaries map[string]func() (*binary, error)
 	// unmade says of a package why nobody knows what made the thing that its tests copy. An entry is of this run.
 	unmade map[string]string
-	shown  sync.Mutex
+	// gaps are what changed behind the processes of each program that was analysed, and ended the units that ran (behind.go).
+	gaps    map[string]map[string]gap
+	ended   map[string]bool
+	behinds sync.WaitGroup
+	commit  func() string
+	shown   sync.Mutex
 }
 
 // maker is a test that makes something which the others of its package copy, such as a database: what it ran counts for all of them. It has
@@ -129,6 +134,7 @@ func run() error {
 	p := &plugin{
 		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), makers: map[string]maker{},
 		programs: map[string]func() (*program, error){}, binaries: map[string]func() (*binary, error){}, unmade: map[string]string{},
+		gaps: map[string]map[string]gap{}, ended: map[string]bool{},
 	}
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.options.race, "race", false, "build with the race detector")
@@ -189,6 +195,7 @@ func run() error {
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	p.commit = sync.OnceValue(func() string { return commitOf(ctx, p.root) })
 	if *only {
 		units, err := p.list(ctx)
 		for _, u := range units {
@@ -202,9 +209,7 @@ func run() error {
 		return err
 	}
 	var running sync.WaitGroup
-	defer running.Wait()
-	defer stop() // first of these, so that what still runs ends
-	return requests(os.Stdin, func(r request) error {
+	err = requests(os.Stdin, func(r request) error {
 		switch {
 		case r.Answer != nil:
 			answers, err := p.answer(ctx, r.Answer.Questions)
@@ -240,6 +245,13 @@ func run() error {
 		}
 		return nil
 	})
+	stop() // what still runs ends
+	running.Wait()
+	p.behinds.Wait()
+	if err := p.sayBehind(os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "gotests: what changed behind the kept processes is not known:", err)
+	}
+	return err
 }
 
 // The plug-in's own questions.
@@ -332,8 +344,9 @@ func (p *plugin) one(ctx context.Context, name string) ran {
 	began := time.Now()
 	p.mu.Lock()
 	w, ok := p.units[name]
+	p.ended[name] = true
 	p.mu.Unlock()
-	r := ran{Ended: "done", Complete: true}
+	r := ran{Unit: name, Ended: "done", Complete: true, ObservedBy: "plug-in"}
 	err := errors.New("there is no such unit in the newest list")
 	if ok {
 		if w.kind == aProgram {
@@ -349,7 +362,7 @@ func (p *plugin) one(ctx context.Context, name string) ran {
 			p.show(name, err.Error())
 		}
 	}
-	r.Unit, r.ObservedBy, r.TookMS = name, "plug-in", time.Since(began).Milliseconds()
+	r.TookMS = time.Since(began).Milliseconds()
 	return r
 }
 
@@ -382,6 +395,19 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	if err != nil {
 		return err
 	}
+	of := map[string][]string{}
+	p.mu.Lock()
+	for unit, other := range p.units {
+		if other.of.Name == w.of.Name && len(other.tests) > 0 {
+			of[unit] = other.tests
+		}
+	}
+	p.mu.Unlock()
+	p.behinds.Go(func() {
+		if err := p.behind(a, w.of.Name, of); err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+		}
+	})
 	r.Asked, r.Complete = a.rests, a.complete
 	at, err := p.writeTable(w.of.Name, table(a.code))
 	if err != nil {
@@ -403,16 +429,7 @@ var tables = filepath.Join(".incremental", "gotests", "tables")
 func (p *plugin) writeTable(name, text string) (string, error) {
 	at := filepath.Join(tables, digest(name)[:16])
 	whole := filepath.Join(p.root, at)
-	beside, err := os.CreateTemp(filepath.Dir(whole), "new-")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.Remove(beside.Name()) }()
-	_, err = beside.WriteString(text)
-	if err := errors.Join(err, beside.Close()); err != nil {
-		return "", err
-	}
-	if err := os.Rename(beside.Name(), whole); err != nil {
+	if err := replace(whole, []byte(text)); err != nil {
 		return "", err
 	}
 	return at, waitPast(whole)

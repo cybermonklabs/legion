@@ -24,6 +24,8 @@ type host struct {
 	t           *testing.T
 	root, store string
 	args, env   []string
+	// said is what the last run wrote.
+	said string
 }
 
 func newHost(t *testing.T, files map[string]string, args ...string) *host {
@@ -78,7 +80,8 @@ func (h *host) run() (ran []string) {
 	if units == 0 {
 		h.t.Fatalf("the engine said nothing of any unit: %v\n%s%s", err, out, said.String())
 	}
-	h.t.Logf("%s%s", out, said.String())
+	h.said = string(out) + said.String()
+	h.t.Log(h.said)
 	slices.Sort(ran)
 	return ran
 }
@@ -245,4 +248,64 @@ func TestOther(t *testing.T) { Other() }
 	h.write("m.go", strings.ReplaceAll(files["m.go"], `"made"`, `"made once more"`))
 	h.expect("an edit while the thing is there", "program m", "maker m", "m TestUses", "m TestOther")
 	h.expect("no edit, where the maker made nothing", "maker m", "m TestUses", "m TestOther")
+}
+
+// A person reads which changed code a kept test can reach without having run it, and from which commit its result is.
+func TestAKeptProcessNamesTheChangedCodeThatItDidNotRun(t *testing.T) {
+	const source = `package m
+
+func Maybe(often bool) string {
+	if often {
+		return "often"
+	}
+	return rare()
+}
+
+func rare() string { return "rare" }
+func Other() string { return "other" }
+`
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m.go":   source,
+		"m_test.go": `package m
+
+import "testing"
+
+func TestMaybe(t *testing.T) { t.Log(Maybe(true)) }
+func TestOther(t *testing.T) { t.Log(Other()) }
+`,
+	})
+	git := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", h.root, "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-q", "-m", "one")
+	h.run()
+	if strings.Contains(h.said, "did not run in") {
+		t.Errorf("nothing was kept, and it says something of a kept process")
+	}
+	h.write("m.go", strings.Replace(source, `"rare"`, `"seldom"`, 1))
+	want := "gotests: kept example.com/m TestMaybe from its run at " + git("rev-parse", "--short=12", "HEAD") + ", and since then this changed that its tests can reach and that did not run in it: example.com/m.rare\n"
+	for _, when := range []string{"after the edit", "with no edit more"} {
+		h.run()
+		if !strings.Contains(h.said, want) || strings.Contains(h.said, "kept example.com/m TestOther from") {
+			t.Errorf("%s it does not say %q, and nothing else", when, want)
+		}
+		if !strings.Contains(h.said, "of 2 kept processes, 1 have changed code behind them") {
+			t.Errorf("%s it does not count them", when)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(h.args[1][len("-keep="):], "notes")); err != nil {
+		t.Fatal(err)
+	}
+	h.write("m.go", strings.Replace(source, `"rare"`, `"once"`, 1))
+	h.run()
+	if !strings.Contains(h.said, "of 2 kept processes, 0 have changed code behind them that did not run in them, and of 2 nobody here knows it") {
+		t.Error("without notes it does not say that nobody knows")
+	}
 }

@@ -30,6 +30,7 @@ type program struct {
 	// rests is what the analysis looked at, and complete is true, or says what may be missing there.
 	rests    []any
 	complete any
+	coding
 }
 
 // tick is more than the step in which a file's time moves on.
