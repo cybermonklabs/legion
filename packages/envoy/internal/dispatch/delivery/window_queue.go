@@ -168,6 +168,9 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		numbers = append(numbers, number)
 	}
 	slices.Sort(numbers)
+	if err := store.LockItemsOfRows(ctx, tx, store.PullRequestsOf(repo.full, numbers...), groups...); err != nil {
+		return read, fmt.Errorf("lock the items of the queue of %s: %w", repo.full, err)
+	}
 	for _, number := range numbers {
 		head := queued[number]
 		if _, err := tx.Exec(ctx, `

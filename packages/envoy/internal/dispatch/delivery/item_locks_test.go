@@ -4,6 +4,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -497,5 +498,94 @@ func TestADeployRecorderAndTheWritesAboutItsRunsDoNotDeadlock(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A write of the merge window changes the facts of a pull request, whose stored keys it keeps, and then stores another
+// row about one, whose stamp locks the item. A delivery locks the item first and changes the facts after it.
+func TestAWindowWriteAndADeliveryDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	const behind = lockedPullRequest + 7
+	head := firstSourceHead(lockedPullRequest)
+	event := func(payload string) func(*testing.T) func(context.Context, *store.Pool) error {
+		return func(t *testing.T) func(context.Context, *store.Pool) error {
+			source := windowSource{repo: gadgetsRepo}
+			if err := json.Unmarshal([]byte(payload), &source.fields); err != nil {
+				t.Fatal(err)
+			}
+			source.p = flatPayload(source.fields)
+			return func(ctx context.Context, pool *store.Pool) error {
+				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					return writeWindowSource(ctx, tx, legacyCheckRuns{}, source, nil)
+				})
+			}
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		write func(*testing.T) func(context.Context, *store.Pool) error
+		moves func(*lockedRig) lockedWrite
+	}{
+		{"a review", event(fmt.Sprintf(`{"kind":"review","action":"submitted","repo":%q,"number":"%d","head_sha":%q,"author":"alice",
+			"review_id":"12","state":"approved","commit_id":%q,"submitted_at":"2026-01-01T00:00:00Z"}`, gadgetsRepo, lockedPullRequest, head, head)),
+			func(r *lockedRig) lockedWrite { return delivers(r.own) }},
+		{"an event of the pull request", event(fmt.Sprintf(`{"kind":"pr","action":"enqueued","repo":%q,"number":"%d","head_sha":%q}`, gadgetsRepo, lockedPullRequest, head)),
+			func(r *lockedRig) lockedWrite { return delivers(r.own) }},
+		{"the read of the queue", func(t *testing.T) func(context.Context, *store.Pool) error {
+			reconcile, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, gadgetsRepo)
+			entry := func(number, position int) any {
+				return map[string]any{"headCommit": map[string]any{"oid": sha(fmt.Sprint(position))}, "position": position, "state": "AWAITING_CHECKS",
+					"pullRequest": map[string]any{"number": number, "headRefOid": firstSourceHead(number)}}
+			}
+			fake.mu.Lock()
+			fake.queue = []any{entry(lockedPullRequest, 1), entry(behind, 2)}
+			fake.mu.Unlock()
+			return func(ctx context.Context, pool *store.Pool) error {
+				reconcile.pool = pool
+				owner, name, _ := strings.Cut(gadgetsRepo, "/")
+				_, err := reconcile.readWindowQueue(ctx, windowRepo{full: gadgetsRepo, owner: owner, name: name}, &windowPassCost{}, true)
+				return err
+			}
+		}, func(*lockedRig) lockedWrite {
+			return lockedWrite{name: "a write about both queued pull requests", between: changeLogHeld, run: func(ctx context.Context, _ *lockedRig, pool *store.Pool) error {
+				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					if err := lockPullRequestRows(ctx, tx, PullRequestKey{gadgetsRepo, lockedPullRequest}, PullRequestKey{gadgetsRepo, behind}); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, changeLogHeld); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `update pull_request_window_facts set updated_at = now() where repo = $1 and number = $2`, gadgetsRepo, lockedPullRequest)
+					return err
+				})
+			}}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLockedRig(t, lockedState{headStored: true, delivered: true})
+			if err := deliveryOf(behind, r.away)(r.ctx, r, r.pool); err != nil {
+				t.Fatalf("seed the pull request behind it: %v", err)
+			}
+			claimMarkExec(t, r.pool, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3) on conflict do nothing`, gadgetsRepo, lockedPullRequest, head)
+			write := row.write(t)
+			moves := row.moves(r)
+			if !crossLockedWrites(t, r, moves, lockedWrite{name: row.name, run: func(ctx context.Context, _ *lockedRig, pool *store.Pool) error { return write(ctx, pool) }}) {
+				t.Fatalf("%s ended before %s, so the two did not cross", row.name, moves.name)
+			}
+			var facts, others int
+			if err := r.pool.QueryRow(r.ctx, `
+				with stored as (
+					select number, target_project_keys from pull_request_window_facts union all select number, target_project_keys from pull_request_reviews
+					union all select number, target_project_keys from merge_window_events
+				)
+				select count(*), count(*) filter (where s.target_project_keys is distinct from i.target_project_keys)
+				from stored s join pull_request_items i on i.repo = $1 and i.number = s.number`, gadgetsRepo).Scan(&facts, &others); err != nil {
+				t.Fatalf("read the keys of the stored rows: %v", err)
+			}
+			if facts < 2 || others != 0 {
+				t.Errorf("%d rows are stored about the pull requests, %d of them with other keys than the item, want at least 2 and none", facts, others)
+			}
+		})
 	}
 }

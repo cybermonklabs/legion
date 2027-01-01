@@ -239,6 +239,9 @@ func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.LockItemsOfRows(ctx, tx, store.PullRequestsOf(repo, number)); err != nil {
+		return false, fmt.Errorf("lock the item of %s#%d: %w", repo, number, err)
+	}
 	if _, err := holdWindowFacts(ctx, tx, repo, number, head, touch); err != nil {
 		return false, err
 	}
