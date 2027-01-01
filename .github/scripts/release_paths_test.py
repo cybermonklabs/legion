@@ -160,6 +160,27 @@ def with_called(workflow, seen=None):
     return [text, *(part for name in called for part in with_called(name, seen))]
 
 
+def trigger_matches(patterns, path):
+    """Whether GitHub's on.<event>.paths filter matches a changed file, for the two forms pull_request_paths
+    admits: a literal path, which matches that file alone, and "<directory>/**", which matches every file
+    below the directory (`**` matches any characters, `/` among them: GitHub's filter pattern cheat sheet)."""
+    return any(path == pattern or pattern.endswith("/**") and path.startswith(pattern[:-2]) for pattern in patterns)
+
+
+def pull_request_paths(test):
+    """The CLI workflow's pull_request paths, refusing every key and pattern form trigger_matches does not read:
+    no branch filter (every base branch, main among them), no negation, no wildcard but a final /**."""
+    document = yaml.safe_load((SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text())
+    trigger = document.get("on", document.get(True))["pull_request"]
+    test.assertEqual(sorted(set(trigger) - {"types", "paths"}), [])
+    test.assertLessEqual({"opened", "synchronize", "ready_for_review"}, set(trigger["types"]))
+    patterns = trigger["paths"]
+    test.assertGreater(len(patterns), 0)
+    literal = re.compile(r"[\w.-]+(?:/[\w.-]+)*")
+    test.assertEqual([pattern for pattern in patterns if not literal.fullmatch(pattern.removesuffix("/**"))], [])
+    return patterns
+
+
 class ReleasePathsTest(unittest.TestCase):
     def test_covered_reads_paths_as_git_does(self):
         # release-bump.sh hands a family's paths to `git log --`, so covered() must answer as git does:
@@ -246,26 +267,18 @@ class ReleasePathsTest(unittest.TestCase):
 
     def test_cli_pull_requests_check_every_release_path(self):
         # GitHub starts the workflow for a pull request event of a listed type that changes a file an
-        # on.pull_request.paths pattern matches. This test models literal file paths and "<directory>/**"
-        # (every file below that directory of the repository root), with no branch filter (every base
-        # branch, main among them), and refuses every other key and pattern form instead of reading it.
-        document = yaml.safe_load((SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text())
-        trigger = document.get("on", document.get(True))["pull_request"]
-        self.assertEqual(sorted(set(trigger) - {"types", "paths"}), [])
-        self.assertLessEqual({"opened", "synchronize", "ready_for_review"}, set(trigger["types"]))
-        patterns = trigger["paths"]
-        self.assertGreater(len(patterns), 0)
-        literal = re.compile(r"[\w.-]+(?:/[\w.-]+)*")
-        self.assertEqual([pattern for pattern in patterns if not literal.fullmatch(pattern.removesuffix("/**"))], [])
-        directories = [pattern.removesuffix("**") for pattern in patterns if pattern.endswith("/**")]
-        release = [path for path in FAMILIES["legion_cli"]["paths"] if not path.startswith(":(exclude)")]
-        self.assertEqual([path for path in release if not literal.fullmatch(path.removesuffix("/"))], [])
+        # on.pull_request.paths pattern matches. Each file that either legion_cli list covers, and each
+        # source file of the release tool and of the CLI programs, is checked against the trigger as the
+        # file it is, whatever way the lists spell its directory.
+        patterns = pull_request_paths(self)
+        lists = [FAMILIES["legion_cli"][key] for key in ("paths", "patch_paths")]
+        release = sorted(path for path in tracked_paths() if any(covered(path, entries) for entries in lists))
+        self.assertGreater(len(release), 0)
         built = go_sources("legion_cli_tool") | (go_sources("legion_cli") if (ROOT / "legion_cli_release_sources").exists() else set())
         self.assertGreater(len(built), 0)
         for paths in (release, sorted(built)):
-            uncovered = [path for path in paths if path not in patterns
-                         and not any(path.startswith(directory) for directory in directories)]
-            self.assertEqual(uncovered, [])
+            unmatched = [path for path in paths if not trigger_matches(patterns, path)]
+            self.assertEqual(unmatched[:20], [], f"{len(unmatched)} files no pull_request.paths pattern matches")
 
     def test_no_exclude_cancels_a_path_its_list_names(self):
         # release-bump.sh hands each list to `git log --`, so git answers, over a scratch index, whether a
