@@ -1896,15 +1896,16 @@ func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	var row statusChangeKeyRow
 	var recovery []byte
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select attempt, status, leased_at is null, `+issues.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
+		select attempt, status, leased_at is null, `+core.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
 	`, key).Scan(&row.attempt, &row.status, &row.released, &recovery); err != nil {
 		t.Fatalf("read the key %s: %v", key, err)
 	}
 	if recovery != nil {
-		row.point = &core.StatusChangeRecoveryForTest{}
-		if err := json.Unmarshal(recovery, row.point); err != nil {
+		point, err := core.RecoveryHandleDecodeForTest(core.RecoveryHandle[core.StatusChangeRecoveryForTest]{}, recovery)
+		if err != nil {
 			t.Fatalf("decode the recovery point of %s: %v", key, err)
 		}
+		row.point = &point
 	}
 	return row
 }

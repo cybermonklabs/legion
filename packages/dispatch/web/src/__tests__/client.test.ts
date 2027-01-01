@@ -442,7 +442,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+const RECEIVED_PATH = "/api/v2/request-keys/upload-3/received";
 
 async function step(ms: number): Promise<void> {
   const until = performance.now() + ms;
@@ -527,18 +527,30 @@ test("an upload whose count stops growing is given up 15 s after the ask before 
   });
 });
 
+function notFoundProblem(refusal: { code: string; error: string; received?: number }): Response {
+  return Response.json(
+    { detail: refusal.error, status: 404, title: "Not Found", type: "about:blank", ...refusal },
+    { headers: { "Content-Type": "application/problem+json" }, status: 404 }
+  );
+}
+
 for (const [how, answer] of [
   [
     "answered 404 for no route",
-    () =>
-      Response.json(
-        { code: "NOT_FOUND", error: `no route for GET ${RECEIVED_PATH}` },
-        { status: 404 }
-      ),
+    () => notFoundProblem({ code: "NO_ROUTE", error: `no route for GET ${RECEIVED_PATH}` }),
   ],
   [
     "answered 404 KEY_NOT_RECEIVING",
-    () => Response.json({ code: "KEY_NOT_RECEIVING", error: "not receiving" }, { status: 404 }),
+    () => notFoundProblem({ code: "KEY_NOT_RECEIVING", error: "not receiving" }),
+  ],
+  [
+    "answered 404 with a growing count in the refusal",
+    () =>
+      notFoundProblem({
+        code: "KEY_NOT_RECEIVING",
+        error: "not receiving",
+        received: performance.now(),
+      }),
   ],
   [
     "failed at the connection",

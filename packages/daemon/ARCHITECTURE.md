@@ -212,6 +212,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A start of news lifts no stop: for a typed agent whose stop holds it ends without acting, and the lift queues the look.
   A start of news keeps such a look from its agent only until the start has begun, because it reads the news when it begins.
 
+- A stop by a person or the controller ends the start that waits for an architect, once that start runs under it.
+  So the transaction that lifts the stop queues the start of the root's step of now, if the agent was never given that step and no start brings it (`workflow.ArchitectStoppedEntry`).
+  A start that the stop ends locks the row of the claim before its end is stored: if the stop was lifted meanwhile, the start runs again, because the lift saw it and queued no other.
+  A root that Dispatch stopped gets no step this way: the lift of the claim's stop gives its architect no leave to work.
+  Nothing looks at an idle architect for a step that it may have lost: a start that waits outlives a failure, a death, the daemon's own end of the session, a pause and a restart, because its row stays in the outbox.
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
@@ -224,6 +230,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Admission, pause and release keep their own records.
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+
+- When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
+  The issue worker applies events with separate workflow effects.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).

@@ -3992,6 +3992,62 @@ test("a Send the live session does not accept says so 30 seconds after it was se
   expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
+test("a Send that failed and was sent again waits 30 seconds of its own before it says that no session accepted it", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const failure = "No receipt from the session";
+  const attempt = { envelope_id: null, error: failure, state: "failed" } as const;
+  const { row, view } = await steerBeforeLater("failed-then-sent", body, attempt);
+  await onFakeClock(async () => {
+    const failed = sendRead("failed-then-sent", body, storedAt, attempt);
+    await view.storeThread([failed], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).getByText(new RegExp(failure))).toBeInTheDocument();
+
+    const again = sendRead("failed-then-sent", body, storedAt, {
+      attempt: 2,
+      created_at: new Date(storedAt + 2_000).toISOString(),
+      envelope_id: "envelope-again",
+    });
+    const deliveries = [...(failed.message.deliveries ?? []), ...(again.message.deliveries ?? [])];
+    await view.storeThread(
+      [{ ...again, message: { ...again.message, deliveries } }],
+      storedAt + 3_000
+    );
+    await tick(0);
+    expect(within(row).queryByText(new RegExp(failure))).not.toBeInTheDocument();
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(28_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+  });
+});
+
+test("a Send the session has not accepted says after 10 seconds in a running turn that the agent is busy, and after 30 seconds without the reason once the turn ended", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - 10_000).toISOString();
+  const { row, view } = await steerBeforeLater("busy-unaccepted", body);
+  await onFakeClock(async () => {
+    const waiting = sendRead("busy-unaccepted", body, storedAt, { created_at: opened });
+    await view.storeThread([waiting], storedAt + 1_000);
+    view.frame(RUNNING_TURN);
+    await tick(0);
+    await jump(4_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(`${UNACCEPTED_SEND}. ${BUSY_TURN}`)).toBeInTheDocument();
+
+    view.frame(IDLE_TURN);
+    await tick(0);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(20_000);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+});
+
 test("a Send that failed before its session accepted it shows the stored error in its row", async () => {
   const body = "Start an agent on the cache costs";
   const { row } = await steerBeforeLater("failed-send", body, {
@@ -4013,6 +4069,50 @@ test("a Send its session accepted says it is not yet confirmed until a row of th
   view.frame(userFrame(2, stored + 2_000, body, id));
   await waitFor(() => expect(accepted).not.toBeInTheDocument());
   expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+const BUSY_TURN = "The agent is busy in a turn";
+
+test("while the session's turn runs, a Send it accepted says the agent is busy; when the turn ends the reason goes and the Send still waits", async () => {
+  const { row, view } = await steerBeforeLater(
+    "busy-accepted",
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  await within(row).findByText(ACCEPTED_SEND);
+
+  view.frame(RUNNING_TURN);
+  expect(await within(row).findByText(`${ACCEPTED_SEND}. ${BUSY_TURN}`)).toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+  view.frame(IDLE_TURN);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
+  expect(within(row).queryByText(/Delivered|taken/)).not.toBeInTheDocument();
+});
+
+test("a turn seen before the stream dropped gives no reason while the stream is not live, nor once it is live again with no turn", async () => {
+  const { history, row, view } = await steerBeforeLater(
+    "busy-dropped",
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  view.frame(RUNNING_TURN);
+  await within(row).findByText(`${ACCEPTED_SEND}. ${BUSY_TURN}`);
+
+  const first = sockets.latest();
+  act(() => first.restart());
+  expect(connectionStatus()).toEqual(["Reconnecting"]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
+
+  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  const second = sockets.latest();
+  act(() => second.open());
+  answer(second, [history]);
+  expect(connectionStatus()).toEqual(["Live"]);
+  expect(within(row).getByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
 });
 
 test("a row that carries a Send's id in other words ends the Send's accepted line", async () => {

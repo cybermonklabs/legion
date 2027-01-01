@@ -298,6 +298,9 @@ func keptForRole(role legionRole, answer DeliveryTarget) DeliveryTarget {
 	}
 }
 
+// unheldRoleText is what the listener answers for a role that no session holds.
+func unheldRoleText(role string) string { return "no holder for role " + role }
+
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
 
 const listenerUnreachablePrefix = "envoy listener: "

@@ -421,12 +421,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/inbox/clarification-write.ts",
-    "to": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/features/issue-page/IssueTree.tsx",
     "to": "packages/dispatch/web/src/features/issue-page/outline-request.tsx",
     "owner": "INFRA-1196"
@@ -1004,12 +998,6 @@
   {
     "rule": "no-circular",
     "from": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "to": "packages/dispatch/web/src/features/inbox/clarification-write.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/writes/write-store.ts",
     "to": "packages/dispatch/web/src/features/writes/write-groups.ts",
     "owner": "INFRA-7732"
   },
@@ -1209,12 +1197,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/PeoplePicker.tsx",
     "to": "packages/dispatch/web/src/features/refs/reference-reads-held.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/SelectionBar.tsx",
-    "to": "packages/dispatch/web/src/features/shell/keymap.ts",
     "owner": "INFRA-7732"
   },
   {

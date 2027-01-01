@@ -176,14 +176,14 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
-- Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
+- Controls: a page draws search, sort and filter controls, tables, panels, radio or check menus and radio groups with the shared components of `components/`, and chips with `Chip`, `ChipText` and `ChoiceChips` of `packages/design`.
 
 - The frame of a dialog that the design package draws: `features/shell/AppDialog.tsx`.
   The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
   A dialog that is first drawn before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` for as long as it stays in the page, so no letter typed in it is lost.
   `components/EarlyList.tsx` does the same for a list and for a column's text filter.
 
-- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `features/shell/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
+- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `components/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
   It tells the dialogs of its part, which leave the screen with it, hold neither the page nor its keys meanwhile, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
 
 - Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
@@ -235,7 +235,7 @@ Each concern goes through one module (paths under `web/src/`):
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
   `main.tsx` imports it before every other module but `first-route.ts`, which adds no listener, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
 
-- What counts as sent: `sendMade` in `features/shell/typing-hold.ts`.
+- What counts as sent: `sendMade` in `lib/key-send.ts`.
   An Enter in a writing box is a send only if a write was made while that key was handled, so no form has to say that it refused or swallowed one.
   Three Enters excuse the loss without a write, because the person was done there: one that closes its box at once, one in the link address box that shows no `invalid` event, and one in a box that is only read while its answer is out, as after a click on Send.
   `features/writes/useKeyedWrite.ts` and `features/conversation/useComposerSend.ts` ask for it as they make a write, before any wait, and give what it answers to the write (`refused` in `features/writes/write-store.ts`), which calls it once the write is refused; a write that the page keeps to send again is not refused.
@@ -293,7 +293,7 @@ Each concern goes through one module (paths under `web/src/`):
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the places that the item on focus without a press names.
   A repeated Enter, Space or digit that has picked, that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is an Enter or Space that the page never saw go down; an input method's repeat passes.
 
-- A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
+- A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/writes/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
   Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent, or from the click that opened the item when nothing was sent, and from every click at that spot since then.
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.

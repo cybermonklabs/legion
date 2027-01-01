@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -73,7 +73,6 @@ import { heldPressWords } from "../inbox/held-press-words";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
-import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
@@ -85,6 +84,7 @@ import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
+import { useHeldPress } from "../writes/second-press";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
@@ -720,7 +720,7 @@ export function AskBody({
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
         <div
-          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${CLEARANCE_FOR_28}`}
+          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${XL_CLEARANCE_FOR_28}`}
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>

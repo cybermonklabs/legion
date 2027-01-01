@@ -125,3 +125,58 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		})
 	}
 }
+
+func TestTheStepTargetJudgeAdmitsTheIssuesThatTheRouteFindsForItsCaller(t *testing.T) {
+	t.Parallel()
+	const (
+		onIssue = "POST /api/v2/issues/{key}/node-operations"
+		onAsk   = "POST /api/v2/asks/{id}/rewrites"
+	)
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	open := testserver.CreateTestIssue(t, handler, "OPEN", "Everyone reads this issue")
+	private := testserver.CreateTestIssue(t, handler, "PRIV", "Members read this issue")
+	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
+	mounted := map[string]core.ApiRouteForTest{}
+	for _, route := range api.ServerRoutesForTest(served) {
+		mounted[route.Method+" "+route.Pattern] = route
+	}
+	sees := map[string][]string{"alice": {"OPEN", "PRIV"}, "bob": {"OPEN"}}
+	judge := func(t *testing.T, name string, path core.StepPathForTest, viewer model.Viewer) (requestkit.LayerJudgement, error) {
+		t.Helper()
+		route, held := mounted[name]
+		if !held {
+			t.Fatalf("%s is not mounted", name)
+		}
+		caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Viewer: viewer})
+		step := core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: path})
+		return api.ServerJudgeStepTargetsForTest(served, t.Context(), database.Pool, caller, step, nil)
+	}
+	if _, err := judge(t, onAsk, core.StepPathForTest{"id": "00000000-0000-4000-8000-000000000000"}, model.Viewer{Open: true}); err == nil {
+		t.Error("the judge answered for a path that names a question, a kind it does not read")
+	}
+	for _, row := range []struct {
+		name, key, login string
+		admits           bool
+	}{
+		{"an issue of an open project", open, "bob", true},
+		{"an issue of a private project, for its owner", private, "alice", true},
+		{"an issue of a private project, for another person", private, "bob", false},
+		{"a missing issue", "OPEN-999", "alice", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			viewer := model.Viewer{Open: true, AnyPrivate: true, Sees: sees[row.login]}
+			judged, err := judge(t, onIssue, core.StepPathForTest{"key": row.key}, viewer)
+			if err != nil {
+				t.Fatalf("judge the targets: %v", err)
+			}
+			if admits := !requestkit.LayerJudgementUndecidedForTest(&judged); admits != row.admits {
+				t.Errorf("the judge admits the call: %t, want %t", admits, row.admits)
+			}
+			answer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+row.key+"/node-operations", map[string]any{}, row.login)
+			if finds := apitest.RefusalCode(answer.Body.Bytes()) != apicode.IssueNotFound.Name(); finds != row.admits {
+				t.Errorf("the route finds the issue: %t, want %t: %d %s", finds, row.admits, answer.Code, answer.Body.String())
+			}
+		})
+	}
+}

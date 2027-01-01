@@ -334,6 +334,23 @@ func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
 	return &MessageRelay{S: s.Server, Intent: intent}
 }
 
+func postWriterJoin(postID, types string) string {
+	return `left join lateral (
+			select e.actor, e.caused_by from events e
+			where exists (select from limited_people) and e.type in ` + types + ` and e.payload ->> 'id' = ` + postID + `::text
+			order by e.id desc limit 1
+		) wrote on true`
+}
+
+// postLoginsSQL is three columns of a post that author, a stored model.Actor, wrote in project: those of access.LoginsSQL,
+// and whether a limited member is among the people who wrote it last. Its statement holds postWriterJoin and
+// access.ShownJoin.
+func postLoginsSQL(author, project string) string {
+	writers := access.WriterLoginsSQL("coalesce(wrote.actor, "+author+")", "wrote.caused_by")
+	return access.LoginsSQL(writers, "'{}'::text[]", project) + `,
+		       exists (select from limited_people writer where writer.email = any(` + writers + `))`
+}
+
 type relayAttemptState struct {
 	missing           bool
 	done              bool
@@ -351,6 +368,7 @@ type relayAttemptState struct {
 	connectedOnly     bool
 	anyPrivate        bool
 	protected         access.ProtectedProjects
+	byLimited         bool
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.
@@ -854,7 +872,11 @@ func (s *Server) settlePastBoundIntent(
 		failure = *intent.LastError
 		known = rolesend.Tell("", failure)
 		if message, ok := attempt.(*MessageRelay); ok {
-			message.title = message.resolve(ctx).title
+			found, err := message.resolve(ctx, state.protected)
+			if err != nil {
+				return model.IntentOutcome{}, err
+			}
+			message.title = found.title
 		}
 	} else {
 		created := attempt.createdAt()

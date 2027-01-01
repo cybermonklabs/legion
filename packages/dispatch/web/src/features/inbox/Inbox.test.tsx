@@ -8963,6 +8963,55 @@ test("Decline to answer hands the focus on once its write lands", async () => {
   }
 });
 
+test("Decline to answer of the drawer's last question leaves the focus on the empty list", async () => {
+  const user = userEvent.setup();
+  const row = issueAsk();
+  const declined: Ask = {
+    ...row,
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-09-11T03:00:00Z",
+      kind: "declined",
+      reason: "",
+    },
+    state: "resolved",
+  };
+  const landing = Promise.withResolvers<void>();
+  let served = [row];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([row]);
+  const decline = answerAskDeclines().mockImplementation(async () => {
+    await landing.promise;
+    served = [];
+    return declined;
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    const opener = await card.findByRole("button", { name: "More actions" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Decline to answer" }));
+    act(() => dialog.getByRole("button", { name: "Decline to answer" }).focus());
+    await user.keyboard("{Enter}");
+    await dialog.findByRole("button", { name: "Declining…" });
+
+    await act(async () => landing.resolve());
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("inbox-list")).toHaveFocus();
+  } finally {
+    await act(async () => landing.resolve());
+    unmount();
+    stopFixup();
+    decline.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("Inbox drawer Cancel of Decline to answer restores focus to the opener", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk(), issueAsk({ id: "ask-b", question: "Which mirror?" })];
@@ -8976,7 +9025,7 @@ test("Inbox drawer Cancel of Decline to answer restores focus to the opener", as
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     act(() => within(dialog).getByRole("button", { name: "Cancel" }).focus());
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
@@ -12110,7 +12159,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByText("History back"));
+    await user.click(screen.getByText("History back", { selector: "button" }));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);

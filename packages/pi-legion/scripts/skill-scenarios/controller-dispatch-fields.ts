@@ -548,6 +548,20 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/writes/_test/conflicts"],
+      ["POST", "/api/v2/_test/writes/conflicts"],
+    ]),
+    fields: exclusions(["method path place sqlstate statement", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/_test/recovery-holds"],
+      ["POST", "/api/v2/_test/artifacts/recovery-holds"],
+    ]),
+    fields: exclusions(["artifact_id", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/github/_test/age"],
       ["POST", "/api/v2/_test/github/age"],
     ]),

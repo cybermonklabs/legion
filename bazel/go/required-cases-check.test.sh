@@ -46,6 +46,8 @@ first='TestAlpha TestAlpha/one_case TestCharlie'
 store='^(TestStore|TestStoreTwo)$'
 
 run "a whole run" 0 "all 3 required cases passed" none "$whole" --
+run "the one part of a test" 0 "all 3 required cases passed" none "$whole" "TEST_TARGET=${target}_shard_1" --
+run "a second part without its shard's lists" 2 "names no required case of ${target}_shard_2" none "$whole" "TEST_TARGET=${target}_shard_2" --
 run "a shard" 0 "all 2 required cases passed" 0 "$first TestStore" --
 run "a shard that skips other tests" 0 "all 2 required cases passed" 0 "$first" -- -test.skip "$store"
 run "the next shard that skips other tests" 0 "all 1 required cases passed" 1 "TestBravo" -- -test.skip "$store"

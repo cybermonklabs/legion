@@ -1222,7 +1222,7 @@ type Config struct {
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
 	// topology, the provisioning Job that applies topology's public table, whose grant creates
-	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
+	// and updates only the declared streams and their declared consumers, and updates the log (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any
 	// stream of the account, so the deployment runs that account only in that Job, under an
 	// account that holds no other entry for the CONNECT user service; its entry takes no machine
@@ -1269,9 +1269,10 @@ type Config struct {
 	// while the writer hold is held;
 	// session-move, the tool that moves a session's mail to its other path, which also calls
 	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
-	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
-	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
-	// account can write any session's record, so only an administrator may be able to start it;
+	// records of moves, reads the stores that a move is decided on, asks the read service to end a
+	// session's list and subscribes its own inbox (natsgrant.SessionMove): its entry takes no machine id
+	// and requires *, and what runs under its account can write any session's record, so only an
+	// administrator may be able to start it;
 	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
 	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
 	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
@@ -1353,7 +1354,7 @@ type Config struct {
 	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
 	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
 	// sends; true, only the operator and the topology Job, which keeps the create and update of the
-	// topology table's streams by name (natsgrant.Topology), make or change a stream, and only the
+	// topology table's streams by name and the update of the log (natsgrant.Topology), make or change a stream, and only the
 	// operator removes one, for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
 	// them does and the hub holds every store they need: the operator's grant holds those calls only

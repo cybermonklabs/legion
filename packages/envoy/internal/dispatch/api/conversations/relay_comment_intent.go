@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,6 +38,8 @@ var commentAttemptLeftToLaterRelease = `
 	select ` + model.LaterReleaseCommentAttemptSQL("d") + `
 	from comment_deliveries d
 	where d.comment_id = $1 and d.target = $2 and d.attempt = $3`
+
+const commentCreatedEventID = `(select created.id from events created where created.type = 'comment.created' and created.payload->>'id' = c.id::text limit 1)`
 
 func (c *CommentRelay) load(ctx context.Context) (bool, error) {
 	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
@@ -81,18 +84,21 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return state, err
 	}
 
-	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate bool
+	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate, byLimited bool
 	var protected access.ProtectedProjects
 	if err := tx.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
 		       `+access.AnyPrivateProjectSQL+`,
-		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`
+		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`,
+		       `+postLoginsSQL("c.author", "c.project_key")+`
 		from comment_deliveries d
 		join comments c on c.id = d.comment_id
+		`+postWriterJoin("c.id", "('comment.created', 'comment.answered', 'comment.edited')")+`
+		`+access.ShownJoin(askrows.AskersOfSQL("c.ask_id::text", commentCreatedEventID), "array[c.author]", askrows.QuotedSQL("c.replies_to_block", commentCreatedEventID))+`
 		cross join lateral (
 			select e.seq, e.subject_project, e.owner, e.target_project_keys, e.copied_project_keys
 			from events e
@@ -104,7 +110,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		) item (seq, project, owner, targets, copied)
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate, &protected.Keys, &protected.Undecided,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate,
+		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own, &byLimited,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -132,7 +139,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
-		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend, anyPrivate: anyPrivate, protected: protected,
+		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend, anyPrivate: anyPrivate,
+		protected: protected, byLimited: byLimited,
 	}
 	switch {
 	case commentDeleted:
@@ -171,13 +179,23 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (Re
 	}
 	target, resolveError := (&Server{Server: c.S}).MentionResolutionFor(ctx, commentWriter(comment),
 		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom)
+	target, err = (&Server{Server: c.S}).judgedHolder(ctx, c.Intent.Target, target, state.protected)
+	if err != nil {
+		return ResolvedDelivery{}, nil, err
+	}
 	kept := target
-	if c.throughRoleService {
+	switch {
+	case c.throughRoleService:
 		// Dispatch's own refusal of a Legion role stays recorded here too: Dispatch refused the post
 		// before any send, so the role service never sees it (PrepareDeliveryAudience).
 		kept = target.naming(core.Deref(c.read.SessionID))
 		if !target.reachHeld {
 			resolveError = nil
+		}
+	case target.namesNobody:
+		kept, resolveError = target.naming(""), nil
+		if target.ResolveError != "" {
+			resolveError = &target.ResolveError
 		}
 	}
 	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, state.claim, resolveError)
@@ -215,7 +233,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (Re
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		anyPrivate: state.anyPrivate, protected: state.protected, throughRoleService: c.throughRoleService,
+		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited, throughRoleService: c.throughRoleService,
 	}, nil, nil
 }
 

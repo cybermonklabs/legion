@@ -454,7 +454,7 @@ go_module_seed(
         "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -516,6 +516,40 @@ with_tools_test(
     test = ":forced-order-run.sh",
     tools = ["jq"],
 )
+
+_OLD_POD_LIVES_ON_NATURAL = "TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder/natural"
+
+# keep
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "packages/envoy",
+            "github.com/sjawhar/envoy",
+            "$(rootpath :forced_order_dispatch_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "./cmd/listener",
+        ],
+        data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            "go-test-report.sh",
+            ":forced_order_dispatch_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {
+            "FORCED_ORDER_CASE": _OLD_POD_LIVES_ON_NATURAL,
+            "FORCED_ORDER_COUNT": "20",
+            "GO_TEST_TIMEOUT": "55s",
+        },
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for name in ["forced_order_old_pod_lives_on_test"] + ["forced_order_old_pod_lives_on_stress_%d_test" % part for part in range(10)]
+]
 
 # keep
 [
@@ -633,7 +667,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 

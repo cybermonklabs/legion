@@ -51,9 +51,9 @@ type GiveAgainDecision struct {
 // NextGivenAt dates a showing or a late copy after the highest one that the record holds, so a receipt for one never moves another.
 func NextGivenAt(now, last int64) int64 { return max(now, last+1) }
 
-// SelectGiveAgain marks an interval without enumerating or counting its copies.
-// A new showing is dated after every earlier showing, so an old receipt cannot end it.
-func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
+// RefuseGiveAgain is the answer where no mailbox can be given again from, whatever its record holds. Its Status is empty
+// where one can.
+func RefuseGiveAgain(f GiveAgainFacts) GiveAgainDecision {
 	if !f.Known {
 		return GiveAgainDecision{Status: "unavailable"}
 	}
@@ -68,6 +68,15 @@ func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
 	}
 	if f.NotReplaced {
 		return GiveAgainDecision{Status: "not_replaced"}
+	}
+	return GiveAgainDecision{}
+}
+
+// SelectGiveAgain marks an interval without enumerating or counting its copies.
+// A new showing is dated after every earlier showing, so an old receipt cannot end it.
+func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
+	if refused := RefuseGiveAgain(f); refused.Status != "" {
+		return refused
 	}
 	from := uint64(1)
 	if f.ReplacedMailbox {

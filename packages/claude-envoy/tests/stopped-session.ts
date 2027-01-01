@@ -850,6 +850,8 @@ export async function claudeProcess(
   let refusesRegistrations = false
   let refusesOpening = false
   let refusedOpenings = 0
+  let refusedRegistrations = 0
+  let acceptedAfterRefusal = 0
   let openingHeld: () => Promise<void> = async () => undefined
   let lockTried: () => void = () => undefined
   const shared = {
@@ -863,7 +865,11 @@ export async function claudeProcess(
     heartbeatMs: options.heartbeatMs ?? 60_000,
     client: recordingClient([], {
       async subscribe({ sessionID }) {
-        if (!refusesRegistrations) return noInterest(sessionID)
+        if (!refusesRegistrations) {
+          if (refusedRegistrations > 0) acceptedAfterRefusal += 1
+          return noInterest(sessionID)
+        }
+        refusedRegistrations += 1
         throw new EnvoyApiError({
           method: "POST",
           url: "http://listener/v1/interests/subscribe",
@@ -1064,6 +1070,12 @@ export async function claudeProcess(
     },
     refuseRegistrations(refused: boolean) {
       refusesRegistrations = refused
+    },
+    get registrationRefusals() {
+      return refusedRegistrations
+    },
+    get registrationRecoveries() {
+      return acceptedAfterRefusal
     },
     startTurn() {
       turn = claude.startTurn()

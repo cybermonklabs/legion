@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A plan could give a task of its own a `block_id` that begins with `generated/`, the mark of the merge, retro and production tasks that Dispatch makes itself. Dispatch then failed at each read of that issue's tasks. `PUT /api/v2/issues/{key}/plans/{id}` and `PUT /api/v2/issues/{key}/workflow/import` now refuse such a plan with `400 PLAN_INPUT`.
+time: 2026-12-30T06:35:00Z
+custom:
+  Issue: INFRA-7304

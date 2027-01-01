@@ -24,6 +24,7 @@ func (s SeparatePool) Query(ctx context.Context, sql string, args ...any) (pgx.R
 	if _, err := admittedClass(sql, args); err != nil {
 		return failedRows(err), err
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	return queryOn(ctx, s.pool, sql, args...)
 }
 
@@ -31,6 +32,7 @@ func (s SeparatePool) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	return queryRowOn(ctx, s.pool, sql, args...)
 }
 

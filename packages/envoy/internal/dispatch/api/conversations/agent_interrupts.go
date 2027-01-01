@@ -61,7 +61,7 @@ func (s *Server) ReadPressTime(ctx context.Context, deadline time.Time) (*PressT
 	press := &PressTime{done: make(chan struct{})}
 	clock := s.Clock()
 	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(core.DetachedFrom(ctx)), deadline)
-	if !s.GoReadWorker(func() {
+	if !s.GoReadWorker(ctx, func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.Deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
@@ -150,7 +150,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := core.DetachedFrom(ctx)
-		logged.Go(func() {
+		core.GoReserved(ctx, logged, func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -242,7 +242,7 @@ func (s *Server) WaitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 	transport := make(chan result, 1)
 	answers := make(chan result)
-	collecting.Go(func() {
+	core.GoReserved(ctx, collecting, func() {
 		defer cancelReply()
 		var answer result
 		select {
@@ -394,11 +394,19 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			roles.targets, roles.unread = s.stoppingRoleTargets(ctx, sessionID)
 		}
 	}
-	withdrawn, written, unresolved, err := s.withdrawAttempts(ctx, actor, sessionID, turnID, valid, pressedAt, roles)
+	var written int
+	var unresolved []string
+	write := func() error {
+		return s.RepeatAfterConflict(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit(), func(ctx context.Context) (err error) {
+			withdrawn, written, unresolved, err = s.writeWithdrawals(ctx, actor, sessionID, turnID, valid, pressedAt, roles)
+			return err
+		})
+	}
+	err = write()
 	if errors.Is(err, errRolesUnasked) {
 		roles.targets, roles.unread = s.stoppingRoleTargets(ctx, sessionID)
 		roles.unasked = false
-		withdrawn, written, unresolved, err = s.withdrawAttempts(ctx, actor, sessionID, turnID, valid, pressedAt, roles)
+		err = write()
 	}
 	if err != nil {
 		return nil, withdrawalCounts{}, err
@@ -424,9 +432,9 @@ type stopRoles struct {
 
 var errRolesUnasked = errors.New("a withdrawn message is queued for a role, and the stop has not read the session's roles")
 
-func (s *Server) withdrawAttempts(ctx context.Context, actor model.Actor, sessionID, turnID string, valid []string, pressedAt time.Time, roles stopRoles) ([]string, int, []string, error) {
+func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, roles stopRoles) ([]string, int, []string, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, valid)
+		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
 		if err != nil {
 			return fmt.Errorf("read withdrawal owners: %w", err)
 		}
@@ -447,7 +455,7 @@ func (s *Server) withdrawAttempts(ctx context.Context, actor model.Actor, sessio
 		return nil, 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
+	if err := lockWithdrawnMessages(ctx, tx, ids); err != nil {
 		return nil, 0, nil, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
@@ -461,11 +469,11 @@ func (s *Server) withdrawAttempts(ctx context.Context, actor model.Actor, sessio
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID, pressedAt, roles.targets, roles.unread != nil || roles.unasked)
+	`, ids, sessionID, pressedAt, roles.targets, roles.unread != nil || roles.unasked)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("read attempts to stop session: %w", err)
 	}
-	withdrawn := make([]string, 0, len(valid))
+	withdrawn := make([]string, 0, len(ids))
 	var changes []model.Event
 	var changeIDs, unresolved []string
 	var attempts []int32
