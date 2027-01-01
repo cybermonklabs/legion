@@ -135,7 +135,7 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 func (s *roleSend) passedForNobody(side roleSide) {
 	held, err := s.d.resolveAtService(s.ctx, nil, s.role, side)
 	if err != nil {
-		s.notPassed(err)
+		s.notPassed(unresolvedHolder(s.record.logger, s.role, err))
 		return
 	}
 	if held.State == roles.Live {
