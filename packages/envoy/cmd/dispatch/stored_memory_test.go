@@ -240,7 +240,12 @@ func TestStoredDelimitersAndFootnoteReferencesStayWithinTheMemoryBound(t *testin
 
 func TestStoredEscapesStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireStoredMemoryBound(t, escapedAdmittedBuilds(), false)
+	requireStoredMemoryBound(t, escapedAdmittedBuilds()[:3], false)
+}
+
+func TestStoredEscapedBracketsAndCharacterReferencesStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredMemoryBound(t, escapedAdmittedBuilds()[3:], false)
 }
 
 func requireStoredPartMemoryBound(t *testing.T, part storedMemoryPart, want int) {
