@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -244,7 +245,7 @@ func newHeldProductionCheckHeldBy(t *testing.T, probe, outside bool) *heldProduc
 	h := &heldProductionCheck{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}, own: strings.Repeat("a", 40)}
 	rig.HoldSettlementRepository(t)
 	testserver.ActivateTaskTeamRun(t, rig, h.Team)
-	custody := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the issue's own plan grant",
+	custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the issue's own plan grant",
 		h.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 	if custody == nil || custody.Attempt == "" || custody.TeamRun != h.Team {
 		t.Fatalf("the issue's own team holds no plan grant: %+v", custody)
@@ -365,7 +366,7 @@ func (h *heldProductionCheck) foldIntoParent(t *testing.T) {
 		map[string]any{"status": "testing"}), http.StatusOK)
 	architect := h.Worker(t, "session-held-production-fold-architect")
 	apitest.WantStatus(t, "the daemon publishes the parent's proven architect", parent.Call(t, http.MethodPut, "/role-holder-session-set", h.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 	apitest.WantStatus(t, "the parent's architect folds the issue", h.Call(t, http.MethodPatch, "", architect, map[string]any{
 		"status": "done", "folded_into": parent.Issue.Key, "fold_reason": "The parent takes over the work.",
 		"expected_sequence": apitest.IssueLastSeq(t, h.Database, h.Issue.Key),
