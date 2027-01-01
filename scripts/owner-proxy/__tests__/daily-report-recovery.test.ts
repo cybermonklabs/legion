@@ -1503,6 +1503,44 @@ test.concurrent.each([false, true])(
     }, "12:00Z")
 );
 
+test.concurrent("replaces an expired report key at the current destination after reading the old one", () =>
+  withDailyFixture(async (f) => {
+    await roundSixStart(f.ledger);
+    await writeFile(
+      f.statePath,
+      JSON.stringify({ asks: [], comments: [], failReportDay: roundSixDay, reportRoutes: [] })
+    );
+    expect((await f.invoke("report", roundSixReviewTime)).code).toBe(1);
+    const before = JSON.parse(await readFile(f.statePath, "utf8"));
+    expect(before.comments).toEqual([]);
+    expect(before.reportWrites).toHaveLength(1);
+    const originalKey = before.reportWrites[0].key;
+
+    const config = JSON.parse(await readFile(f.configPath, "utf8"));
+    await writeFile(f.configPath, JSON.stringify({ ...config, report_to: "dispatch://TEST-8" }));
+    expect(await f.invoke("report", `${roundSixNextDay}T12:03:00.001Z`)).toMatchObject({
+      code: 0,
+    });
+
+    const after = JSON.parse(await readFile(f.statePath, "utf8"));
+    expect(
+      after.reportRoutes.slice(before.reportRoutes.length, before.reportRoutes.length + 2)
+    ).toEqual([
+      ["GET", "/api/v1/issues/TEST-7/comments"],
+      ["POST", "/api/v1/issues/TEST-8/comments"],
+    ]);
+    const { key } = after.reportWrites[1];
+    expect(key).not.toBe(originalKey);
+    expect(
+      (await f.ledger.readDays()).filter(
+        (row) => row.day === roundSixDay && row.state === "posting"
+      )
+    ).toMatchObject([
+      { type: "daily_report", destination: "dispatch://TEST-7", key: originalKey },
+      { type: "daily_report", destination: "dispatch://TEST-8", key },
+    ]);
+  }, "12:00Z"));
+
 test.concurrent("round 8 stops an ambiguous review ask after its key expires", () =>
   withDailyFixture(async (f) => {
     await roundSixStart(f.ledger);

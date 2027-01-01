@@ -148,6 +148,10 @@ function dispatch([command, ...args]: string[], stdin: string, env: NodeJS.Proce
         state.reportWire.push("GET");
         save();
       }
+      if (!isAsk && state.reportRoutes) {
+        state.reportRoutes.push(["GET", path]);
+        save();
+      }
       if (state.failReportRead && path.endsWith("/comments")) {
         delete state.failReportRead;
         save();
@@ -249,6 +253,7 @@ function dispatch([command, ...args]: string[], stdin: string, env: NodeJS.Proce
           return result(0);
         }
         state.reportWire?.push("POST");
+        state.reportRoutes?.push(["POST", path]);
         state.reportWrites ??= [];
         state.reportWrites.push({ key, body: input.body, session: env.OMP_SESSION_ID });
         if (state.refuseNextReport) {
