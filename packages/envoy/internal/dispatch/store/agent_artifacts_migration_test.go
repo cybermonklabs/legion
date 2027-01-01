@@ -58,6 +58,9 @@ func TestMigrate0071AddressesAnAgentsArtifactsAndKeepsEveryOtherRefKey(t *testin
 	if refKey != "agent/01a1058e-f14f/shot-png" {
 		t.Fatalf("session artifact ref_key = %q, want agent/01a1058e-f14f/shot-png", refKey)
 	}
+	if _, err := store.Pool.Exec(ctx, `alter table artifacts disable trigger artifacts_ref_key`); err != nil {
+		t.Fatalf("disable artifact ref-key derivation: %v", err)
+	}
 	if _, err := store.Pool.Exec(ctx, `update artifacts set ref_key = 'CORE/other' where name = 'notes.md'`); err != nil {
 		t.Fatalf("write ref_key directly: %v", err)
 	}
