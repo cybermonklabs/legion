@@ -1,9 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "absence_unknown": {
+      "type": "boolean"
+    },
     "items": {
       "items": {
-        "$ref": "#/components/schemas/AgentStateRow"
+        "$ref": "#/components/schemas/Agent"
       },
       "type": [
         "array",

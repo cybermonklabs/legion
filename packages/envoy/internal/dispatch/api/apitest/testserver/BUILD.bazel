@@ -213,6 +213,7 @@ go_library(
         "module_projects.go",
         "module_search.go",
         "named_person_restricted.go",
+        "native_sessions.go",
         "no_reach.go",
         "node_address.go",
         "node_routes.go",

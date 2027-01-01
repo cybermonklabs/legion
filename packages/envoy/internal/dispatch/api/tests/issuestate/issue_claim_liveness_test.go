@@ -586,7 +586,8 @@ func TestNoClaimGetsFreeWhileTheReadServiceIsAway(t *testing.T) {
 			sessions := &apitest.NativeSessions{}
 			sessions.Stand(apitest.ReadServiceAway(), map[string]time.Time{"session-one": time.Now()})
 			handler := testserver.NativeServer(t, sessions)
-			key, unclaimed := testserver.ClaimIssueKey(t, handler, "todo"), testserver.ClaimIssueKey(t, handler, "todo")
+			key := testserver.ClaimIssueKey(t, handler, "todo")
+			unclaimed := apitest.CreateIssue(t, handler, map[string]any{"project": "TEST", "title": "Nobody holds this one"}, "alice").Key
 			claim := func(session string) *httptest.ResponseRecorder {
 				return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 					"actor": apitest.ClaimActorBody(session, "Implementer"),
