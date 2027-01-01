@@ -90,7 +90,6 @@ export const NOTHING: Facts = {
   isReceiptSilent: false,
   stands: new Map(),
   mayStandSince: undefined,
-  mayListSince: undefined,
   owedAt: undefined,
   receiptOwedAt: undefined,
   signedAt: 0,
