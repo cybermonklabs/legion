@@ -608,6 +608,37 @@ test("a late conflict cannot discard the key another sender used for an unanswer
   expect(sent).toEqual([fixture.requestKey, fixture.requestKey, acceptedKey, acceptedKey]);
 });
 
+for (const restart of [false, true]) {
+  test(`a corrected report after a refusal told in the call is the one sent${restart ? ", also after a restart" : ""}`, async () => {
+    const session = reporting(`ses_corrected_after_conflict_${restart}`);
+    const dispatch = keptDecisions(session);
+    await expect(session.report("The login works.")).rejects.toThrow(MERGE_NOT_RECORDED);
+    dispatch.record();
+    if (restart) await session.replay();
+    await session.report("The login breaks.");
+    expect(JSON.parse(session.sent.at(-1)?.body ?? "{}").summary).toBe("The login breaks.");
+  });
+}
+
+test("a restart sends only the newest report of a launch", async () => {
+  const session = reporting("ses_newest_after_restart");
+  expect(await session.report("The login works.")).toMatchObject({ status: "pending" });
+  await session.holding();
+  keptDecisions(session);
+  session.wake();
+  await until("the refusal to be told", () => session.rows("refused_reports") === 1);
+  session.answers(() => {
+    throw new Error("lost answer");
+  });
+  await expect(session.report("The login works.")).rejects.toThrow("did not confirm");
+  await expect(session.report("The login breaks.")).rejects.toThrow("did not confirm");
+  const before = session.sent.length;
+  session.answers(() => Response.json(session.receipt));
+  await session.replay();
+  const summaries = session.sent.slice(before).map(({ body }) => JSON.parse(body).summary);
+  expect(summaries).toEqual(["The login breaks."]);
+});
+
 test("shutdown after a parsed conflict leaves startup replay a fresh key", async () => {
   const session = "ses_shutdown_after_conflict";
   const fixture = savedReport(session);
