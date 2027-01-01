@@ -22,6 +22,7 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
 
 export interface ReasoningThreadFacts {
   readonly holdLine: LineHold;
+  readonly landOn?: ((shown: HTMLElement) => void) | undefined;
   readonly turns: NearCards;
   readonly width: number | null;
 }
