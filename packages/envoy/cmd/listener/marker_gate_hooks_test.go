@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,10 +61,10 @@ func TestARegistrationAfterAReconnectReadsTheMarkerItself(t *testing.T) {
 			const sessionID = "ses_marker_after_reconnect"
 			body := consumerRegistration(sessionID, "epoch-1")
 			if tc.unreadable {
-				refusal := rig.refusedSubscribe(t, body)
-				refusal.requireRefused(t, http.StatusServiceUnavailable, string(refusedConsumerError))
-				if !strings.Contains(refusal.Error, consumernames.SentinelKey) {
-					t.Fatalf("the refusal over an unreadable sentinel = %s; want it naming the marker %s", refusal.raw, consumernames.SentinelKey)
+				refused := rig.refusedSubscribe(t, body)
+				refused.requireRefused(t, http.StatusServiceUnavailable, refusal.ConsumerError.String())
+				if !strings.Contains(refused.Error, consumernames.SentinelKey) {
+					t.Fatalf("the refusal over an unreadable sentinel = %s; want it naming the marker %s", refused.raw, consumernames.SentinelKey)
 				}
 				rig.requireNothingWritten(t, sessionID)
 				if info, err := rig.consumers.Info(ctx, sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {

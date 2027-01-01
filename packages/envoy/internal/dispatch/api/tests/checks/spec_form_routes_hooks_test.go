@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -24,7 +24,7 @@ func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	f := newRepairFixtureFrom(t, "ACME-1", clocktest.New(time.Now()))
 	tree := testserver.SeedSpecFormTree(t, f.Handler, f.Database, f.Deps)
 	reopener := apitest.RepairActor("session-reopener")
-	repaired := func(t *testing.T, name, document string) (apitest.FormIssue, string, int, core.IssueAskRepair) {
+	repaired := func(t *testing.T, name, document string) (apitest.FormIssue, string, int, issuekit.IssueAskRepair) {
 		t.Helper()
 		issue := apitest.CreateFormIssue(t, f.Handler, tree.Outside, "Reopened by an older release: "+name, document)
 		request := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, f.Handler, issue.PrimaryArtifactID, nil)).Ask.ID
@@ -43,7 +43,7 @@ func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 				t.Fatalf("repair = %+v, want none restored and 1 left resolved", repair)
 			}
 			testserver.RequireLeftResolved(t, f.Handler, f.Database, issue.Key, seq, request, strings.Join(fault.Lines(1), "\n"), reopener)
-			if again := testserver.RepairNow(t, f); again != (core.IssueAskRepair{}) {
+			if again := testserver.RepairNow(t, f); again != (issuekit.IssueAskRepair{}) {
 				t.Fatalf("second repair = %+v, want nothing found", again)
 			}
 			testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)

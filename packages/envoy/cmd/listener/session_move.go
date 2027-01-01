@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
@@ -234,18 +235,18 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 	var notKnown *sideNotKnownError
 	switch {
 	case errors.Is(err, errServedElsewhere) && asked.install != "":
-		return &deliveryRefusal{status: http.StatusConflict, Error: asked.install, Reason: refusedPathTooOld}
+		return &deliveryRefusal{status: http.StatusConflict, Error: asked.install, Reason: refusal.PathTooOld}
 	case errors.Is(err, errServedElsewhere):
 		return &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  fmt.Sprintf("%s moves to another path, or is on one, and this listener does not serve it there: try again", sessionID),
-			Reason: refusedPathElsewhere,
+			Reason: refusal.PathElsewhere,
 		}
 	case errors.As(err, &notKnown):
 		return &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  fmt.Sprintf("%s, so this listener makes nothing new for %s: try again", notKnown.lack, sessionID),
-			Reason: refusedPathUnknown,
+			Reason: refusal.PathUnknown,
 		}
 	}
 	return nil
@@ -326,6 +327,7 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 		return err
 	}
 	m.forgetKept(sessionID)
+	m.looks.forget(sessionID)
 	m.registrations.mark(sessionID)
 	if deleted {
 		m.logger.Info("the listener deleted the consumer of a session that another path serves", slog.String("session_id", sessionID))
@@ -333,10 +335,10 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 	return nil
 }
 
-func (refusal *deliveryRefusal) answer() listenerwire.DeliveryRefusal {
-	answer := listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)}
-	if refusal.status == http.StatusServiceUnavailable {
-		answer.Code = string(refusal.Reason)
+func (refused *deliveryRefusal) answer() listenerwire.DeliveryRefusal {
+	answer := listenerwire.DeliveryRefusal{Error: refused.Error, Reason: refused.Reason.String()}
+	if refused.status == http.StatusServiceUnavailable {
+		answer.Code = refused.Reason.String()
 	}
 	return answer
 }

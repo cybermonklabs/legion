@@ -23,8 +23,7 @@
 // that no running process holds, so a server that outlives runs keeps the templates in use plus
 // the newest. And a maker drops, under the build lock, a database of its template's name that a
 // cut-off drop left invalid, which no process can clone, before it builds the template again
-// (buildUnderLock). docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates",
-// says how to drop one by hand.
+// (buildUnderLock).
 // Every other template is the test binary's own, made once per key (makeTemplate) and dropped by
 // Run: each OpenFrom caller's, and each filled template (Filled), a copy of Open's, or of another
 // filled template's (Filled.From), into which a Fill writes rows once, for tests that each need
@@ -45,7 +44,7 @@
 // (testdb.SlotsDirEnv, or os.TempDir()/dispatch-test-slots) share one budget, a slot for each test
 // at work, one for the binary's harness and one for each Dispatch process (RunProcesses), so
 // binaries that run at once wait for each other's slots rather than spend the server's
-// max_connections. docs/testing/the-test-connection-budget.md, "The test connection budget", says how it is counted.
+// max_connections.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -236,7 +235,7 @@ func Open(t testing.TB) *store.Store {
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStoreUnder(databaseURL, templateLocking(end, bounded), func(ctx context.Context, database *store.Store) error {
-		if err := migrateTemplate(ctx, database); err != nil {
+		if err := migrateTemplate(ctx, database, openMigrated); err != nil {
 			return err
 		}
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
@@ -319,12 +318,14 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations, then each of templateSteps, in order
-// (runTemplateSteps), and loads facts.HandWrittenRows, which the templates of an older schema
-// cannot hold.
-func migrateTemplate(ctx context.Context, database *store.Store) error {
+// migrateTemplate runs this tree's migrations, calls migrated if set, then runs the template
+// steps and loads facts.HandWrittenRows, which the templates of an older schema cannot hold.
+func migrateTemplate(ctx context.Context, database *store.Store, migrated func(context.Context, *store.Store)) error {
 	if err := database.Migrate(ctx); err != nil {
 		return err
+	}
+	if migrated != nil {
+		migrated(ctx, database)
 	}
 	if err := runTemplateSteps(ctx, database); err != nil {
 		return err
@@ -334,6 +335,8 @@ func migrateTemplate(ctx context.Context, database *store.Store) error {
 	}
 	return nil
 }
+
+var openMigrated func(ctx context.Context, database *store.Store)
 
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {
@@ -1437,8 +1440,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 // second. So past the connect end the wait for a busy pool and that ping get one second, and a new
 // connection's connect has a second of its own. A drop holds a connection while the server holds
 // its login, so a statement whose wait had no bound waited for four such drops past the connect
-// end, into go test's alarm
-// (TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
+// end, into go test's alarm. The statement
 // itself then runs with no bound of this package's, so a test that makes one after its connect
 // end, on a server that answers, still gets its database once its wait has a connection within
 // that second: a deadline on the statement failed docs' leak-check child, whose template, under

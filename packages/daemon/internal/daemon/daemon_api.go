@@ -109,7 +109,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.recordLaunchesIn(s.runtime, st)
 		keeper.ticks = p.keeperTicks
 	}
-	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
+
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
 	if workflow != nil {
@@ -172,11 +172,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Dispatch:             client,
 		TakeTask:             takeTask,
 		Tokens:               tokens,
-		RepositoryVisibility: visibility.read,
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
-		PrivateNameRulesFile: cfg.PrivateNameRulesFile,
 		LeakCheck:            cfg.LeakCheck,
 		GitHubAPI:            githubAPI,
 		Grants:               grants,
@@ -224,6 +222,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		return nil
 	})
 	if quota != nil {
+		quota.server.Handler = withKeptVolumeMetrics(quota.server.Handler, cfg.Project, keptVolumesOf(s.runtime))
 		address := quota.listener.Addr().String()
 		s.log.Info("github quota metrics listening", "address", address)
 		group.Go(func() error {

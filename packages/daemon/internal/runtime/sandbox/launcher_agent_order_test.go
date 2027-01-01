@@ -10,7 +10,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -48,7 +50,7 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		{name: "role", got: order.Role, want: string(spec.Role)},
 		{name: "role type", got: order.RoleType, want: string(spec.Role)},
 		{name: "directory", got: order.Directory, want: l.workspace},
-		{name: "executable", got: order.Executable, want: claudeCodeBinary(roleStateHome(slot), spec.Generation)},
+		{name: "executable", got: order.Executable, want: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation)},
 		{name: "model", got: order.Model, want: spec.Model},
 		{name: "role text file", got: order.RoleTextFile, want: systemPromptPath(spec.Generation)},
 		{name: "skill installer", got: order.SkillInstaller, want: skillInstaller},
@@ -106,6 +108,31 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	}
 	if start.Files[runtime.SystemPromptFile] == "" {
 		t.Error("the start carries no system prompt file for the role text the order names")
+	}
+}
+
+func TestAnOrderedStartAsksForTheCodeGraphIndexUnlessItIsTheControllers(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, want string
+		change     func(*runtime.SpawnSpec)
+	}{
+		{"an implementer", "1", func(*runtime.SpawnSpec) {}},
+		{"the controller", "", func(spec *runtime.SpawnSpec) { spec.Role = claim.RoleController }},
+		{"a role that starts through the shim, whose argument says it", "", func(spec *runtime.SpawnSpec) { spec.AgentProgram = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := launchOf(t, r, agentOrderSpec(t))
+			tc.change(&l.spec)
+			if got := startEnv(launcherCommand(l, r))[shimwire.WarmCodegraphEnv]; got != tc.want {
+				t.Errorf("the start has %s=%q, want %q", shimwire.WarmCodegraphEnv, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -122,12 +123,12 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 				return request.subject == create
 			})
 			clock.Set(start.Add(rig.deps.consumers.createBound() - consumerCreateInfoShare))
-			refusal := testwait.Receive(t, "the registration whose create's bound ended to answer", refused)
-			if refusal == nil {
+			got := testwait.Receive(t, "the registration whose create's bound ended to answer", refused)
+			if got == nil {
 				t.Fatal("the registration whose create was answered 10008 and never answered after was given a consumer; want a refusal")
 			}
-			if !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
-				t.Fatalf("the refusal after a create answered 10008 = %+v; want 503 %s with filtered set, since that create may have been made", refusal, refusedConsumerError)
+			if !got.filtered || got.unanswered != nil || got.status != http.StatusServiceUnavailable || got.Reason != refusal.ConsumerError {
+				t.Fatalf("the refusal after a create answered 10008 = %+v; want 503 %s with filtered set, since that create may have been made", got, refusal.ConsumerError)
 			}
 			if info, err := rig.consumers.Info(testwait.Context(t), tc.sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 				t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none, since the server saw no create", tc.sessionID, info, err)

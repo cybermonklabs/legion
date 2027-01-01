@@ -93,7 +93,7 @@
   "files": {
     "ENVOY_TOKEN": "envoy-bearer",
     "LEGION_BOOT_TOKEN": "boot-legion-legion-legion-208-tester-g1",
-    "omp-worker-settings.yml": "bash:\n  autoBackground:\n    enabled: true\neval:\n  autoBackground:\n    enabled: true\n",
+    "omp-worker-settings.yml": "tools:\n  intentTracing: true\n  textToolCalls: false\ntask:\n  crossInstance: false\nbash:\n  autoBackground:\n    enabled: true\neval:\n  autoBackground:\n    enabled: true\n",
     "system-prompt.md": "You are the tester.\n\nLegion addressing: your role topic is `notifications.role.legion-legion-legion-208-tester`.\n\nDeployment instructions."
   },
   "agentExecutable": "/opt/omp/bin/omp"
