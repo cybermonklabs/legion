@@ -55,6 +55,7 @@ func (s *Server) StartEventsSubscription(ctx context.Context, stream core.LiveSt
 }
 
 func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) {
+	subscribedAt := s.Clock().Now()
 	replacedFrom := int64(-1)
 	var subscription events.RelaySubscription
 	var subscribed bool
@@ -128,7 +129,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		return
 	}
 	delivery := socketEventDelivery{
-		server: s.Server, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
+		server: s.Server, stream: stream, sub: sub, subscribed: subscribedAt, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
 		toldHidings: losses.Hidings,
 	}
 	if !delivery.sendPage(ctx, replay.start, replay.events, replay.readFor) {
@@ -191,6 +192,7 @@ type socketEventDelivery struct {
 	server      *core.Server
 	stream      core.LiveStreamer
 	sub         string
+	subscribed  time.Time
 	start       int64
 	ctx         context.Context
 	viewer      model.Viewer
@@ -244,6 +246,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, page []
 			judgedEpoch = d.epoch
 		}
 		event := page[index]
+		event.Subscribed = d.subscribed
 		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			after = event.Event.ID
 			continue
@@ -990,9 +993,10 @@ func liveEventFrame(sub string, event events.RelayedEvent) core.LiveEventFrame {
 
 func liveEventFrameAt(sub string, event events.RelayedEvent, epoch <-chan struct{}) core.QueuedLiveEvent {
 	return core.QueuedLiveEvent{
-		Wire:      liveEventFrame(sub, event),
-		Epoch:     epoch,
-		Position:  event.Event.ID,
-		CreatedAt: event.Event.CreatedAt,
+		Wire:       liveEventFrame(sub, event),
+		Epoch:      epoch,
+		Position:   event.Event.ID,
+		CreatedAt:  event.Event.CreatedAt,
+		Subscribed: event.Subscribed,
 	}
 }

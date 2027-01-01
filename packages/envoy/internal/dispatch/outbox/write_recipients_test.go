@@ -13,7 +13,7 @@ func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.
 		Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "writer"},
 		Payload: answeredPayload(model.Ask{}, "session:recipient", "role:reviewer"),
 	}}}
-	item.item.Topic = "notifications.dispatch.issue.T-1"
+	item.item.Topic = "notifications.dispatch.issue.TT.T-1"
 	selected, err := eventDestinations(item, &lookups{})
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestTheReportOfAnUnsubscribeNamesNobody(t *testing.T) {
 }
 
 func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing.T) {
-	topic := "notifications.dispatch.issue.T-1.comment.created"
+	topic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	var answer model.WriteEventDestinations
 	for _, subject := range []string{
 		topic, contracts.LegacyAgentSubject("s1"), dispatchForm(t, contracts.NoProject, "s2"), dispatchForm(t, "TT", "s3"),

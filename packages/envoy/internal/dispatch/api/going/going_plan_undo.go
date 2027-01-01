@@ -535,6 +535,10 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 	}
 	body := map[string]json.RawMessage{}
 	for _, field := range effect.Fields {
+		if field == "advances" && !reader.viewer.Open {
+			line.Fields = append(line.Fields, keptGoingField(field, nil))
+			continue
+		}
 		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, goingplan.IssueField(field), effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
