@@ -48,7 +48,7 @@ export function SpecToolbar({
   );
   return (
     <div
-      className={`flex w-full min-w-0 flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`}
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 pt-2 ${CLEARANCE_FOR_28}`}
       data-spec-toolbar=""
     >
       <MultiSelect
