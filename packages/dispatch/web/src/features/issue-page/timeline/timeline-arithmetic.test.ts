@@ -437,7 +437,7 @@ test("a task that has not started has no agents, though its planning ran in sess
   ]).toEqual([0, 3]);
 });
 
-test("the counts of an issue's tasks put each task in one of finished, being worked on and not started, planning and no date counting as not started", () => {
+test("the counts of an issue's tasks put each task in one of finished, started and not started, planning and no date counting as not started", () => {
   expect(
     taskCounts([
       timelineTask("a", { done_at: hoursFromNow(-1) }),

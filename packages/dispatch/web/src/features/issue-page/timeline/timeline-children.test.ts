@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import type { TimelineChildStatusSpan } from "../../../api/types";
 import { HOUR } from "./timeline-arithmetic";
 import {
   childGroup,
@@ -37,9 +38,9 @@ test("a child in progress, testing or needs review moves, todo, backlog, triage 
 
 test("moving children go longest in their present status first, the ones without a time last by key as numbers; not started go todo, backlog, triage, icebox; finished go newest close first", () => {
   const children = [
-    childIssue("A-2", "needs_review", { spans: [statusSpan("needs_review", -30, null)] }),
+    childIssue("A-1", "needs_review", { spans: [statusSpan("needs_review", -30, null)] }),
     childIssue("A-10", "in_progress"),
-    childIssue("A-1", "testing", {
+    childIssue("A-2", "testing", {
       spans: [statusSpan("in_progress", -400, -300), statusSpan("testing", -300, null)],
     }),
     childIssue("A-3", "in_progress", { spans: null }),
@@ -53,7 +54,7 @@ test("moving children go longest in their present status first, the ones without
     childIssue("C-1", "done", { closed_at: hoursFromNow(-5) }),
   ];
   const groups = childGroups(children, NOW);
-  expect(groups.moving.map((child) => child.key)).toEqual(["A-1", "A-2", "A-3", "A-10"]);
+  expect(groups.moving.map((child) => child.key)).toEqual(["A-2", "A-1", "A-3", "A-10"]);
   expect(groups.waiting.map((child) => child.key)).toEqual(["B-2", "B-1", "B-4", "B-3"]);
   expect(groups.finished.map((child) => child.key)).toEqual(["C-1", "C-10", "C-2", "C-3"]);
   expect([...childTimes(groups, NOW)].sort((one, other) => one - other)).toEqual([
@@ -106,7 +107,7 @@ test("close days count the finished children closed on each local day, from the 
 });
 
 test("a moving child is long in its status past 4 days in it, not at exactly 4 days, and a child not moving or without a time never is", () => {
-  const since = (hours: number, status = "testing") =>
+  const since = (hours: number, status: TimelineChildStatusSpan["status"] = "testing") =>
     childIssue("A-1", status, { spans: [statusSpan(status, hours, null)] });
   expect(STATUS_LIMIT).toBe(96 * HOUR);
   expect(longInStatus(since(-96.5), NOW)).toBe(true);

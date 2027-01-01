@@ -31,6 +31,7 @@ export function ownDocumentRefs(
 export function showsWork(read: IssueTimeline, own: ReadonlySet<string>): boolean {
   return (
     read.tasks.length > 0 ||
+    read.child_issues.length > 0 ||
     read.outputs.some((output) => output.kind !== "document" || !own.has(output.ref))
   );
 }

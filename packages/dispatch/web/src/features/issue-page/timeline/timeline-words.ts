@@ -48,11 +48,11 @@ export const TIMELINE_WORDS = {
   child_tasks: (count: number) => `${count} tasks`,
   child_tasks_all: "Tasks:",
   child_times_failed: "The times of the child issues could not be read.",
-  children_counts: (moving: number, waiting: number, finished: number) =>
+  children_counts: (finished: number, started: number, notStarted: number) =>
     `Child issues: ${[
-      ...(moving === 0 ? [] : [`${moving} being worked on`]),
-      ...(waiting === 0 ? [] : [`${waiting} not started`]),
       ...(finished === 0 ? [] : [`${finished} finished`]),
+      ...(started === 0 ? [] : [`${started} started`]),
+      ...(notStarted === 0 ? [] : [`${notStarted} not started`]),
     ].join(", ")}.`,
   children_finished: (count: number, first: string | undefined, last: string | undefined) =>
     `${count} ${count === 1 ? "child issue" : "child issues"} finished${
@@ -62,8 +62,15 @@ export const TIMELINE_WORDS = {
           ? `, ${first}`
           : `, ${first} to ${last}`
     }`,
-  children_long: (count: number, days: number) =>
-    `${count} ${count === 1 ? "has" : "have"} been in the same status for more than ${days} days.`,
+  children_long: (count: number, started: number, days: number) => {
+    const still = `been in the same status for more than ${days} days.`;
+    if (count < started) {
+      return `${count} of the ${started} started ones ${count === 1 ? "has" : "have"} ${still}`;
+    }
+    return started === 1
+      ? `The started one has ${still}`
+      : `All ${started} started ones have ${still}`;
+  },
   children_not_started: (count: number) =>
     `${count} ${count === 1 ? "child issue" : "child issues"} not started`,
   children_omitted: (count: number) =>
@@ -82,7 +89,7 @@ export const TIMELINE_WORDS = {
   counts: (done: number, underWay: number, notStarted: number) =>
     `${[
       ...(done === 0 ? [] : [`${done} finished`]),
-      ...(underWay === 0 ? [] : [`${underWay} being worked on`]),
+      ...(underWay === 0 ? [] : [`${underWay} started`]),
       ...(notStarted === 0 ? [] : [`${notStarted} not started`]),
     ].join(", ")}.`,
   finish: (day: string) => `Expected to finish about ${day}`,

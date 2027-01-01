@@ -539,7 +539,8 @@ export function FoldRow({
   frame,
   group,
   onFocus,
-  onOpen,
+  onToggle,
+  open,
   rowKey,
   stop,
   words,
@@ -549,31 +550,37 @@ export function FoldRow({
   frame: Frame;
   group?: string | undefined;
   onFocus: (key: string) => void;
-  onOpen: (key: string) => void;
+  onToggle: (key: string) => void;
+  open: boolean;
   rowKey: string;
   stop: boolean;
   words?: string | undefined;
 }): ReactNode {
   return (
     <div
-      aria-expanded={false}
+      aria-expanded={open}
       className={`${ROW} cursor-pointer rounded-xs ${focusVisibleRing}`}
       data-timeline-children={group}
       data-timeline-fold=""
       data-timeline-task={rowKey}
-      onClick={() => onOpen(rowKey)}
+      onClick={() => onToggle(rowKey)}
       onFocus={(event) => {
         if (event.target === event.currentTarget) onFocus(rowKey);
       }}
       onKeyDown={(event) => {
         if (event.key !== " ") return;
         event.preventDefault();
-        onOpen(rowKey);
+        onToggle(rowKey);
       }}
       role="treeitem"
       tabIndex={stop ? 0 : -1}
     >
       <div className={`${NAME} text-page-muted`} {...pageChrome}>
+        <span
+          aria-hidden="true"
+          className={`absolute top-[7px] left-1 ${open ? "before:content-['▾']" : "before:content-['▸']"}`}
+          data-timeline-fold-mark=""
+        />
         {words ?? TIMELINE_WORDS.folded(count)}
       </div>
       {children === undefined ? (

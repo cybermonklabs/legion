@@ -964,7 +964,7 @@ test("a moving child issue is a row with its title, its time in its status and a
       TIMELINE_WORDS.no_date_child("Cut the bracket", child.key)
     );
     await expect(timeline(page).locator("[data-timeline-counts]")).toHaveText(
-      `${TIMELINE_WORDS.tasks}: ${TIMELINE_WORDS.counts(0, 0, 1)} ${TIMELINE_WORDS.children_counts(1, 1, 0)}`
+      `${TIMELINE_WORDS.tasks}: ${TIMELINE_WORDS.counts(0, 0, 1)} ${TIMELINE_WORDS.children_counts(0, 1, 1)}`
     );
     await moving.locator("[data-timeline-facts]").click();
     await expect(moving).toBeFocused();
@@ -996,5 +996,52 @@ test("a moving child issue is a row with its title, its time in its status and a
     await assertPageFits(phone.page);
   } finally {
     await phone.context.close();
+  }
+});
+
+test("a fold opens its rows below its own row and closes again by a press, Enter or Space, on desktop and phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLF", name: "Timeline folds" });
+  const issue = await createIssue({ project: "TLF", title: "Sort the parts" });
+  await createIssueArtifact(issue.key, {
+    content: Array.from(
+      { length: 6 },
+      (_unused, index) => `:::plan_task{#t${index + 1}}\nSort bin ${index + 1}\n:::\n`
+    ).join("\n"),
+    name: "plan.md",
+  });
+  for (const size of [DESKTOP, PHONE]) {
+    const { context, page } = await readerOn(browser, "alice", size);
+    try {
+      await openTimeline(page, issue.key);
+      const fold = row(page, "+t1");
+      const rows = timeline(page).locator("[data-timeline-task]");
+      await expect(fold).toHaveText(TIMELINE_WORDS.folded(6));
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(rows).toHaveCount(1);
+      await fold.click();
+      await expect(rows).toHaveCount(7);
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(rows.first()).toHaveAttribute("data-timeline-task", "+t1");
+      await fold.click();
+      await expect(rows).toHaveCount(1);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await fold.focus();
+      await page.keyboard.press("Enter");
+      await expect(rows).toHaveCount(7);
+      await fold.focus();
+      await page.keyboard.press("Enter");
+      await expect(rows).toHaveCount(1);
+      await expect(fold).toBeFocused();
+      await page.keyboard.press(" ");
+      await expect(rows).toHaveCount(7);
+      await fold.focus();
+      await page.keyboard.press(" ");
+      await expect(rows).toHaveCount(1);
+      if (size === PHONE) await assertPageFits(page);
+    } finally {
+      await context.close();
+    }
   }
 });

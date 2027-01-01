@@ -26,6 +26,7 @@ import type {
 import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import {
+  childIssue,
   pullRequest,
   timelineDocument,
   timelineRead,
@@ -1351,4 +1352,12 @@ test("a failed read shows the chart's own error and Retry, not the open place", 
   expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
   expect(screen.getByText(TIMELINE_WORDS.unreadable)).toBeDefined();
   expect(timelinePlace()).toBeNull();
+});
+
+test("an issue whose only work is a child issue draws the chart of its child", async () => {
+  renderTab(undefined, blocks, "/issues/CORE-1/plan", false, {
+    timeline: timelineRead([], { child_issues: [childIssue("CORE-2", "in_progress")] }),
+  });
+  const drawn = await chart();
+  await waitFor(() => expect(drawn.querySelector('[data-timeline-child="CORE-2"]')).not.toBeNull());
 });

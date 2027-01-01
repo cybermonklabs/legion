@@ -289,6 +289,7 @@ export type {
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
+  IssueTimeline,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -306,6 +307,8 @@ export type {
   SearchResult,
   SearchResultsV2,
   Suggestions,
+  TimelineChildIssue,
+  TimelineChildStatusSpan,
   TimelineEstimateRatio,
   TimelineOutput,
   TimelineRun,
@@ -313,30 +316,8 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
-export interface TimelineChildStatusSpan {
-  readonly ended_at: string | null;
-  readonly started_at: string;
-  readonly status: string;
-}
-
-export interface TimelineChildIssue {
-  readonly closed_at: string | null;
-  readonly key: string;
-  readonly parent: string;
-  readonly spans: readonly TimelineChildStatusSpan[] | null;
-  readonly status: string;
-  readonly tasks: number;
-  readonly title: string;
-}
-
-export type IssueTimeline = IssueTimelineRead & {
-  readonly child_issues?: readonly TimelineChildIssue[];
-  readonly omitted_child_issues?: number;
-};
-
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 import type {
-  IssueTimeline as IssueTimelineRead,
   SignedInUserV2,
   TimelineOutput,
   TimelineRun,

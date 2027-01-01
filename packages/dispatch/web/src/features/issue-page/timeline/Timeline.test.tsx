@@ -584,7 +584,7 @@ test("a row the caller lands on is handed to it, and a row that is not drawn is 
   }
 });
 
-test("a row the caller lands on inside a fold opens the fold, which stays open once the landing is over", () => {
+test("a row the caller lands on inside a fold opens the fold below its own row, which stays open once the landing is over and closes on a press", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -597,12 +597,15 @@ test("a row the caller lands on inside a fold opens the fold, which stays open o
       landed.mock.calls.map(([row, key]) => [row.getAttribute("data-timeline-task"), key])
     ).toEqual([["c", "c"]]);
     view.rerender(timelineTree({ onLand: landed }, client));
-    expect(
+    const shown = () =>
       [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
         row.getAttribute("data-timeline-task")
-      )
-    ).toEqual(keys);
+      );
+    expect(shown()).toEqual(["+a", ...keys]);
     expect(focusedRow()).toBe("c");
+    await userEvent.setup().click(rowOf(view, "+a"));
+    expect(shown()).toEqual(["+a"]);
+    expect(rowOf(view, "+a").getAttribute("aria-expanded")).toBe("false");
   } finally {
     view.unmount();
   }
@@ -1600,7 +1603,7 @@ test("the finish line opens, by pointer or by keyboard, where its hours come fro
   });
 });
 
-test("a line above the finish counts the tasks finished, being worked on and not started, leaving out a count of none", () => {
+test("a line above the finish counts the tasks finished, started and not started, leaving out a count of none", () => {
   const countsOf = (read: IssueTimeline) => {
     const view = renderTimeline(read);
     try {
@@ -1619,12 +1622,12 @@ test("a line above the finish counts the tasks finished, being worked on and not
         timelineTask("x", { in_plan: false, runs: [timelineRun("review", -1, null)] }),
       ])
     )
-  ).toBe("1 finished, 2 being worked on, 2 not started.");
+  ).toBe("1 finished, 2 started, 2 not started.");
   expect(countsOf(timelineRead([timelineTask("a", { done_at: hoursFromNow(-2) })]))).toBe(
     "1 finished."
   );
   expect(countsOf(timelineRead([], { outputs: [timelineDocument("a.md", -2)] }))).toBeNull();
-  expect(TIMELINE_WORDS.counts(0, 5, 0)).toBe("5 being worked on.");
+  expect(TIMELINE_WORDS.counts(0, 5, 0)).toBe("5 started.");
 });
 
 test("a task whose only runs are planning has not started, and a quiet task says how many days nothing ran", async () => {
@@ -2276,7 +2279,7 @@ test("without page keys Tab does not enter the rows and j moves only while focus
   }
 });
 
-test("a run of never-started tasks with no estimate is one row that a press or Enter opens, focus moving to its first task", async () => {
+test("a run of never-started tasks with no estimate is one row that a press, Space or Enter opens below it, focus moving to its first task, and that closes again the same ways", async () => {
   const user = userEvent.setup();
   const idle = ["b", "c", "d", "e", "f", "g", "h"].map((key) =>
     timelineTask(key, { estimate_minutes: null })
@@ -2299,15 +2302,26 @@ test("a run of never-started tasks with no estimate is one row that a press or E
     await user.keyboard("j");
     expect(focusedRow()).toBe("+b");
     await user.keyboard("{Enter}");
-    expect(keysOf(view)).toEqual(["a", "b", "c", "d", "e", "f", "g", "h", "z"]);
+    expect(keysOf(view)).toEqual(["a", "+b", "b", "c", "d", "e", "f", "g", "h", "z"]);
+    expect(rowOf(view, "+b").getAttribute("aria-expanded")).toBe("true");
     await waitFor(() => expect(focusedRow()).toBe("b"));
+    await user.keyboard("k");
+    expect(focusedRow()).toBe("+b");
+    await user.keyboard("{Enter}");
+    expect(keysOf(view)).toEqual(["a", "+b", "z"]);
+    expect([focusedRow(), rowOf(view, "+b").getAttribute("aria-expanded")]).toEqual([
+      "+b",
+      "false",
+    ]);
   } finally {
     view.unmount();
   }
   const pressed = renderTimeline(read);
   try {
     await user.click(rowOf(pressed, "+b"));
-    expect(keysOf(pressed)).toHaveLength(9);
+    expect(keysOf(pressed)).toHaveLength(10);
+    await user.click(rowOf(pressed, "+b"));
+    expect(keysOf(pressed)).toEqual(["a", "+b", "z"]);
   } finally {
     pressed.unmount();
   }
@@ -2315,13 +2329,18 @@ test("a run of never-started tasks with no estimate is one row that a press or E
   try {
     act(() => rowOf(spaced, "+b").focus());
     await user.keyboard(" ");
-    expect(keysOf(spaced)).toHaveLength(9);
+    expect(keysOf(spaced)).toHaveLength(10);
+    act(() => rowOf(spaced, "+b").focus());
+    await user.keyboard(" ");
+    expect(keysOf(spaced)).toHaveLength(3);
   } finally {
     spaced.unmount();
   }
   const landed = renderTimeline(read, { land: "e" });
   try {
-    expect(keysOf(landed)).toHaveLength(9);
+    expect(keysOf(landed)).toHaveLength(10);
+    await user.click(rowOf(landed, "+b"));
+    expect(keysOf(landed)).toEqual(["a", "+b", "z"]);
   } finally {
     landed.unmount();
   }
@@ -2548,7 +2567,7 @@ test("a moving child issue is a row with its title as a link, its time in its st
     expect(fresh.querySelectorAll("[data-timeline-span]")).toHaveLength(0);
     expect(view.container.querySelector('[data-timeline-task="INFRA-3571/t1"]')).toBeNull();
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "Tasks: 1 being worked on, 2 not started. Child issues: 3 being worked on. 1 has been in the same status for more than 4 days."
+      "Tasks: 1 started, 2 not started. Child issues: 3 started. 1 of the 3 started ones has been in the same status for more than 4 days."
     );
     expect(
       [...view.container.querySelectorAll("[data-timeline-key] li")].map(
@@ -2566,7 +2585,7 @@ test("a moving child issue is a row with its title as a link, its time in its st
   }
 });
 
-test("the children not started fold into one row, the finished into one row with their close days and a mark per day as high as its count up to 10, and each opens to its rows, the finished newest first", async () => {
+test("the children not started fold into one row, the finished into one row with their close days and a mark per day as high as its count up to 10, and each opens to its rows below it and closes again, the finished newest first", async () => {
   const user = userEvent.setup();
   const read = timelineRead([], {
     child_issues: [
@@ -2599,19 +2618,26 @@ test("the children not started fold into one row, the finished into one row with
       false,
     ]);
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "Child issues: 2 not started, 3 finished."
+      "Child issues: 3 finished, 2 not started."
     );
     await user.click(finished);
-    expect(
+    const shown = () =>
       [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
         row.getAttribute("data-timeline-task")
-      )
-    ).toEqual(["+#not_started", "#C-1", "#C-3", "#C-2"]);
+      );
+    expect(shown()).toEqual(["+#not_started", "+#finished", "#C-1", "#C-3", "#C-2"]);
     expect(focusedRow()).toBe("#C-1");
+    expect([
+      rowOf(view, "+#finished").getAttribute("aria-expanded"),
+      rowOf(view, "+#finished").querySelectorAll("[data-timeline-closed]").length,
+    ]).toEqual(["true", 2]);
     expect(rowOf(view, "#C-1").querySelector("[data-timeline-facts]")?.textContent).toBe(
       "Done 24 Nov · C-1"
     );
     expect(rowOf(view, "#C-1").querySelectorAll("[data-timeline-span]")).toHaveLength(0);
+    await user.click(rowOf(view, "+#finished"));
+    expect(shown()).toEqual(["+#not_started", "+#finished"]);
+    expect(rowOf(view, "+#finished").getAttribute("aria-expanded")).toBe("false");
   } finally {
     view.unmount();
   }
@@ -2718,7 +2744,7 @@ test("with only children the counts line names them, says how many the read left
   const view = renderTimeline(read);
   try {
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "Child issues: 1 being worked on, 1 finished. 4 more child issues are left out. The times of the child issues could not be read."
+      "Child issues: 1 finished, 1 started. 4 more child issues are left out. The times of the child issues could not be read."
     );
     const row = rowOf(view, "#A-1");
     expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe("Testing · A-1");
@@ -2742,7 +2768,10 @@ test("with only children the counts line names them, says how many the read left
     TIMELINE_WORDS.in_status_for("Testing", 90),
     TIMELINE_WORDS.in_status_for("Testing", 30),
     TIMELINE_WORDS.in_status_for("Testing", 24 * 60),
-    TIMELINE_WORDS.children_long(12, 4),
+    TIMELINE_WORDS.children_long(12, 13, 4),
+    TIMELINE_WORDS.children_long(1, 13, 4),
+    TIMELINE_WORDS.children_long(13, 13, 4),
+    TIMELINE_WORDS.children_long(1, 1, 4),
   ]).toEqual([
     "1 more child issue is left out.",
     "1 child issue not started",
@@ -2751,7 +2780,10 @@ test("with only children the counts line names them, says how many the read left
     "Testing for 1 hour",
     "Testing for under an hour",
     "Testing for 1 day",
-    "12 have been in the same status for more than 4 days.",
+    "12 of the 13 started ones have been in the same status for more than 4 days.",
+    "1 of the 13 started ones has been in the same status for more than 4 days.",
+    "All 13 started ones have been in the same status for more than 4 days.",
+    "The started one has been in the same status for more than 4 days.",
   ]);
 });
 

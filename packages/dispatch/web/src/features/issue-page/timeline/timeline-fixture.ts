@@ -128,7 +128,7 @@ export function childIssue(
 }
 
 export function statusSpan(
-  status: string,
+  status: TimelineChildStatusSpan["status"],
   from: number,
   to: number | null
 ): TimelineChildStatusSpan {

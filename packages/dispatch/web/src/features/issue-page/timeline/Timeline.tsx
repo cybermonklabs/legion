@@ -320,6 +320,12 @@ type Row = ChildFold | ChildItem | Fold | TimelineTask;
 const WAITING_FOLD = "+#not_started";
 const FINISHED_FOLD = "+#finished";
 
+function without(held: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(held);
+  next.delete(key);
+  return next;
+}
+
 function childItem(child: TimelineChildIssue): ChildItem {
   return { child, key: `#${child.key}` };
 }
@@ -406,7 +412,7 @@ function TimelineChart({
   const outputs = only === undefined ? read.outputs : [];
   const own = useMemo(() => tasks.filter((task) => !isChild(task)), [tasks]);
   const children = useMemo(
-    () => (only === undefined ? (read.child_issues ?? []) : []),
+    () => (only === undefined ? read.child_issues : []),
     [only, read.child_issues]
   );
   const groups = useMemo(() => childGroups(children, now), [children, now]);
@@ -484,7 +490,7 @@ function TimelineChart({
   ].join(" ");
   const counts = taskCounts(all);
   const owned = counts.done + counts.underWay + counts.notStarted;
-  const omittedChildren = read.omitted_child_issues ?? 0;
+  const omittedChildren = read.omitted_child_issues;
   const longChildren = groups.moving.filter((child) => longInStatus(child, now)).length;
   const ownCounts = TIMELINE_WORDS.counts(counts.done, counts.underWay, counts.notStarted);
   const countsLine = [
@@ -496,12 +502,14 @@ function TimelineChart({
       ? []
       : [
           TIMELINE_WORDS.children_counts(
+            groups.finished.length,
             groups.moving.length,
-            groups.waiting.length,
-            groups.finished.length
+            groups.waiting.length
           ),
         ]),
-    ...(longChildren === 0 ? [] : [TIMELINE_WORDS.children_long(longChildren, STATUS_LIMIT / DAY)]),
+    ...(longChildren === 0
+      ? []
+      : [TIMELINE_WORDS.children_long(longChildren, groups.moving.length, STATUS_LIMIT / DAY)]),
     ...(omittedChildren > 0 ? [TIMELINE_WORDS.children_omitted(omittedChildren)] : []),
     ...(children.some((child) => child.spans === null) ? [TIMELINE_WORDS.child_times_failed] : []),
   ].join(" ");
@@ -524,6 +532,7 @@ function TimelineChart({
   const list = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<string | undefined>(undefined);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const [reveal, setReveal] = useState<string | undefined>(undefined);
   const folds = useMemo(() => foldRuns(own), [own]);
   const landFold =
@@ -533,7 +542,9 @@ function TimelineChart({
   useLayoutEffect(() => {
     if (landFold === undefined) return;
     setOpened((held) => (held.has(landFold) ? held : new Set(held).add(landFold)));
+    setShut((held) => (held.has(landFold) ? without(held, landFold) : held));
   }, [landFold]);
+  const unfolded = (key: string) => !shut.has(key) && (opened.has(key) || key === landFold);
   const rows = useMemo((): readonly Row[] => {
     const childFolds: readonly ChildFold[] = [
       ...(groups.waiting.length === 0
@@ -543,21 +554,28 @@ function TimelineChart({
         ? []
         : [{ children: groups.finished, group: "finished" as const, key: FINISHED_FOLD }]),
     ];
+    const shown = (key: string) => !shut.has(key) && (opened.has(key) || key === landFold);
     return [
       ...folds.flatMap((row): readonly Row[] =>
-        "tasks" in row && (opened.has(row.key) || row.key === landFold) ? row.tasks : [row]
+        "tasks" in row && shown(row.key) ? [row, ...row.tasks] : [row]
       ),
       ...groups.moving.map(childItem),
       ...childFolds.flatMap((fold): readonly Row[] =>
-        opened.has(fold.key) ? fold.children.map(childItem) : [fold]
+        shown(fold.key) ? [fold, ...fold.children.map(childItem)] : [fold]
       ),
     ];
-  }, [folds, groups, landFold, opened]);
+  }, [folds, groups, landFold, opened, shut]);
   const stop = [land, focused].find((key) => rows.some((row) => row.key === key)) ?? rows[0]?.key;
-  const open = (key: string) => {
+  const toggle = (key: string) => {
     const fold = rows.find((row) => row.key === key);
     if (fold === undefined || !("tasks" in fold || "children" in fold)) return;
-    setOpened((held) => new Set([...held, key]));
+    if (unfolded(key)) {
+      setOpened((held) => without(held, key));
+      setShut((held) => new Set(held).add(key));
+      return;
+    }
+    setShut((held) => without(held, key));
+    setOpened((held) => new Set(held).add(key));
     const first = "tasks" in fold ? fold.tasks[0] : fold.children[0];
     setReveal(first === undefined ? undefined : "tasks" in fold ? first.key : `#${first.key}`);
   };
@@ -569,7 +587,7 @@ function TimelineChart({
       const row = rows.find((one) => one.key === key);
       if (row === undefined) return;
       if ("child" in row) openChild(row.child.key);
-      else if ("tasks" in row || "children" in row) open(key);
+      else if ("tasks" in row || "children" in row) toggle(key);
       else onEnterRow?.(row);
     },
   });
@@ -887,7 +905,8 @@ function TimelineChart({
                 group={task.group}
                 key={task.key}
                 onFocus={setFocused}
-                onOpen={open}
+                onToggle={toggle}
+                open={unfolded(task.key)}
                 rowKey={task.key}
                 stop={task.key === stop}
                 words={
@@ -917,7 +936,8 @@ function TimelineChart({
                 frame={frame}
                 key={task.key}
                 onFocus={setFocused}
-                onOpen={open}
+                onToggle={toggle}
+                open={unfolded(task.key)}
                 rowKey={task.key}
                 stop={task.key === stop}
               />

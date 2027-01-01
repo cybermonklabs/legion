@@ -59,6 +59,7 @@ import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import {
+  childIssue,
   pullRequest,
   timelineDocument,
   timelineRead,
@@ -590,19 +591,28 @@ const OWN_SPEC = { ...timelineDocument("spec.md", -3), ref: `dispatch://${KEY}/s
 test.each([
   {
     charts: false,
+    children: [],
     label: "only the issue's own spec and plan",
     outputs: [OWN_SPEC, timelineDocument(PLAN, -2)],
   },
   {
     charts: true,
+    children: [],
     label: "a document beside them",
     outputs: [OWN_SPEC, timelineDocument("notes-md", -1)],
   },
+  {
+    charts: true,
+    children: [childIssue("CORE-2", "in_progress")],
+    label: "a child issue beside them",
+    outputs: [OWN_SPEC, timelineDocument(PLAN, -2)],
+  },
 ])(
   "an empty plan whose timeline holds $label draws a chart under the empty line: $charts",
-  async ({ charts, outputs }) => {
+  async ({ charts, children, outputs }) => {
     setViewport(1440);
-    const view = renderBody(issue([]), { timeline: timelineRead([], { outputs: [...outputs] }) });
+    const read = timelineRead([], { child_issues: [...children], outputs: [...outputs] });
+    const view = renderBody(issue([]), { timeline: read });
     try {
       await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
       expect(view.container.querySelector("section[data-timeline]") !== null).toBe(charts);
