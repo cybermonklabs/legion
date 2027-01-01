@@ -49,11 +49,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 			t.Fatalf("could not run: standalone readers require %s: %v", name, err)
 		}
 	}
-	databaseVariable := storetest.DatabaseURLEnv
-	if name := os.Getenv(storetest.DatabaseURLFromEnv); name != "" && os.Getenv(name) != "" {
-		databaseVariable = name
-	}
-	if os.Getenv(databaseVariable) == "" {
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
 			t.Fatalf("could not run: set %s or LEGION_TEST_PG_DSN to a disposable test Postgres server", storetest.DatabaseURLEnv)

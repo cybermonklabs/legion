@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -75,7 +75,8 @@
+ 	if err != nil {
+ 		return Form{}, err
+ 	}
+-	id, digest, err := messageID(message, envelope.EventID)
++	named, _ := copyrules.ReadStoredFrame(first, message.Frame.Data())
++	id, digest, err := messageID(Message{message.LogID, message.Seq, message.StoredAt, message.Header, named}, envelope.EventID)
+ 	if err != nil {
+ 		return Form{}, err
+ 	}
