@@ -99,12 +99,14 @@ import {
   clearAnswerReply,
   dropAnswerDraft,
   markAnswerReply,
+  markTakenBackWords,
   NO_PICK,
   setAnswerDraft,
   setAnswerPick,
   useAnswerDraft,
   useAnswerPick,
   useAnswerReply,
+  useTakenBackWords,
 } from "./answer-drafts";
 import {
   answerFailure,
@@ -277,15 +279,6 @@ function withAnswerTakenBack(
   return later < 0
     ? [...answers, taken]
     : [...answers.slice(0, later), taken, ...answers.slice(later)];
-}
-
-function lastTakenBackWords(answers: readonly AskAnswer[]): string {
-  let last: AskAnswer | undefined;
-  for (const answer of answers) {
-    if (answer.withdrawn_at == null) continue;
-    if (last === undefined || editedAfter(answer.at, last.at)) last = answer;
-  }
-  return (last?.text ?? "").trim();
 }
 
 export function useAnswerWords(words: AnswerWords): string {
@@ -760,6 +753,7 @@ export function useAskAnswerForm({
         setAnswerDraft(from.id, (note) =>
           note.trim() === text.trim() ? note : withStrandedReply(note, text)
         );
+        markTakenBackWords(from.id, text);
       }
       if (from.id !== ask.id) return;
       if (replacing.current?.at === taken.at) {
@@ -1034,7 +1028,7 @@ export function useAskAnswerForm({
     if (completed !== null && answerReadAgain) spendAnswer();
   }, [answerReadAgain, completed, spendAnswer]);
   const answeredText = justAnswered?.answer?.text ?? "";
-  const takenBackWords = lastTakenBackWords(answers);
+  const takenBackWords = useTakenBackWords(ask.id)?.trim() ?? "";
   const holdsOnlyTakenBack = (text: string) =>
     takenBackWords !== "" && text.trim() === takenBackWords;
   const unsentAnswer = useWordsFact(words, (text) =>

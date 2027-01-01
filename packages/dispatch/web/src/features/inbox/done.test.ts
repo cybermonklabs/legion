@@ -270,6 +270,55 @@ test.each([
     dismissedAskThread("ask-1", "2026-10-08T04:00:00Z"),
     "Answered",
   ],
+  [
+    "an answer taken back",
+    [
+      answerAt("ask-1", "2026-10-08T03:00:00Z", {
+        ask_state: "open",
+        current: false,
+        withdrawn_at: "2026-10-08T04:00:00Z",
+      }),
+    ],
+    undefined,
+    "Answer taken back",
+  ],
+  [
+    "an answer over one taken back",
+    [
+      answerAt("ask-1", "2026-10-08T05:00:00Z"),
+      answerAt("ask-1", "2026-10-08T03:00:00Z", {
+        current: false,
+        withdrawn_at: "2026-10-08T04:00:00Z",
+      }),
+    ],
+    undefined,
+    "Answered again",
+  ],
+  [
+    "an answer over one taken back, itself over a kept answer changed before",
+    [
+      answerAt("ask-1", "2026-10-08T05:00:00Z"),
+      answerAt("ask-1", "2026-10-08T03:00:00Z", {
+        current: false,
+        withdrawn_at: "2026-10-08T04:00:00Z",
+      }),
+      answerAt("ask-1", "2026-10-08T01:00:00Z", { current: false }),
+    ],
+    undefined,
+    "Answered again",
+  ],
+  [
+    "an answer taken back whose thread was dismissed after",
+    [
+      answerAt("ask-1", "2026-10-08T03:00:00Z", {
+        ask_state: "open",
+        current: false,
+        withdrawn_at: "2026-10-08T04:00:00Z",
+      }),
+    ],
+    dismissedAskThread("ask-1", "2026-10-08T06:00:00Z"),
+    "Dismissed",
+  ],
 ] as const)("the handled word of %s", (_case, entries, thread, word) => {
   expect(
     handledWord(answeredAsk(entries as readonly [MyAnswerRow, ...MyAnswerRow[]], thread))

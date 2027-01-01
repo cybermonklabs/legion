@@ -819,8 +819,8 @@ function InboxBody({
   const answersOut = answers.out;
   const declines = useInboxWrites(AskDeclineWritesContext);
   const declinesOut = declines.out;
-  const questionsBack = useInboxWrites(AskClarificationWritesContext);
-  const clarificationsOut = questionsBack.out;
+  const askReplies = useInboxWrites(AskClarificationWritesContext);
+  const clarificationsOut = askReplies.out;
   const repliesOut = useInboxWrites(AskReplyWritesContext).out;
   /** The asks whose Assign to me was out at the last commit. */
   const assignsOutBefore = useRef<ReadonlySet<string>>(assignsOut);
@@ -861,7 +861,7 @@ function InboxBody({
   const askReplyLanded = (id: string): boolean =>
     clarificationsOutBefore.current.has(id) &&
     !clarificationsOut.has(id) &&
-    !questionsBack.of(id).isError;
+    !askReplies.of(id).isError;
   /** The issue of the row as this list draws it, or the Inbox lists it now. */
   const issueOfRow = (id: string): string | undefined => {
     const row =
@@ -1125,7 +1125,7 @@ function InboxBody({
       handOnPress(id),
       answers.pressOf(id),
       declines.pressOf(id),
-      questionsBack.pressOf(id),
+      askReplies.pressOf(id),
       snoozeWrites.pressOf(id),
       bulkSnoozePress(id),
       ...(issueKey === undefined ? [] : pickPressesOf(writes, { field: "priority", issueKey })),

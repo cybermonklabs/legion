@@ -11,6 +11,7 @@ export interface AnswerPick {
 interface AnswerDraft extends AnswerPick {
   readonly text: string;
   readonly reply: string | undefined;
+  readonly restored?: string | undefined;
 }
 
 export const NO_PICK: AnswerPick = { held: false, other: false, selected: [] };
@@ -35,7 +36,12 @@ function samePick(left: AnswerPick, right: AnswerPick): boolean {
 const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
   empty: EMPTY_ANSWER_DRAFT,
   fields: (draft) => {
-    const pick = { held: draft.held, other: draft.other, selected: draft.selected };
+    const pick = {
+      held: draft.held,
+      other: draft.other,
+      selected: draft.selected,
+      ...(draft.restored === undefined ? {} : { restored: draft.restored }),
+    };
     return draft.reply === undefined ? pick : { ...pick, reply: draft.reply };
   },
   isEmpty: (draft) => draft.text === "" && !draft.other && draft.selected.length === 0,
@@ -51,13 +57,17 @@ const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
         : typeof entry.questionBack === "string"
           ? entry.questionBack
           : undefined,
+    restored: typeof entry.restored === "string" ? entry.restored : undefined,
     selected: Array.isArray(entry.selected)
       ? entry.selected.filter((label): label is string => typeof label === "string")
       : [],
     text,
   }),
   same: (left, right) =>
-    left.text === right.text && left.reply === right.reply && samePick(left, right),
+    left.text === right.text &&
+    left.reply === right.reply &&
+    left.restored === right.restored &&
+    samePick(left, right),
 };
 
 const store = draftStore("answer", ANSWER_DRAFTS);
@@ -78,6 +88,7 @@ function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDra
     ...current,
     held: current.held && text.trim() === current.text.trim(),
     reply,
+    restored: text.trim() === current.restored?.trim() ? current.restored : undefined,
     text,
   };
 }
@@ -123,6 +134,20 @@ export function useAnswerReply(askId: string): string | undefined {
   return store.useSelected(askId, (draft) => draft.reply);
 }
 
+/** The words a take-back put back in the box, while the box still holds only them. */
+export function useTakenBackWords(askId: string): string | undefined {
+  return store.useSelected(askId, (draft) => draft.restored);
+}
+
+/** Notes that the box holds an answer's words because that answer was taken back. */
+export function markTakenBackWords(askId: string, words: string): void {
+  store.set(askId, (current) =>
+    current.text.trim() === words.trim() && words.trim() !== ""
+      ? { ...current, restored: words }
+      : current
+  );
+}
+
 export function markAnswerReply(askId: string, words: string): void {
   store.set(askId, (current) => (current.text === words ? { ...current, reply: words } : current));
 }
@@ -139,7 +164,7 @@ export function clearAnswerDraft(askId: string, sent: string, login?: string): b
   const clear = (current: AnswerDraft): AnswerDraft => {
     if (current.text.trim() !== sent.trim()) return current;
     cleared = true;
-    return { ...current, held: false, text: "" };
+    return { ...current, held: false, restored: undefined, text: "" };
   };
   if (login === undefined) store.set(askId, clear);
   else store.updateKept(login, askId, clear);

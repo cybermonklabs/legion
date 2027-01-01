@@ -8,6 +8,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskAnswer, AskRead } from "../../api/types";
 import { armAcceptedHandOff, pressLive, pressOfWrite } from "../../components/focus-place";
 import type { AnswerTakeBackControl } from "../ask-body/AskAnswerResult";
+import { useCardReadHold } from "../writes/read-hold";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { takeBackFailure } from "./answer-failure";
 import { invalidateOwnerReads } from "./owner-reads";
@@ -34,6 +35,14 @@ export function answerTakenBack(
   return answers.some((entry) => entry.at === answer.at && entry.withdrawn_at != null);
 }
 
+function takenBackAt(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null || !("expected_answer_at" in body)) {
+    return undefined;
+  }
+  const at = body.expected_answer_at;
+  return typeof at === "string" ? at : undefined;
+}
+
 export function useTakeBackAnswer({
   answer,
   answers,
@@ -50,6 +59,7 @@ export function useTakeBackAnswer({
   pending: boolean;
 } {
   const queryClient = useQueryClient();
+  const readHeld = useCardReadHold();
   const pressed = useRef(false);
   const restored = useRef<TakeBackPress | undefined>(undefined);
   const restore = (press: TakeBackPress, focus: boolean, taken: AskAnswer) => {
@@ -59,6 +69,37 @@ export function useTakeBackAnswer({
     void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
     void queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
     void invalidateOwnerReads(queryClient, press.ask);
+  };
+  const landed = (reopened: Ask | null, press: TakeBackPress) => {
+    const { id } = press.ask;
+    const focus = press.keepsFocus();
+    if (reopened !== null) {
+      const withdrawnAt = new Date(dispatchNow() ?? Date.now()).toISOString();
+      const takenFrom = (answers: readonly AskAnswer[]): AskAnswer => {
+        const previous = answers.find((answer) => answer.at === press.answer.at);
+        return {
+          ...(previous ?? press.answer),
+          withdrawn_at: previous?.withdrawn_at ?? withdrawnAt,
+        };
+      };
+      replaceQueryData<AskRead>(queryClient, ["ask-thread", id], (current) => {
+        if (current === undefined) return undefined;
+        const answers = current.answers ?? [];
+        const taken = takenFrom(answers);
+        const keepCurrent =
+          current.ask.state === "resolved" ||
+          editedAfter(current.ask.answer?.at ?? null, press.answer.at);
+        return {
+          ...(keepCurrent ? current : threadWithAsk(current, reopened)),
+          answers: answers.some((answer) => answer.at === taken.at)
+            ? answers.map((answer) => (answer.at === taken.at ? taken : answer))
+            : [...answers, taken],
+        };
+      });
+      const read = queryClient.getQueryData<AskRead>(["ask-thread", id]);
+      restore(press, focus, takenFrom(read?.answers ?? []));
+    }
+    void queryClient.invalidateQueries({ queryKey: ["ask-thread", id] });
   };
   const write = useKeyedWrite({
     inline: true,
@@ -74,37 +115,21 @@ export function useTakeBackAnswer({
     onSettled: () => {
       pressed.current = false;
     },
-    onSuccess: (reopened, press) => {
-      const { id } = press.ask;
-      const focus = press.keepsFocus();
-      if (reopened !== null) {
-        const withdrawnAt = new Date(dispatchNow() ?? Date.now()).toISOString();
-        const takenFrom = (answers: readonly AskAnswer[]): AskAnswer => {
-          const previous = answers.find((answer) => answer.at === press.answer.at);
-          return {
-            ...(previous ?? press.answer),
-            withdrawn_at: previous?.withdrawn_at ?? withdrawnAt,
-          };
-        };
-        replaceQueryData<AskRead>(queryClient, ["ask-thread", id], (current) => {
-          if (current === undefined) return undefined;
-          const answers = current.answers ?? [];
-          const taken = takenFrom(answers);
-          const keepCurrent =
-            current.ask.state === "resolved" ||
-            editedAfter(current.ask.answer?.at ?? null, press.answer.at);
-          return {
-            ...(keepCurrent ? current : threadWithAsk(current, reopened)),
-            answers: answers.some((answer) => answer.at === taken.at)
-              ? answers.map((answer) => (answer.at === taken.at ? taken : answer))
-              : [...answers, taken],
-          };
-        });
-        const read = queryClient.getQueryData<AskRead>(["ask-thread", id]);
-        restore(press, focus, takenFrom(read?.answers ?? []));
+    drawnFor: takeBackSubject(ask.id),
+    onKeptSuccess: (reopened, _write, { body }) => {
+      const at = takenBackAt(body);
+      const taken =
+        at === undefined
+          ? undefined
+          : (answers.find((entry) => entry.at === at) ??
+            (answer !== null && answer.at === at ? answer : undefined));
+      if (taken === undefined) {
+        void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+        return;
       }
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", id] });
+      landed(reopened, { answer: taken, ask, keepsFocus: () => false });
     },
+    onSuccess: (reopened, press) => landed(reopened, press),
   });
   useLayoutEffect(() => {
     const attempted = write.variables;
@@ -118,13 +143,13 @@ export function useTakeBackAnswer({
     write.isError && write.variables?.ask.id === ask.id && write.variables !== restored.current
       ? takeBackFailure({ error: write.error, method: write.method }).message
       : null;
-  const pending = write.isPending;
+  const pending = write.isPending || write.keptPending;
   if (answer === null) return { control: undefined, failure, pending };
   return {
     control: {
       pending,
       press: (event) => {
-        if (pressed.current || write.isPending) return;
+        if (pressed.current || pending || readHeld()) return;
         pressed.current = true;
         armAcceptedHandOff(event.currentTarget);
         const focus = pressOfWrite();
