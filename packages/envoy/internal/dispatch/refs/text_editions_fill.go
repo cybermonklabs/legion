@@ -61,9 +61,8 @@ type textEditionsFillPlace struct {
 // owner still to come to one already done. Few texts are left by then, so it looks for them in slices of
 // the index. No lock of an owner orders the writes of a text that has none. So it locks the text itself,
 // for which each new row of a part, a wording or an index has to wait, and the row of its index. A step
-// ends before a text that it does not copy, and the next one marks that text and nothing else. A save
-// marks its texts in its own order, so a step that holds one mark and waits for another could stop it.
-// Fill counts what the old tables do not say in place.
+// ends before a text that it does not copy, and the next one marks that text and nothing else, as
+// store.MarkTableCopyOpen asks. Fill counts what the old tables do not say in place.
 func (c *TextEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (next json.RawMessage, texts int, done bool, err error) {
 	at := textEditionsFillPlace{Walk: walkIssues, Counts: map[string]int{}}
 	if len(place) > 0 {

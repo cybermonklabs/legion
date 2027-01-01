@@ -24,6 +24,7 @@ func TestThePreviousReleaseEditsWhileThisBuildCopiesEditions(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 1)
+	builds.beginTableCopy(t, refs.TextEditionsCopy)
 	previous, pool := builds.startPrevious(t, map[string]string{"DISPATCH_TABLE_COPIES": "off"}), builds.database.Pool
 	project := uniqueProjectKey(t, "TE")
 	previous.createProject(t, project, "Editions copied")
