@@ -104,6 +104,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
 		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
+		"DISPATCH_SEARCH_HEDGE_AFTER": "nine",
 	}, 0, "OK")
 }
 
@@ -238,6 +239,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_RERANK_EVERY_SEARCH":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
+	"DISPATCH_SEARCH_INDEX_JOINS":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_MEAN":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_PAGES_WARM_BYTES":           {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},

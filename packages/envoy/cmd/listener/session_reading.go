@@ -200,6 +200,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		if shown {
 			record, shown, _, err = hold.shownRecord(records, id, entry, record, true)
 		}
+		if query.IDs == nil && errors.Is(err, errRecordUnread) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -447,7 +450,7 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		case unseen == nil:
 			return soughtSession{entry: entry, state: state}, nil
 		case records.Err() != nil:
-			return soughtSession{}, hold.unjudged(sessionID)
+			return soughtSession{}, hold.unjudged(sessionID, errSessionUnjudged)
 		}
 		return unseenSession(unseen), nats.ErrKeyNotFound
 	}
