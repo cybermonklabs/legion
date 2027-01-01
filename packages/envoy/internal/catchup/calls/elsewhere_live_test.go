@@ -73,6 +73,20 @@ func TestACallHasTimeLeftForItsPageOnceItsReadingEnds(t *testing.T) {
 	require.False(t, s.until.After(ends.Add(-closesWithin)), "the last question for old mail may last until %s, and the call until %s", s.until, ends)
 }
 
+func TestALostNumberIsNotedAlsoOnceTheReadingHasEnded(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const reader, replaced = "ses_a", "ses_b"
+	s.signIn(reader, ownTopic)
+	s.replaces(reader, replaced)
+	lost, _, _ := s.losesAtTheLeader(replaced)
+	s.beforeRun = func() { s.advance(readsFor + time.Second) }
+	require.NotZero(t, s.mail(reader, nil).RetryAfterMs)
+	asked := s.numbersIn(replaced).MustAsk
+	require.Len(t, asked, 1, "no later call would begin to count the ten minutes")
+	require.Equal(t, lost, asked[0].Seq)
+}
+
 func TestWhatTheSessionHasNotConfirmedKeepsNoOldMailBack(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
@@ -111,7 +125,7 @@ func TestACopyToGiveAgainThatAnotherReplicaReadsIsHandedOn(t *testing.T) {
 	s.holds(session, nil)
 	s.saves(session, s.mail(session, nil))
 	for _, place := range []native.SessionPlace{late, woken} {
-		s.serversSay(place.Seq, single{s.entryAt(place.Seq), chains.Here})
+		s.serversSay(place.Seq, chains.Single{Entry: s.entryAt(place.Seq), Found: chains.Here})
 		require.NoError(t, s.js.DeleteMsg(native.MailboxStream, place.Seq))
 	}
 	comes := func(seq uint64) {
@@ -131,7 +145,7 @@ func TestACopyToGiveAgainThatAnotherReplicaReadsIsHandedOn(t *testing.T) {
 	s.comesLate(session, late)
 	comes(late.Seq)
 	s.changeRecord(session, func(record *stores.Session) {
-		record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":1}`, mailIdentity, woken.Seq, woken.Seq))
+		record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":%d}`, mailIdentity, woken.Seq, woken.Seq, s.clock.Now().UnixMilli()))
 	})
 	comes(woken.Seq)
 	s.tellsNothing(session)
@@ -153,7 +167,7 @@ func TestACopyToGiveAgainIsPassedOnlyWhereNoServerCanReadIt(t *testing.T) {
 	s.saves(session, page)
 	givesAgain := func() {
 		s.changeRecord(session, func(record *stores.Session) {
-			record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":1}`, mailIdentity, broken, broken))
+			record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":%d}`, mailIdentity, broken, broken, s.clock.Now().UnixMilli()))
 		})
 	}
 	waits := func() {
@@ -172,7 +186,7 @@ func TestACopyToGiveAgainIsPassedOnlyWhereNoServerCanReadIt(t *testing.T) {
 	s.readsElsewhere(false)
 	require.False(t, Gives(s.mail(session, nil)), "a server is silent")
 	waits()
-	s.serversSay(broken, single{whole, chains.Here})
+	s.serversSay(broken, chains.Single{Entry: whole, Found: chains.Here})
 	page = s.mail(session, nil)
 	require.Len(t, page.GivenAgain, 1)
 	require.Equal(t, broken, page.GivenAgain[0].Seq)
@@ -180,7 +194,7 @@ func TestACopyToGiveAgainIsPassedOnlyWhereNoServerCanReadIt(t *testing.T) {
 	require.Nil(t, s.numbersIn(session).GivenAgain)
 
 	givesAgain()
-	s.serversSay(broken, single{found: chains.Unread})
+	s.serversSay(broken, chains.Single{Found: chains.Unread})
 	s.tellsNothing(session)
 	require.Nil(t, s.numbersIn(session).GivenAgain)
 }

@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type UseQueryResult } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,15 +23,18 @@ import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/typ
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import { ConversationPin } from "../issue-threads/ThreadActions";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { readTogetherOptions } from "../refs/reference-queries";
+import type { ReadsTogether } from "../refs/reference-reads-together";
+import { askQuery } from "../refs/reference-target";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ListedAskContext, type ReadHold, ReadHoldContext } from "../writes/read-hold";
+import { useAskSubmitGuard } from "../writes/second-press";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { installAskCardApiMocks, openAsk, thread } from "./ask-card-fixture";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { selectWordsOf } from "./inbox-fixture";
 import { useListedRead } from "./listed-read";
-import { useAskSubmitGuard } from "./second-press";
 import { AskThreadPane } from "./ThreadPane";
 import { AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useAskThreadRead } from "./useAskThreadRead";
@@ -369,6 +377,130 @@ for (const status of [403, 404]) {
   }
 }
 
+for (const status of [403, 404]) {
+  test(`with the app's query client, a ${status} of the question's read under its lookup key keeps the listed words away at the first open, a lookup answered only from the question read's cached copy does not end that, and a lookup read that lands does`, async () => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const lookup = askQuery("ask-1");
+    const listed = readOf(openAsk({ issue_key: "CORE-1" }));
+    await act(async () => {
+      await client
+        .fetchQuery({
+          ...lookup,
+          queryFn: () => Promise.reject(new ApiError(status, { error: "refused" })),
+          retry: false,
+        })
+        .catch(() => undefined);
+    });
+    client.removeQueries({ exact: true, queryKey: lookup.queryKey });
+    client.getQueryCache().build(client, {
+      meta: { ...lookup.meta, referenceReadAnswersSiblings: true },
+      queryKey: KEY,
+    });
+    client.setQueryData(KEY, listed);
+    const reads = mock(() => Promise.reject(new Error("read")));
+    let copied: unknown;
+    await act(async () => {
+      copied = await client.fetchQuery({
+        ...readTogetherOptions({ ...lookup }, { read: reads } as unknown as ReadsTogether),
+        staleTime: 0,
+      });
+    });
+    expect(copied).toBe(listed);
+    expect(reads).not.toHaveBeenCalled();
+    client.removeQueries({ exact: true, queryKey: KEY });
+    const pane = drawPane(client);
+    try {
+      await waitFor(() => expect(pane.attempts).toHaveLength(1));
+      await afterFrameAndTasks();
+      expect(drawnCard(pane.container), "at the first open, while the next read is out").toBeNull();
+    } finally {
+      pane.unmount();
+    }
+    await act(async () => {
+      await client.fetchQuery({
+        ...lookup,
+        queryFn: async () => readOf(openAsk({ issue_key: "CORE-1" })),
+        staleTime: 0,
+      });
+    });
+    client.removeQueries({ exact: true, queryKey: KEY });
+    const again = drawPane(client);
+    try {
+      expect(drawnCard(again.container)?.textContent, "after a lookup read has landed").toContain(
+        listed.ask.question
+      );
+    } finally {
+      again.unmount();
+      client.clear();
+    }
+  });
+}
+
+function watchPane(root: HTMLElement): {
+  readonly failed: () => boolean;
+  readonly retried: () => boolean;
+  readonly stop: () => void;
+} {
+  const page = within(root);
+  let failed = page.queryAllByText("Could not load this thread.").length > 0;
+  let retried = page.queryAllByRole("button", { name: "Retry" }).length > 0;
+  const watch = new MutationObserver(() => {
+    failed ||= page.queryAllByText("Could not load this thread.").length > 0;
+    retried ||= page.queryAllByRole("button", { name: "Retry" }).length > 0;
+  });
+  watch.observe(root, { attributes: true, characterData: true, childList: true, subtree: true });
+  return { failed: () => failed, retried: () => retried, stop: () => watch.disconnect() };
+}
+
+for (const status of [403, 404, 500]) {
+  const refused = status !== 500;
+  test(`a read answered ${status} ${refused ? "takes the card away at once with one read in all and no Retry at any moment, and the question is read again when it is opened again and after a reconnect" : "keeps the card with Retry above it, and Retry makes the second read"}`, async () => {
+    const user = userEvent.setup();
+    const client = newClient(false);
+    const pane = drawPane(client);
+    const seen = watchPane(pane.container);
+    try {
+      await waitFor(() => expect(pane.attempts).toHaveLength(1));
+      await act(async () => {
+        pane.attempts[0]?.reject(new ApiError(status, { error: "failed" }));
+      });
+      await waitFor(() => expect(seen.failed()).toBe(true));
+      await afterFrameAndTasks();
+      if (!refused) {
+        expect(drawnCard(pane.container)).not.toBeNull();
+        expect(pane.attempts).toHaveLength(1);
+        await user.click(within(pane.container).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(pane.attempts).toHaveLength(2));
+        return;
+      }
+      expect(drawnCard(pane.container)).toBeNull();
+      expect({ reads: pane.attempts.length, retry: seen.retried() }).toEqual({
+        reads: 1,
+        retry: false,
+      });
+    } finally {
+      seen.stop();
+      pane.unmount();
+    }
+    const again = drawPane(client);
+    try {
+      await waitFor(() => expect(again.attempts, "read again when opened again").toHaveLength(1));
+      await act(async () => {
+        again.attempts[0]?.reject(new ApiError(status, { error: "failed" }));
+      });
+      await afterFrameAndTasks();
+      expect(again.attempts).toHaveLength(1);
+      act(() => onlineManager.setOnline(false));
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(again.attempts, "read again after a reconnect").toHaveLength(2));
+    } finally {
+      onlineManager.setOnline(true);
+      again.unmount();
+    }
+  });
+}
+
 test("a listed question whose read fails while the connection is down stays readable, keeps the typed words, its send says what it waits for, and Retry brings the read", async () => {
   const user = userEvent.setup();
   const pane = drawPane();
@@ -556,7 +688,9 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     await user.click(
       await within(document.body).findByRole("menuitem", { name: "Decline to answer" })
     );
-    const dialogBox = await card.findByRole("dialog", { name: "Decline to answer" });
+    const dialogBox = await within(document.body).findByRole("dialog", {
+      name: "Decline to answer",
+    });
     const dialog = within(dialogBox);
     await user.click(dialog.getByLabelText("Note (optional)"));
     await user.paste("Ask the release owner.");
@@ -571,7 +705,7 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     if (reason === undefined) throw new Error("the held decline says nothing");
     expect(decline.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await pane.land();
-    expect(shownWait(pane.container)).toEqual([]);
+    expect(shownWait(document.body)).toEqual([]);
     await user.click(dialog.getByRole("button", { name: "Decline to answer" }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/asks/ask-1/decline"])

@@ -617,12 +617,29 @@ func TestGoalLiveRecordsTheConfiguredBranchAndBot(t *testing.T) {
 	base := []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml",
 		"--repo", "acme/widgets", "--from", from.Format(time.RFC3339), "--days", "2", "--github-api", refused.URL}
 	record := filepath.Join(t.TempDir(), "goal.json")
+	minutes := filepath.Join(t.TempDir(), "job-minutes.json")
+	if err := os.WriteFile(minutes, []byte(`{"repo":"acme/widgets","windows":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const fixtureToken = "fixture-token"
+	base = append(base, "--job-minutes-file", minutes, "--github-token-command", "printf "+fixtureToken)
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), append(slices.Clone(base), "--branch", branch, "--bot-login", bot, "--record", record), &stdout, &stderr)
 	if code != 3 || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("exit %d: %s%s; want exit 3, the stand-in refusing every GitHub read", code, &stdout, &stderr)
 	}
 	m := recordedJSON(t, record)
+	if m["job_minutes_file"] != minutes || m["job_minutes"] == nil {
+		t.Errorf("live recording omitted the path %q or its captured data: job_minutes_file=%v, job_minutes=%v",
+			minutes, m["job_minutes_file"], m["job_minutes"])
+	}
+	recordBytes, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(recordBytes, []byte(fixtureToken)) {
+		t.Error("live recording contains the credential command or its output")
+	}
 	history, _ := m["main_history"].(map[string]any)
 	if m["branch"] != branch || m["bot_login"] != bot || history == nil || history["ref"] != "origin/"+branch {
 		t.Fatalf("the record holds branch %v, bot %v and history %v; want %s, %s and the ref origin/%s its flags named",

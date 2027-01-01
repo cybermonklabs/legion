@@ -99,7 +99,7 @@ async function coverage(): Promise<string> {
   await expect
     .poll(
       async () => {
-        const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
+        const response = await fetch(new URL("/api/v2/search-coverage", baseUrl), {
           headers: await userHeaders("alice"),
         });
         status = response.status;
@@ -112,7 +112,7 @@ async function coverage(): Promise<string> {
       { message: "the server did not activate search upkeep again after the reset or the restore" }
     )
     .toBe(false);
-  expect(status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
+  expect(status, `GET /api/v2/search-coverage answered ${body}`).toBe(200);
   const { kinds, total } = JSON.parse(body) as { total: unknown; kinds: { issue: unknown } };
   return JSON.stringify({ issue: kinds.issue, total }, (key, value: unknown) =>
     key.endsWith("_seconds") ? undefined : value
