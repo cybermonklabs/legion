@@ -44,7 +44,7 @@ func TestAPausedCheckInRefusesItsDueReminderAndKeepsItsDueTime(t *testing.T) {
 	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, target, map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
 	f.clock.Set(first.Reminder.RecordedAt.Add(4 * time.Hour))
 	requireStatus(t, "a record of the paused check-in at its due time", f.record(t, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_PAUSED")
-	if rows, anchor := f.reminderRows(t, view.ID), f.anchorOf(t, view.ID); rows != 1 || !anchor.Equal(first.Reminder.RecordedAt) {
+	if rows, anchor := f.reminderEvents(t, view.ID), f.anchorOf(t, view.ID); rows != 1 || !anchor.Equal(first.Reminder.RecordedAt) {
 		t.Fatalf("after the refused record the check-in holds %d reminders from %s, want 1 from %s", rows, anchor, first.Reminder.RecordedAt)
 	}
 	if listed := f.listOf(t, apitest.AnswersSession).CheckIns; len(listed) != 1 || listed[0].State != model.CheckInStatePaused || listed[0].NextDueAt != nil {
@@ -147,20 +147,20 @@ func TestACheckInTakesTheFiveIntervalsAndAPromptOfOneTo4000Characters(t *testing
 	}
 }
 
-// TestAFailedReminderWriteLeavesNoEventAndTheDueTime: the reminder row fails after the event is
-// appended, and the whole record rolls back, so a retry records the same due time.
+// TestAFailedReminderWriteLeavesNoEventAndTheDueTime fails the anchor update after the event is
+// appended. The rollback lets a retry record the same due time.
 func TestAFailedReminderWriteLeavesNoEventAndTheDueTime(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
-	apitest.SeedExec(t, f.Database, "refuse every new reminder row", `alter table check_in_reminders add constraint refuse_reminders check (false) not valid`)
+	apitest.SeedExec(t, f.Database, "refuse the anchor update after the reminder event", `alter table check_ins add constraint refuse_reminder_anchor check (anchor_at = created_at) not valid`)
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
-	requireStatus(t, "a record whose reminder row fails", f.record(t, view.ID, apitest.AnswersSession), http.StatusInternalServerError, "")
+	requireStatus(t, "a record whose anchor update fails", f.record(t, view.ID, apitest.AnswersSession), http.StatusInternalServerError, "")
 	events := apitest.CountRows(t, f.Database, `select count(*) from events where type = $1`, model.CheckInReminded)
 	if anchor := f.anchorOf(t, view.ID); events != 0 || !anchor.Equal(checkInStart) {
 		t.Fatalf("the failed record left %d check_in.reminded events and the anchor %s, want none and %s", events, anchor, checkInStart)
 	}
-	apitest.SeedExec(t, f.Database, "take reminder rows again", `alter table check_in_reminders drop constraint refuse_reminders`)
+	apitest.SeedExec(t, f.Database, "accept the anchor update", `alter table check_ins drop constraint refuse_reminder_anchor`)
 	if got := f.recorded(t, "the retry", view.ID, apitest.AnswersSession); !got.Reminder.DueAt.Equal(checkInStart.Add(2 * time.Hour)) {
 		t.Fatalf("the retry records due_at %s, want %s", got.Reminder.DueAt, checkInStart.Add(2*time.Hour))
 	}

@@ -4,8 +4,8 @@ body: |-
   agent session to report in that thread once in each interval. This release keeps the schedule and
   records the reminders that the session asks for; no plugin of this release asks for them, so no
   session gets one by itself. An issue has at most one check-in that is not removed, with its own
-  prompt of 1 to 4000 characters and an interval of 1, 2, 4, 12 or 24 hours (tables `check_ins` and
-  `check_in_reminders`). A reader of the issue reads its check-in, and the newest reminders of the
+  prompt of 1 to 4000 characters and an interval of 1, 2, 4, 12 or 24 hours. Dispatch stores
+  reminders as events. A reader of the issue reads its check-in and the newest reminders of the
   issue's check-ins, with `GET /api/v2/issues/{key}/check-in`. A person turns it on with `PUT
   /api/v2/issues/{key}/check-in`, with the default prompt and a two-hour interval unless the body
   names others; with the same route its owner changes its agent, prompt or interval, pauses or

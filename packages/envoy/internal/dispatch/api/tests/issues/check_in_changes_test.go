@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -531,10 +532,13 @@ func TestTheIssuesCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	const recorded = 205
 	apitest.SeedExec(t, f.Database, "record more reminders than a read answers", `
-		insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, inserted_at, text, event_id)
-		select $1::uuid, $2, $3::timestamptz + make_interval(hours => n), $3::timestamptz + make_interval(hours => n),
-			clock_timestamp() + make_interval(secs => n), 'reminder ' || n, 0
-		from generate_series(0, $4::int - 1) n`, view.ID, apitest.AnswersSession, checkInStart, recorded)
+		insert into events (type, actor, notify, seq, payload)
+		select 'check_in.reminded', jsonb_build_object('kind', 'session', 'id', $2::text), false, 0,
+			jsonb_build_object('check_in_id', $1::text, 'session_id', $2::text, 'issue', $5::text, 'thread_id', $6::text,
+				'due_at', $3::timestamptz + make_interval(hours => n), 'recorded_at', $3::timestamptz + make_interval(hours => n),
+				'inserted_at', to_char((clock_timestamp() + make_interval(secs => n)) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+				'text', 'reminder ' || n)
+		from generate_series(0, $4::int - 1) n`, view.ID, apitest.AnswersSession, checkInStart, recorded, f.Issue, thread)
 
 	reminders := f.readIssue(t, f.Issue, "alice").Reminders
 	if len(reminders) != 200 {
@@ -775,6 +779,44 @@ func TestACheckInRefusesAThreadOffTheIssueAndABadBody(t *testing.T) {
 	}
 }
 
+func TestAReminderWaitingForTheRowLockIsUnansweredByAnEarlierPost(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	f.clock.Advance(2 * time.Hour)
+
+	held := apitest.HoldGateRow(t, f.Database, "the check-in's row", `select id from check_ins where id = $1 for update`, view.ID)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- f.record(t, view.ID, apitest.AnswersSession)
+	}()
+	storetest.WaitForLockWaiters(t, held.Tx, 1)
+
+	var postedAt time.Time
+	if err := held.Tx.QueryRow(t.Context(), `insert into comments (issue_key, author, body, reply_to, created_at)
+		values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'A post before the reminder.', $3::uuid, clock_timestamp())
+		returning created_at`, f.Issue, apitest.AnswersSession, thread).Scan(&postedAt); err != nil {
+		t.Fatalf("post in the thread while the reminder waits: %v", err)
+	}
+	held.Commit(t)
+	response := testwait.Receive(t, "the reminder after release of the check-in row", answered)
+	requireStatus(t, "record the reminder after the post commits", response, http.StatusCreated, "")
+	reminder := apitest.DecodeBody[recordedReminder](t, response).Reminder
+	var transactionStarted, insertedAt time.Time
+	if err := f.Database.Pool.QueryRow(t.Context(), `select created_at, (payload->>'inserted_at')::timestamptz
+		from events where type = 'check_in.reminded' and id = $1::text::bigint`, reminder.ID).Scan(&transactionStarted, &insertedAt); err != nil {
+		t.Fatalf("read both clocks from the reminder event: %v", err)
+	}
+	if !transactionStarted.Before(postedAt) || insertedAt.Before(postedAt) {
+		t.Fatalf("the post at %s must fall after the reminder transaction started at %s and no later than the reminder was inserted at %s", postedAt, transactionStarted, insertedAt)
+	}
+	mark := f.issueCheckIn(t, f.Issue, thread).Mark
+	if mark.Kind != model.CheckInMarkSilent || mark.Since == nil || !mark.Since.Equal(reminder.RecordedAt) {
+		t.Fatalf("the post at %s did not answer the later reminder: got %+v, want silent since %s", postedAt, mark, reminder.RecordedAt)
+	}
+}
+
 func TestTheIssuesCheckInReadsTheCheckInAndItsRemindersAtOneTime(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
@@ -789,8 +831,12 @@ func TestTheIssuesCheckInReadsTheCheckInAndItsRemindersAtOneTime(t *testing.T) {
 	if _, err := held.Tx.Exec(t.Context(), `update check_ins set prompt = $2 where id = $1::uuid`, view.ID, prompt); err != nil {
 		t.Fatalf("change the prompt while the read waits: %v", err)
 	}
-	if _, err := held.Tx.Exec(t.Context(), `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, text, event_id)
-		values ($1::uuid, $2, $3, $3, $4, 0)`, view.ID, apitest.AnswersSession, checkInStart.Add(2*time.Hour), prompt); err != nil {
+	if _, err := held.Tx.Exec(t.Context(), `insert into events (type, actor, notify, seq, payload)
+		values ('check_in.reminded', jsonb_build_object('kind', 'session', 'id', $2::text), false, 0,
+			jsonb_build_object('check_in_id', $1::text, 'session_id', $2::text, 'issue', $5::text, 'thread_id', $6::text,
+				'due_at', $3::timestamptz, 'recorded_at', $3::timestamptz,
+				'inserted_at', to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'text', $4::text))`,
+		view.ID, apitest.AnswersSession, checkInStart.Add(2*time.Hour), prompt, f.Issue, view.ThreadID); err != nil {
 		t.Fatalf("record a reminder while the read waits: %v", err)
 	}
 	held.Commit(t)

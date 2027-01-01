@@ -75,7 +75,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, "migrations/20261231165346_events_check_in_judged.up.sql", checkInEvents)
+	matchContentMigration(t, "migrations/20270101025729_events_check_in_judged.up.sql", checkInEvents)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {

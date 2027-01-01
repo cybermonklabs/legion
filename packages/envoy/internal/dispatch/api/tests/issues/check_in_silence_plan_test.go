@@ -15,14 +15,15 @@ import (
 
 const silenceHistoryAnswered = 2000
 
-const silentSinceAntiJoinSQL = `(select min(r.recorded_at)
-	from public.check_in_reminders r
-	where r.check_in_id = ci.id and r.session_id = ci.session_id and r.inserted_at >= ci.session_since
+const silentSinceAntiJoinSQL = `(select min((r.payload->>'recorded_at')::timestamptz)
+	from public.events r
+	where r.type = 'check_in.reminded' and r.payload->>'check_in_id' = ci.id::text
+	  and r.payload->>'session_id' = ci.session_id and (r.payload->>'inserted_at')::timestamptz >= ci.session_since
 	  and not exists (
 		select from public.comments c
 		where (c.id = ci.thread_id or c.reply_to = ci.thread_id)
 		  and c.author->>'kind' = 'session' and c.author->>'id' = ci.session_id
-		  and c.created_at > r.inserted_at
+		  and c.created_at > (r.payload->>'inserted_at')::timestamptz
 	  ))`
 
 // TestSilentSinceReadsALongHistoryOnce seeds one check-in with 2000 reminders, each answered by a
@@ -53,10 +54,13 @@ func TestSilentSinceReadsALongHistoryOnce(t *testing.T) {
 	after := insertedAt(reminders + 1)
 
 	apitest.SeedExec(t, f.Database, "the session's assignment before the history", `update check_ins set session_since = $2 where id = $1::uuid`, view.ID, posted)
-	apitest.SeedExec(t, f.Database, "the reminders", `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, inserted_at, text, event_id)
-		select $1::uuid, $2, $3::timestamptz + n * interval '2 hours', $3::timestamptz + n * interval '2 hours',
-			$4::timestamptz + n * interval '10 minutes', 'Report.', 0
-		from generate_series(0, $5::int - 1) n`, view.ID, apitest.AnswersSession, recorded, posted, reminders)
+	apitest.SeedExec(t, f.Database, "the reminders", `insert into events (type, actor, notify, seq, payload)
+		select 'check_in.reminded', jsonb_build_object('kind', 'session', 'id', $2::text), false, 0,
+			jsonb_build_object('check_in_id', $1::text, 'session_id', $2::text, 'issue', $6::text, 'thread_id', $7::text,
+				'due_at', $3::timestamptz + n * interval '2 hours', 'recorded_at', $3::timestamptz + n * interval '2 hours',
+				'inserted_at', to_char(($4::timestamptz + n * interval '10 minutes') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+				'text', 'Report.')
+		from generate_series(0, $5::int - 1) n`, view.ID, apitest.AnswersSession, recorded, posted, reminders, f.Issue, thread)
 	apitest.SeedExec(t, f.Database, "the session's answers", `insert into comments (issue_key, author, body, reply_to, created_at)
 		select $1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Answer ' || n, $3::uuid,
 			$4::timestamptz + n * interval '10 minutes' + interval '1 minute'
@@ -69,9 +73,13 @@ func TestSilentSinceReadsALongHistoryOnce(t *testing.T) {
 		($1, jsonb_build_object('kind', 'session', 'id', $3::text), 'Another session posts.', $2::uuid, $5),
 		($1, jsonb_build_object('kind', 'session', 'id', $4::text), 'The session posts elsewhere.', $6::uuid, $5)`,
 		f.Issue, thread, apitest.AnswersOther, apitest.AnswersSession, after, elsewhere)
-	apitest.SeedExec(t, f.Database, "a reminder to another session", `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, inserted_at, text, event_id)
-		values ($1::uuid, $2, $3, $3, $4, 'Report.', 0)`, view.ID, apitest.AnswersOther, recorded.Add(-time.Hour), insertedAt(silenceHistoryAnswered+1))
-	apitest.SeedExec(t, f.Database, "the planner's statistics", `analyze check_in_reminders, comments`)
+	apitest.SeedExec(t, f.Database, "a reminder to another session", `insert into events (type, actor, notify, seq, payload)
+		values ('check_in.reminded', jsonb_build_object('kind', 'session', 'id', $2::text), false, 0,
+			jsonb_build_object('check_in_id', $1::text, 'session_id', $2::text, 'issue', $5::text, 'thread_id', $6::text,
+				'due_at', $3::timestamptz, 'recorded_at', $3::timestamptz,
+				'inserted_at', to_char($4::timestamptz at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'text', 'Report.'))`,
+		view.ID, apitest.AnswersOther, recorded.Add(-time.Hour), insertedAt(silenceHistoryAnswered+1), f.Issue, thread)
+	apitest.SeedExec(t, f.Database, "the planner's statistics", `analyze events, comments`)
 
 	want := recordedAt(silenceHistoryAnswered)
 	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(want) {
@@ -95,7 +103,7 @@ func TestSilentSinceReadsALongHistoryOnce(t *testing.T) {
 				t.Errorf("the read handles %.0f rows of a history of %d, more than 3 a row:\n%s", handled, rows, explaintest.Outline(t, plan))
 			}
 			for _, read := range explaintest.ScanReads(t, plan) {
-				if read.Relation == "check_in_reminders" && read.RowsRead > 3 {
+				if read.Relation == "events" && read.RowsRead > 3 {
 					t.Errorf("%s, more than the 3 reminders after the session's last post:\n%s", read, explaintest.Outline(t, plan))
 				}
 			}
@@ -107,4 +115,39 @@ func TestSilentSinceReadsALongHistoryOnce(t *testing.T) {
 
 	control, _ := explaintest.AnalyzedPlan(t, ctx, f.Database.Pool, `select `+silentSinceAntiJoinSQL+` from check_ins ci where ci.id = $1`, view.ID)
 	explaintest.RequireControlFails(t, "the first form", "which holds each reminder against the posts", "a read that grows with the square of the history", control, check(control))
+}
+
+func TestSilentSinceSkipsOlderEventsWhileItsIndexIsOwed(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	apitest.SeedExec(t, f.Database, "older events of other types", `
+		insert into events (type, actor, notify, seq, payload, published_at)
+		select 'priority.updated', '{"kind":"system","id":"dispatch"}', false, 0, '{}', now()
+		from generate_series(1, $1::int)`, silenceHistoryAnswered)
+	apitest.SeedExec(t, f.Database, "the reminder index is owed", `drop index if exists events_check_in_reminded`)
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	f.clock.Advance(2 * time.Hour)
+	reminder := f.recorded(t, "a reminder while the index is owed", view.ID, apitest.AnswersSession).Reminder
+	read := f.readIssue(t, f.Issue, "alice")
+	if read.CheckIn == nil || read.CheckIn.Mark.Kind != model.CheckInMarkSilent || read.CheckIn.Mark.Since == nil ||
+		!read.CheckIn.Mark.Since.Equal(reminder.RecordedAt) || len(read.Reminders) != 1 || read.Reminders[0].ID != reminder.ID {
+		t.Fatalf("issue check-in reads %+v, want silent since %s and reminder %s", read, reminder.RecordedAt, reminder.ID)
+	}
+	check := func(plan json.RawMessage) func(testing.TB) {
+		return func(t testing.TB) {
+			t.Helper()
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				if scan.Relation == "events" && scan.RowsRead <= 10 {
+					return
+				}
+			}
+			t.Errorf("the event scan must skip the history before the check-in existed:\n%s", explaintest.Outline(t, plan))
+		}
+	}
+	ctx := t.Context()
+	control, _ := explaintest.AnalyzedPlan(t, ctx, f.Database.Pool, `select `+silentSinceAntiJoinSQL+` from check_ins ci where ci.id = $1`, view.ID)
+	explaintest.RequireControlFails(t, "the read with no event ID bound", "which reads the history before the check-in existed", "a scan of the earlier events", control, check(control))
+	plan, _ := explaintest.AnalyzedPlan(t, ctx, f.Database.Pool, `select `+checkins.SilentSinceSQL+` from check_ins ci where ci.id = $1`, view.ID)
+	check(plan)(t)
 }

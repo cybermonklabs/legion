@@ -6,6 +6,7 @@
       "type": "string"
     },
     "id": {
+      "description": "The ID of the check_in.reminded event as decimal text.",
       "type": "string"
     },
     "recorded_at": {

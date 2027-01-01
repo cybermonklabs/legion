@@ -2450,6 +2450,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     {
       check_in_id: "check-in-1",
       due_at: "2026-12-30T12:00:00Z",
+      inserted_at: "2026-12-30T12:00:00.000000Z",
       issue: "CORE-1",
       recorded_at: "2026-12-30T12:00:01Z",
       session_id: "s1",

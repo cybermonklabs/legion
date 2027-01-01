@@ -67,7 +67,8 @@ type CheckInChangedPayload struct {
 }
 
 // CheckInRemindedPayload is one reminder that Dispatch recorded: the issue of the check-in, the due
-// time it is for, the time Dispatch recorded it, and the check-in's prompt at that time. The event is a
+// time it is for, the time Dispatch recorded it, and the check-in's prompt at that time. InsertedAt
+// is the database time after the row lock, in fixed-width UTC for the index on the payload. The event is a
 // record of the issue that no issue owns, as step.recorded is, so Issue names the issue under the
 // member that the records use.
 type CheckInRemindedPayload struct {
@@ -77,5 +78,6 @@ type CheckInRemindedPayload struct {
 	SessionID  string    `json:"session_id"`
 	DueAt      time.Time `json:"due_at"`
 	RecordedAt time.Time `json:"recorded_at"`
+	InsertedAt string    `json:"inserted_at"`
 	Text       string    `json:"text"`
 }

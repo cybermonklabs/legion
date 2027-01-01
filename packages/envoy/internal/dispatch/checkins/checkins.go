@@ -75,16 +75,18 @@ func Judge(row Row, silent *time.Time, now time.Time) (model.CheckInMark, *time.
 // It reads the session's last post in the thread once, then the reminders at or after it and the
 // start of the assignment: no post came after a reminder exactly when the last post did not, and a
 // post at the instant of a reminder does not answer it. Thus the read does not hold each reminder
-// against each post, whose cost grows with the square of the history; check_in_reminders_since serves
-// the reminders after the post.
-const SilentSinceSQL = `(select min(r.recorded_at)
-	from public.check_in_reminders r
-	where r.check_in_id = ci.id and r.session_id = ci.session_id
-	  and r.inserted_at >= greatest(ci.session_since, (
+// against each post. Fixed-width UTC text lets the event index serve the time bound.
+// Until that index is built, the event primary key can skip the history before the check-in existed.
+const SilentSinceSQL = `(select min((r.payload->>'recorded_at')::timestamptz)
+	from public.events r
+	where r.type = 'check_in.reminded' and r.payload->>'check_in_id' = ci.id::text
+	  and r.id > ci.event_id_before_creation
+	  and r.payload->>'session_id' = ci.session_id
+	  and (r.payload->>'inserted_at') collate "C" >= to_char(greatest(ci.session_since, (
 		select max(c.created_at) from public.comments c
 		where (c.id = ci.thread_id or c.reply_to = ci.thread_id)
 		  and c.author->>'kind' = 'session' and c.author->>'id' = ci.session_id
-	  )))`
+	  )) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))`
 
 // Row is one check-in and whether its issue is open.
 type Row struct {

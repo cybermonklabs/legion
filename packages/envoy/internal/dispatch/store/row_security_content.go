@@ -92,7 +92,7 @@ func RowSecurityCheckInEventsSQL() (string, error) {
 	if !found {
 		return "", errors.New("row security: the stamp of events has no trigger to leave out")
 	}
-	return "-- 20261231165346_events_check_in_judged.up.sql: the stamp of events judges " + strings.Join(checkInEventTypes, " and ") + ",\n" +
+	return "-- 20270101025729_events_check_in_judged.up.sql: the stamp of events judges " + strings.Join(checkInEventTypes, " and ") + ",\n" +
 		"-- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and\n" +
 		"-- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before\n" +
 		"-- gave each type that nobody judged to the readers of every project.\n" +

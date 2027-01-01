@@ -1,4 +1,4 @@
--- 20261231165346_events_check_in_judged.up.sql: the stamp of events judges check_in.changed and check_in.reminded,
+-- 20270101025729_events_check_in_judged.up.sql: the stamp of events judges check_in.changed and check_in.reminded,
 -- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and
 -- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before
 -- gave each type that nobody judged to the readers of every project.

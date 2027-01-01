@@ -175,9 +175,9 @@ func (f checkInFixture) setIssueStatus(t *testing.T, issue, status string) {
 	requireStatus(t, "set "+issue+" to "+status, response, http.StatusOK, "")
 }
 
-func (f checkInFixture) reminderRows(t *testing.T, checkIn string) int64 {
+func (f checkInFixture) reminderEvents(t *testing.T, checkIn string) int64 {
 	t.Helper()
-	return apitest.CountRows(t, f.Database, `select count(*) from check_in_reminders where check_in_id = $1::uuid`, checkIn)
+	return apitest.CountRows(t, f.Database, `select count(*) from events where type = 'check_in.reminded' and payload->>'check_in_id' = $1`, checkIn)
 }
 
 func (f checkInFixture) ownerThread(t *testing.T, thread string) (unread bool, last *string) {
@@ -276,7 +276,7 @@ func TestNoCheckInRunsUntilAPersonTurnsOneOn(t *testing.T) {
 	if got := apitest.CountRows(t, f.Database, `select count(*) from check_ins where issue_key = $1`, f.Issue); got != 0 {
 		t.Fatalf("the first issue holds %d check-ins, want none", got)
 	}
-	if got := apitest.CountRows(t, f.Database, `select count(*) from check_in_reminders r join check_ins ci on ci.id = r.check_in_id where ci.issue_key = $1`, second); got != 24 {
+	if got := apitest.CountRows(t, f.Database, `select count(*) from events where type = 'check_in.reminded' and payload->>'issue' = $1`, second); got != 24 {
 		t.Fatalf("the second issue holds %d reminders, want 24", got)
 	}
 }
@@ -537,11 +537,11 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	if want := reminderMessage(f.Issue, thread, prompt); reminded.Reminder.Message != want {
 		t.Fatalf("the reminder's message reads %q, want %q", reminded.Reminder.Message, want)
 	}
-	if rows := f.reminderRows(t, view.ID); rows != 1 {
+	if rows := f.reminderEvents(t, view.ID); rows != 1 {
 		t.Fatalf("the check-in holds %d reminders, want the first agent's one", rows)
 	}
 	var reminderEvent int64
-	if err := f.Database.Pool.QueryRow(t.Context(), `select event_id from check_in_reminders where id = $1::uuid`, reminded.Reminder.ID).Scan(&reminderEvent); err != nil {
+	if err := f.Database.Pool.QueryRow(t.Context(), `select id from events where type = 'check_in.reminded' and id = $1::text::bigint`, reminded.Reminder.ID).Scan(&reminderEvent); err != nil {
 		t.Fatalf("read the reminder's event: %v", err)
 	}
 	published(t, f, reminderEvent)
@@ -638,7 +638,7 @@ func TestTwoRecordsAtOneDueTimeRecordOneReminder(t *testing.T) {
 	if !lost.DueAt.After(lost.Now) || !lost.DueAt.Equal(won.NextDueAt) || !lost.Now.Equal(now) {
 		t.Fatalf("the refused record names due_at %s and now %s, want the winner's next due time %s, after now %s", lost.DueAt, lost.Now, won.NextDueAt, now)
 	}
-	if rows := f.reminderRows(t, view.ID); rows != 1 {
+	if rows := f.reminderEvents(t, view.ID); rows != 1 {
 		t.Fatalf("the check-in holds %d reminders, want one", rows)
 	}
 }
@@ -717,7 +717,7 @@ func TestASessionThatStartsLateGetsOneReminder(t *testing.T) {
 	if got := apitest.DecodeBody[notDueRefusal](t, again); !got.DueAt.Equal(next) || !got.Now.Equal(late) {
 		t.Fatalf("the second record names due_at %s and now %s, want %s and %s", got.DueAt, got.Now, next, late)
 	}
-	if rows := f.reminderRows(t, view.ID); rows != 1 {
+	if rows := f.reminderEvents(t, view.ID); rows != 1 {
 		t.Fatalf("the check-in holds %d reminders after three missed due times, want one", rows)
 	}
 }
@@ -793,12 +793,15 @@ func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testin
 	if err := json.Unmarshal(read.Body.Bytes(), &lines); err != nil || len(lines.Reminders) != 1 {
 		t.Fatalf("the issue's check-in reads %s (%v), want one reminder", read.Body.String(), err)
 	}
+	if !bytes.Equal(lines.Reminders[0]["id"], body.Reminder["id"]) {
+		t.Fatalf("the reminder line names %s, want the record's event id %s", lines.Reminders[0]["id"], body.Reminder["id"])
+	}
 	var text string
 	if _, shown := lines.Reminders[0]["message"]; shown || json.Unmarshal(lines.Reminders[0]["text"], &text) != nil || text != prompt {
 		t.Fatalf("the thread's reminder line reads %s, want the text %q and no message", read.Body.String(), prompt)
 	}
 	var stored string
-	if err := f.Database.Pool.QueryRow(t.Context(), `select text from check_in_reminders where check_in_id = $1::uuid`, view.ID).Scan(&stored); err != nil || stored != prompt {
+	if err := f.Database.Pool.QueryRow(t.Context(), `select payload->>'text' from events where type = 'check_in.reminded' and payload->>'check_in_id' = $1`, view.ID).Scan(&stored); err != nil || stored != prompt {
 		t.Fatalf("the stored reminder holds %q (%v), want the prompt %q", stored, err, prompt)
 	}
 }
@@ -878,7 +881,7 @@ func TestRecordRefusals(t *testing.T) {
 		t.Errorf("the record names the keys %q, want %q", echoed, key)
 	}
 	var reminderEvent int64
-	if err := f.Database.Pool.QueryRow(t.Context(), `select event_id from check_in_reminders where id = $1::uuid`,
+	if err := f.Database.Pool.QueryRow(t.Context(), `select id from events where type = 'check_in.reminded' and id = $1::text::bigint`,
 		apitest.DecodeBody[recordedReminder](t, first).Reminder.ID).Scan(&reminderEvent); err != nil {
 		t.Fatalf("read the reminder's event: %v", err)
 	}
@@ -897,7 +900,7 @@ func TestRecordRefusals(t *testing.T) {
 		!recorded.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
 		t.Fatalf("the record answers %+v", recorded)
 	}
-	if rows := f.reminderRows(t, early.ID); rows != 1 {
+	if rows := f.reminderEvents(t, early.ID); rows != 1 {
 		t.Fatalf("the check-in holds %d reminders after a record and its replay, want one", rows)
 	}
 	listed := f.listOf(t, apitest.AnswersSession)
@@ -1027,7 +1030,7 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 	if a, b := strings.ReplaceAll(hidden.Body.String(), view.ID, "{id}"), strings.ReplaceAll(missing.Body.String(), absent, "{id}"); hidden.Code != missing.Code || a != b {
 		t.Fatalf("mallory's record of the hidden check-in answers %d %s, and of a missing one %d %s, want the same", hidden.Code, a, missing.Code, b)
 	}
-	if rows := f.reminderRows(t, view.ID); rows != 0 {
+	if rows := f.reminderEvents(t, view.ID); rows != 0 {
 		t.Fatalf("the check-in holds %d reminders after mallory's record, want none", rows)
 	}
 	other := f.bearer(t, alice, http.MethodPost, "/api/v2/check-ins/"+view.ID+"/reminders", apitest.AnswersOther, "")
@@ -1386,7 +1389,7 @@ func TestAReminderRechecksProjectAccessAfterWaitingForTheIssue(t *testing.T) {
 	}
 	response := testwait.Receive(t, "the reminder after the issue lock is released", answered)
 	requireStatus(t, "the caller lost access while waiting", response, http.StatusNotFound, "CHECK_IN_NOT_FOUND")
-	if got := f.reminderRows(t, view.ID); got != 0 {
+	if got := f.reminderEvents(t, view.ID); got != 0 {
 		t.Fatalf("the caller without access recorded %d reminders", got)
 	}
 }
@@ -1663,7 +1666,7 @@ func TestAReminderLeavesTheIssueAsItWas(t *testing.T) {
 	var owner *string
 	var named string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select e.id, e.issue_key, e.payload ->> 'issue'
-		from check_in_reminders r join events e on e.id = r.event_id where r.id = $1::uuid`, reminded.Reminder.ID).Scan(&event, &owner, &named); err != nil {
+		from events e where e.type = 'check_in.reminded' and e.id = $1::text::bigint`, reminded.Reminder.ID).Scan(&event, &owner, &named); err != nil {
 		t.Fatalf("read the reminder's event: %v", err)
 	}
 	if owner != nil || named != f.Issue {
@@ -1742,7 +1745,7 @@ func TestACheckInReminderFollowsItsIssuesProject(t *testing.T) {
 		stored := apitest.RecordedEvent[model.CheckInRemindedPayload]{}
 		var actor, payload []byte
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select e.id, e.issue_key, e.seq, e.actor, e.notify, e.payload
-			from check_in_reminders r join events e on e.id = r.event_id where r.id = $1::uuid`, apitest.DecodeBody[recordedReminder](t, recorded).Reminder.ID).
+			from events e where e.type = 'check_in.reminded' and e.id = $1::text::bigint`, apitest.DecodeBody[recordedReminder](t, recorded).Reminder.ID).
 			Scan(&stored.ID, &stored.IssueKey, &stored.Seq, &actor, &stored.Notify, &payload); err != nil {
 			t.Fatalf("read the reminder's event: %v", err)
 		}

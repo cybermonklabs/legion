@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 	"unicode/utf8"
 
@@ -69,7 +70,7 @@ type titledCheckInView struct {
 }
 
 type checkInReminderView struct {
-	ID           string    `json:"id"`
+	ID           string    `json:"id" description:"The ID of the check_in.reminded event as decimal text."`
 	ThreadID     string    `json:"thread_id" description:"The first comment of the thread the reminder is in: its check-in's thread, which a move does not change."`
 	SessionID    string    `json:"session_id"`
 	SessionTitle string    `json:"session_title"`
@@ -101,7 +102,7 @@ type sessionCheckInsView struct {
 }
 
 type checkInReminderRecord struct {
-	ID         string    `json:"id"`
+	ID         string    `json:"id" description:"The ID of the check_in.reminded event as decimal text."`
 	DueAt      time.Time `json:"due_at" description:"The due time the reminder answers: one interval after the start of the interval it ends."`
 	RecordedAt time.Time `json:"recorded_at" description:"Dispatch's check-in clock at the record; the next interval starts here."`
 	Message    string    `json:"message" description:"The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged."`
@@ -365,8 +366,8 @@ func moveCheckIn(ctx context.Context, tx pgx.Tx, old checkins.Row, thread string
 
 func insertCheckIn(ctx context.Context, tx pgx.Tx, row checkins.Row, now time.Time) (checkins.Row, error) {
 	var id string
-	if err := tx.QueryRow(ctx, `insert into check_ins (issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8) returning id::text`,
+	if err := tx.QueryRow(ctx, `insert into check_ins (issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at, event_id_before_creation)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8, coalesce((select max(id) from events), 0)) returning id::text`,
 		row.IssueKey, row.ThreadID, row.OwnerLogin, row.SessionID, row.Prompt, row.IntervalHours, row.State, now).Scan(&id); err != nil {
 		return checkins.Row{}, fmt.Errorf("turn on a check-in on thread %s: %w", row.ThreadID, err)
 	}
@@ -539,9 +540,14 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 }
 
 func (s *server) checkInReminders(ctx context.Context, q core.Queryer, issueKey string) ([]checkInReminderView, error) {
-	rows, err := q.Query(ctx, `select r.id::text, ci.thread_id::text, r.session_id, r.due_at, r.recorded_at, r.text
-		from check_in_reminders r join check_ins ci on ci.id = r.check_in_id
-		where ci.issue_key = $1 order by r.inserted_at desc, r.id desc limit $2`, issueKey, maxCheckInReminders)
+	rows, err := q.Query(ctx, `select r.id::text, ci.thread_id::text, r.payload->>'session_id',
+		(r.payload->>'due_at')::timestamptz, (r.payload->>'recorded_at')::timestamptz, r.payload->>'text'
+		from check_ins ci cross join lateral (
+			select id, payload, (payload->>'inserted_at') collate "C" as inserted_at from events
+			where type = 'check_in.reminded' and payload->>'check_in_id' = ci.id::text
+			  and id > ci.event_id_before_creation
+			order by inserted_at desc, id desc limit $2
+		) r where ci.issue_key = $1 order by r.inserted_at desc, r.id desc limit $2`, issueKey, maxCheckInReminders)
 	if err != nil {
 		return nil, fmt.Errorf("read the reminders of %s: %w", issueKey, err)
 	}
@@ -673,16 +679,15 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reminder := checkInReminderRecord{
-		DueAt: due, RecordedAt: now, Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
+	var insertedAt string
+	if err := tx.QueryRow(ctx, `select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`).Scan(&insertedAt); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the database clock for check-in %s: %w", row.ID, err))
+		return
 	}
 	event, err := s.AppendEvent(ctx, tx, model.CheckInRemindedEvent.New(model.Event{}, session, model.CheckInRemindedPayload{
-		Issue: row.IssueKey, CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID, DueAt: due, RecordedAt: now, Text: row.Prompt,
+		Issue: row.IssueKey, CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID,
+		DueAt: due, RecordedAt: now, InsertedAt: insertedAt, Text: row.Prompt,
 	}))
-	if err == nil {
-		err = tx.QueryRow(ctx, `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, text, event_id)
-			values ($1, $2, $3, $4, $5, $6) returning id::text`, row.ID, row.SessionID, due, now, row.Prompt, event.ID).Scan(&reminder.ID)
-	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `update check_ins set anchor_at = $2, updated_at = $2 where id = $1`, row.ID, now)
 	}
@@ -694,6 +699,10 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
+	reminder := checkInReminderRecord{
+		ID: strconv.FormatInt(event.ID, 10), DueAt: due, RecordedAt: now,
+		Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
+	}
 	core.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
 }
 

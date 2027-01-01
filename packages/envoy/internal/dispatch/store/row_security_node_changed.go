@@ -40,7 +40,7 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 }
 
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed. It is the stamp as
-// 20261230165500 made it, before 20261231165346 judged checkInEventTypes (beforeCheckIns).
+// 20261230165500 made it, before 20270101025729 judged checkInEventTypes (beforeCheckIns).
 func RowSecurityNodeChangedSQL() (string, error) {
 	return eventsStampSQL(nodeChangedKeysHead, beforeCheckIns(cloneRowSecurityClasses(beforeOnePlan(RowSecurityClasses))))
 }

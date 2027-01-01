@@ -296,6 +296,7 @@ export interface CheckInRemindedEventPayload {
   readonly session_id: string;
   readonly due_at: string;
   readonly recorded_at: string;
+  readonly inserted_at: string;
   readonly text: string;
 }
 
