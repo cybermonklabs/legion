@@ -188,9 +188,9 @@ func (trace ancestryQueryTracer) TraceBatchQuery(ctx context.Context, conn *pgx.
 
 type ancestryPlan struct {
 	Plan struct {
-		Hits  int `json:"Shared Hit Blocks"`
-		Reads int `json:"Shared Read Blocks"`
-		Rows  int `json:"Actual Rows"`
+		Hits  int     `json:"Shared Hit Blocks"`
+		Reads int     `json:"Shared Read Blocks"`
+		Rows  float64 `json:"Actual Rows"`
 	} `json:"Plan"`
 	Planning  float64 `json:"Planning Time"`
 	Execution float64 `json:"Execution Time"`
@@ -211,13 +211,13 @@ func compareAncestryPlans(t *testing.T, database *store.Store, name string, cut 
 		if err := tx.QueryRow(ctx, prefix+statement.sql, append([]any{pgx.QueryExecModeCacheDescribe}, statement.args...)...).Scan(&raw); err != nil {
 			t.Fatalf("%s cut %d %s explain: %v", name, cut, label, err)
 		}
-		var plans []ancestryPlan
-		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 || plans[0].Plan.Rows != 1 || plans[0].Planning <= 0 || plans[0].Execution <= 0 {
-			t.Fatalf("%s cut %d %s incomplete executed plan: %v %v", name, cut, label, err, plans)
-		}
 		file := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), fmt.Sprintf("ancestry-%s-cut-%d-%s.json", name, cut, label))
 		if err := os.WriteFile(file, raw, 0o600); err != nil {
 			t.Fatal(err)
+		}
+		var plans []ancestryPlan
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 || plans[0].Plan.Rows != 1 || plans[0].Planning <= 0 || plans[0].Execution <= 0 {
+			t.Fatalf("%s cut %d %s incomplete executed plan: %v %v", name, cut, label, err, plans)
 		}
 		return plans[0]
 	}
