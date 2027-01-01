@@ -532,6 +532,12 @@ func (r *meterRefusals) Errorf(format string, args ...any) {
 	r.errs = append(r.errs, fmt.Sprintf(format, args...))
 }
 
+func (r *meterRefusals) reported() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.errs)
+}
+
 // explainRuns counts the meter's measured runs, its EXPLAIN ANALYZEs, on a connection.
 type explainRuns struct{ n *int }
 
@@ -621,14 +627,163 @@ func TestTheClaimsIndexCheckRefusesAStatementPlannedAgainInEachOfItsRuns(t *test
 	if _, err := st.LeftPods(ctx, "legion", "legion", []string{"done"}); err != nil {
 		t.Fatal(err)
 	}
-	recorded.mu.Lock()
-	errs := slices.Clone(recorded.errs)
-	recorded.mu.Unlock()
+	errs := recorded.reported()
 	if len(errs) != 1 || !strings.Contains(errs[0], refusedEveryRunPlannedAgain) {
 		t.Errorf("the meter reported %d errors:\n%s\nwant one: the refusal of a statement planned again in each of its runs", len(errs), strings.Join(errs, "\n"))
 	}
 	if measuredRuns != 3 {
 		t.Errorf("the meter ran the custom form's measured run %d times; want 3, then the refusal", measuredRuns)
+	}
+}
+
+// insertAgainClaims writes a tester claim for each issue of a project that left the workflow done and holds claims. It
+// reads claims in a semi-join on c.issue = i.key, as queueLeftIssues does, so that planning it searches claims_issue, and
+// it searches claims for the token of each claim that it writes, so that a run after a rollback of its rows can find
+// the index entries of those rows.
+const insertAgainClaims = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+select 'again-' || i.key, i.project, i.tree, i.key, 'tester', i.generation, 'ses-again-' || i.key, '', 'queued', 0, 0, 0, 0
+from issues i
+where i.project = $1 and i.key <> i.tree and i.phase = 'done' and i.status = any($2)
+	and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
+	and not exists (select 1 from claims d where d.token = 'again-' || i.key)`
+
+// The meter's refusal of a write of claims whose run on each of 3 copies of the database differs from its plan while
+// its planning read shared blocks.
+const refusedEveryCopyPlannedAgain = "in each of 3 runs, each on a new copy of the database, and each run's planning read shared blocks"
+
+// afterEachSent calls itself with the SQL of each query that its connection sent without an error.
+type afterEachSent func(ctx context.Context, conn *pgx.Conn, sql string)
+
+func (a afterEachSent) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, afterEachQueryKey{}, data.SQL)
+}
+
+func (a afterEachSent) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if sql, ok := ctx.Value(afterEachQueryKey{}).(string); ok && data.Err == nil {
+		a(ctx, conn, sql)
+	}
+}
+
+// claimsWriteTemplate is a template database for measured writes of claims: the plan fixture, with room in the pages of
+// claims, and with autovacuum off on claims and issues so that each copy of it holds the same pages.
+func claimsWriteTemplate(t *testing.T) string {
+	t.Helper()
+	template := migratedStoreTemplate.Clone(t, "legion_store_plan_writes")
+	seedDatabase(t, template, pgplan.ClaimsFixture, planSeed, `alter table claims set (autovacuum_enabled = false);
+alter table issues set (autovacuum_enabled = false)`)
+	pool, err := pgxpool.New(context.Background(), template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgplan.Roomy(t, pool, "claims")
+	pool.Close()
+	return template
+}
+
+// writeOfClaims is what the meter did with insertAgainClaims: its measurement of the custom form, if it accepted one,
+// the copies of the database that it opened, and the copies whose plan of the custom form the test dropped.
+type writeOfClaims struct {
+	custom          pgplan.Measurement
+	measured        bool
+	copies, dropped int
+}
+
+// measureAWriteOfClaims sends insertAgainClaims, on a fresh copy of template, to a meter that reports to meterTB and
+// measures each form of a write on a copy of template of its own. In each of the first drops copies on which the meter
+// sends a plan-only EXPLAIN of the custom form, the copy drops its cached plans right after that EXPLAIN, so that
+// PostgreSQL plans the statement again in the copy's first measured run.
+func measureAWriteOfClaims(t *testing.T, meterTB testing.TB, template string, drops int) writeOfClaims {
+	t.Helper()
+	ctx := context.Background()
+	var write writeOfClaims
+	meter := pgplan.New(meterTB, "claims", pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
+		write.copies++
+		config, err := pg.PoolConfig(pgplan.Copy(tb, template))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		config.ConnConfig.Tracer = afterEachSent(func(ctx context.Context, conn *pgx.Conn, sql string) {
+			if plan, _ := meterExplain(sql); plan && write.dropped < drops {
+				write.dropped++
+				if _, err := conn.Exec(ctx, "discard plans", pgx.QueryExecModeSimpleProtocol); err != nil {
+					t.Errorf("discard plans: %v", err)
+				}
+			}
+		})
+		pool, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		tb.Cleanup(pool.Close)
+		return pool
+	}))
+	st := meteredStore(t, pgplan.Copy(t, template), meter)
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, insertAgainClaims, "legion", []string{"done"}, "legion")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	statements := meter.Statements()
+	if len(statements) != 1 {
+		t.Fatalf("the call sent %d statements that read claims, want one", len(statements))
+	}
+	for _, measured := range statements[0].Measured {
+		if measured.Form == pgplan.Custom {
+			write.custom, write.measured = measured, true
+		}
+	}
+	return write
+}
+
+// A write of claims that PostgreSQL planned again in its measured run is measured again on a new copy of the database,
+// not after a rollback on the same copy: the rollback hides the rows that the run wrote but leaves their index entries,
+// and the next run's search of claims for the token of each claim that it writes finds those entries. The test compares
+// the counts of a measurement whose plan the copy dropped with those of one whose plan nothing dropped, each on copies
+// of one template, and requires the one copy more.
+func TestTheClaimsIndexCheckMeasuresAgainOnANewCopyAWriteOfClaimsThatPlannedAgain(t *testing.T) {
+	t.Parallel()
+	template := claimsWriteTemplate(t)
+	reused := measureAWriteOfClaims(t, t, template, 0)
+	again := measureAWriteOfClaims(t, t, template, 1)
+	if !reused.measured || !again.measured {
+		t.Fatal("the meter measured no custom form of the write")
+	}
+	if again.dropped != 1 {
+		t.Fatal("the meter sent no plan of a custom form, so nothing dropped its plan")
+	}
+	if again.copies != reused.copies+1 {
+		t.Errorf("the meter opened %d copies of the database with the plan that it cached, and %d after a drop of that plan; want one more: a new copy for the run after the one that PostgreSQL planned again",
+			reused.copies, again.copies)
+	}
+	if reused.custom.RowsRead == 0 {
+		t.Fatal("the measured run read no rows of claims, so its counts cannot show which rows it found")
+	}
+	if again.custom.RowsRead != reused.custom.RowsRead || again.custom.HeapRowsFetched != reused.custom.HeapRowsFetched {
+		t.Errorf("after a drop of its plan, the meter measured %d rows read and %d heap rows fetched of claims; want the %d and %d of the run whose plan it cached",
+			again.custom.RowsRead, again.custom.HeapRowsFetched, reused.custom.RowsRead, reused.custom.HeapRowsFetched)
+	}
+}
+
+// A write of claims that PostgreSQL plans again in its measured run on each of 3 copies of the database is refused after
+// the third copy. The copies drop their plans of the custom form on each of the first 5 copies that plan it, so a meter
+// that measured past its third copy would measure on a sixth, whose plan nothing dropped, and refuse nothing.
+func TestTheClaimsIndexCheckRefusesAWriteOfClaimsPlannedAgainOnEachOfItsCopies(t *testing.T) {
+	t.Parallel()
+	template := claimsWriteTemplate(t)
+	recorded := &meterRefusals{TB: t}
+	write := measureAWriteOfClaims(t, recorded, template, 5)
+	errs := recorded.reported()
+	if len(errs) != 1 || !strings.Contains(errs[0], refusedEveryCopyPlannedAgain) {
+		t.Errorf("the meter reported %d errors:\n%s\nwant one: the refusal of a write planned again on each of its copies", len(errs), strings.Join(errs, "\n"))
+	}
+	if write.measured {
+		t.Error("the meter accepted a measurement of the write's custom form")
+	}
+	if write.dropped != 3 || write.copies != 4 {
+		t.Errorf("the meter opened %d copies of the database, and the test dropped the plan of the custom form on %d of them; want 4 copies: one for the generic form, then 3 for the custom form, each with its plan dropped",
+			write.copies, write.dropped)
 	}
 }
 
