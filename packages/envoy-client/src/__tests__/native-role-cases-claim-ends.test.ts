@@ -44,7 +44,7 @@ describe("a claim by force without an epoch", () => {
   const isByForce = (text: string) => text.startsWith("claim reviewer hard");
   const ROUND = ["read reviewer", "claim reviewer soft", "claim reviewer hard"];
 
-  test("K4: a soft claim that is refused without a name brings one by force, at once, and that one wins", async () => {
+  test("K4, eleventh run: a soft claim that is refused without a name brings one by force, at once, and that one wins", async () => {
     const bench = await behindAHiddenHolder();
     bench.program.mail.take(REVIEWER);
     await bench.run(1);
@@ -78,22 +78,22 @@ describe("a claim by force without an epoch", () => {
     expect(bench.hears()).toEqual(["reviewer held"]);
   });
 
-  test("K4: a claim by force without an epoch whose answer is lost goes again only behind a read and a soft claim", async () => {
-    const bench = await behindAHiddenHolder();
-    let lost = 0;
-    bench.service.isSilentTo = (text) => {
-      if (!isByForce(text)) return false;
-      lost += 1;
-      return lost === 1;
-    };
-    bench.program.mail.take(REVIEWER);
-    await bench.run(MINUTE);
-    expect(bench.asked("read", "claim").slice(0, 6)).toEqual([...ROUND, ...ROUND]);
-    expect(holdOf(bench)?.session).toBe(SESSION);
-    expect(bench.hears()).toEqual(["reviewer held"]);
-  });
+  for (const [what, fault] of [
+    ["whose answer is lost", { request: "lost" }],
+    ["that is told to wait", told(10)],
+  ] as const) {
+    test(`K4, eleventh run: a claim by force without an epoch ${what} goes again only behind a read and a soft claim`, async () => {
+      const bench = await behindAHiddenHolder();
+      bench.service.plan("claim", {}, fault);
+      bench.program.mail.take(REVIEWER);
+      await bench.run(MINUTE);
+      expect(bench.asked("read", "claim").slice(0, 6)).toEqual([...ROUND, ...ROUND]);
+      expect(holdOf(bench)?.session).toBe(SESSION);
+      expect(bench.hears()).toEqual(["reviewer held"]);
+    });
+  }
 
-  test("K4: while every answer to a claim by force is lost, its rounds wait for the growing pauses", async () => {
+  test("K4, eleventh run: while every answer to a claim by force is lost, its rounds wait for the growing pauses", async () => {
     const bench = await behindAHiddenHolder();
     bench.service.isSilentTo = isByForce;
     bench.program.mail.take(REVIEWER);
@@ -159,7 +159,7 @@ describe("a claim by force without an epoch", () => {
   });
 
   for (const seconds of [3, 8, 20]) {
-    test(`K4: after no_lease the claim is ${seconds} seconds on its way, and another session that takes the role meanwhile keeps it`, async () => {
+    test(`K4, tenth run: after no_lease the claim is ${seconds} seconds on its way, B takes the role meanwhile and keeps it, and the host gets it by force once it names B's epoch`, async () => {
       const bench = await idle();
       bench.service.plan("claim", { request: { lateBy: seconds * 1_000 } });
       bench.program.mail.take(REVIEWER);
@@ -169,6 +169,13 @@ describe("a claim by force without an epoch", () => {
       expect(holdOf(bench)).toBe(other);
       expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
       expect(new Set(bench.asked("claim"))).toEqual(new Set(["claim reviewer soft"]));
+      bench.forgetAsked().program.mail.take(REVIEWER);
+      await bench.run(1);
+      expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
+      bench.program.mail.take(REVIEWER, other.epoch);
+      await bench.run(1);
+      expect(bench.asked("claim")).toEqual([`claim reviewer hard seen ${other.epoch}`]);
+      expect(bench.hears()).toEqual(["reviewer held"]);
     });
   }
 
