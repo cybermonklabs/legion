@@ -52,8 +52,10 @@ That build does not fail: the drop holds its snapshot only while it waits for it
 On the table of a running build the retirement sends no drop at all ([Retired indexes](README.md#retired-indexes)).
 A process of the release before this one reads none of these keys, and its meaning-vector build and its retirement take their own keys without reading the search build's: so the search index build takes those two keys rather than reading them, and such a process finds its key held and starts nothing while the search index build runs; only the search index build's read of `INBOXIDX` guards it against that process's deferred builds.
 A migration run takes no key the job reads, so the job may start a build between two migrations of one run.
-The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARNING (`migration`, `index`, `table`, `pid`, `mode`).
+The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build or vacuum that blocked the migration, which gives way to it` at WARNING (`migration`, `index`, `table`, `pid`, `mode`).
 It takes a session for the job's only where the session carries the job's `application_name` and holds a key of `pgmigrate.Locking.GiveWayKeys`: the job's, the search, meaning-vector and retirement tasks', or `store.MeaningGraphBuildsKey`, which each graph build's own session holds.
+A VACUUM of the HNSW freeze pass gives way in the same way: during it the pass's session carries that name, and for the whole pass it holds its work guard, which the run reads in its form of two ints.
+The pass logs the heap with the outcome `gave_way`, and the next hourly pass takes it again if it is still due.
 It cancels nothing at any other wait, so a small build of the run on another table that waits for the job's build to end its scan spends the run's budget and is recorded as owed (above), and the job's build goes on.
 The vacuum after a baseline gives way the same way where it finds its table taken (`pgmigrate.Locking.GiveWayOn`).
 An attempt of the run that loses a deadlock, whatever session it was with, whether a transactional migration's, its first lock, a marked drop or a marked build the step builds with no budget, is tried again within the run's retry budget; a small build under the budget that deadlocks with any session, the job's or another's, is recorded as owed instead (above).
@@ -164,7 +166,7 @@ where a.application_name in ('dispatch-index-build', 'dispatch-search-bm25-build
       (1331119428, 1229215810), (1397900104, 1229215810), (1297499459, 1229215810), (1296519745, 1346912836), (1380275273, 1380272472)));
 ```
 
-Its last condition asks for one of the tasks' advisory keys, the five of `pgmigrate.Locking.GiveWayKeys` in two halves each, because a role or database default can give another session the job's name.
+Its last condition asks for one of the tasks' advisory keys, the five of `pgmigrate.Locking.GiveWayKeys` that a build or a drop holds, in two halves each, because a role or database default can give another session the job's name.
 A session that holds its key between two statements is listed too, with the last statement it ran.
 
 To see what holds a build up, read `held_up_by`, the pids of the sessions it waits for: the build goes on by itself once their transactions end.
