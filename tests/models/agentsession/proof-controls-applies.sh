@@ -48,18 +48,21 @@ in_scope() {
       printf "proof-controls: %s %s\n", name, why > "/dev/stderr"
       bad = 1
     }
-    # The code of a line: the line without its `//` comment.
+    # The code of a line: the line with each string literal replaced by a space, without its `//`
+    # comment.
+    # A quote left over opens a string that ends on a later line.
     function code_of(line,   c) {
       c = line
+      gsub(/"[^"]*"/, " ", c)
       sub(/\/\/.*$/, "", c)
       return c
     }
     function layout(file, n, why) {
-      refuse(sprintf("cannot place edits in %s: line %d %s (every module must start with `module NAME {` and end with `}` alone, both at column 0, with no block comments and no code between modules)", file, n, why))
+      refuse(sprintf("cannot place edits in %s: line %d %s (every module must start with `module NAME {` and end with `}` alone, both at column 0, with no block comments, no string that continues on a later line, no carriage return before the end of a line and no code between modules)", file, n, why))
     }
     # load reads file and checks its layout, so that the module of each line is exact: mod_of[file, n] is
     # the module that holds line n, and gap_of[file, n] the module that holds a line added after it.
-    function load(file,   line, n, got, c, open) {
+    function load(file,   line, n, got, c, open, bare) {
       if (file in loaded) {
         return
       }
@@ -70,8 +73,16 @@ in_scope() {
         text[file, ++n] = line
         where[file, line] = where[file, line] " " n
         c = code_of(line)
-        if (index(line, "/*") > 0) {
+        bare = line
+        sub(/\r$/, "", bare)
+        if (index(bare, "\r") > 0) {
+          layout(file, n, "holds a carriage return before its end")
+        }
+        if (index(c, "/*") > 0) {
           layout(file, n, "opens a block comment")
+        }
+        if (index(c, "\"") > 0) {
+          layout(file, n, "opens a string that ends on a later line")
         }
         if (c ~ /^module [A-Za-z_][A-Za-z0-9_]* \{[ \t\r]*$/) {
           if (open != "") {
@@ -147,9 +158,11 @@ in_scope() {
         if (c == "+" || c == "-") {
           edit[k, ++edits[k]] = line
           kind[k, edits[k]] = c
-          body = substr($0, 2)
-          if (code_of(body) ~ /(^|[^A-Za-z0-9_])module([ \t\r]|$)/ || body ~ /^}/ || index(body, "/*") > 0) {
-            refuse(sprintf("hunk #%d of %s moves where a module starts or ends: %s", hunks[sections], from_file, $0))
+          body = code_of(substr($0, 2))
+          bare = $0
+          sub(/\r$/, "", bare)
+          if (body ~ /(^|[^A-Za-z0-9_])module([ \t\r]|$)/ || body ~ /^}/ || index(body, "/*") > 0 || index(body, "\"") > 0 || index(bare, "\r") > 0) {
+            refuse(sprintf("hunk #%d of %s adds or removes a line that can move where a module starts or ends: %s", hunks[sections], from_file, $0))
           }
         }
         if (c != "+") {
@@ -171,8 +184,11 @@ in_scope() {
         to_file = substr($0, 5)
         sub(/\t.*/, "", to_file)
         sub(/\r$/, "", to_file)
+        sub(/^b\//, "", to_file)
         if (from_file == "/dev/null" || to_file == "/dev/null") {
           refuse("creates or deletes a file: " (from_file == "/dev/null" ? to_file : from_file))
+        } else if (from_file != to_file) {
+          refuse("names two files in one section: " from_file " and " to_file)
         }
         path[sections] = from_file == "/dev/null" || to_file == "/dev/null" ? "" : from_file
         hunks[sections] = 0
@@ -196,6 +212,7 @@ in_scope() {
     }
     /^Checking patch .*\.\.\.$/ {
       section++
+      checked_path[section] = substr($0, 16, length($0) - 18)
       next
     }
     /^Hunk #[0-9]+ succeeded at [0-9]+ \(offset -?[0-9]+ lines?\)\.$/ {
@@ -217,6 +234,9 @@ in_scope() {
       }
       for (s = 1; s <= sections; s++) {
         file = path[s]
+        if (file != "" && checked_path[s] != file) {
+          refuse(sprintf("patches %s, but git checked %s for that section", file, checked_path[s]))
+        }
         for (h = 1; h <= hunks[s]; h++) {
           k = s SUBSEP h
           if (file == "") {
