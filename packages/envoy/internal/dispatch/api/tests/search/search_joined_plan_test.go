@@ -40,6 +40,14 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 					types, literals := apitest.StatementLiterals(t, connection, statement, arguments)
 					plan = explaintest.AnalyzedGenericPlan(t, ctx, connection, "joined_owner_lookup", statement, types, literals, settings...)
 				} else {
+					if author == "" {
+						statement = `
+select joined.*
+  from (` + statement + `) as joined
+ where (select count(*)
+          from (values (0), (1), (2)) as owner_reads(skipped)
+          cross join lateral (select 1 from embeddings offset owner_reads.skipped) as repeated_windows) > 0`
+					}
 					plan = explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, statement, settings, arguments...)
 				}
 				const bound = 10 * searchResultsItems
