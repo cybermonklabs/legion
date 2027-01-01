@@ -302,7 +302,7 @@ func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters Se
 	outcome := searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr)
 	fallback.end(outcome)
 	trace.noteMeaningTimeout()
-	if outcome == SearchOutcomeFailed {
+	if outcome == core.SearchOutcomeFailed {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.LogKey, "search_shape", shape)
 	}
 	if fallbackErr != nil || !response.holdsCallersPage(parameters) {

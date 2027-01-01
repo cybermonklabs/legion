@@ -25,19 +25,29 @@ import (
 
 func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
 	definition := attempt.Definition
+	definition.Merges = nil
 	if snapshot.Plan == nil || attempt.TaskKey == "" {
 		return definition
 	}
+	var selectedID string
+	if i := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == attempt.TaskKey }); i >= 0 {
+		selectedID = snapshot.Tasks[i].ID
+	}
 	for _, selected := range snapshot.Plan.Tasks {
+		if selected.Role != definition.Role {
+			continue
+		}
 		key := selected.BlockID
 		if key == "" {
 			key = "default/" + selected.ID
 		}
-		if key == attempt.TaskKey && selected.Role == definition.Role {
+		if selected.ID == selectedID && selectedID != "" || selectedID == "" && key == attempt.TaskKey {
+			definition.Merges = selected.Merges
+		}
+		if key == attempt.TaskKey {
 			definition.Text = selected.Text
 			definition.Guidance = selected.Guidance
 			definition.RolePrompt = selected.RolePrompt
-			break
 		}
 	}
 	return definition
@@ -46,7 +56,7 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 type taskTextOptions struct {
 	CommentReviews bool
 	TaskByCommand  bool
-	// ServesAs and RoleType are of a role that the plan or the repository defines.
+	// ServesAs is the built-in role that a role of the plan or the repository serves as.
 	ServesAs claim.Role
 	RoleType string
 	Branch   *taskbranch.Choice
@@ -141,9 +151,13 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
 			work = supervise.MergingTaskByCommand(work, launch.Issue, options.CommentReviews)
 		}
-		task := reportedTask(snapshot, attempt, definition, p)
-		task.RoleType = options.RoleType
+		task := reportedTask(snapshot, attempt, definition, options.RoleType, p)
 		return work + "\n\n" + task.ReportSection(), nil
+	}
+
+	if attestsWithImplementationRole(definition, cmp.Or(definition.Type, options.RoleType)) &&
+		definition.Merges != nil && *definition.Merges {
+		text.WriteString("\n\n" + nativeResultPullInstruction)
 	}
 
 	at := phase.Phase("step")
@@ -157,6 +171,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	case claim.RoleReviewer:
 		at = phase.Reviewing
 	}
+	if at == phase.Implementing && len(definition.Attests) != 0 {
+		at = phase.Reviewing
+	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
 		reportTaskContext: reportTaskContext{Phase: at, ReportWriteRoute: confirmed.ReportWriteRoute}}
 	if b := options.Branch; b != nil && b.OwnCopy(p) {
@@ -168,6 +185,12 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	encoded, _ := json.Marshal(identity)
 	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
 	return text.String(), nil
+}
+
+const nativeResultPullInstruction = "Include `pull_request` in the JSON `report` only for a pull request your own task delivers. Omit it for the pull request whose work you checked. Give its `repository`, `number`, `repository_id` from GitHub's `base.repo.id`, and `pull_id` from `id`."
+
+func attestsWithImplementationRole(definition dispatch.WorkflowTask, roleType string) bool {
+	return len(definition.Attests) != 0 && report.IsProducerTask(definition.Role, roleType, nil)
 }
 
 func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, placement report.Placement, role claim.Role) {
@@ -196,9 +219,13 @@ func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch
 
 // reportedTask is what the end of a task's text tells its agent about the report. Dispatch takes a
 // failed task by its ID alone, which the rest of the text does not give.
-func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, p report.Placement) taskway.Task {
-	task := taskway.Task{Role: definition.Role, Type: definition.Type, Production: legacyProductionTask(definition.BlockID),
+func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, roleType string, p report.Placement) taskway.Task {
+	task := taskway.Task{Role: definition.Role, Type: definition.Type, RoleType: roleType, Production: legacyProductionTask(definition.BlockID),
 		Revision: p.Revision, Repository: p.Repository, PullRequest: p.PullRequest}
+	if attestsWithImplementationRole(definition, cmp.Or(definition.Type, roleType)) {
+		task.Type = "reviewing"
+		task.ReportOwnPull = definition.Merges != nil && *definition.Merges
+	}
 	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 		return slot.Key == attempt.TaskKey && slot.Serves != nil
 	})

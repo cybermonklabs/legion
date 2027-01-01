@@ -31,7 +31,8 @@ type Task struct {
 	// Judges are the IDs of the tasks whose work this task passes or fails.
 	Judges []string
 	// Delivers says that Dispatch made this task to merge the work of another one.
-	Delivers bool
+	Delivers      bool
+	ReportOwnPull bool
 }
 
 // reportField is one field of a report: its name, a value to show and what the agent puts there.
@@ -130,10 +131,14 @@ func workForm() reportForm {
 			{"commit", shownCommit, "the full ID of the commit that `origin` holds. If the task needed no change, give the commit that you checked and say in `summary` why it needs none."},
 			{"body", `{"inputs": [{"repository": "acme/widgets", "commit": "9b1d3e5f7a2c4b6d8e0f1a3c5b7d9e2f4a6c8b0d"}], "checks": ["go test ./retry"]}`,
 				"one JSON object, written as text. Name the inputs that you used and their commits, also inputs from other repositories."},
-			{"pull_request", shownPullRequest{Repository: shownRepository, Number: shownPull, RepositoryID: 7340125, PullID: 2291746803},
-				"only if you opened or reused a pull request. In GitHub's answer, `repository_id` is `base.repo.id` and `pull_id` is `id`."},
+			workPullField("only if you opened or reused a pull request."),
 		},
 	}
+}
+
+func workPullField(when string) reportField {
+	return reportField{"pull_request", shownPullRequest{Repository: shownRepository, Number: shownPull, RepositoryID: 7340125, PullID: 2291746803},
+		when + " In GitHub's answer, `repository_id` is `base.repo.id` and `pull_id` is `id`."}
 }
 
 func plannerForm() reportForm {
@@ -194,6 +199,9 @@ func (t Task) reviewForm() reportForm {
 	if report.HandoffPhase(t.Role) != "" {
 		form.fields = append(form.fields, reportField{"body", `{"findings": [], "review": "https://github.com/acme/widgets/pull/17#pullrequestreview-2291746803"}`,
 			"one JSON object, written as text. Name each finding, its file and line, and whether it blocks. Give the link of your review on GitHub if you posted one."})
+	}
+	if t.ReportOwnPull {
+		form.fields = append(form.fields, workPullField("only for a pull request your own task delivers. Omit it for the pull request whose work you checked."))
 	}
 	form.after = t.failedTasks()
 	return form
