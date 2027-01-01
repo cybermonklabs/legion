@@ -210,6 +210,101 @@ func TestAHandedBackStartThatWaitsStartsOnceAfterTheWait(t *testing.T) {
 	}
 }
 
+// A start that the roster's pass handed back to the machine (AnswerTaskStart) is made exactly once when the wake pacing
+// holds its launch, also for a task worker whose process died (INFRA-10393). The death of an exact task claim's process
+// queues the claim over its ended process for the roster (taskProcessDied); a start row's retry then asks the roster for
+// a start, and the roster's pass hands it back. Another claim has just taken the pacing's turn, so the launch waits for
+// the next turn, and the start row that asked must stay open while it waits (TaskStartWait). At the turn the launch
+// runs once, or waits for its pod's update round and runs after it. The control is a queued worker with no process:
+// its waiting launch is written launching, and the turn runs it. The test fails while the launch held for a worker
+// queued over its ended process leaves the worker queued: the turn of a queued claim runs only a task process start
+// that the roster's pass makes (taskStartTurn), so the handed-back start is never made, and the start row waits for
+// ever. The tester of round 6 found this with a probe, which this test reuses.
+func TestAHandedBackStartWhoseLaunchWaitsForItsWakeTurnStartsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		dead, podRound bool
+	}{
+		{name: "a worker whose process died, the launch at the wake's turn starts", dead: true},
+		{name: "a worker whose process died, the launch at the wake's turn waits for its pod's update round", dead: true, podRound: true},
+		{name: "control: a queued worker with no process, the launch at the wake's turn starts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var exact atomic.Bool
+			h := pacedHarness(t, wakeRate, func(d *Deps) {
+				d.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+					return exact.Load() && token == testToken, nil
+				}
+				d.TaskStartDue = func(Claim) {}
+			})
+			if tc.dead {
+				h.reach(StateIdle)
+				exact.Store(true)
+				if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err != nil {
+					t.Logf("the death: %v", err)
+				}
+				h.advance(testLaunchBackoff)
+				// The worker's own launch spent the pacing's turn: a turn comes free again before the claim ahead takes it.
+				h.advance(2 * wakeInterval)
+			}
+			exact.Store(true)
+			waiting := h.claim()
+			ended := waiting.Locator != nil && !waiting.ProcessEndedAt().IsZero()
+			if waiting.State != StateQueued || waiting.Pending != nil || ended != tc.dead || !tc.dead && waiting.Locator != nil {
+				t.Fatalf("the premise: the worker is %s over %+v, its process ended at %s, holding %+v; want it queued, holding no task, over its ended "+
+					"process (%t)", waiting.State, waiting.Locator, waiting.ProcessEndedAt(), waiting.Pending, tc.dead)
+			}
+			ahead := h.machineFor(wakeClaim(secondToken, StateQueued))
+			h.mustPostTo(ahead, RequestSpawn{Claim: secondToken})
+			if h.starts(secondToken) != 1 {
+				t.Fatalf("the premise: the claim ahead made %d starts; want 1, which takes the pacing's turn", h.starts(secondToken))
+			}
+			before := h.starts(testToken)
+			if tc.podRound {
+				refusal := fake.SpawnResult{Err: fmt.Errorf("launch %s: %w", testToken, runtime.ErrAwaitingPodRound)}
+				if waiting.Session != "" {
+					h.rt.ScriptResume(refusal)
+				} else {
+					h.rt.ScriptSpawn(refusal)
+				}
+			}
+			h.m.mu.Lock()
+			h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a by-command start row's retry"}
+			h.m.mu.Unlock()
+
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			held, c := h.m.View().WakeWaiting, h.claim()
+			if h.starts(testToken) != before || held == nil {
+				t.Fatalf("the premise: the handed-back start = (%t, %v) made %d launch attempts, and its wake is %+v (the worker is %s over %+v); "+
+					"want no launch yet, its launch held by the wake pacing", still, err, h.starts(testToken)-before, held, c.State, c.Locator)
+			}
+			if err := h.m.TaskStartWait(); err == nil {
+				t.Errorf("while the wake pacing holds the launch of the handed-back start (the worker is %s over %+v), TaskStartWait = nil; "+
+					"want the start standing, so that the start row that asked stays open", c.State, c.Locator)
+			}
+
+			live := func(c Claim) bool { return c.Locator != nil && c.ProcessEndedAt().IsZero() }
+			for step := 0; step < 24 && !live(h.claim()); step++ {
+				h.advance(wakeInterval)
+			}
+			c, want := h.claim(), 1
+			if tc.podRound {
+				want = 2
+			}
+			if h.starts(testToken)-before != want || !live(c) {
+				t.Fatalf("after the wake's turn and the waits after it the handed-back start made %d launch attempts, and the worker is %s over %+v, "+
+					"its process ended at %s; want %d attempts and a running process: the start the roster's pass handed back was lost while the "+
+					"wake pacing held its launch", h.starts(testToken)-before, c.State, c.Locator, c.ProcessEndedAt(), want)
+			}
+			if err := h.m.TaskStartWait(); err != nil {
+				t.Fatalf("after the start TaskStartWait = %v; want nil: the start row finishes once a process started", err)
+			}
+		})
+	}
+}
+
 // An end of the claim's session while a start that the roster's pass handed back to the machine (AnswerTaskStart)
 // waits for its launch leaves no standing ask (INFRA-10393). The daemon ends the session (RequestEnd, as an
 // end_session row, a lingering or moved tree, a pause or a project release ends it), and the end clears the launch's
