@@ -156,7 +156,9 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	}
 	req := r.request(t, occupant, tags)
 	req.UserNkey, req.ServerID = r.userKey, r.server
-	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
+	deps := r.deps
+	deps.NeedsLayout = subject.step == natslayout.StepNative
+	decision, err := Decide(t.Context(), deps, settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
 	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now(), r.deps.LoginDraw)
 	require.Nil(t, refused, "%+v", subject)

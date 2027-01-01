@@ -178,14 +178,18 @@ func (h *nativeHub) makeStores(t *testing.T) {
 	h.stop(t)
 }
 
+// makeOver makes the store with the readers of fan-out and of old mail on it, each with one copy, since each set of
+// this stand is one server.
 func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err == nil {
 		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}})
 	}
-	for _, reader := range topology.FanoutReaders() {
+	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
+	for _, reader := range readers {
 		if err == nil && reader.Stream == store.stream {
+			reader.Consumer.Config.Replicas = 1
 			_, err = js.AddConsumer(store.stream, &reader.Consumer.Config)
 		}
 	}
