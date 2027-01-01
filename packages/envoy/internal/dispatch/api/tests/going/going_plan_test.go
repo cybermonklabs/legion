@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,9 +11,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func carryOutCommandRows(t *testing.T, client agentwire.Client, runID string, want []int) map[int]int {
@@ -42,9 +45,38 @@ func carryOutCommandRows(t *testing.T, client agentwire.Client, runID string, wa
 	return answered
 }
 
+func answersHandedOn(t *testing.T, w testserver.CommandWitness, published *apitest.RecordingOutboxPublisher, topic, ask string) []string {
+	t.Helper()
+	testwait.Until(t, "the outbox to publish every answer of ask "+ask, func() (int64, bool) {
+		left := apitest.CountRows(t, w.Db, `select count(*) from event_delivery
+			where type = 'ask.answered' and payload->>'id' = $1 and published_at is null`, ask)
+		return left, left == 0
+	})
+	var answerers []string
+	for _, item := range published.HandedOn(topic) {
+		var event struct {
+			Type  string `json:"type"`
+			Actor struct {
+				ID string `json:"id"`
+			} `json:"actor"`
+			Payload struct {
+				ID string `json:"id"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			t.Fatalf("decode the envelope handed on %s: %v", topic, err)
+		}
+		if event.Type == "ask.answered" && event.Payload.ID == ask {
+			answerers = append(answerers, event.Actor.ID)
+		}
+	}
+	return answerers
+}
+
 func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
+	published := testserver.RunRelayBeside(t, w.Server)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry schedule")
 	blocker := w.FileIssue(t, "Dock repairs")
 	hull := w.FileIssue(t, "Hull work")
@@ -133,6 +165,13 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 	}
 	if got := w.Blockers(t, issue); !slices.Equal(got, []string{blocker}) {
 		t.Errorf("the schedule is blocked by %v, want %s", got, blocker)
+	}
+	asker := contracts.LegacyAgentSubject(open.Author.ID)
+	if got := answersHandedOn(t, w, published, asker, open.ID); !slices.Equal(got, []string{apitest.CommandWitnessAlice}) {
+		t.Errorf("the asking session's topic %s was handed answers of the ask alice may answer by %v, want one by alice", asker, got)
+	}
+	if got := answersHandedOn(t, w, published, asker, taken.ID); !slices.Equal(got, []string{apitest.CommandWitnessBob}) {
+		t.Errorf("the asking session's topic %s was handed answers of the ask bob answered by %v, want bob's alone", asker, got)
 	}
 
 	issues := w.Issues(t)
