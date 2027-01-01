@@ -89,6 +89,60 @@ type zKept struct {
 // It is kept in its order with the viewer and the role, so that a statement run again has the same settings.
 var zPlanner = regexp.MustCompile(`^(set local |select set_config\(')(enable_|work_mem|hash_mem|max_parallel|parallel_|min_parallel|plan_cache_mode|jit|random_page_cost|join_collapse|from_collapse|hnsw)`)
 
+// keepRanked keeps the last ranking by words of each kind, with the viewer, the role and the settings that it runs under.
+func (z *zTrace) keepRanked(conn *pgx.Conn, kind, setting string, one *pgx.QueuedQuery) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	before := slices.Clone(z.viewers[conn.PgConn().PID()])
+	if strings.HasPrefix(setting, "set local ") {
+		before = append(before, zKept{sql: setting})
+	}
+	if z.ranked == nil {
+		z.ranked, z.named = map[string]zKept{}, map[string]zKept{}
+	}
+	z.ranked[kind] = zKept{one.SQL, one.Arguments, before}
+}
+
+// keepAs holds the last ranking of a kind under a name of its own, and says how many settings it runs under.
+func (z *zTrace) keepAs(kind, name string) (int, bool) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	kept, ok := z.ranked[kind]
+	delete(z.ranked, kind)
+	if ok {
+		z.named[name] = kept
+	}
+	return len(kept.before), ok
+}
+
+// explainNamed explains a held ranking once, on a connection that ends after it, so that its counts of blocks are told.
+func (z *zTrace) explainNamed(ctx context.Context, database *store.Store, name string) (json.RawMessage, error) {
+	z.mu.Lock()
+	kept, ok := z.named[name]
+	z.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("no ranking is held as %q", name)
+	}
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.Tracer = nil
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := kept.zAs(ctx, tx); err != nil {
+		return nil, err
+	}
+	var plan []byte
+	err = tx.QueryRow(ctx, "explain (analyze, buffers, settings, timing off, format json) "+kept.sql, kept.args...).Scan(&plan)
+	return plan, err
+}
+
 // zViewed says whether a statement tells the connection its viewer, its role, or both.
 func zViewed(sql string) (viewer, role bool) {
 	return strings.Contains(sql, "set_config('dispatch.viewer_sees'"), strings.Contains(sql, "set_config('role'")
@@ -157,6 +211,7 @@ func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 	if len(own) > 1 && ctx.Value(zSpentKey{}) != nil {
 		for _, one := range own {
 			if kind := zRankedKind(one.SQL); kind != "" {
+				z.keepRanked(conn, kind, own[0].SQL, one)
 				return context.WithValue(ctx, zBatchedKey{}, &zBatched{sql: one.SQL, kind: kind, at: time.Now()})
 			}
 		}
@@ -233,6 +288,8 @@ type zTrace struct {
 	args []any
 
 	words, page, alone zKept
+	ranked             map[string]zKept
+	named              map[string]zKept
 	held               map[string]zKept
 	scan               []string
 	viewers            map[uint32][]zKept
@@ -282,6 +339,28 @@ func (z *zSpent) String() string {
 		}
 	}
 	return strings.Join(said, " ")
+}
+
+var zSpansFile sync.Mutex
+
+// zKeepSpans adds one line for a request to the file Z_SPANS: also for one whose client has gone, which gets no answer.
+func zKeepSpans(row string, code int, began time.Time, spent *zSpent, owed *zOwed) {
+	path := os.Getenv("Z_SPANS")
+	if path == "" || row == "" {
+		return
+	}
+	embedder := "embed=none"
+	if owed != nil && owed.asked.Load() {
+		embedder = fmt.Sprintf("embed=%d:%d", owed.began.Sub(spent.began).Microseconds(), owed.taken().Microseconds())
+	}
+	zSpansFile.Lock()
+	defer zSpansFile.Unlock()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(file, "%s\t%d\t%d\t%s\t%s\n", row, code, time.Since(began).Microseconds(), embedder, spent.told())
+	_ = file.Close()
 }
 
 // zRankedKind names the ranking by words that a search sends in a batch behind its memory setting: of the
@@ -805,6 +884,25 @@ func TestTesterServe(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(plans)
 	})
+	mux.HandleFunc("GET /_keep", func(w http.ResponseWriter, r *http.Request) {
+		settings, ok := trace.keepAs(r.URL.Query().Get("kind"), r.URL.Query().Get("name"))
+		if !ok {
+			http.Error(w, "no such ranking ran", http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprint(w, settings)
+	})
+	mux.HandleFunc("GET /_database", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(database.Pool.Config().ConnConfig.Database)
+	})
+	mux.HandleFunc("GET /_planned", func(w http.ResponseWriter, r *http.Request) {
+		plan, err := trace.explainNamed(r.Context(), database, r.URL.Query().Get("name"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(plan)
+	})
 	mux.HandleFunc("GET /_held", func(w http.ResponseWriter, _ *http.Request) {
 		statements, settings := trace.take()
 		found := map[string]string{}
@@ -909,6 +1007,7 @@ func TestTesterServe(t *testing.T) {
 			request.Header.Set("Accept-Encoding", encoding)
 		}
 		handler.ServeHTTP(answer, request)
+		zKeepSpans(r.Header.Get("Z-Row"), answer.Code, began, spent, owed)
 		w.Header().Set("Z-Elapsed", strconv.FormatFloat(float64(time.Since(began).Microseconds())/1000, 'f', 1, 64))
 		w.Header().Set("Z-Statements", spent.String())
 		w.Header().Set("Z-Spans", spent.told())
@@ -952,6 +1051,7 @@ type zOwed struct {
 	wait  time.Duration
 	once  sync.Once
 	began time.Time
+	asked atomic.Bool
 	held  atomic.Int64
 }
 
@@ -972,7 +1072,7 @@ func (z *zSlowEmbedder) Embed(ctx context.Context, texts []string, inputType emb
 	due := time.Now().Add(time.Duration(z.wait.Load()) * time.Millisecond)
 	owed, owes := ctx.Value(zOwedKey{}).(*zOwed)
 	if owes {
-		owed.once.Do(func() { owed.began = time.Now() })
+		owed.once.Do(func() { owed.began = time.Now(); owed.asked.Store(true) })
 		due = owed.began.Add(owed.wait)
 	}
 	select {

@@ -68,7 +68,7 @@ def get(port, path, timeout=900, headers={}):
     except TimeoutError: return 'closed', '', None, None
     except OSError as e: return ('closed' if isinstance(getattr(e, 'reason', None), TimeoutError) else 'gone'), '', None, None  # cut off by the client's own limit, or a server that is not there
 def ask(name, port, target, row, embed=None):
-    status, body, ms, held = get(port, target + '&' + u.urlencode({'as_of': row['as_of']}), DEADLINE if mode == 'time' else 900, {'Z-Embed': str(row['embedding_ms'] if embed is None else embed)} if row['mode'] == 'meaning' and 'keywords_only' not in target else {})
+    status, body, ms, held = get(port, target + '&' + u.urlencode({'as_of': row['as_of']}), DEADLINE if mode == 'time' else 900, ({'Z-Embed': str(row['embedding_ms'] if embed is None else embed)} if row['mode'] == 'meaning' and 'keywords_only' not in target else {}) | {'Z-Row': f"{globals().get('turn', 'warm')}/{row['n']}"})
     return (DEADLINE * 1000 if status in ('closed', 'gone') or ms is None else round(float(ms))), status, body, held and float(held)
 def hits(body):
     try: return [(h['kind'], h['id']) for h in json.loads(body)['results']]
