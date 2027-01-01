@@ -271,10 +271,7 @@ func signerAt(t *testing.T, server *testnats.Server) string {
 	defer client.Close()
 	id, err := client.GetClientID()
 	require.NoError(t, err)
-	var connz natsserver.Connz
-	readMonitor(t, server, fmt.Sprintf("/connz?auth=1&cid=%d", id), &connz)
-	require.Len(t, connz.Conns, 1)
-	return connz.Conns[0].AuthorizedUser
+	return authorizedUser(t, server, id)
 }
 
 type levelDecisions struct {
@@ -430,6 +427,7 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		{"level 2 to 3", 2, 3},
 		{"level 3 to 4", 3, 4},
 		{"level 4 to 5", 4, 5},
+		{"level 5 to 6", 5, 6},
 		{"a lowering", 1, 0},
 	} {
 		t.Run(move.name, func(t *testing.T) {
