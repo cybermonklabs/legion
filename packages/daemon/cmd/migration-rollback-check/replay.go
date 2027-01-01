@@ -336,12 +336,12 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 		testErr = nil
 	}
 	namesErr := readReplayDatabases(databases.Name(), suite.databases)
-	if namesErr == nil {
-		schema := "untouched"
-		if migrationsDir != "" {
-			schema = "candidate-migrated"
-		}
-		namesErr = errors.Join(suite.unnamed(schema)...)
+	schema := "untouched"
+	if migrationsDir != "" {
+		schema = "candidate-migrated"
+	}
+	if short := suite.unnamed(schema); namesErr == nil || len(short) == 0 {
+		namesErr = errors.Join(short...)
 	}
 	return suite, errors.Join(readErr, waitErr, logErr, testErr, namesErr)
 }
