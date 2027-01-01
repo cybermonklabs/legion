@@ -265,9 +265,13 @@ func OpenDir(path string) (*os.File, error) {
 // MakeDirectories makes the directory path and each missing directory above it with perm, as
 // os.MkdirAll does, and follows no symlink anywhere in path.
 func MakeDirectories(path string, perm uint32) error {
+	return MakeDirectoriesSynced(path, perm, nil)
+}
+
+func MakeDirectoriesSynced(path string, perm uint32, sync func(*os.File) error) error {
 	dirfd, name, err := Walk(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err = MakeDirectories(filepath.Dir(filepath.Clean(path)), perm); err == nil {
+		if err = MakeDirectoriesSynced(filepath.Dir(filepath.Clean(path)), perm, sync); err == nil {
 			dirfd, name, err = Walk(path)
 		}
 	}
@@ -275,7 +279,10 @@ func MakeDirectories(path string, perm uint32) error {
 		return err
 	}
 	defer CloseWalked(dirfd)
-	if err := Mkdirat(dirfd, name, perm); err != nil && !errors.Is(err, unix.EEXIST) {
+	made := true
+	if err := Mkdirat(dirfd, name, perm); errors.Is(err, unix.EEXIST) {
+		made = false
+	} else if err != nil {
 		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
 	}
 	switch mode, err := ModeAt(dirfd, name); {
@@ -283,8 +290,16 @@ func MakeDirectories(path string, perm uint32) error {
 		return &fs.PathError{Op: "stat", Path: path, Err: err}
 	case !mode.IsDir():
 		return fmt.Errorf("%s is a %s", path, Kind(mode))
+	case !made || sync == nil:
+		return nil
 	}
-	return nil
+	above := filepath.Dir(filepath.Clean(path))
+	fd, err := OpenDirectory(dirfd, ".", above)
+	if err != nil {
+		return err
+	}
+	directory := os.NewFile(uintptr(fd), above)
+	return errors.Join(sync(directory), directory.Close())
 }
 
 // CreateTemp makes a new file in the directory dirfd, named prefix and a random part, with the mode

@@ -645,6 +645,10 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 		if err := writeRestored(f.path, row.Content, rest); err != nil {
 			return err
 		}
+	case k.fence == nil:
+		if err := syncDirectoryOf(filepath.Dir(f.path)); err != nil {
+			return err
+		}
 	}
 	info, err := rolefile.StatFile(f.path)
 	if err != nil {
@@ -1176,7 +1180,7 @@ func writeMarker(transcript string) error {
 }
 
 func writeRestored(path string, row, rest []byte) error {
-	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
+	if err := rolefile.MakeDirectoriesSynced(filepath.Dir(path), 0o700, syncDirectory); err != nil {
 		return err
 	}
 	dirfd, name, err := rolefile.Walk(path)
@@ -1184,6 +1188,11 @@ func writeRestored(path string, row, rest []byte) error {
 		return err
 	}
 	defer rolefile.CloseWalked(dirfd)
+	directory, err := openDirectory(dirfd, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
 	staged, err := rolefile.CreateTemp(dirfd, filepath.Dir(path), ".legion-restore-")
 	if err != nil {
 		return err
@@ -1200,7 +1209,7 @@ func writeRestored(path string, row, rest []byte) error {
 	}
 	if err == nil {
 		if err = unix.Renameat(dirfd, temporary, dirfd, name); err == nil {
-			return syncDirectory(dirfd, filepath.Dir(path))
+			return syncDirectory(directory)
 		}
 		err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
 	}
@@ -1208,18 +1217,22 @@ func writeRestored(path string, row, rest []byte) error {
 	return err
 }
 
-var fsyncDirectory = unix.Fsync
+var syncDirectory = (*os.File).Sync
 
-func syncDirectory(dirfd int, path string) error {
+func openDirectory(dirfd int, path string) (*os.File, error) {
 	fd, err := rolefile.OpenDirectory(dirfd, ".", path)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+func syncDirectoryOf(path string) error {
+	directory, err := rolefile.OpenDir(path)
 	if err != nil {
 		return err
 	}
-	defer rolefile.CloseWalked(fd)
-	if err := fsyncDirectory(fd); err != nil {
-		return &os.PathError{Op: "fsync", Path: path, Err: err}
-	}
-	return nil
+	return errors.Join(syncDirectory(directory), directory.Close())
 }
 
 func readHead(path string, limit int64) (head []byte, written time.Time, err error) {

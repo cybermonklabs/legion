@@ -2023,35 +2023,98 @@ func TestARunKeepsThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
 	}
 }
 
-func TestARestoreSyncsItsDirectoryOnceTheRestoredFileHasItsName(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "envoy-host-records-"+claudeSession+".ndjson")
-	if err := os.WriteFile(path, []byte("{\"older\":1}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var want syscall.Stat_t
-	if err := syscall.Stat(dir, &want); err != nil {
-		t.Fatal(err)
-	}
+func directorySyncs(t *testing.T, file string, directories ...string) *[]string {
+	t.Helper()
 	var synced []string
-	fsync := fsyncDirectory
-	t.Cleanup(func() { fsyncDirectory = fsync })
-	fsyncDirectory = func(fd int) error {
-		var got syscall.Stat_t
-		if err := syscall.Fstat(fd, &got); err != nil {
-			return err
-		}
-		body, err := os.ReadFile(path)
+	fsync := syncDirectory
+	t.Cleanup(func() { syncDirectory = fsync })
+	syncDirectory = func(directory *os.File) error {
+		got, err := directory.Stat()
 		if err != nil {
 			return err
 		}
-		synced = append(synced, fmt.Sprintf("the directory %t, with %q", got.Dev == want.Dev && got.Ino == want.Ino, body))
-		return fsync(fd)
+		which := "another directory"
+		for _, each := range directories {
+			if known, err := os.Stat(each); err == nil && os.SameFile(got, known) {
+				which = each
+			}
+		}
+		body, err := os.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			body = []byte("no file")
+		} else if err != nil {
+			return err
+		}
+		synced = append(synced, fmt.Sprintf("%s, with %q", which, body))
+		return fsync(directory)
 	}
+	return &synced
+}
+
+func TestARestoreSyncsItsDirectoryOnceTheRestoredFileHasItsName(t *testing.T) {
+	dir := realTempDir(t)
+	path := filepath.Join(dir, "envoy-host-records-"+claudeSession+".ndjson")
+	write(t, path, "{\"older\":1}\n", time.Now())
+	synced := directorySyncs(t, path, dir)
 	if err := writeRestored(path, []byte("{\"row\":1}\n"), []byte("{\"rest\":1}\n")); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{`the directory true, with "{\"row\":1}\n{\"rest\":1}\n"`}; !slices.Equal(synced, want) {
-		t.Errorf("the restore synced %q, want %q", synced, want)
+	if want := []string{fmt.Sprintf("%s, with %q", dir, "{\"row\":1}\n{\"rest\":1}\n")}; !slices.Equal(*synced, want) {
+		t.Errorf("the restore synced %q, want %q", *synced, want)
+	}
+}
+
+func TestARestoreThatCannotOpenItsDirectoryLeavesTheOlderFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("as root a directory without read permission still opens")
+	}
+	dir := realTempDir(t)
+	path := filepath.Join(dir, "envoy-host-records-"+claudeSession+".ndjson")
+	write(t, path, "{\"older\":1}\n", time.Now())
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	restored := writeRestored(path, []byte("{\"row\":1}\n"), nil)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := local(t, path); restored == nil || got != "{\"older\":1}\n" || len(entries) != 1 {
+		t.Errorf("the restore answered %v and left %q among %d entries, want a refusal and the older file alone", restored, got, len(entries))
+	}
+}
+
+func TestARestoreSyncsTheDirectoryAboveEachDirectoryItMakes(t *testing.T) {
+	root := realTempDir(t)
+	projects := filepath.Join(root, "projects")
+	project := filepath.Join(projects, "-legion-workspaces-legion-220")
+	path := filepath.Join(project, claudeSession+".jsonl")
+	synced := directorySyncs(t, path, root, projects, project)
+	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		fmt.Sprintf("%s, with %q", root, "no file"),
+		fmt.Sprintf("%s, with %q", projects, "no file"),
+		fmt.Sprintf("%s, with %q", project, "{\"n\":1}\n"),
+	}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the restore synced %q, want %q", *synced, want)
+	}
+}
+
+func TestARestoreWithoutAClaimSyncsTheDirectoryOfAFileThatAlreadyHoldsItsRow(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_unfenced_matching_sync")
+	c := keeperRigWithOwnership(t, dsnFile, false)
+	c.seed(c.transcript, "{\"n\":1}\n")
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	synced := directorySyncs(t, c.transcript, filepath.Dir(c.transcript))
+	c.open(c.resumed())
+	if want := []string{fmt.Sprintf("%s, with %q", filepath.Dir(c.transcript), "{\"n\":1}\n")}; !slices.Equal(*synced, want) {
+		t.Errorf("the start synced %q, want %q", *synced, want)
 	}
 }
