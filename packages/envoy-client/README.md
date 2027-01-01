@@ -173,6 +173,53 @@ function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly t
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
 What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-relies-on).
 
+### A session that moves between the two mail paths
+
+The session's token says on which path its mail is, and `openSessionMail` opens a connection on the new one alone.
+A host whose sessions can move passes `movingHost` of its own host, so that a message which both paths bring is shown once.
+`handling` is the work on a message that the old path gave and that is not handled yet.
+`start` opens the old path, which takes the changes first and in this order:
+
+```ts
+import type { SessionMailHost, TopicChange } from "@legion/envoy-client/session-mail";
+
+export interface OldSide {
+  handling(id: string): Promise<void> | undefined;
+  start(changes: readonly TopicChange[]): void;
+}
+
+export function movingHost(host: SessionMailHost, old: OldSide): SessionMailHost {
+  return {
+    ...host,
+    give: async (item) => {
+      const handling = item.kind === "message" ? old.handling(item.mail.message_id) : undefined;
+      if (handling === undefined) return host.give(item);
+      await handling;
+      item.answer("handled-before");
+    },
+    tellSession: (notice) => {
+      host.tellSession(notice);
+      if (notice.kind === "old-path") old.start(notice.changes);
+    },
+  };
+}
+```
+
+Before a move to the new path, stop the old one.
+Then call `openSessionMail` with each change that had no answer there in `start.changes`.
+`wholeList` gives the topics that the old path followed.
+The service says "try again" until the old path is through, and the library waits for that.
+A topic that the service has added from the old path comes in `save`, in `takenOn` with the reason `move`.
+
+While no path is known, `path-unknown` has the reason that the token gives.
+No connection opens meanwhile, one that stands goes on, and the library asks for a token again by itself.
+
+After a move back, mail and receipts go on until the connection ends, and then `old-path` comes.
+Its `changes` are those that have had no answer.
+The library opens nothing any more, so `close` it, and open a new one after a later move.
+The roles that the session had asked for with `want` end with it: ask for them again on `openRoleMail`.
+A change that the agent makes on the old path takes the place of one of the same topic that still waits, so leave the older one out of the next `start.changes`.
+
 ## Dispatch
 
 ### The `dispatch` command
