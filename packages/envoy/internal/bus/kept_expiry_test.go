@@ -227,6 +227,25 @@ func TestEachKeptCopyNoticeEncodesToTheKeysItsReaderDecodes(t *testing.T) {
 		`{"event_id":"evt_forwarded","source_event_id":"`+post+`","role":"reviewer","session":"ses_holder","dedupe_key":"publish.k1","sequence":43,"kept_at":1700000000000,"forwarded_at":1700000060000}`)
 }
 
+// TestTheRoleServicesExpiryNoticeDecodesWithItsFinalReason holds that the notice Envoy's role
+// service writes of a kept copy's end for Dispatch (dispatchNotice in internal/roleservice) decodes
+// with every key it holds, and encodes to those keys again: its final_reason among them, which says
+// whether the copy expired or the role's holder refused it (recipient_refused). With final_reason
+// unread, the notice encodes without it, and both rows fail.
+func TestTheRoleServicesExpiryNoticeDecodesWithItsFinalReason(t *testing.T) {
+	t.Parallel()
+	const post = "dispatch-post:comment:0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
+	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
+		body := `{"event_id":"evt_ended","source_event_id":"` + post + `","role":"ACME.reviewer","attempt":1,"dedupe_key":"publish.m-1",` +
+			`"sequence":7,"kept_at":1700000000000,"dropped_at":1700259200000,"final_reason":"` + reason + `"}`
+		var notice KeptCopyExpiry
+		if err := json.Unmarshal([]byte(body), &notice); err != nil {
+			t.Fatalf("decode the role service's notice %s: %v", body, err)
+		}
+		checkNoticeWire(t, "the role service's notice of a copy that ended "+reason, notice, body)
+	}
+}
+
 // A listener of another release can write an expiry notice's keep_for empty, null or as no string,
 // though this release's encoding omits an empty one and writes a string. KeepFor reads each as "",
 // as it reads a notice that holds no keep_for, so the notice tells them apart (NamesKeepFor): only
