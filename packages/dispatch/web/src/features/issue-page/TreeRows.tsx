@@ -14,7 +14,7 @@ import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
 import { NodeRow } from "./NodeRow";
-import type { ThreadMark } from "./outline-thread-read";
+import type { ThreadMark } from "../threads/ThreadReadMark";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
 import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";

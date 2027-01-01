@@ -4,10 +4,9 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
+import { dashboardRepliesQuery } from "../../../api/queries";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";

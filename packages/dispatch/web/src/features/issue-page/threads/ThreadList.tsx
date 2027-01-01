@@ -17,11 +17,11 @@ import {
 } from "react";
 
 import { isNotOfferedYet } from "../../../api/client";
-import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { dashboardRepliesQuery, userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
-import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
+import { isDaemon } from "../../dashboard/unread-replies";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";

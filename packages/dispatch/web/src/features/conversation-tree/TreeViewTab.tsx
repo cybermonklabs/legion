@@ -3,6 +3,7 @@ import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 import { QueryError } from "../../components/QueryError";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import type { OnRowFocus } from "./focused-row";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
@@ -39,6 +40,7 @@ const DrawnView = memo(function DrawnView({
   maySettle,
   onOpen,
   onRetry,
+  onRowFocus,
   plan,
   refreshFailed,
   retrying,
@@ -53,6 +55,7 @@ const DrawnView = memo(function DrawnView({
         issueKey={issueKey}
         maySettle={maySettle}
         onOpen={onOpen}
+        onRowFocus={onRowFocus}
         plan={plan}
         tree={tree}
         view={view}
@@ -71,6 +74,7 @@ export default function TreeViewTab({
   onOpen,
   hrefOf,
   onDrawn,
+  onRowFocus,
   plan,
 }: {
   readonly view: TreeViewName;
@@ -80,6 +84,7 @@ export default function TreeViewTab({
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf: (rowId: string) => string;
   readonly onDrawn?: (() => void) | undefined;
+  readonly onRowFocus?: OnRowFocus | undefined;
   readonly plan?: ViewPlan;
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
@@ -110,6 +115,7 @@ export default function TreeViewTab({
       maySettle={!isClosed && read.first.may_settle === true}
       onOpen={onOpen}
       onRetry={read.retry}
+      onRowFocus={onRowFocus}
       plan={plan}
       refreshFailed={read.refreshFailed}
       retrying={read.refreshFailed && read.retrying}

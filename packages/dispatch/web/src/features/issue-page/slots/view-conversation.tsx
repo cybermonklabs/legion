@@ -11,6 +11,7 @@ import { ConversationTab } from "../../conversation/ConversationTab";
 import { useConversationPage } from "../../conversation-tree/conversation-switch";
 import { treeRowOf } from "../../refs/page-routes";
 import { PanelShown } from "../../shell/KeptPanel";
+import { useOnRowFocus } from "../focused-node";
 import { ANSWER_LINES, PRESET_NAMES } from "../page-words";
 import { InShortSlot } from "./in-short";
 import type { ViewSlotProps } from "./stage";
@@ -36,6 +37,7 @@ export function ViewConversationSlot({ issue, onAddressDrawn, route }: ViewSlotP
     search
   );
   const state = useQuery(userStateQuery()).data;
+  const onRowFocus = useOnRowFocus();
   const artifacts = useMemo(() => documentAddresses(issue), [issue]);
   useEffect(() => onAddressDrawn(true), [onAddressDrawn]);
   const isClosed = issue.closed_at !== null;
@@ -59,6 +61,7 @@ export function ViewConversationSlot({ issue, onAddressDrawn, route }: ViewSlotP
           brief={brief}
           isClosed={isClosed}
           issueKey={issue.key}
+          onRowFocus={onRowFocus}
           target={treeRowOf(search)}
           visible={visible}
         />

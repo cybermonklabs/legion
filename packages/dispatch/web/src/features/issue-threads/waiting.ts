@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { dashboardRepliesQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
+import { isDaemon } from "../dashboard/unread-replies";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { EVENT_FRESH } from "../refs/reference-target";
 

@@ -31,7 +31,7 @@ import {
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
-import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
+import { type ThreadMark, ThreadReadMark } from "../../threads/ThreadReadMark";
 import { useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
 import {

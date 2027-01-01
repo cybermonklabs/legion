@@ -21,6 +21,7 @@ import { ListMoreControl } from "../../components/ShowMore";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
+import type { FocusedNode } from "../conversation-tree/focused-row";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
@@ -36,7 +37,7 @@ import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-err
 import { useListPages } from "./details-leaves";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
-import { type FocusedNode, useFocusedNode } from "./focused-node";
+import { useFocusedNode } from "./focused-node";
 import { useHandoffFold } from "./HistoryHandoff";
 import {
   type AddressedHistory,

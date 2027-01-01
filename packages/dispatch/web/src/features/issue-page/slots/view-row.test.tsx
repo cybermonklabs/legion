@@ -8,6 +8,7 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
+  dashboardRepliesQuery,
   issueQuery,
   issueResultsQuery,
   referenceTargetsQuery,
@@ -18,7 +19,6 @@ import type {
   MyReplyRow,
   ReferenceTarget,
 } from "../../../api/types";
-import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";

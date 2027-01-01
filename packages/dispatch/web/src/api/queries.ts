@@ -465,6 +465,12 @@ export const userAgentStateQuery = () =>
 
 export const myRepliesKey = ["me", "replies"] as const;
 
+export const dashboardRepliesQuery = (key: string) =>
+  queryOptions({
+    queryKey: [...myRepliesKey, "dashboard", key],
+    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
+  });
+
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
     queryFn: () => api.getArtifact(artifactId),

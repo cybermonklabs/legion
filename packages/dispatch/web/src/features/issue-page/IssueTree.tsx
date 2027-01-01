@@ -16,6 +16,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
+import type { FocusedNode } from "../conversation-tree/focused-row";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -25,7 +26,7 @@ import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/r
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
-import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
+import { isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
   FOOT_BOX,

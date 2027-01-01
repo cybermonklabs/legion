@@ -1,3 +1,4 @@
+import { CopyWordsButton, TooltipsOff } from "@legion/design/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -31,12 +32,14 @@ export function TreeBulletMenu({
   items,
   onAct,
   onClose,
+  reference,
   row,
 }: {
   readonly head: string;
   readonly items: readonly BulletItem[];
   readonly onAct: (act: BulletAct) => void;
   readonly onClose: () => void;
+  readonly reference?: string | undefined;
   readonly row: string;
 }): ReactNode {
   const menu = useRef<HTMLDivElement>(null);
@@ -101,6 +104,18 @@ export function TreeBulletMenu({
           )}
         </button>
       ))}
+      {reference === undefined ? null : (
+        <TooltipsOff>
+          <span className="px-1" data-tree-menu-copy={reference}>
+            <CopyWordsButton
+              label={TREE_WORDS.menu.copy}
+              role="menuitem"
+              text={reference}
+              words={TREE_WORDS.menu.copy}
+            />
+          </span>
+        </TooltipsOff>
+      )}
     </div>,
     document.body
   );
