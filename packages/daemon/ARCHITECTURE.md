@@ -741,6 +741,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - No pod is released for idle time.
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
+  A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child that leaves the workflow other than as `done` while its production check is open, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`); a close as `done` closes the issue's open checks as not run and spares no checking role.
   While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
