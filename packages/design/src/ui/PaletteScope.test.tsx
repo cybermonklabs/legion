@@ -29,6 +29,9 @@ import {
   Input,
   Listbox,
   ListboxAction,
+  ListboxFoot,
+  ListboxHead,
+  ListboxNote,
   ListboxOption,
   ListboxSearch,
   Menu,
@@ -120,7 +123,9 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   [
     "Listbox",
     <div key="listbox">
-      <ListboxSearch aria-controls="labels" aria-label="Search labels" />
+      <ListboxHead htmlFor="labels-search">
+        <ListboxSearch aria-controls="labels" aria-label="Search labels" id="labels-search" />
+      </ListboxHead>
       <Listbox aria-label="Labels" id="labels" multiple>
         <ListboxOption active detail="3" mark="box" selected>
           api
@@ -130,6 +135,10 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </ListboxOption>
         <ListboxAction>Clear</ListboxAction>
       </Listbox>
+      <ListboxNote failed id="labels-error">
+        Could not load
+      </ListboxNote>
+      <ListboxFoot>Two picked</ListboxFoot>
     </div>,
   ],
   [

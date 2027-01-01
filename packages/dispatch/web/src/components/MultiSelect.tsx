@@ -1,5 +1,8 @@
 import {
   type IconName,
+  ListboxHead,
+  ListboxNote,
+  ListboxSearch,
   type ListboxSearchProps,
   PaletteEnd,
   type RestoreFocus,
@@ -33,14 +36,7 @@ import {
 } from "../theme/shell-classes";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import {
-  ChoiceRows,
-  FieldChoice,
-  FieldClear,
-  FieldFailure,
-  FieldSearch,
-  useKeptFoot,
-} from "./field-list";
+import { ChoiceRows, FieldChoice, FieldClear, useKeptFoot } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
@@ -241,6 +237,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
   const nameId = `${id}-name`;
+  const searchId = `${id}-search`;
   const shownId = `${id}-shown`;
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
   const ownTriggerRef = useRef<HTMLButtonElement>(null);
@@ -549,6 +546,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   };
 
   const searchBox: ListboxSearchProps = {
+    id: searchId,
     "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
     "aria-controls": listboxId,
     "aria-describedby": error === null ? undefined : errorId,
@@ -675,7 +673,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             staysPut={staysPut}
           >
             <PaletteEnd>
-              <FieldSearch headRef={setHead} input={searchBox} />
+              <ListboxHead htmlFor={searchId} ref={setHead}>
+                <ListboxSearch {...searchBox} />
+              </ListboxHead>
               <ChoiceRows
                 active={activeRow}
                 detailOf={optionDetail}
@@ -717,7 +717,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 )}
               </ChoiceRows>
               {props.afterOptions}
-              {error === null ? null : <FieldFailure id={errorId} message={error} />}
+              {error === null ? null : (
+                <ListboxNote failed id={errorId}>
+                  {error}
+                </ListboxNote>
+              )}
               {props.mode === "single" || !drawsFoot ? null : (
                 <FieldClear
                   disabled={disabled}

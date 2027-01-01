@@ -1,4 +1,10 @@
-import { ListboxAction, useListbox } from "@legion/design/ui";
+import {
+  ListboxAction,
+  ListboxHead,
+  ListboxNote,
+  ListboxSearch,
+  useListbox,
+} from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
@@ -12,8 +18,7 @@ import {
 import { usersQuery } from "../api/queries";
 import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
 import { foldPerson } from "../lib/fold-person";
-import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
-import { ChoiceRows, FieldClear, FieldFailure, FieldSearch, useKeptFoot } from "./field-list";
+import { ChoiceRows, FieldClear, useKeptFoot } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
 
 const ROW_KEYS: readonly string[] = ["ArrowDown", "ArrowUp", "Enter"];
@@ -147,20 +152,20 @@ export function FieldChoices({
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
-        <FieldSearch
-          inline
-          input={{
-            "aria-activedescendant": active === undefined ? undefined : optionId(active),
-            "aria-controls": `${listId}-options`,
-            "aria-describedby": listed.error === null ? undefined : errorId,
-            "aria-label": field.searchLabel ?? field.label,
-            onChange: (event) => search(event.target.value),
-            onKeyDown: keys,
-            placeholder: field.searchLabel,
-            ref: input,
-            value: query,
-          }}
-        />
+        <ListboxHead htmlFor={`${listId}-search`} inline>
+          <ListboxSearch
+            aria-activedescendant={active === undefined ? undefined : optionId(active)}
+            aria-controls={`${listId}-options`}
+            aria-describedby={listed.error === null ? undefined : errorId}
+            aria-label={field.searchLabel ?? field.label}
+            id={`${listId}-search`}
+            onChange={(event) => search(event.target.value)}
+            onKeyDown={keys}
+            placeholder={field.searchLabel}
+            ref={input}
+            value={query}
+          />
+        </ListboxHead>
       ) : null}
       <ChoiceRows
         active={active}
@@ -189,12 +194,12 @@ export function FieldChoices({
       />
       {listed.error === null ? null : (
         <>
-          <FieldFailure id={errorId} message={listed.error} />
+          <ListboxNote failed id={errorId}>
+            {listed.error}
+          </ListboxNote>
           {listed.retry === undefined ? null : (
-            <ListboxAction
-              className={`field-control w-full rounded-md px-3 text-left text-sm ${textMutedOnSurfaceMuted}`}
-              onClick={listed.retry}
-            >
+            <ListboxAction onClick={listed.retry}>
+              <span className="w-4 shrink-0" />
               Retry
             </ListboxAction>
           )}
