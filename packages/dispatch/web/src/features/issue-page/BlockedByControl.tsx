@@ -88,7 +88,7 @@ export function BlockedByControl({
             <IssueLine issueKey={key} key={key} status={statusOf(key)} title={titleOf(key)} />
           ))
         )}
-        {isClosed || editing ? null : (
+        {true || isClosed || editing ? null : (
           <PaletteScope name="page">
             <TextButton
               aria-label={blockedByControlName(issue.key, blockers.length)}

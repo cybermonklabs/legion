@@ -66,9 +66,17 @@ export function WhereItSitsGroup({
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
   const blockers = issue.blocked_by ?? [];
   const blocks = issue.blocks ?? [];
+  const blocksRow = useRef<HTMLDivElement>(null);
   const titles = useRelationTitles(
     [...(issue.parent === null ? [] : [issue.parent]), ...blockers, ...blocks],
-    reading
+    reading,
+    () =>
+      firstUsable(
+        ...(blocksRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+        ...(document.getElementById(groupId("where"))?.querySelectorAll<HTMLElement>("a[href]") ??
+          []),
+        HEADING.current
+      )
   );
   const dueDateValue = useRef<HTMLDivElement>(null);
   const dueDateRetry = useRetryHandOff(() =>
@@ -193,26 +201,28 @@ export function WhereItSitsGroup({
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.blocks} marks={rowMarks(PROPERTY_LABELS.blocks)}>
-        {blocks.length === 0 ? (
-          <NoneValue />
-        ) : (
-          <CappedGroup
-            className="flex w-full min-w-0 flex-col items-start gap-1"
-            label={PROPERTY_LABELS.blocks.toLowerCase()}
-            max={max}
-            name="blocks"
-          >
-            {blocks.map((key) => (
-              <IssueLine
-                issueKey={key}
-                key={key}
-                status={titles.statusOf(key)}
-                title={titles.titleOf(key)}
-              />
-            ))}
-          </CappedGroup>
-        )}
-        {titles.failedLine}
+        <div className="contents" ref={blocksRow}>
+          {blocks.length === 0 ? (
+            <NoneValue />
+          ) : (
+            <CappedGroup
+              className="flex w-full min-w-0 flex-col items-start gap-1"
+              label={PROPERTY_LABELS.blocks.toLowerCase()}
+              max={max}
+              name="blocks"
+            >
+              {blocks.map((key) => (
+                <IssueLine
+                  issueKey={key}
+                  key={key}
+                  status={titles.statusOf(key)}
+                  title={titles.titleOf(key)}
+                />
+              ))}
+            </CappedGroup>
+          )}
+          {titles.failedLine}
+        </div>
       </Property>
     </PropertyGroup>
   );
