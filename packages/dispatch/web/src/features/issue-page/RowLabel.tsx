@@ -1,10 +1,10 @@
+import { shortDay } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
 import { pageKindTag, pageStateText } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { EditedMark } from "../refs/PostMarks";
 import { NodeGlyph } from "./NodeGlyph";
-import { shortDay } from "./node-time";
 import { authorText, freeze, pageChrome } from "./page-structure";
 import { type AuthorKind, CONTROL_LABELS, GLYPH_TOKENS } from "./page-words";
 

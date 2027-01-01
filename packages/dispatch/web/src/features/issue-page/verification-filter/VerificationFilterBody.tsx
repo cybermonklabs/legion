@@ -1,3 +1,4 @@
+import { shortDay } from "@legion/design/forms";
 import { Button, Chip, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import {
   type KeyboardEvent,
@@ -9,7 +10,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { Actor, CheckBlock } from "../../../api/types";
 import { CONTROL } from "../../../components/control-names";
 import { shortCommit } from "../../../lib/commits";
@@ -49,7 +49,6 @@ import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
 import { DeletedLine, NodeParentLine } from "../node-line";
-import { shortDay } from "../node-time";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome, pressLine } from "../page-structure";
 import {

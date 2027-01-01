@@ -32,6 +32,7 @@ export function proxyHelp(): string {
     "Requests the proxy forwards:",
     "  GET /api/...                         any path starting with /api/",
     "  GET /metrics                         with or without a query",
+    "  GET /assets/<name>.js.map            the source map of a web page script",
     "  POST /api/v2/issues/<key>/comments   include an Idempotency-Key header",
     "  POST /api/v1/issues/<key>/comments   include an Idempotency-Key header",
     "To retry before 24 hours have passed since the first request, use the same request, login and Idempotency-Key.",
