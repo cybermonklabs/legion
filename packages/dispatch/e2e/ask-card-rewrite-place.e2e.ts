@@ -1819,7 +1819,11 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     const other = await openPlace(secondPage, "document page", seeded);
     await placeBeforePress(secondPage, other, "document page");
     const asksUrl = new RegExp(`/api/v[12]/issues/${seeded.issueKey}/asks(?:\\?|$)`);
+    // Each ask event also has the page read the ask itself again (["ask-thread", id]), and that
+    // read carries the later receipt as well: both wait, so the slot can learn it from neither.
+    const askUrl = new RegExp(`/api/v[12]/asks/${seeded.askId}(?:\\?|$)`);
     const reads = await holdRequests(page, "GET", asksUrl);
+    const askReads = await holdRequests(page, "GET", askUrl);
     let second: string;
     let settledRead: Promise<Response>;
     room.hold();
@@ -1840,6 +1844,7 @@ test("a mounted decision draws the later settled Rewrite while its room update i
       );
     } finally {
       await reads.release();
+      await askReads.release();
     }
 
     const read = (await (await settledRead).json()) as Ask[] | { threads?: Ask[] };
