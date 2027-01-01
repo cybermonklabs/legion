@@ -1135,10 +1135,10 @@ Where that role is in `acp_roles`, the role's agent has the same program, skills
 A retro follows the implementer.
 A role of a type that the deployment defines runs on Oh My Pi.
 
-The architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.
+On Kubernetes, the architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.
 Its agent registers a plan, takes a task of another issue, asks for the close of its issue and reads why an issue does not start with `dispatch plan-register`, `dispatch task take`, `dispatch request-close` and `dispatch start-state`.
 Each of these commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
-Under tmux the daemon reads no such key, so it refuses the architect there.
+Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
 
 ## The full run of `main`
 

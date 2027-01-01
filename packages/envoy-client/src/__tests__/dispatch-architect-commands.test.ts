@@ -135,6 +135,28 @@ const WRITES = [
 ];
 
 describe("the architect's commands at the Legion daemon", () => {
+  test("an agent of a pane signs with the key file that its launcher names", async () => {
+    const key = launcherKey();
+    const { url, received } = daemon(() => Response.json({}));
+    const ran = await run(["request-close", "--issue", "ACME-1", "--reason", "moot"], {
+      LEGION_DAEMON_URL: url,
+      LEGION_PROCESS_KEY_FILE: join(key.dir, "key.pem"),
+    });
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(received.at(-1)?.signedBy).toBe(key.holder);
+  });
+
+  test("a key file that is not there is named, and no request is sent", async () => {
+    const { url, received } = daemon(() => Response.json({}));
+    const ran = await run(["request-close", "--issue", "ACME-1", "--reason", "moot"], {
+      LEGION_DAEMON_URL: url,
+      LEGION_PROCESS_KEY_FILE: join(launcherKey().dir, "gone.pem"),
+    });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("the key file that LEGION_PROCESS_KEY_FILE names: ENOENT");
+    expect(received).toEqual([]);
+  });
+
   for (const { argv, path, body, answer, says } of WRITES) {
     test(`${argv[0]} signs its request with the key of its process and the daemon's nonce`, async () => {
       const key = launcherKey();

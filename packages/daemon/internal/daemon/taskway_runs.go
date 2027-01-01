@@ -302,7 +302,7 @@ func (t *taskwayRuns) keep(token claim.Token, podUID string, state taskway.Agent
 // AgentStateTold reads the agent of a run from the state its launcher sent, and gives the claim's
 // machine the events a shim makes on its own connection.
 func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild) {
-	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
+	state := taskway.AgentState{Connection: connection, Generation: child.Generation, Thumbprint: child.ProcessKey}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.WantsTask, state.EndsUnsent, state.Compacting = child.Agent.WantsTask, child.Agent.EndsUnsent, child.Agent.Compacting

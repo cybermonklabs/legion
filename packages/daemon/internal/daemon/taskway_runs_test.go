@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +48,32 @@ func TestAStateOfItsLauncherWorksAClaimOfTheNewWay(t *testing.T) {
 	child.Agent.Turn = ""
 	runs.AgentStateTold(token, "pod-uid-"+string(token), 3, child)
 	wantMachineState(t, sup, m, supervise.StateIdle, "the turn its launcher reported as over")
+}
+
+func TestTheKeyOfAPanesAgentReachesItsMachine(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	m, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect,
+		Session: "ses-1", Generation: 7, State: supervise.StateReady,
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "pane-7", Tmux: &runtime.TmuxLocator{Pane: "%7", Generation: 7}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := newTaskwayRuns()
+	registry := taskway.NewRegistry()
+	runs.serve(taskway.NewAgents(), registry, sup.post, recordsRuns{}, time.Now, quietLogger())
+	registry.Ordered(token, taskway.Run{Generation: 7})
+	key := strings.Repeat("k", 43)
+	runs.AgentStateTold(token, "", 3, shimwire.LauncherChild{Generation: 7, PID: 42, ProcessKey: key,
+		Agent: &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: "turn-1"}})
+	wantMachineState(t, sup, m, supervise.StateWorking, "the open turn its launcher reported")
+	if got := m.ProcessKey(); got != key {
+		t.Errorf("the machine knows its process by the key %q, want %q, which the launcher told", got, key)
+	}
 }
 
 func wantMachineState(t *testing.T, sup *supervisor, m *supervise.Machine, want supervise.ClaimState, why string) {

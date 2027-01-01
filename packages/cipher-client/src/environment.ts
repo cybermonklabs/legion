@@ -199,10 +199,25 @@ export async function tokenFileClient(
   return new TokenFileClient(path, key, session, read);
 }
 
+/** Names the key file of an agent in a tmux pane. Its launcher enrols no key, so there is no key directory. */
+export const PROCESS_KEY_FILE_VAR = "LEGION_PROCESS_KEY_FILE";
+
 /** The key that the launcher made for this process. The launcher's side knows the process by it. */
 export async function processKey(env: BrokerEnvironment): Promise<DpopKey> {
+  const file = env[PROCESS_KEY_FILE_VAR]?.trim() ?? "";
+  if (file !== "") {
+    const named = `the key file that ${PROCESS_KEY_FILE_VAR} names`;
+    let pem: string;
+    try {
+      pem = await readFile(file, "utf8");
+    } catch (error) {
+      throw new SettingError(`read ${named}: ${readErrorCode(error)}`);
+    }
+    return await importDpopKey(pem, named, SettingError);
+  }
   const dir = value(env, KEY_DIR_VAR);
-  if (dir === "") throw new SettingError(`${KEY_DIR_VAR} is not set`);
+  if (dir === "")
+    throw new SettingError(`neither ${PROCESS_KEY_FILE_VAR} nor ${KEY_DIR_VAR} is set`);
   return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
 }
 

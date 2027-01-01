@@ -2,8 +2,8 @@ kind: Added
 body: |-
   `acp_roles` takes the architect. Its agent registers a plan, takes a task of another team, asks for the
   verified close and reads why an issue does not start with the `dispatch` command. The daemon knows the agent by the
-  key that the launcher made for its process, and checks each request as before. The setting needs
-  `runtime.kubernetes.agent_secrets`, and the daemon refuses it under tmux.
+  key that the launcher made for its process, and checks each request as before. On
+  Kubernetes the setting needs `runtime.kubernetes.agent_secrets`.
 time: 2027-01-01T10:19:55Z
 custom:
   Issue: INFRA-8609

@@ -4,7 +4,7 @@ export const REQUEST_CLOSE_COMMAND = "request-close";
 export const START_STATE_COMMAND = "start-state";
 
 const NEEDS =
-  "Only an agent that Legion started can run it: it signs the request with the key of its own process.\nRequires LEGION_DAEMON_URL and AGENT_SECRETS_KEY_DIR, which the launcher sets.";
+  "Only an agent that Legion started can run it: it signs the request with the key of its own process.\nRequires LEGION_DAEMON_URL, and LEGION_PROCESS_KEY_FILE or AGENT_SECRETS_KEY_DIR. Legion sets them.";
 
 export const ARCHITECT_COMMANDS = [
   {
