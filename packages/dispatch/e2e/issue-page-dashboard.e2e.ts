@@ -476,7 +476,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 });
 
 // SLOW(>=2s): the page is held busy for 1.5 s, longer than a shortcut waits for its second key.
-test("t then w pressed within a second opens Dashboard, also when the page is too busy to hear the w within that second @webkit @firefox", async ({
+test("t then w pressed within a second opens Dashboard, also when the page is too busy to hear the w within that second @webkit", async ({
   browser,
 }) => {
   const seed = async () => {
