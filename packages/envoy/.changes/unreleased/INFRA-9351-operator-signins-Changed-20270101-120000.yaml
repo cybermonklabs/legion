@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The operator's entry of `BROKER_NATS_SERVICES` may list a person's sign-ins on their machines and end
+  one (`GET /v1/person-signins`, `POST /v1/person-signins/{id}/revoke`), so that somebody can do it while
+  Dispatch is away. It presents the platform token that the other routes of the operator take. The audit
+  record and the log name the operator as the one who ended the sign-in, `operator:<account>` in the
+  audit. Dispatch's calls, and the refusals of every other caller, are as before, but while the issuer
+  of a token for a NATS audience cannot be read, these two routes answer 503 `ISSUER_UNAVAILABLE` and
+  not 401. A machine whose sign-in was ended now reads "ada@example.com's sign-in on this machine was
+  revoked" when it next asks for a token, and no longer that the person revoked it.
+time: 2027-01-01T12:00:00Z
+custom:
+    Issue: INFRA-9351

@@ -315,7 +315,8 @@ the machine login that made it. From the moment the lease lapses, its next renew
 The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
 run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
-An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
+An end a person makes, revoking the machine login or their sign-in on a box, or the operator makes of
+such a sign-in, revokes every grant
 the enrollment held and cancels every request it still had pending, so those leave the approver's
 Inbox and an approval can never land on a session that is gone.
 An end of the box leaves both where they are: when the enrollment names a session, records the
@@ -3772,7 +3773,8 @@ token's `subject`, the `pod_uid` the token is bound to when it is, the URL of th
 signed a Kubernetes token, the login's `key_thumbprint`, the credential's `expires_at` and the
 token's own `token_expires_at`). Each row names its actor:
 `human:<email>` for a decision a person made on the broker's approval page or a change Dispatch
-made for its signed-in person, `session:<enrollment id>` for
+made for its signed-in person, `operator:<account>` for a person's sign-in that
+[the operator ended](/legion/broker/operate/#end-a-persons-sign-in-while-dispatch-is-away), `session:<enrollment id>` for
 a session's own, `launcher:<credential id>` for one
 a machine login made under its own credential, a person's revoke from their machine and a
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No
