@@ -409,7 +409,7 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(bus.MsgIDKey(item), holder) {
+	if seen != nil && seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -2025,7 +2025,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			if removed != nil {
 				if err := removed(ctx, sessionID, removalChangedRow(removal)); err != nil {
-					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+					writeStoreError(ctx, w, release.FailedAtRow(nil, err), http.StatusServiceUnavailable)
 					return
 				}
 			}
@@ -2462,7 +2462,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			if err == nil && tries.replaced != "" {
 				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
 			}
-			if away, ok := awayOf(err); ok {
+			if away, ok := awayOf(d.roleRuleOf(r).FailedAtRow(err, body.Role)); ok {
 				writeRoleAway(w, away, roleActClaim)
 				return
 			}
@@ -3443,7 +3443,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		warnings := make([]string, 0)
 		for _, topic := range requested {
 			if bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) {
-				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 					topic, contracts.LegacyAgentSubject(body.SessionID)))
 				continue
 			}
@@ -3877,7 +3877,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if errors.Is(err, store.ErrInterestPlanConflict) {
 				cause = refusal.InterestPlanConflict
 			}
-			refusals.writeStoreError(ctx, w, r, cause, err, http.StatusServiceUnavailable)
+			refusals.writeStoreError(ctx, w, r, cause, hold.roleRule().FailedAtRow(err), http.StatusServiceUnavailable)
 		}
 		answerRefusal := func(refusal *deliveryRefusal) {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4258,8 +4258,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: []string{}})
 			return
 		}
-		projects, edge := heldProjects(r)
-		rule := requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
+		rule := d.roleRuleOf(r)
 		epochs, statedNames := statedEpochs(body.HolderEpochs)
 		if err := epochs.JudgeableBy(rule); err != nil {
 			writePrivateHoldError(w, err)
@@ -4284,7 +4283,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			d.beforeUnsubscribeAnswer(body.SessionID)
 		}
 		if err != nil {
-			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			writeStoreError(ctx, w, release.FailedAtRow(body.Topics, err), http.StatusServiceUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removal.Removed, RoleRefusals: roleEffectRefusals(removal.Superseded, statedNames)})

@@ -34,7 +34,6 @@ const (
 	triesPerServer = 5
 	redialWait     = time.Second
 	redialPause    = 30 * time.Second
-	hublessPause   = 2 * time.Second
 )
 
 // Options are the hub and what the closer asks of it.
@@ -49,7 +48,8 @@ const (
 // session, that has no label was let in without one and belongs to every row.
 //
 // SignedIn is told the server of each connection that the closer keeps, and of none that it closes at
-// once since it has one there.
+// once since it has one there. Unnamed is told the name of each server that let the closer in and that
+// Servers lacks, once for each name.
 //
 // Cut is told how each request to end a connection went: once its server has answered, or has given no
 // answer for 5 seconds. A connection is asked for again only where a later list still holds it. Cut is
@@ -61,14 +61,16 @@ type Options struct {
 	Services []string
 	Clock    clock.Clock
 	SignedIn func(server string)
+	Unnamed  func(server string)
 	Cut      func(Cut)
 }
 
 // Closer holds a connection to each server of the hub while Run runs, and looks over them.
 type Closer struct {
-	o    Options
-	lost chan struct{}
-	work sync.WaitGroup
+	o       Options
+	lost    chan struct{}
+	unnamed map[string]bool
+	work    sync.WaitGroup
 
 	mu      sync.Mutex
 	held    map[string]*nats.Conn
@@ -89,7 +91,7 @@ func New(o Options) (*Closer, error) {
 			return nil, fmt.Errorf("closer: the servers %q hold an empty name or one twice", o.Servers)
 		}
 	}
-	return &Closer{o: o, lost: make(chan struct{}, 1), held: map[string]*nats.Conn{}, kicks: map[connectionID]time.Time{}}, nil
+	return &Closer{o: o, lost: make(chan struct{}, 1), unnamed: map[string]bool{}, held: map[string]*nats.Conn{}, kicks: map[connectionID]time.Time{}}, nil
 }
 
 // Run holds a connection to each server until ctx ends. It dials the hub until each server has one,
@@ -99,10 +101,14 @@ func New(o Options) (*Closer, error) {
 //
 // The first pause is a second, also after a loss, since a broker that has just started refuses each
 // sign-in at once. Each next one is twice as long, up to half a minute while the closer holds a
-// connection, over which Look reaches each other server too. While it holds none, nothing is cut, and a
-// hub that is back has to be rid of an ended connection within ten seconds. Of these a dial that hangs as
-// the hub comes back takes two, the wait and the pause three, the next dial up to two and the time until
-// the next look two, so a pause is then never longer than two.
+// connection, over which Look reaches each other server too.
+//
+// While it holds none, the first dial that fails ends the tries and each pause is a second, so a hub that
+// refuses the closer is asked once in two seconds. Nothing is cut then, and a hub that takes sign-ins
+// again has to be rid of an ended connection within ten seconds. A dial has two seconds to open its
+// connection and two more to sign in. One that is under way at that moment can fail in the half that it is
+// in alone, so within two seconds. The wait and the pause take two, the next dial less than four and the
+// time until the next look two at most: together less than ten.
 func (c *Closer) Run(ctx context.Context) {
 	defer c.end()
 	pause := redialWait
@@ -111,7 +117,9 @@ func (c *Closer) Run(ctx context.Context) {
 			if ctx.Err() != nil || len(c.unheld()) == 0 {
 				break
 			}
-			c.dial()
+			if err := c.dial(); err != nil && len(c.unheld()) == len(c.o.Servers) {
+				break
+			}
 		}
 		if c.o.Clock.Sleep(ctx, redialWait) != nil {
 			return
@@ -124,7 +132,7 @@ func (c *Closer) awaitRedial(ctx context.Context, pause time.Duration) (next tim
 	var over <-chan time.Time
 	if unheld := len(c.unheld()); unheld > 0 {
 		if unheld == len(c.o.Servers) {
-			pause = min(pause, hublessPause)
+			pause = redialWait
 		}
 		timer := c.o.Clock.NewTimer(pause)
 		defer timer.Stop()
@@ -139,25 +147,32 @@ func (c *Closer) awaitRedial(ctx context.Context, pause time.Duration) (next tim
 	return redialWait
 }
 
-func (c *Closer) dial() {
+func (c *Closer) dial() error {
 	conn, err := natsconn.Connect(c.o.URL, append(slices.Clip(c.o.Login), nats.NoReconnect(), nats.ClosedHandler(c.drop))...)
 	c.mu.Lock()
 	c.dialErr = err
 	if err != nil {
 		c.mu.Unlock()
-		return
+		return err
 	}
 	name := conn.ConnectedServerName()
-	wanted := slices.Contains(c.o.Servers, name) && c.held[name] == nil
-	if wanted {
+	named := slices.Contains(c.o.Servers, name)
+	kept := named && c.held[name] == nil
+	if kept {
 		c.held[name] = conn
 	}
 	c.mu.Unlock()
-	if !wanted {
-		conn.Close()
-		return
+	if kept {
+		c.o.SignedIn(name)
+		return nil
 	}
-	c.o.SignedIn(name)
+	conn.Close()
+	// A connection that its server has ended by now tells no name.
+	if name != "" && !named && !c.unnamed[name] {
+		c.unnamed[name] = true
+		c.o.Unnamed(name)
+	}
+	return nil
 }
 
 func (c *Closer) drop(conn *nats.Conn) {
