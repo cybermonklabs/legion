@@ -7477,6 +7477,7 @@ function installAgentStream(
       whole
     );
     if (replace && !announced) ring.publishReplacement(subject);
+    if (vars.agentStreamTurn?.session !== session) ring.turnEnded(subject);
   };
 
   const refreshAgentStreamBranch = (
@@ -8036,6 +8037,7 @@ function installAgentStream(
     if (turn === undefined) return;
     vars.agentStreamTurn = undefined;
     agentStreamWork.turnEnded();
+    agentStreams.get(turn.session)?.turnEnded(agentStreamFramesSubject(turn.session));
     if (!vars.shuttingDown) publishAgentStreamTurn(turn.session);
     if (turn.stop === undefined) return;
     turn.stop.hasEnded = true;
