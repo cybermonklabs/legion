@@ -1,5 +1,8 @@
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
+import { frontmatter } from "micromark-extension-frontmatter";
 
 import type { Result } from "../../../web/src/api/paths";
 import type {
@@ -16,12 +19,13 @@ import {
   getEndpoint,
   jsonBody,
   named,
+  refusal,
   singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
 import { closeWithdrawal, scenarioIssue } from "../issue-state";
-import { type AskThread, canonicalLogin, type ThreadReply, type World } from "../world";
+import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
 export function tree(text: string) {
@@ -58,11 +62,10 @@ function previewLine(body: string): string {
 
 const readMarks = new WeakMap<World, Map<string, string>>();
 
-const posted = new WeakMap<World, Map<string, ThreadReply[]>>();
 const postedReplies = new WeakSet<ThreadReply>();
 
 export function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
-  const added = posted.get(world)?.get(thread.id);
+  const added = replyStore(world).get(thread.id);
   if (added === undefined) return thread.replies;
   return [...thread.replies, ...added].sort((left, right) => compareTimestamps(left.at, right.at));
 }
@@ -310,7 +313,7 @@ export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
     referenced_by_count: _count,
     ...ask
   } = detail(thread, world).ask;
-  const last = thread.replies.at(-1);
+  const last = repliesOf(world, thread).at(-1);
   return {
     ...ask,
     last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
@@ -463,6 +466,39 @@ export const threadReadMark: Endpoint = {
   path: "/api/v1/me/threads/{id}/read",
 };
 
+type MarkdownBlock = {
+  readonly type: string;
+  readonly children?: readonly MarkdownBlock[];
+  readonly position?: {
+    readonly start: { readonly offset?: number };
+    readonly end: { readonly offset?: number };
+  };
+};
+
+const ASK_OPENER = /^(?:[ \t]*>[ \t]?)*[ \t]*:{3,}ask(?:\[[^\]\n]*\])?(?:\{[^}\n]*\})?[ \t]*$/mu;
+
+function holdsAskBlock(text: string): boolean {
+  if (!text.includes(":::")) return false;
+  const source = text.replace(/^\uFEFF/u, "");
+  const pending: MarkdownBlock[] = [
+    fromMarkdown(source, {
+      extensions: [frontmatter(["yaml"])],
+      mdastExtensions: [frontmatterFromMarkdown(["yaml"])],
+    }),
+  ];
+  for (let block = pending.pop(); block !== undefined; block = pending.pop()) {
+    if (block.type === "paragraph") {
+      const start = block.position?.start.offset;
+      const end = block.position?.end.offset;
+      if (start !== undefined && end !== undefined && ASK_OPENER.test(source.slice(start, end))) {
+        return true;
+      }
+    }
+    for (const child of block.children ?? []) pending.push(child);
+  }
+  return false;
+}
+
 export const askReply: Endpoint = {
   answer: (world, ask) => {
     const { key } = named(askReply, ask);
@@ -480,15 +516,22 @@ export const askReply: Endpoint = {
     if (typeof body !== "string" || body.trim() === "") {
       throw new UnmodelledRequest("expected a body with text");
     }
+    const text = body.replace(/\r\n?/gu, "\n");
+    if (holdsAskBlock(text)) {
+      return refusal(
+        "DECISION_BLOCK_IN_BODY",
+        "A reply cannot hold an ask block. Open an ask in the issue’s document or with `dispatch ask`. To show an example, put it in a fenced code block.",
+        400
+      );
+    }
     const given: ThreadReply = {
       at: new Date().toISOString(),
       author: { id: world.signedInAs.login, kind: "user" },
-      body: body.replace(/\r\n?/gu, "\n"),
+      body: text,
       id: crypto.randomUUID(),
     };
     postedReplies.add(given);
-    const replies = posted.get(world) ?? new Map<string, ThreadReply[]>();
-    posted.set(world, replies);
+    const replies = replyStore(world);
     replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
     const answer: Result<"/api/v1/issues/{key}/comments", "post"> = reply(thread, given);
     return answers(answer, 201);

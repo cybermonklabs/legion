@@ -615,6 +615,91 @@ test("the asks read lists an issue's questions oldest first, each last reply as 
   expect(await report(running)).toEqual({ checked: 9, offContract: [], unanswered: [] });
 });
 
+const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
+const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
+const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";
+
+async function leaseReplies(running: Fake, login: string) {
+  const response = await call(running, "GET", LEASE_DETAIL, { login });
+  expect(response.status).toBe(200);
+  const detail = response.body as Result<"/api/v1/asks/{id}", "get">;
+  expect(detail.ask).toMatchObject({ id: LEASE_ASK, issue_key: "CORE-12", state: "answered" });
+  if (!Array.isArray(detail.replies)) throw new Error("the fixture ask returned no reply list");
+  return detail.replies;
+}
+
+async function postLeaseReply(running: Fake, login: string, body: string) {
+  const write = await call(running, "POST", LEASE_REPLIES, {
+    login,
+    body: { ask_id: LEASE_ASK, body },
+  });
+  expect(write.status).toBe(201);
+  const saved = write.body as Result<"/api/v1/issues/{key}/comments", "post">;
+  expect(saved).toMatchObject({ author: { id: login, kind: "user" }, body });
+  return saved;
+}
+
+test("the installed reply refuses an ask block without storing it and accepts a fenced example", async () => {
+  const { running } = shell();
+  const before = await leaseReplies(running, "alice");
+  const block = ":::ask\nShip now?\n:::";
+  const refused = await call(running, "POST", LEASE_REPLIES, {
+    body: { ask_id: LEASE_ASK, body: `This must stay unsaved.\n\n${block}` },
+    key: "native-ask-block",
+  });
+  expect(refused.status).toBe(400);
+  expect(refused.body).toMatchObject({ code: "DECISION_BLOCK_IN_BODY" });
+  expect(await leaseReplies(running, "alice")).toEqual(before);
+
+  const example = `Example only.\n\n~~~markdown\n${block}\n~~~`;
+  const saved = await postLeaseReply(running, "alice", example);
+  expect((await leaseReplies(running, "alice")).at(-1)).toMatchObject({
+    id: saved.id,
+    body: example,
+  });
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test("the installed reply is visible to another reader of the same ask", async () => {
+  const { running } = shell();
+  const before = await leaseReplies(running, "bob");
+  const saved = await postLeaseReply(running, "alice", "A reply for the next reader.");
+  const after = await leaseReplies(running, "bob");
+  expect(after.slice(0, -1)).toEqual(before);
+  expect(after.at(-1)).toMatchObject({ id: saved.id, body: saved.body, author: saved.author });
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test("the installed reply does not reach a separate fake started with the same world", async () => {
+  const scenario = shellScenario();
+  const first = fake(scenario.endpoints, scenario.world);
+  const second = fake(scenario.endpoints, scenario.world);
+  const before = await leaseReplies(second, "alice");
+  const saved = await postLeaseReply(first, "alice", "A reply for the first fake only.");
+  expect((await leaseReplies(first, "alice")).at(-1)).toMatchObject({ id: saved.id });
+  expect(await leaseReplies(second, "alice")).toEqual(before);
+  expect(await leaseReplies(second, "bob")).toEqual(before);
+});
+
+test("the installed reply gives each reader the saved author and time in last_reply", async () => {
+  const { running } = shell();
+  const saved = await postLeaseReply(running, "alice", "The newest reply.");
+  for (const login of ["alice", "bob"]) {
+    for (const suffix of ["", "?state=answered"]) {
+      const response = await call(running, "GET", `/api/v1/issues/CORE-12/asks${suffix}`, {
+        login,
+      });
+      expect(response.status).toBe(200);
+      const rows = response.body as IssueAskRow[];
+      expect(rows.find((ask) => ask.id === LEASE_ASK)?.last_reply).toEqual({
+        author: saved.author,
+        created_at: saved.created_at,
+      });
+    }
+  }
+  expect((await report(running)).offContract).toEqual([]);
+});
+
 test("the asks read refuses a state, a document and include_issue_open as Dispatch refuses them, in its order", async () => {
   const running = twoQuestions();
   const path = "/api/v1/issues/CORE-21/asks?";
