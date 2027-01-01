@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -30,6 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).createPriorityV2,
 		Resource: "priorities", Kind: routing.KindCollection, Key: "{id}",
 		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: createPriorityInput{}},
+		Going:       goingapi.Declared{People: []string{"owner"}, Row: "Add a priority", Words: map[string]string{"id": "key"}, Example: "create a priority called offline mode"},
 		Shape:       core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
 		Scope:       routing.ScopeDeployment,
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},

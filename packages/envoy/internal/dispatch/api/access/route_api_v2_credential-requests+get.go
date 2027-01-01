@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -33,6 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing waiting.",
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: routing.KindCollection, Key: "{id}",
+		Going:       goingapi.Declared{LeftOut: "it lists credential requests, and the bar reads no credential"},
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: BrokerRefusalAnswers(brokerPendingCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerPendingCall)...),

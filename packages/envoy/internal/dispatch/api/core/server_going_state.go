@@ -5,10 +5,13 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 type ServerGoingState struct {
 	GoingV2            GoingCatalogue       `json:"-" dispatch:"private"`
+	GoingAPI           goingapi.Catalogue   `json:"-" dispatch:"private"`
+	GoingMounts        map[[2]string]bool   `json:"-" dispatch:"private"`
 	GoingRunEvents     *GoingRunEventSignal `json:"-" dispatch:"private"`
 	AgentReads         http.Handler         `json:"-" dispatch:"private"`
 	AgentListeners     duty.Work            `json:"-" dispatch:"private"`

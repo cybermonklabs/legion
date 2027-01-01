@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -22,6 +23,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing, and the write appends no event. A requirement points at the constraint through POST " +
 			"/api/v2/issues/{key}/nodes/{id}/pointers (constrained_by). Answers 201 with the constraint as GET " +
 			"/api/v2/issues/{key}/constraints lists it.",
+		Going: goingapi.Declared{
+			Row: "Record an outside constraint on", Example: "record a constraint: checkout latency measured 900 ms at p95 on the staging load test",
+			Words: map[string]string{
+				"standard": "standard", "reference": "reference", "measurement": "measurement", "value": "measured value",
+				"taken_where": "place of measurement",
+			},
+		},
 		Handler:  (&Server{Server: s}).writeConstraintV2,
 		Resource: "constraints", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: constraintInput{}},

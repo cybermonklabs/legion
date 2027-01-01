@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -21,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no broker. Needs the person scope.",
 		Handler:  Of(s).GetCredentialCapabilities,
 		Resource: "credential-broker", Kind: routing.KindSingleton,
+		Going:       goingapi.Declared{LeftOut: "it tells the credential pages what the secrets broker serves, and the bar reads no credential"},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: CredentialCapabilities{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
 		RefusalForm: routing.RefusalProblem,

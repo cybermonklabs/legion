@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -26,6 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ApproveOnly:       true,
 		Scope:             routing.ScopeDeployment,
 		Refusals:          BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, BrokerLookupCall),
+		Going:             goingapi.Declared{Own: goingapi.OwnAccess},
 		RefusalForm:       routing.RefusalProblem,
 	}
 })

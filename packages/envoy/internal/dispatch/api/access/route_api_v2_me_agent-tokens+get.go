@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -23,6 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  (&Server{Server: s}).listAgentTokensV2,
 		Resource: "agent-tokens", Kind: routing.KindCollection, Key: "{id}",
+		Going:       goingapi.Declared{LeftOut: "it lists the person's own agent tokens, and the bar reads no credential"},
 		Query:       agentTokensV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.AgentToken]{}},
 		Refusals:    core.ListRefusals(),

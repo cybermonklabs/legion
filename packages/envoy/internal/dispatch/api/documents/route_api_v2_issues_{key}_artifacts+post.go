@@ -5,6 +5,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -20,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. " +
 			"An issue that does not exist when the upload reads it after the body, before the upload takes the issue's " +
 			"owner lock, is answered 404 NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Upload a document to", Words: goingUploadWords, Leaves: goingapi.LeavesMade, Example: "attach a design doc to this issue with the API outline"},
 		Recovery: core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadIssueArtifactV2, Replay: Of(s).ReplayUpload(Of(s).ReplayedUploadV2), KeepsAnswer: true}.On(s),
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyUpload, Type: documentkit.JsonArtifactUpload{}},

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -33,12 +34,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue that does not exist, and one the caller may not see, are the same 404 ISSUE_NOT_FOUND. A refused write stores " +
 			"nothing. The write appends no event but one node.changed of the issue for a requirement or a check. Answers 200 " +
 			"{node: {address, kind, state, visibility}, previous}, previous the state it held before.",
+		Going:    goingapi.Declared{Row: "Change the state of", Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}"}, Words: map[string]string{"id": "part", "state": "state"}, Example: "settle the proposed finding about the reset token"},
 		Handler:  (&Server{Server: s}).putNodeStateV2,
 		Resource: "state", Kind: routing.KindState,
-		GoingExempt: core.GoingWriteLeftOutToolCall,
-		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: nodeStateV2Input{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: nodeStateWritten{}},
-		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: nodeStateV2Input{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: nodeStateWritten{}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
 			return withholdsStoredNodeState(s, r, stored)
 		},

@@ -603,7 +603,7 @@ func TestAReaderWhoMayNotReadEveryProjectGetsTheTotalOfAConditionFromTheRead(t *
 			if answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response); answer.Total != total || len(answer.Results) != total {
 				t.Errorf("%s, %s: the total is %d of %d results, want %d", moment, text, answer.Total, len(answer.Results), total)
 			}
-			record := oneSearchRecord(t, database, "id = $1::uuid", id)
+			record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
 			if slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepCountForTest) {
 				t.Errorf("%s, %s: the search took the steps %v, want no count of its own", moment, text, searchStepNames(record.Steps))
 			}

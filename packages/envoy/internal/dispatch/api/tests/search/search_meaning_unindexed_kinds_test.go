@@ -104,7 +104,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 				}
 			}
 			api.ServerDetachedForTest(w.served).Wait()
-			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
+			if record := testserver.OneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
 				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape)
 			}
 		})
@@ -229,7 +229,7 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 		t.Errorf("%s answered %v, degraded %q, want %v marked %q", target, answer.hits, answer.degraded, want, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
+	if record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.record); core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
 		t.Errorf("%s records the fallback reason %q, want %q", target, core.DerefForTest(record.FallbackReason), searchkit.SearchFallbackEmbedTimeoutForTest)
 	}
 }
@@ -304,7 +304,7 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 							}
 						}
 						api.ServerDetachedForTest(configuration.served).Wait()
-						record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record)
+						record := testserver.OneSearchRecord(t, w.database, "id = $1::uuid", answer.record)
 						if record.Shape != searchkit.SearchShapeKeywordForTest || record.KeywordsOnly || record.FallbackReason != nil {
 							t.Errorf("%s records shape %q, keywords_only %t and fallback %v, want an unmarked implicit keyword search",
 								target, record.Shape, record.KeywordsOnly, record.FallbackReason)
@@ -340,7 +340,7 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 		}
 	}
 	api.ServerDetachedForTest(w.served).Wait()
-	if record := oneSearchRecord(t, w.database, "id = $1::uuid", mixed.SearchID); record.Shape != searchkit.SearchShapeMeaningAsOfForTest {
+	if record := testserver.OneSearchRecord(t, w.database, "id = $1::uuid", mixed.SearchID); record.Shape != searchkit.SearchShapeMeaningAsOfForTest {
 		t.Errorf("the mixed-kind control records shape %q, want %q", record.Shape, searchkit.SearchShapeMeaningAsOfForTest)
 	}
 
@@ -351,7 +351,7 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 			absent.hits, absent.degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	api.ServerDetachedForTest(withoutServer).Wait()
-	if record := oneSearchRecord(t, w.database, "id = $1::uuid", absent.record); record.Shape != searchkit.SearchShapeKeywordDegradedForTest {
+	if record := testserver.OneSearchRecord(t, w.database, "id = $1::uuid", absent.record); record.Shape != searchkit.SearchShapeKeywordDegradedForTest {
 		t.Errorf("the absent-embedder mixed-kind control records shape %q, want %q", record.Shape, searchkit.SearchShapeKeywordDegradedForTest)
 	}
 

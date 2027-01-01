@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -23,6 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueCommentsV2,
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
+		Going:    goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body"},
 		Query:    issueCommentsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),

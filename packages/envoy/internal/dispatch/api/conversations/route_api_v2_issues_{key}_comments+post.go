@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -36,6 +37,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Delegation: routing.DelegationIssueComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body", "edited_at"},
+			Held: map[string]goingapi.Undo{"suggestion": {Method: http.MethodPut, Pattern: "/comments/{id}/state", Body: map[string]any{"state": "rejected"},
+				Compare: []string{"body", "edited_at", "suggestion"}}}},
+			Records: map[string]string{"reply_to": "GET /issues/{key}/comments", "ask_id": "GET /issues/{key}/asks"}, Row: "Comment on", Words: core.GoingCommentWords, Example: "add a comment that the fix is on staging"},
 		Refusals: conversationkit.CommentWriteRefusals(
 			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
 			documentkit.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal, commentDocumentMissingRefusal, core.AnchorBlockChangedRefusal,

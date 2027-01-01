@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -26,6 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:workflow-import-continuation",
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal)...),
+		Going: goingapi.Declared{LeftOut: "only the issue's daemon may write it"},
 	}
 })
 

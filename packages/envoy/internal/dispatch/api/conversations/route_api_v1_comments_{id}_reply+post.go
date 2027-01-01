@@ -41,7 +41,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).replyComment(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
 	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 		(&Server{Server: s}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
 	},

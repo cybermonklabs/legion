@@ -16,7 +16,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).postFileRoundTrip(arg0, arg1)
 	},
-	GoingExempt:    core.GoingWriteNoToolYet,
 	BodyLimit:      FileRoundTripBodyLimit,
 	Successor:      core.SuccessorIs(http.MethodPost, "/markdown-file-round-trips"),
 	WriteClass:     routing.ScopeNoWrite,

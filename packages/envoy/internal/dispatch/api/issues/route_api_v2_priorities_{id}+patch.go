@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -38,6 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).patchPriorityV2,
 		Resource: "priorities", Kind: routing.KindItem, Key: "{id}",
 		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: patchPriorityInput{}},
+		Going:       goingapi.Declared{People: []string{"owner"}, Row: "Change", Example: "rename the search priority to fast search"},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
 		Scope:       routing.ScopeDeployment,
 		IDs:         &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},

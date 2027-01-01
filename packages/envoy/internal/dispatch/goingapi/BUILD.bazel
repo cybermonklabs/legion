@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "goingapi",
+    srcs = [
+        "bare.go",
+        "call.go",
+        "catalogue.go",
+        "schema.go",
+        "values.go",
+        "words.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/goingapi",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
+
+go_test(
+    name = "goingapi_test",
+    srcs = [
+        "bare_test.go",
+        "call_test.go",
+        "values_test.go",
+        "words_test.go",
+    ],
+    embed = [":goingapi"],
+)

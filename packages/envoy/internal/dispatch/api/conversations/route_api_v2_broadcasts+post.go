@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -34,5 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},
+		Going: goingapi.Declared{Own: goingapi.OwnBroadcast, Row: "Send a message to several agent sessions", Words: goingMessageWords, Leaves: goingapi.LeavesSent, Example: "tell every agent session to pause for the release"},
 	}
 })

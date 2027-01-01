@@ -16,10 +16,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).settleNode(arg0, arg1)
 	},
-	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/nodes/{id}/state"),
-	GoingExempt: core.GoingWriteLeftOutToolCall,
-	WriteClass:  routing.ScopeProject,
-	ID:          &routing.IDRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
+	Successor:  core.SuccessorIs(http.MethodPut, "/issues/{key}/nodes/{id}/state"),
+	WriteClass: routing.ScopeProject,
+	ID:         &routing.IDRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: nodeStateWritten{}, Request: core.ActorInput{}, OptionalRequest: true,
 		Refusals: []routing.StatusBody{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},

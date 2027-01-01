@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -23,6 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_ROLE_NAME, the issue's spec 400 ARTIFACT_PRIMARY, an artifact that is no " +
 			"document 400 ARTIFACT_KIND_MISMATCH, a name that is empty or too long 400 INVALID_ARTIFACT, a closed issue's " +
 			"document 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Rename", Example: "rename the design doc to API design"},
 		Handler:  (&Server{Server: s}).renameArtifactV2,
 		Resource: "artifacts", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: renameArtifactInput{}},

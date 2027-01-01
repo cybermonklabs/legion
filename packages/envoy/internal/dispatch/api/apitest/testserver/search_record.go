@@ -85,6 +85,15 @@ func SearchRecordsWhere(t *testing.T, database *store.Store, where string, args 
 	return records
 }
 
+func OneSearchRecord(t *testing.T, database *store.Store, where string, args ...any) StoredSearchRecord {
+	t.Helper()
+	records := SearchRecordsWhere(t, database, where, args...)
+	if len(records) != 1 {
+		t.Fatalf("the search records where %s %v are %d, want one: %+v", where, args, len(records), records)
+	}
+	return records[0]
+}
+
 type ScriptedAnswerer struct {
 	Searches  map[string][]string
 	Deadlines map[string]*apitest.HeldDeadline

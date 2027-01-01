@@ -197,7 +197,7 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 	events := w.trace.Recorded()[mark:]
 	w.requireBranch(t, arm, events)
 	api.ServerDetachedForTest(w.Served).Wait()
-	record := oneSearchRecord(t, w.Database, "id = $1::uuid", apitest.SearchIDOf(t, target, response))
+	record := testserver.OneSearchRecord(t, w.Database, "id = $1::uuid", apitest.SearchIDOf(t, target, response))
 	if record.Shape != arm.shape || answer.Degraded != arm.degraded {
 		t.Errorf("%s ran shape %q, degraded=%q; want shape %q, degraded=%q",
 			target, record.Shape, answer.Degraded, arm.shape, arm.degraded)

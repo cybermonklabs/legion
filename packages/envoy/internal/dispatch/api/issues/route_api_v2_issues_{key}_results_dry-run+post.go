@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -28,5 +29,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals:    checkResultRefusals(),
 		RefusalForm: routing.RefusalProblem,
+		Going:       goingapi.Declared{LeftOut: "it is the dry run of a result's record and changes nothing"},
 	}
 })

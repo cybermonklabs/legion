@@ -19,10 +19,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putDocumentRead(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=document"),
-	WriteClass:  routing.ScopeSession,
-	ID:          &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Successor:  core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=document"),
+	WriteClass: routing.ScopeSession,
+	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.DocumentRead{}, Request: documentReadInput{},
 	},

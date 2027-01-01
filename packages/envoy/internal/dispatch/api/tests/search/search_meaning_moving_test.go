@@ -108,7 +108,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 				Degraded string `json:"degraded"`
 			}](t, response)
 			answers[index] = answer{body, mark.Degraded}
-			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
+			shape := testserver.OneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
 			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
 				if shape != searchkit.SearchShapeNoneForTest {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, searchkit.SearchShapeNoneForTest)

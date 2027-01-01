@@ -20,7 +20,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).createAgentToken(arg0, arg1)
 	},
-	GoingExempt:       core.GoingWriteNoToolYet,
 	CreatesCredential: true,
 	AnswerHoldsSecret: true,
 	Successor:         core.SuccessorIs(http.MethodPost, "/me/agent-tokens"),

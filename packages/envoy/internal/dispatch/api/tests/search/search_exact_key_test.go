@@ -76,7 +76,7 @@ func searchForIssueKey(t *testing.T, w *searchAtCutWorld, login, path string, qu
 	delete(answer.whole, "search_id")
 	delete(answer.whole, "took_ms")
 	api.ServerDetachedForTest(w.served).Wait()
-	answer.record = oneSearchRecord(t, w.database, "id = $1::uuid", id)
+	answer.record = testserver.OneSearchRecord(t, w.database, "id = $1::uuid", id)
 	return answer
 }
 

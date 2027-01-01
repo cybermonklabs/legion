@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -65,5 +66,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
 			core.RetiredDecisionsWrittenRefusal,
 		)...),
+		Going: goingapi.Declared{Row: "Set the state of", Arms: []goingapi.Arm{
+			{Value: "accepted", Own: goingapi.OwnReview, Example: "accept the suggestion about the timeout"}, {Value: "open", Example: "reopen the thread about caching"},
+			{Value: "rejected", Own: goingapi.OwnReview, Example: "reject the suggested wording in the spec"}, {Value: "resolved", Example: "mark the thread on the export limits as resolved"},
+		}},
 	}
 })

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -28,6 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message the caller may not " +
 			"read: one of a project it does not read, or a message of a conversation with no issue that the " +
 			"conversation's rule does not let it read.",
+		Going:    goingapi.Declared{Row: "Delete", Example: "delete the message I posted by mistake"},
 		Handler:  (&Server{Server: s}).deleteMessageV2,
 		Resource: "messages", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},

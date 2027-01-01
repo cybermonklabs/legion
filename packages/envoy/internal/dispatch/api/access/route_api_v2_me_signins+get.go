@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -20,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. Needs the person scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listSignInsV2,
 		Resource: "signins", Kind: routing.KindCollection, Key: "{id}",
+		Going:       goingapi.Declared{LeftOut: "it lists the person's own sign-ins, and the bar reads no sign-in"},
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: BrokerRefusalAnswers(brokerSignInsCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerSignInsCall)...),

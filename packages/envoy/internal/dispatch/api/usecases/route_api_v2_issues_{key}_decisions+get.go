@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -51,6 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the issue's spec, each with every link it holds, and an issue with no spec answers none; it changes neither " +
 			"document nor open_questions. " +
 			"index_owed names the documents whose block index is behind, as GET /api/v1/issues/{key}/decisions answers it. 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Of: "/issues/{key}/decisions/{block_id}", Noun: "decision", Label: "heading"},
 		Handler:  (&Server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
 		Query:    apiissues.IssueDecisionsV2Query{},

@@ -47,7 +47,7 @@ type asOfSyntheticCounts struct {
 	messageWindows, askWindows                            int
 }
 
-func (c *asOfSyntheticCounts) all() []*int {
+func (c *asOfSyntheticCounts) All() []*int {
 	return []*int{
 		&c.projects, &c.issues, &c.documents, &c.files, &c.images, &c.versions, &c.versionedDocuments,
 		&c.issueComments, &c.documentComments, &c.messages, &c.messageAnswers,
@@ -64,7 +64,7 @@ func (c asOfSyntheticCounts) Events() int {
 }
 
 func (c asOfSyntheticCounts) scaled(scale float64) asOfSyntheticCounts {
-	for _, count := range c.all() {
+	for _, count := range c.All() {
 		*count = max(1, int(math.Round(float64(*count)*scale)))
 	}
 	c.versionedDocuments = min(c.versionedDocuments, c.documents+c.issues, c.versions)

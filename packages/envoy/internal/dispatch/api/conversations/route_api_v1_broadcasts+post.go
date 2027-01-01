@@ -16,9 +16,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Recovery: func(s *core.Server) core.RecoveryRoute {
 		return core.RecoverableWrite[core.BroadcastRecovery]{Write: (&Server{Server: s}).CreateBroadcast, Replay: (&Server{Server: s}).replayBroadcast}.On(s)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPost, "/broadcasts"),
-	WriteClass:  routing.ScopeDeployment,
+	Successor:  core.SuccessorIs(http.MethodPost, "/broadcasts"),
+	WriteClass: routing.ScopeDeployment,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: broadcastCreated{}, Request: CreateBroadcastInput{},
 	},

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -27,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Both results stay readable. For branch code checks the link makes the earlier result stop counting at that branch " +
 			"while the later result still counts. Recording the explanation appends result.superseded so Legion can refresh " +
 			"a waiting close check. An identical request by the same reviewer returns the existing explanation.",
+		Going:   goingapi.Declared{Row: "Explain why a result replaces another", Words: map[string]string{"id": "result", "attest_legacy_branches": "legacy branches attested", "supersedes": "replaced result"}, Example: "say the new load test result replaces the old one, which used stale data"},
 		Handler: (&Server{Server: s}).putResultSupersessionV2, Resource: "supersession", Kind: routing.KindSingleton,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredSupersession,
 		Body:                   routing.RequestBody{Kind: routing.BodyJSON, Type: core.CheckResultSupersessionInput{}},

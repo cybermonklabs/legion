@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -25,7 +26,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ARTIFACT_NOT_FOUND. " + core.BlockRangeAnchorDescription + core.CommentQuoteDescription(),
 		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createArtifactCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
-		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
+		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body", "edited_at"},
+			Held: map[string]goingapi.Undo{"suggestion": {Method: http.MethodPut, Pattern: "/comments/{id}/state", Body: map[string]any{"state": "rejected"},
+				Compare: []string{"body", "edited_at", "suggestion"}}}},
+			Records: map[string]string{"reply_to": "GET /artifacts/{id}/comments", "ask_id": "GET /artifacts/{id}/asks"}, Row: "Comment on", Words: core.GoingCommentWords, Example: "leave a comment on the project charter document"},
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Delegation: routing.DelegationDocumentComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,

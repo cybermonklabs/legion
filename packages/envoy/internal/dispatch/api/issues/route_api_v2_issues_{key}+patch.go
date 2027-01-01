@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -117,6 +118,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+		Going:    goingapi.Declared{Kept: goingapi.KeptFields, Auto: true, Row: "Change", Example: "make this P2 and give it to Sam"},
 		Handler:  write,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},

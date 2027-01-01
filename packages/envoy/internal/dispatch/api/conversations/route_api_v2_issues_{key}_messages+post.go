@@ -5,6 +5,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -25,7 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Recovery: core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createIssueMessageV2, Replay: (&Server{Server: s}).replayIssueMessage}.On(s),
 		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
-		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: core.CreateMessageInput{}},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CreateMessageInput{}},
+		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages", "target": "GET /agents"},
+			Prefix: map[string]string{"target": "session:"}, Fills: []string{"target"}, Choices: goingDelivery, Row: "Post a message on",
+			Heading: "Message to {target} on {key} · as {delivery}", Count: "Send message", Words: goingMessageWords, Leaves: goingapi.LeavesSent, Lead: "Ask or tell the agent of one issue something, for words that name the agent with its issue, such as the agent on OPS-5, the maintainer of DEMO-3 or whoever works on this, or that place the message on the issue, such as “on DEMO-3, tell …”", Example: "tell whoever works on this to rebase on main"},
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Delegation: routing.DelegationIssueMessage,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,

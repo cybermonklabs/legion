@@ -118,7 +118,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 				t.Errorf("%s answered %v, want %v: the item whose own window means the query leads its kind", row.target, answer.hits, row.want)
 			}
 			api.ServerDetachedForTest(served).Wait()
-			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
+			record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.record)
 			if record.Shape != searchkit.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
 				t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
 					row.target, record.Shape, searchStepNames(record.Steps), searchkit.SearchShapeMeaningEveryForTest)

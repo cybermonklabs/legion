@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -19,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
 			"the follower; following an ask the session already follows answers the same and writes " +
 			"nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+		Going: goingapi.Declared{Row: "Make an agent session follow", Words: core.GoingFollowWords, Example: "have the reviewer agent follow this ask"},
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().FollowV2(w, r, core.V2Body[core.ActorInput](r).Actor)
 		},

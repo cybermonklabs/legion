@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -22,6 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit, offset}.",
 		Handler:  (&Server{Server: s}).listMarksV2,
 		Resource: "marks", Kind: routing.KindCollection, Key: "{kind}/{id}",
+		Going:    goingapi.Declared{Of: "/me/marks/{kind}/{id}", Noun: "mark", Label: "kind"},
 		Query:    markListV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[MarkV2]{}},
 		Refusals: core.ListRefusals(),

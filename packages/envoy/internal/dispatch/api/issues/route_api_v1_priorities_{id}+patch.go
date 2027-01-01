@@ -19,10 +19,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).patchPriority(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/priorities/{id}"),
-	WriteClass:  routing.ScopeDeployment,
-	ID:          &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+	Successor:  core.SuccessorIs(http.MethodPatch, "/priorities/{id}"),
+	WriteClass: routing.ScopeDeployment,
+	ID:         &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.Priority{}, Request: patchPriorityInput{},
 	},

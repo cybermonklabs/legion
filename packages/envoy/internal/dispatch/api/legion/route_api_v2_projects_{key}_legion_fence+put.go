@@ -34,9 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once " +
 			"it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names " +
 			"another project.",
-		Handler:     requestkit.Of((&Server{Server: s}).Server).PutLegionFence,
-		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
-		Resource:    "fence", Kind: routing.KindSingleton,
+		Handler:  requestkit.Of((&Server{Server: s}).Server).PutLegionFence,
+		Resource: "fence", Kind: routing.KindSingleton,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.PutLegionFenceInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: requestkit.LegionFenceAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,

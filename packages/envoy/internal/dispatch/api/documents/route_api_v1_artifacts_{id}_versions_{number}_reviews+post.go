@@ -18,7 +18,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).createArtifactVersionReview(arg0, arg1)
 	},
-	GoingExempt: goingWriteReview,
 	Successor:   core.SuccessorIs(http.MethodPost, "/artifacts/{id}/reviews"),
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

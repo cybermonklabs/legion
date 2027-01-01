@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -29,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a question it refuses or an under beside an anchor, 400 UNDER_INPUT for an under that names no node of the issue the caller can read, " +
 			"in the same words whatever the cause, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask Sam on this issue whether the API is frozen"},
 		Recovery: core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openIssueAskV2, Replay: (&Server{Server: s}).replayIssueAskV2, KeepsAnswer: true}.On(s),
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskInput{}},

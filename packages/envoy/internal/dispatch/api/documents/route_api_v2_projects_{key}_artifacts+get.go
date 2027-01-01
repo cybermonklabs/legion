@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 	"slices"
 
@@ -33,6 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectArtifactsV2,
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
+		Going: goingapi.Declared{Of: "/artifacts/{id}", Noun: "document", Label: "name"},
 		Query: projectArtifactsV2Query{},
 		List:  V2ArtifactList,
 		Shape: core.RouteShape{

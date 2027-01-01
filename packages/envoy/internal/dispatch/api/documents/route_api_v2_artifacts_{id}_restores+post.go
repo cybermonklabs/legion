@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -14,6 +15,7 @@ var RoutePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.Rou
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight: routing.SightPath,
+		Going: goingapi.Declared{LeftOut: "a restore a person may make is never one the bar reaches: it always refuses"},
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +
 			"409 RESTORE_NOT_AVAILABLE, a live document's included, and changes no mark, ask, version or event. A " +
 			"file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a read-only token " +

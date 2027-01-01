@@ -21,7 +21,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).revokeAgentToken(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodDelete, "/tokens/{id}"),
 	WriteClass:  routing.ScopeSession,
 	ID:          &routing.IDRoute{Reason: "a personal agent token id"},

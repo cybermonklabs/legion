@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -21,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listArtifactCommentsV2,
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
+		Going:       goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body"},
 		Query:       artifactCommentsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		IDs:         documentkit.V2DocumentIDs(),

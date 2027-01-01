@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -44,5 +45,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal,
 		}...)...),
+		Going: goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Lead: "Give your own verdict on a document (approve it, or ask for changes)", Words: map[string]string{"state": "verdict", "version": "version"}, Example: "request changes on the design doc: it misses the error cases"},
 	}
 })

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -27,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"components, and appends architecture.synced or architecture.sync_failed only when the source's state " +
 			"changes. Answers 200 the sources imported in the order they were added: " +
 			architectureSourceText + ". 404 PROJECT_NOT_FOUND for a project that does not exist.",
+		Going:   goingapi.Declared{Row: "Import the architecture sources of", Example: "import the architecture sources of WEB again"},
 		Handler: (&Server{Server: s}).syncArchitectureV2,
 		// A second run finds what the first imported unchanged, and imports the rest.
 		Resumes:  true,

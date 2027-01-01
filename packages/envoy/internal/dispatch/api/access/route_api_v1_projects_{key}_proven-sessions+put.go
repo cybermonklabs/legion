@@ -37,9 +37,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putProjectProvenSessions(arg0, arg1)
 	},
-	GoingExempt: goingWriteProvenSessions,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  routing.ScopeProject,
+	Successor:  core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass: routing.ScopeProject,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.Project{}, Request: core.ActorInput{}, OptionalRequest: true,
 	},

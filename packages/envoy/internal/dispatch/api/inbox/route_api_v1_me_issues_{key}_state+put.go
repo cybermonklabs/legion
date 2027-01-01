@@ -18,9 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putUserState(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=issue", "id={key}"),
-	WriteClass:  routing.ScopeSession,
+	Successor:  core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=issue", "id={key}"),
+	WriteClass: routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.UserIssueState{}, Request: userIssueStateInput{},
 		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: userStateStaleError{}}},

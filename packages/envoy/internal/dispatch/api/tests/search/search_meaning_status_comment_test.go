@@ -100,7 +100,7 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 		apitest.RequireTaken(t, "search comments by meaning", response, http.StatusOK)
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(rig.Served).Wait()
-		if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+		if shape := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Fatalf("the search of %s ran as %q, so no arm over meaning_vectors answered it", who, shape)
 		}
 		if len(answer.Results) != 1 || answer.Results[0].ID != person {
@@ -291,7 +291,7 @@ func TestATotalCountsOnlyTheCommentsItsReaderCanPageTo(t *testing.T) {
 			apitest.RequireTaken(t, "search comments", response, http.StatusOK)
 			answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+			if shape := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 				t.Fatalf("%s: the search of %s ran as %q, so no arm over meaning_vectors answered it", form.name, who, shape)
 			}
 			var ids []string

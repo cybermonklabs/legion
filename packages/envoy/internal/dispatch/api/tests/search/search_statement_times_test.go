@@ -197,7 +197,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 func helpersStepOf(t *testing.T, w *armsWorld, client string) searchkit.SearchStep {
 	t.Helper()
 	api.ServerDetachedForTest(w.served).Wait()
-	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "client = $1", client).ID)
+	record := searchRecordThroughAPI(t, w.handler, testserver.OneSearchRecord(t, w.database, "client = $1", client).ID)
 	at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == "statement_helpers" })
 	if at < 0 || record.Steps[at].Helpers == nil {
 		t.Fatalf("the search records the steps %v, want one that says what its helpers did", searchStepNames(record.Steps))
@@ -416,7 +416,7 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=foghorn&keywords_only=true"+row.filter, "alice", ""))
 				id := apitest.SearchIDOf(t, row.name, response)
 				api.ServerDetachedForTest(served).Wait()
-				record := oneSearchRecord(t, database, "id = $1::uuid", id)
+				record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
 				var names []string
 				for _, step := range record.Steps {
 					if step.Name == "bm25_read" || strings.HasPrefix(step.Name, "statement") {

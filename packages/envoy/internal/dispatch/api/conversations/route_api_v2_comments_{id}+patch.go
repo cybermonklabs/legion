@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -43,6 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: s}).rereadEditedComment(arg0, arg1, arg2, arg3, arg4)
 		},
+		Going: goingapi.Declared{LeftOut: "PUT /api/v2/comments/{id}/body makes the same edit over the body its editor read"},
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal, core.ValuePastBoundRefusal,
 			conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.DocumentPastSizeBoundRefusal, core.WordsChangedRefusal,

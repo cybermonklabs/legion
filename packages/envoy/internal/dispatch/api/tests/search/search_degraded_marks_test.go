@@ -158,7 +158,7 @@ func TestADegradedPageLostToALaterReadIsNotCounted(t *testing.T) {
 		t.Fatalf("the search whose page's items could not be read answered %d %s, want 500", lost.Code, lost.Body.String())
 	}
 	api.ServerDetachedForTest(served).Wait()
-	record := searchRecordThroughAPI(t, handler, oneSearchRecord(t, database, "words = $1", "lighthouse").ID)
+	record := searchRecordThroughAPI(t, handler, testserver.OneSearchRecord(t, database, "words = $1", "lighthouse").ID)
 	if record.Status != searchkit.SearchOutcomeFailedForTest || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
 		t.Errorf("the lost search's record holds status %q, degraded %q and cause %q, want failed, embedder_unavailable and no_embedder",
 			record.Status, core.DerefForTest(record.Degraded), core.DerefForTest(record.DegradedCause))
@@ -310,7 +310,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				finish()
 			}
 			api.ServerDetachedForTest(served).Wait()
-			stored := oneSearchRecord(t, database, "words = $1", parameters.Text)
+			stored := testserver.OneSearchRecord(t, database, "words = $1", parameters.Text)
 			record := searchRecordThroughAPI(t, handler, stored.ID)
 			if row.name == "embedding canceled" {
 				if got.err == nil || len(got.answer.Results) != 0 || got.answer.Total != 0 || got.answer.Degraded != "" {
@@ -426,7 +426,7 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 			case row.refusedBy == "" && err != nil:
 				t.Fatalf("the record of %s/%s was refused: %v", row.reason, row.cause, err)
 			case row.refusedBy == "":
-				oneSearchRecord(t, database, "id = $1::uuid", trace.RecordID())
+				testserver.OneSearchRecord(t, database, "id = $1::uuid", trace.RecordID())
 			case !refusal.Is(pgerrcode.CheckViolation) || refusal.PgError().ConstraintName != row.refusedBy:
 				t.Fatalf("the record of %s/%s answered %v, want SQLSTATE %s from %s", row.reason, row.cause, err, pgerrcode.CheckViolation, row.refusedBy)
 			}

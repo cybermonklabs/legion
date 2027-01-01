@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -65,6 +66,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The caller must prove the session, the daemon must republish the holder with proof, or the daemon " +
 			"has not listed the session. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Record a result on", Words: goingResultWords, Example: "the smoke check passed on commit 9f2e1c0", Unfilled: goingResultUnfilled},
 		Handler:  (&Server{Server: s}).recordIssueResultV2,
 		Resource: "results", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},

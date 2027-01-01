@@ -186,7 +186,7 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 
 	release()
 	api.ServerDetachedForTest(served).Wait()
-	oneSearchRecord(t, database, "id = $1::uuid", search)
+	testserver.OneSearchRecord(t, database, "id = $1::uuid", search)
 
 	retry := uuid.NewString()
 	stored := storedOpenedHit{Rank: 1, Kind: hits[0].Kind, ItemID: hits[0].ID}
@@ -442,7 +442,7 @@ func TestAPersonalTokenOrAServiceAccountOpensAHitOfItsOwnSearchWhileAProjectIsHi
 	rank := rankOnPage(t, page, "issue", open.Key)
 	serviceSearch, servicePage := searchPageAs(t, rig, service, "/api/v1/search?q=ferngallow")
 	serviceRank := rankOnPage(t, servicePage, "issue", open.Key)
-	if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", serviceSearch); record.CallerKind != "service" {
+	if record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", serviceSearch); record.CallerKind != "service" {
 		t.Fatalf("the service account's search is recorded for a caller of kind %s, want service", record.CallerKind)
 	}
 
@@ -495,7 +495,7 @@ func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
 	lostKey, lostKeyPage := searchPageAs(t, rig, maker, "/api/v1/search?kind=issue&q="+lost.Key)
 	lostKeyRank := rankOnPage(t, lostKeyPage, "issue", lost.Key)
 	for _, id := range []string{keyed, lostKey} {
-		if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
+		if record := testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
 			t.Fatalf("frank's search for an issue key has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
 		}
 	}

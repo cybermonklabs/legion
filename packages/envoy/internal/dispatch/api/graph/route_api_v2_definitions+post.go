@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -52,9 +53,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
-		Recovery:    core.RecoverableWrite[core.DefinitionRecovery]{Write: (&Server{Server: s}).createDefinition, Replay: (&Server{Server: s}).replayDefinition}.On(s),
-		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "definitions", Kind: routing.KindCollection, Key: "{id}",
+		Recovery: core.RecoverableWrite[core.DefinitionRecovery]{Write: (&Server{Server: s}).createDefinition, Replay: (&Server{Server: s}).replayDefinition}.On(s),
+		Going:    goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}, Row: "Define selected words", Words: map[string]string{"document": "document", "version": "version"}, Example: "define rollout window as the hours between 9 and 11"},
+		Resource: "definitions", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: graphkit.DefineInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
 		Scope: routing.ScopeSession,

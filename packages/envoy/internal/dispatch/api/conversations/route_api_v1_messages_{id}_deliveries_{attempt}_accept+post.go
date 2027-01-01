@@ -17,10 +17,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).acceptDelivery(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state"),
-	WriteClass:  routing.ScopeSession,
-	ID:          &routing.IDRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	Successor:  core.SuccessorIs(http.MethodPut, "/messages/{id}/deliveries/{attempt}/state"),
+	WriteClass: routing.ScopeSession,
+	ID:         &routing.IDRoute{Kind: "message", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: AcceptedDelivery{}, Request: AcceptDeliveryInput{},
 	},

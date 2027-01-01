@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -37,9 +38,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the hit's 1-based position in results plus offset. The response is 201 with {search_id, rank, kind, " +
 			"id, opened_at}. A hit belongs to the caller's search, not to a project. A project-scoped credential " +
 			"can report, from its own searches, the hits it may read.",
-		Handler:     (&Server{Server: s}).createSearchOpenedHit,
-		GoingExempt: "the command bar's own report of a hit a person opened from a search's answer",
-		Resource:    "opened-hits", Kind: routing.KindCollection,
+		Handler:  (&Server{Server: s}).createSearchOpenedHit,
+		Resource: "opened-hits", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: searchOpenedHitInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: searchOpenedHit{}},
 		Scope: routing.ScopeSession,
@@ -50,5 +50,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SearchRecordOfAnotherCaller, Code: apicode.SearchRecordNotYours},
 			{Condition: apicode.OpenedHitNotAtItsRank, Code: apicode.OpenedHitNotAtRank},
 		},
+		Going: goingapi.Declared{LeftOut: "it counts a search result the page opened, which the page records itself"},
 	}
 })

@@ -22,7 +22,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:   routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Resource: "acks", Kind: routing.KindItem, Key: "{store}",
 		NoRequestKey: true,
-		GoingExempt:  "a listed store acknowledges the project's privacy revision itself, which no agent's command does",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal,
 			{Condition: apicode.PrivacyAckHeldInvalid, Code: apicode.InvalidBody},

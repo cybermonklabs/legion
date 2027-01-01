@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -32,5 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NotThePlan, Code: apicode.NotPlanDocument},
 		},
 		RefusalForm: routing.RefusalProblem,
+		Going:       goingapi.Declared{Own: goingapi.OwnApproval, Row: "Approve the plan of", Words: map[string]string{"version": "version"}, Example: "sign off on the plan"},
 	}
 })

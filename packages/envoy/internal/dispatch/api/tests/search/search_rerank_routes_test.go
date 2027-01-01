@@ -80,7 +80,7 @@ func TestEachRerankerInputChangesThePipelineVersion(t *testing.T) {
 				}
 				answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 				api.ServerDetachedForTest(served).Wait()
-				record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+				record := testserver.OneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
 				if len(answer.Results) != 1 || record.PipelineVersion == "" ||
 					slices.Contains(searchStepNames(record.Steps), "rerank") != (tc.model != "" && (asks || tc.every)) {
 					t.Fatalf("setting did not reach the search that asks %t: %+v", asks, record)
@@ -144,7 +144,7 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 		}
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(served).Wait()
-		record := oneSearchRecord(t, database, "id = $1::uuid", id)
+		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
 		if answer.RerankFallback != outcome || previous.Reachable != 2 || previous.Total != 2 ||
 			len(previous.Results) != 2 || previous.Results[0].ID != original[0] || previous.Results[1].ID != original[1] ||
 			!slices.Equal(record.ResultIDs, original) {
@@ -186,7 +186,7 @@ func TestAFullSearchWithNoHitsRecordsASkippedRerank(t *testing.T) {
 				t.Fatalf("the search answered %+v, want no hits and no fallback", answer)
 			}
 			api.ServerDetachedForTest(served).Wait()
-			record := oneSearchRecord(t, database, "id = $1::uuid", id)
+			record := testserver.OneSearchRecord(t, database, "id = $1::uuid", id)
 			var outcomes []string
 			for _, step := range record.Steps {
 				if step.Name != "rerank" {
@@ -294,7 +294,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 				called = calls.Load()
 				id := apitest.SearchIDOf(t, path, response)
 				testserver.AwaitBackgroundWrites(t, rig.Served)
-				for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
+				for _, step := range testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
 					if step.Name == searchkit.SearchStepRerankForTest {
 						reranked = append(reranked, step.Outcome)
 					}
@@ -378,7 +378,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 		id := apitest.SearchIDOf(t, path, response)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
 		var reranked []string
-		for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
+		for _, step := range testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
 			if step.Name == searchkit.SearchStepRerankForTest {
 				reranked = append(reranked, step.Outcome)
 			}
@@ -440,7 +440,7 @@ func TestTheRerankerReordersASearchOnEitherKeywordList(t *testing.T) {
 				called = calls.Load()
 				id := apitest.SearchIDOf(t, path, response)
 				api.ServerDetachedForTest(served).Wait()
-				for _, step := range oneSearchRecord(t, database, "id = $1::uuid", id).Steps {
+				for _, step := range testserver.OneSearchRecord(t, database, "id = $1::uuid", id).Steps {
 					switch step.Name {
 					case searchkit.SearchStepRerankForTest:
 						reranked = append(reranked, step.Outcome)
@@ -668,7 +668,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 		id := apitest.SearchIDOf(t, target, response)
 		_, ids := answeredResults(t, target, response)
 		api.ServerDetachedForTest(world.served).Wait()
-		return ids, oneSearchRecord(t, world.database, "id = $1::uuid", id)
+		return ids, testserver.OneSearchRecord(t, world.database, "id = $1::uuid", id)
 	}
 	related := func() []string {
 		result := api.ServerRelatedCheckForTest(world.served, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{
@@ -916,7 +916,7 @@ func TestASearchWhosePageStartsAfterItsLastHitReranksNothing(t *testing.T) {
 		}
 		api.ServerDetachedForTest(served).Wait()
 		var outcomes []string
-		for _, step := range oneSearchRecord(t, database, "id = $1::uuid", id).Steps {
+		for _, step := range testserver.OneSearchRecord(t, database, "id = $1::uuid", id).Steps {
 			if step.Name == "rerank" {
 				outcomes = append(outcomes, step.Outcome)
 			}

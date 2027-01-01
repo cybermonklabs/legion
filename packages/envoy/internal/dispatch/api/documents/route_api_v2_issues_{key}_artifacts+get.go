@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 	"net/url"
 	"slices"
@@ -26,6 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueArtifactsV2,
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
+		Going: goingapi.Declared{Of: "/artifacts/{id}", Noun: "document", Label: "name"},
 		Query: artifactListV2Query{},
 		List:  V2ArtifactList,
 		Shape: core.RouteShape{

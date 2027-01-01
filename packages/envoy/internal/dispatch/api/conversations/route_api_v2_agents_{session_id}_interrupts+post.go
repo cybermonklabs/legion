@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -52,10 +53,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. The withdrawal write has its own deadline, and Dispatch logs late replies apart from the " +
 			"HTTP result.",
-		Handler:     (&Server{Server: s}).createAgentInterrupt,
-		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
-		Resource:    "interrupts", Kind: routing.KindCollection,
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},
+		Handler:  (&Server{Server: s}).createAgentInterrupt,
+		Resource: "interrupts", Kind: routing.KindCollection,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},
+		Going: goingapi.Declared{Row: "Stop the turn of", Words: map[string]string{"turn_id": "turn"}, Example: "interrupt the agent that is running now"},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentInterruptResponse{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},

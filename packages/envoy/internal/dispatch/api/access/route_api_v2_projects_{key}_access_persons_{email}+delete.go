@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -18,13 +19,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"their machine logins, which commits with the removal; while an approval of theirs is being relayed to the " +
 			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
 			"project.access_changed naming the caller, and answers the project's access.",
-		Handler:     (&Server{Server: s}).deleteProjectAccessPerson,
-		GoingExempt: GoingWriteProjectAccess,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:       routing.ScopeProject,
-		ProjectOf:   routing.ProjectPathProject,
-		Resource:    "persons", Kind: routing.KindItem, Key: "{email}",
+		Handler:   (&Server{Server: s}).deleteProjectAccessPerson,
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:     routing.ScopeProject,
+		ProjectOf: routing.ProjectPathProject,
+		Resource:  "persons", Kind: routing.KindItem, Key: "{email}",
 		Refusals:    projectAccessWriteRefusals(approvalInFlightRefusal),
 		RefusalForm: routing.RefusalProblem,
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Take a person off the list of", Words: goingPersonWords, Example: "take sam@example.com off the people who may see WEB"},
 	}
 })

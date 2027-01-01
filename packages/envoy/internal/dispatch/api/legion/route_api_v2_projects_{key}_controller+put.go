@@ -25,13 +25,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A lower revision or different bindings at the same revision return 200 with the current record and change nothing. " +
 			"At the same revision, only the same daemon intent can restore the bindings after a manual clear. " +
 			"A change to session also appends a quiet project.controller_changed event.",
-		Handler:     (&Server{Server: s}).putProjectController,
-		GoingExempt: "publishing needs the project's proven daemon, and the bar must not propose a clear either",
-		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: core.ProjectControllerInput{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionwire.ProjectControllerRecord{}},
-		Scope:       routing.ScopeProject,
-		ProjectOf:   routing.ProjectPathProject,
-		Resource:    "controller", Kind: routing.KindSingleton,
+		Handler:   (&Server{Server: s}).putProjectController,
+		Body:      routing.RequestBody{Kind: routing.BodyJSON, Type: core.ProjectControllerInput{}},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: legionwire.ProjectControllerRecord{}},
+		Scope:     routing.ScopeProject,
+		ProjectOf: routing.ProjectPathProject,
+		Resource:  "controller", Kind: routing.KindSingleton,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.ActingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},

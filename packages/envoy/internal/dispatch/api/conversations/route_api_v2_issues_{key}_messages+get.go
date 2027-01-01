@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueMessagesV2,
 		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
+		Going:    goingapi.Declared{Of: "/messages/{id}", Noun: "message", Label: "body"},
 		Query:    issueMessagesV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadV2]{}},
 		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),

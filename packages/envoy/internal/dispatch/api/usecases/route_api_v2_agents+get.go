@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        core.ReadNoHistoryNoted("Writes nothing, except with include=pod, which GET /api/v2/agents/pods answers too: " + apilegion.AgentPodsRead.WriteNote),
 		Description: agentsV2Description,
+		Going:       goingapi.Declared{Of: "/agents/{session_id}", Noun: "agent session", Label: "title", Unfilled: map[string]string{"include": "the command bar reads the list of agents without the pods and the asks it brings only on request"}},
 		Handler:     (&Server{Server: s}).listAgentsV2,
 		Resource:    "agents", Kind: routing.KindCollection, Key: "{session_id}",
 		Query: agentsV2Query{},

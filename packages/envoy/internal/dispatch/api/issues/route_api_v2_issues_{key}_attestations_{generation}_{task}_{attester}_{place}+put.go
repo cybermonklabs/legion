@@ -32,9 +32,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"step, entry, attempt, source_head, read_head, verdict, report, writer, written_at}. " +
 			"A missing required member or a value outside its form is 400 STEP_INPUT naming it, " +
 			"and an issue that does not exist 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
-		Handler:     (&Server{Server: s}).putIssueAttestation,
-		GoingExempt: goingWriteLegionRecord,
-		Resource:    "attestations", Kind: routing.KindItem, Key: "{generation}/{task}/{attester}/{place}",
+		Handler:  (&Server{Server: s}).putIssueAttestation,
+		Resource: "attestations", Kind: routing.KindItem, Key: "{generation}/{task}/{attester}/{place}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: attestationInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,

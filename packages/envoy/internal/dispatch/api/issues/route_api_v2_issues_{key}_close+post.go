@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -60,7 +61,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
 		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: routing.KindSingleton, Key: "{key}",
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.IssueCloseInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.IssueCloseInput{}},
+		Going: goingapi.Declared{Row: "Close", Words: map[string]string{"expected_revision": "revision"}, Example: "close this issue, it duplicates WEB-3", Same: "PATCH /issues/{key}"},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssueCloseRecord{},
 			Refusals: []routing.StatusBody{

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -40,6 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
 		},
+		Going:    goingapi.Declared{Label: "question", Of: "/asks/{id}", Noun: "ask"},
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		TimeFields:   []string{"created_at"},
 		CrossProject: true,

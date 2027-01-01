@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -29,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
 			hiddenRunText + "A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+		Going:    goingapi.Declared{Of: "/issues/{key}/tasks/{task}", Noun: "task", Label: "task"},
 		Handler:  (&Server{Server: s}).listIssueStepTasksV2,
 		Resource: "step-tasks", Kind: routing.KindCollection, Key: "{task}",
 		Query:       issueStepTasksV2Query{},

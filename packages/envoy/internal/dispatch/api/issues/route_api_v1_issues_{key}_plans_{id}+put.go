@@ -59,10 +59,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putIssuePlan(arg0, arg1)
 	},
-	GoingExempt: goingWriteLegionRecord,
-	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/plans/{id}"),
-	WriteClass:  routing.ScopeProject,
-	ID:          &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+	Successor:  core.SuccessorIs(http.MethodPut, "/issues/{key}/plans/{id}"),
+	WriteClass: routing.ScopeProject,
+	ID:         &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.PlanRecord{}, Request: core.PlanRecordInput{},
 	},

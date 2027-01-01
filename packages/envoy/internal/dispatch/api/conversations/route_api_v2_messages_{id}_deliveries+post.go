@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -20,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as the relay settled it within a second, " +
 			"or pending. For a message to an agent that the caller may not see, it answers the first attempt as it was stored " +
 			"and write_recipients with known false and no item, whatever becomes of the new one. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
+		Going:    goingapi.Declared{Row: "Retry delivering", Words: map[string]string{"delivery": "delivery"}, Example: "deliver that message again"},
 		Handler:  (&Server{Server: s}).createMessageDeliveryV2,
 		Resource: "deliveries", Kind: routing.KindCollection, Key: "{attempt}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createDeliveryInput{}},

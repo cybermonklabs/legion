@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
@@ -19,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open, answered or resolved. " + conversationkit.AskRowText + " " + core.IncludedPageLimitText(conversationkit.V2AskList, askroutes.IssueAsksV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueAsksV2,
+		Going:    goingapi.Declared{Label: "question", Of: "/asks/{id}", Noun: "ask"},
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Query:       askroutes.IssueAsksV2Query{},
 		List:        conversationkit.V2AskList,

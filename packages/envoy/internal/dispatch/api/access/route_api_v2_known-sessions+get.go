@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"see gets no row, as one with no record.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
 		Handler:  (&Server{Server: s}).listKnownSessionsV2,
-		Resource: "known-sessions", Kind: routing.KindCollection,
+		Resource: "known-sessions", Kind: routing.KindCollection, Key: "{session_id}",
 		Query:       knownSessionsV2Query{},
 		List:        routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[KnownSession]{}},

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -579,7 +580,7 @@ func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filt
 	cancel()
 	got := testwait.Receive(t, "the abandoned search's return", answered)
 	api.ServerDetachedForTest(w.served).Wait()
-	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&parameters))).ID)
+	record := searchRecordThroughAPI(t, w.handler, testserver.OneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&parameters))).ID)
 	return got, record, before
 }
 

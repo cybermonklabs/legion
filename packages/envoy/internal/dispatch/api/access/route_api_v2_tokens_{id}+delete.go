@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,6 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:                (&Server{Server: s}).revokeTokenV2,
 		AuthorizeRequestKey:    (&Server{Server: s}).authorizeTokenRevokeKeyV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredTokenRevokeV2,
+		Going:                  goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
 		Resource:               "tokens", Kind: routing.KindItem, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
 		ApproveOnly: true,

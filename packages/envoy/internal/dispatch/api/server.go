@@ -727,6 +727,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
 		routes: requestkit.ServedInternally(routes), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
+	registerGoingAPI(s, requestkit.ServedAt(core.ApiV2, routes))
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)

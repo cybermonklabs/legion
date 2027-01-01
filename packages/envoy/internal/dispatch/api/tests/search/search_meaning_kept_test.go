@@ -416,7 +416,7 @@ func (w *keptWorld) searchText(t *testing.T, served *api.ServerForTest, viewer m
 	w.mu.Lock()
 	got.items = w.items
 	w.mu.Unlock()
-	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "words = $1", parameters.Text).ID)
+	record := searchRecordThroughAPI(t, w.handler, testserver.OneSearchRecord(t, w.database, "words = $1", parameters.Text).ID)
 	for _, step := range record.Steps {
 		if step.Name == searchkit.SearchStepFilteredPassForTest {
 			got.passes, got.times = append(got.passes, step.Path+" "+step.Outcome), append(got.times, time.Duration(step.US)*time.Microsecond)

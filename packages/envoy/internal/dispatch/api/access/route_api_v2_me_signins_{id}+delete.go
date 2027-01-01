@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -27,5 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         &routing.IDRoute{Reason: "a sign-in id at the secrets broker"},
 		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
 		RefusalForm: routing.RefusalProblem,
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it ends a sign-in"},
 	}
 })

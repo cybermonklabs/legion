@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -16,6 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not (403 ACTOR_SESSION_MISMATCH); " +
 			"a bearer that holds no person scope names its session in actor, and acting on another session is " +
 			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+		Going: goingapi.Declared{Row: "Stop an agent session following", Words: core.GoingFollowWords, Example: "stop the reviewer agent from following this ask"},
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().UnfollowV2(w, r, core.V2Body[core.ActorInput](r).Actor)
 		},

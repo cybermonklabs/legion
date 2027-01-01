@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -32,6 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"could not read for that list. A repeat under an Idempotency-Key leaves spec_form out for a caller who " +
 			"may not read every project. 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Ask for approval of", Words: map[string]string{"include_verification": "with its verification"}, Example: "request approval of the design doc"},
 		Handler:  (&Server{Server: s}).requestArtifactApprovalV2,
 		Resource: "approval-requests", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: ApprovalRequestInput{}, Optional: true},

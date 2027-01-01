@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -29,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 201 the project as GET /api/v2/projects lists it, with the default_assignee the create stored, "+
 			"and appends project.created.",
 			projectDefaultAssigneeText, contracts.ProjectNameMax),
+		Going:    goingapi.Declared{Row: "Create a project", Words: map[string]string{"default_assignee": "default assignee", "key": "key"}, Own: goingapi.OwnAccess, Example: "start a new project named Billing with key BILL"},
 		Handler:  (&Server{Server: s}).createProjectV2,
 		Resource: "projects", Kind: routing.KindCollection, Key: "{key}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateProjectInput{}},

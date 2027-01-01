@@ -583,7 +583,7 @@ func TestATieOfThousandsOfRowsIsCutByTimeThenId(t *testing.T) {
 		}
 		requireSameList(t, search.name+", the first page", hits, best[:searchkit.SearchDefaultLimitForTest])
 		api.ServerDetachedForTest(served).Wait()
-		record := oneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, search.name, response))
+		record := testserver.OneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, search.name, response))
 		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != search.path || record.Steps[read].Outcome != core.SearchOutcomeOK {
 			t.Errorf("%s: the record's steps are %+v, want %s on %s with the outcome %s", search.name, record.Steps, searchkit.SearchStepBM25ReadForTest, search.path, core.SearchOutcomeOK)

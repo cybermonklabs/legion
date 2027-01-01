@@ -637,7 +637,7 @@ func beforeArmsShape(t *testing.T, database *store.Store, body string) string {
 	if err := json.Unmarshal([]byte(body), &recorded); err != nil {
 		t.Fatal(err)
 	}
-	return oneSearchRecord(t, database, "id = $1::uuid", recorded.SearchID).Shape
+	return testserver.OneSearchRecord(t, database, "id = $1::uuid", recorded.SearchID).Shape
 }
 
 // TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what the arms on their old graphs still
@@ -802,7 +802,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			requireVectorArms(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape, arms)
+			requireVectorArms(t, path, testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape, arms)
 			return response, found
 		}
 		const results = "/api/v1/search/results?q="

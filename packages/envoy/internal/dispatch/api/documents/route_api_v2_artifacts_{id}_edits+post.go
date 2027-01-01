@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -35,7 +36,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  (&Server{Server: s}).editArtifactV2,
 		Resource: "edits", Kind: routing.KindCollection,
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
+		Going: goingapi.Declared{Row: "Edit", Words: map[string]string{"ops": "change"}, Edits: goingapi.EditOps, Example: "edit the spec directly: the limit is 500 rows"},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.EditArtifactResponseV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{DocumentWriteAdvice{}},

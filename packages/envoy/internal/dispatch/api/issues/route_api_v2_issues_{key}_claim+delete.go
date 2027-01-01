@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -16,6 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"names its session in actor. An issue nobody " +
 			"holds answers the issue and writes nothing. " + issueClaimText + " 409 ISSUE_CLAIMED names the holder this " +
 			"caller may not release; 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Kept: goingapi.KeptClaim, Auto: true, Row: "Release the claim on", Example: "drop my claim on this"},
 		Handler:  (&Server{Server: s}).releaseIssueClaimV2,
 		Resource: "claim", Kind: routing.KindSingleton,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
