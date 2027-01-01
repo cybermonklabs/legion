@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
-	"sync"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -35,20 +35,29 @@ func (h *syncHold) run(do func() error) error {
 	return <-done
 }
 
-// heldWrites are the synced writes that a kernel holds. next says false where none came for a while, and is
-// io.EOF once no process is left whose writes it holds.
+// heldWrites are the synced writes that a kernel holds. next waits for one until until, or for as long as it
+// takes where that is zero. It is io.EOF once no process is left whose writes the kernel holds.
 type heldWrites interface {
-	next() (call uint64, came bool, err error)
+	next(until time.Time) (call uint64, came bool, err error)
 	letRun(call uint64) error
 }
 
-// answer ends where a write can't be let run. The kernel then fails each write that it still holds, so nothing
-// waits for good.
+type waitingWrite struct {
+	call uint64
+	due  time.Time
+}
+
+// answer does all its waiting in next. A goroutine and a timer for each write would add milliseconds to it, since
+// Go's scheduler wakes an idle program late. It ends where a write can't be let run. The kernel then fails each
+// write that it still holds, so nothing waits for good.
 func (h *syncHold) answer(writes heldWrites) {
-	var held sync.WaitGroup
-	defer held.Wait()
-	for h.failure() == nil {
-		call, came, err := writes.next()
+	var waiting []waitingWrite
+	for {
+		var until time.Time
+		if len(waiting) > 0 {
+			until = waiting[0].due
+		}
+		call, came, err := writes.next(until)
 		if errors.Is(err, io.EOF) {
 			return
 		}
@@ -56,20 +65,31 @@ func (h *syncHold) answer(writes heldWrites) {
 			h.fail(fmt.Errorf("take the next synced write that the kernel holds: %w", err))
 			return
 		}
-		if !came {
-			continue
+		if came {
+			waiting = append(waiting, waitingWrite{call: call, due: time.Now().Add(time.Duration(h.wait.Load()))})
+			slices.SortStableFunc(waiting, func(a, b waitingWrite) int { return a.due.Compare(b.due) })
 		}
-		held.Go(func() {
-			time.Sleep(time.Duration(h.wait.Load()))
-			err := writes.letRun(call)
-			for errors.Is(err, syscall.EINTR) {
-				err = writes.letRun(call)
-			}
-			if callerIsGone := errors.Is(err, syscall.ENOENT); err != nil && !callerIsGone {
+		for len(waiting) > 0 && !time.Now().Before(waiting[0].due) {
+			if err := letRun(writes, waiting[0].call); err != nil {
 				h.fail(fmt.Errorf("let a synced write run that the kernel held: %w", err))
+				return
 			}
-		})
+			waiting = waiting[1:]
+		}
 	}
+}
+
+// letRun gives an interrupted answer again, since the kernel has not taken it. A call that is no longer there
+// needs none.
+func letRun(writes heldWrites, call uint64) error {
+	err := writes.letRun(call)
+	for errors.Is(err, syscall.EINTR) {
+		err = writes.letRun(call)
+	}
+	if errors.Is(err, syscall.ENOENT) {
+		return nil
+	}
+	return err
 }
 
 func (h *syncHold) fail(err error) { h.failed.CompareAndSwap(nil, &err) }

@@ -439,7 +439,6 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	}
 	atWindow()
 	r.readAfter(reading, mailboxes)
-	slowErr := r.Servers.endSlow(ctx, mailboxes, cfg.Steady)
 	r.Run = end.run
 	r.noteStop(ctx, began, endedAt, plan, end.err, loadErr)
 	if r.Run.Stopped != "" && cfg.Arrangement.Paced {
@@ -477,7 +476,7 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	}
 	rec.Stored, err = fanouttest.ReadCopies(reading, mailboxes.URLs, filledTo)
 	rec.Read = err == nil
-	return errors.Join(err, slowErr)
+	return errors.Join(err, r.Servers.endSlow(ctx, mailboxes, cfg.Steady))
 }
 
 func requireNoCopies(ctx context.Context, urls []string, within time.Duration) error {

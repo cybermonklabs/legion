@@ -182,7 +182,7 @@ Without members, `-log-nats-server`, or `-log-server-archive` with `-log-server-
 
 ## Slowed servers
 
-`-slow=<server>,<server> -slow-by=<time>` makes each synced write of these servers wait that long before it starts. The wait gives the disk nothing to do, and is added to the disk's own time. The program checks each slowed disk against the option's value alone. How slow a disk was in a play is the median that the record gives for it.
+`-slow=<server>,<server> -slow-by=<time>` makes each synced write of these servers wait at least that long before it starts. The way through the kernel comes on top of it, a few tenths of a millisecond. The wait gives the disk nothing to do, and is added to the disk's own time. The program checks each slowed disk against the option's value alone. How slow a disk was in a play is the median that the record gives for it.
 
 1. Before the servers start, every disk of the mailboxes' servers has to meet `-steady-p99` and `-steady-median`, so one that will be slowed is fast.
 2. Once the stores are filled, the waits begin. The disks are timed for another `-steady-window`. Nothing is played unless half of the writes on each slowed disk took at least the given time.
@@ -210,7 +210,7 @@ The steps, all without a restart of a server:
 3. Write 170,440 rows to `envoy_fanout`, in another order: one for each session of the load, and the rest for made-up sessions. Then write half of them again, drawn at random. A made-up session's row names a list entry as large as the others', which no reader follows.
 4. Wait until each server holds both streams whole, since a write is answered once two of the three have it. Then compare both streams with the plan: the counts and newest numbers, 200 drawn rows with the mailboxes, and the places of the newest copies with each server's real blocks. A difference ends the run. To read the first number of a block puts a page of its file into the cache.
 5. Write and read nothing for 130 seconds. A server drops its own copy of a block 10 seconds after its last use, and the block's list of subjects after 2 minutes. While it has the list, a write to a quiet session reads nothing from the disk.
-6. On all machines at once, write the block files out and drop all but the newest 64 MiB of each stream from the file cache. The kernel keeps a page that is not written out.
+6. On the mailboxes' machines at once, write the block files out and drop all but the newest 64 MiB of each stream from the file cache. The kernel keeps a page that is not written out.
 7. Start the replica, and read how much of the old bytes is in each machine's file cache. This maps the files and reads none of them, so it brings no page back.
 
 `PlanFilling` in `fillplan.go` lays out the copies by when the session's first copy of the play comes. The lead-in counts as play.

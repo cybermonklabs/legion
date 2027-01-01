@@ -54,7 +54,7 @@ func startAll(t *testing.T, r *Rig) {
 	if err := r.askEach(t.Context(), askPorts, memberAsk{}, func(i int) any { return &ports[i] }); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.askEachOf(t.Context(), askStart, r.askHeld(memberAsk{Cluster: "c", Routes: []string{ports[0].Cluster}, MaxFileStore: 1 << 20}), nil); err != nil {
+	if err := r.askEach(t.Context(), askStart, memberAsk{Cluster: "c", Routes: []string{ports[0].Cluster}, MaxFileStore: 1 << 20}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

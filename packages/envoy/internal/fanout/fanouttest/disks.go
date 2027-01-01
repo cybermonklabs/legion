@@ -272,7 +272,7 @@ func (r *Rig) TimeWrites(ctx context.Context, want Steady) ([]SyncTimes, error) 
 		return nil, err
 	}
 	times := make([]SyncTimes, members)
-	err = r.askEachOf(ctx, askTimeWrites, r.askHeld(memberAsk{Writers: writers, Every: steadyEvery, For: want.Window}), func(i int) any { return &times[i] })
+	err = r.askEach(ctx, askTimeWrites, memberAsk{Writers: writers, Every: steadyEvery, For: want.Window}, func(i int) any { return &times[i] })
 	if err != nil {
 		return nil, fmt.Errorf("time the writes on the servers' disks: %w", err)
 	}
