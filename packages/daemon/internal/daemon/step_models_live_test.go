@@ -1792,7 +1792,20 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	r.keepSession(event.token, held)
 	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
 		event.token, event.step+1, held.Session, word, issue.head)
-	return string(headBody(issue.key, word, issue.head))
+	body := headBody(issue.key, word, issue.head)
+	if event.token == issue.implementer {
+		var withPull map[string]any
+		if err := json.Unmarshal(body, &withPull); err != nil {
+			r.fails("the implementation report", "decode %s's report: %v", issue.key, err)
+		}
+		withPull["pull_request"] = map[string]any{"repository": liveRepo, "number": issue.number}
+		var err error
+		body, err = json.Marshal(withPull)
+		if err != nil {
+			r.fails("the implementation report", "encode %s's report: %v", issue.key, err)
+		}
+	}
+	return string(body)
 }
 
 func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue) {
