@@ -134,6 +134,7 @@ type windowReadinessScope struct {
 	repo          string
 	gap           *time.Time
 	gapSeconds    *float64
+	periodSeconds *float64
 	hourlySeconds *float64
 	pushSeconds   *float64
 	retryDelay    time.Duration
@@ -146,15 +147,23 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 	rows, err := r.pool.Query(ctx, `
 		select w.repo, gap.at,
 			extract(epoch from (`+windowReadinessLastAttempt+` + $4::interval) - statement_timestamp())::float8,
+			extract(epoch from case when period.at is not null then least(period.at, gap.first) end
+				+ $4::interval - statement_timestamp())::float8,
 			extract(epoch from (`+windowReadinessLastAttempt+` + $2::interval) - statement_timestamp())::float8,
 			extract(epoch from (`+windowReadinessFirstPush+` + $3::interval) - statement_timestamp())::float8,
 			greatest(0, extract(epoch from w.github_readiness_retry_at - statement_timestamp()))::float8,
 			coalesce(w.github_readiness_census_failures, 0)
 		from merge_window_repositories w
 		left join lateral (
-			select max(g.recorded_at) as at from merge_window_event_gaps g
+			select max(g.recorded_at) as at, min(g.recorded_at) as first from merge_window_event_gaps g
 			where `+windowReadinessGapOwed+`
 		) gap on true
+		left join lateral (
+			select max((f.github_readiness->>'read_at')::timestamptz) as at from pull_request_window_facts f
+			where f.repo = w.repo and f.github_readiness->>'non_candidate' = 'true'
+				and f.github_readiness->>'review' = 'REVIEW_REQUIRED'
+				and f.github_readiness#>'{rules,required}' not in ('[]'::jsonb, 'null'::jsonb)
+		) period on true
 		where w.repo = any($1)
 		order by w.repo`, r.readiness, windowColdReadAge, windowReadinessPushDelay, windowReadinessRetry)
 	if err != nil {
@@ -163,7 +172,8 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 	scopes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessScope, error) {
 		var scope windowReadinessScope
 		var seconds float64
-		err := row.Scan(&scope.repo, &scope.gap, &scope.gapSeconds, &scope.hourlySeconds, &scope.pushSeconds, &seconds, &scope.failures)
+		err := row.Scan(&scope.repo, &scope.gap, &scope.gapSeconds, &scope.periodSeconds, &scope.hourlySeconds, &scope.pushSeconds,
+			&seconds, &scope.failures)
 		scope.retryDelay = time.Duration(seconds * float64(time.Second))
 		return scope, err
 	})
@@ -183,8 +193,12 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		switch {
 		case scope.gap != nil:
 			reason = "recorded event gap"
-			if scope.gapSeconds != nil && *scope.gapSeconds > 0 {
-				wait := *scope.gapSeconds
+			hold := scope.gapSeconds
+			if hold != nil && scope.periodSeconds != nil && *scope.periodSeconds > *hold {
+				hold = scope.periodSeconds
+			}
+			if hold != nil && *hold > 0 {
+				wait := *hold
 				if scope.pushSeconds != nil && *scope.pushSeconds < wait {
 					wait = max(*scope.pushSeconds, 0)
 				}

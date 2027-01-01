@@ -280,8 +280,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	}
 	ref := windowReadinessRulesRef(p)
 	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
-	if ok && result.carried && !started.Before(result.started.Add(windowReadinessSweepInterval)) {
-		ok = false
+	if ok && result.carried {
+		_, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
+		ok = err == nil && policyAt.Equal(result.policyAt) && started.Before(result.started.Add(windowReadinessSweepInterval))
 	}
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)

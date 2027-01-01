@@ -1562,7 +1562,7 @@ const (
 		from merge_window_repositories where repo = 'acme/widgets')`
 	staleReadinessRead  = readinessCensusAt + ` - interval '5 minutes 1 second'`
 	periodReadinessRead = readinessCensusAt
-	fiveMinuteBoundary  = `date_bin('5 minutes', clock_timestamp(), timestamptz '2000-01-01 00:00:00+00')`
+	fiveMinuteBoundary  = `date_bin('5 minutes', now(), timestamptz '2000-01-01 00:00:00+00')`
 )
 
 func setReadinessRead(t *testing.T, r *WindowReconcile, number int, at string) {
@@ -1576,12 +1576,15 @@ func setReadinessRead(t *testing.T, r *WindowReconcile, number int, at string) {
 	}
 }
 
-func setReadinessCensus(t *testing.T, r *WindowReconcile, at string) {
+func setReadinessPeriod(t *testing.T, r *WindowReconcile, census, read string) {
 	t.Helper()
 	if _, err := r.pool.Exec(t.Context(), `delete from merge_window_event_gaps where repo = 'acme/widgets' or repo is null;
-		update merge_window_repositories set github_readiness_complete_at = `+at+`, github_readiness_empty_at = null,
-			base_moved_at = null, github_readiness_push_at = null, github_readiness_census_push_at = null
-		where repo = 'acme/widgets'`); err != nil {
+		update merge_window_repositories set github_readiness_complete_at = `+census+`, github_readiness_empty_at = null,
+			base_moved_at = null, github_readiness_push_at = null, github_readiness_census_push_at = null,
+			github_readiness_retry_at = null, github_readiness_census_failures = null
+		where repo = 'acme/widgets';
+		update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(`+read+`))
+		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1595,6 +1598,18 @@ func ageReadinessRuleCarry(t *testing.T, r *WindowReconcile, by time.Duration) {
 		result.started = result.started.Add(-by)
 		r.readinessRuleCarry[key] = result
 	}
+}
+
+func readinessCarriedRulesAt(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	var at time.Time
+	for _, result := range r.readinessRuleCarry {
+		at = result.started
+	}
+	if at.IsZero() {
+		t.Fatal("control: the pass before carried no branch rules")
+	}
+	return at
 }
 
 func TestReadinessRepairReadsTheRollupOfAPendingNativeReviewPolicyPull(t *testing.T) {
@@ -1669,21 +1684,31 @@ func TestReadinessRereadsStaggeredNativeReviewPolicyPullsTogether(t *testing.T) 
 func TestReadinessLeavesANativeReviewPolicyPullToItsCensus(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, setup string
-		want        int
+		name, setup, read string
+		want              int
 	}{
 		{"an owed event gap", `insert into merge_window_event_gaps (repo, reason, recorded_at)
-			values ('acme/widgets', 'test gap', clock_timestamp())`, 0},
+			values ('acme/widgets', 'test gap', clock_timestamp())`, staleReadinessRead, 0},
 		{"an hourly recovery", `update merge_window_repositories set github_readiness_complete_at = clock_timestamp() - interval '61 minutes',
-			github_readiness_empty_at = null where repo = 'acme/widgets'`, 0},
-		{"a failing census", `insert into merge_window_event_gaps (repo, reason, recorded_at)
+			github_readiness_empty_at = null where repo = 'acme/widgets'`, staleReadinessRead, 0},
+		{"a failing census due to retry", `insert into merge_window_event_gaps (repo, reason, recorded_at)
 			values ('acme/widgets', 'test gap', clock_timestamp());
-			update merge_window_repositories set github_readiness_census_failures = 1 where repo = 'acme/widgets'`, 1},
-		{"a closed task issue", `update issues set closed_at = clock_timestamp(), status = 'done' where key = 'LINK-1'`, 0},
+			update merge_window_repositories set github_readiness_census_failures = 1 where repo = 'acme/widgets'`, staleReadinessRead, 0},
+		{"a failing hourly census due to retry", `update merge_window_repositories
+			set github_readiness_complete_at = clock_timestamp() - interval '65 minutes', github_readiness_empty_at = null,
+				github_readiness_census_failures = 1, github_readiness_retry_at = clock_timestamp() - interval '1 second'
+			where repo = 'acme/widgets'`, staleReadinessRead, 0},
+		{"a failing census waiting to retry", `insert into merge_window_event_gaps (repo, reason, recorded_at)
+			values ('acme/widgets', 'test gap', clock_timestamp());
+			update merge_window_repositories set github_readiness_census_failures = 1,
+				github_readiness_retry_at = clock_timestamp() + interval '5 minutes' where repo = 'acme/widgets'`, staleReadinessRead, 1},
+		{"a closed task issue", `update issues set closed_at = clock_timestamp(), status = 'done' where key = 'LINK-1'`, staleReadinessRead, 0},
 		{"an incomplete census waiting to retry", `insert into merge_window_event_gaps (repo, reason, recorded_at)
 			values ('acme/widgets', 'test gap', clock_timestamp());
 			update merge_window_repositories set github_readiness_retry_at = clock_timestamp() + interval '5 minutes'
-			where repo = 'acme/widgets'`, 1},
+			where repo = 'acme/widgets'`, staleReadinessRead, 1},
+		{"an empty listing just after the read", `update merge_window_repositories set github_readiness_empty_at = clock_timestamp()
+			where repo = 'acme/widgets'`, readinessCensusAt + ` - interval '1 second'`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1691,7 +1716,7 @@ func TestReadinessLeavesANativeReviewPolicyPullToItsCensus(t *testing.T) {
 			if _, err := r.pool.Exec(t.Context(), tc.setup); err != nil {
 				t.Fatal(err)
 			}
-			setReadinessRead(t, r, 7, staleReadinessRead)
+			setReadinessRead(t, r, 7, tc.read)
 			before := readinessByNumberReads(fake, 7)
 			if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 				t.Fatal(err)
@@ -1710,11 +1735,10 @@ func TestReadinessLeavesTheLastPeriodOfAnHourToItsCensus(t *testing.T) {
 		census, read string
 		want         int
 	}{
-		{fiveMinuteBoundary + ` - interval '30 minutes'`, readinessCensusAt + ` - interval '1 second'`, 1},
-		{fiveMinuteBoundary + ` - interval '55 minutes 1 second'`, readinessCensusAt + ` + interval '55 minutes'`, 0},
+		{fiveMinuteBoundary + ` - interval '30 minutes'`, fiveMinuteBoundary + ` - interval '30 minutes 1 second'`, 1},
+		{fiveMinuteBoundary + ` - interval '55 minutes 0.001 seconds'`, fiveMinuteBoundary + ` - interval '0.001 seconds'`, 0},
 	} {
-		setReadinessCensus(t, r, step.census)
-		setReadinessRead(t, r, 7, step.read)
+		setReadinessPeriod(t, r, step.census, step.read)
 		before := readinessByNumberReads(fake, 7)
 		if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 			t.Fatal(err)
@@ -1728,11 +1752,12 @@ func TestReadinessLeavesTheLastPeriodOfAnHourToItsCensus(t *testing.T) {
 func TestReadinessReadsOnlyAMissedReviewPolicyPullWhileItsCensusWaitsToRetry(t *testing.T) {
 	t.Parallel()
 	r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", 8)
-	setReadinessRead(t, r, 7, `clock_timestamp() - interval '10 minutes'`)
-	setReadinessRead(t, r, 8, fiveMinuteBoundary+` - interval '1 second'`)
-	if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_gaps (repo, reason, recorded_at)
-		values ('acme/widgets', 'test gap', clock_timestamp());
-		update merge_window_repositories set github_readiness_retry_at = clock_timestamp() + interval '4 minutes 59 seconds'
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(case number when 7 then now() - interval '10 minutes'
+				else `+fiveMinuteBoundary+` - interval '1 second' end))
+			where repo = 'acme/widgets' and number in (7, 8);
+		insert into merge_window_event_gaps (repo, reason, recorded_at) values ('acme/widgets', 'test gap', now());
+		update merge_window_repositories set github_readiness_retry_at = now() + interval '4 minutes 59 seconds'
 		where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
@@ -1743,6 +1768,45 @@ func TestReadinessReadsOnlyAMissedReviewPolicyPullWhileItsCensusWaitsToRetry(t *
 	if got7, got8 := readinessByNumberReads(fake, 7)-before7, readinessByNumberReads(fake, 8)-before8; got7 != 1 || got8 != 0 {
 		t.Fatalf("while an incomplete census waits to retry, the repair read the missed #7 %d times and the served #8 %d times, want 1 and 0",
 			got7, got8)
+	}
+}
+
+func TestReadinessCensusForAGapWaitsForThePeriodOfAReviewPolicyRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, read string
+		want       int
+	}{
+		{"a gap after a read in this period", `now() - interval '1 minute'`, 0},
+		{"a gap after the period of the read ended", `now() - interval '6 minutes'`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE")
+			setReadinessPeriod(t, r, `now() - interval '7 minutes'`, tc.read)
+			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_gaps (repo, reason, recorded_at)
+				values ('acme/widgets', 'test gap', clock_timestamp())`); err != nil {
+				t.Fatal(err)
+			}
+			var rules atomic.Int64
+			fake.mu.Lock()
+			fake.readinessRuleTime = func(string) { rules.Add(1) }
+			reads, lists := fake.initialReads[7], fake.listReads
+			fake.mu.Unlock()
+			if _, err := r.readOwedGitHubReadiness(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			reads, lists = fake.initialReads[7]-reads, fake.listReads-lists
+			fake.mu.Unlock()
+			if lists != tc.want || reads != tc.want || rules.Load() != int64(tc.want) {
+				t.Fatalf("with %s, the census and the repair listed %d times, read #7 %d times and read the rules %d times, want %d of each",
+					tc.name, lists, reads, rules.Load(), tc.want)
+			}
+		})
 	}
 }
 
@@ -1781,17 +1845,27 @@ func TestReadinessReadsEachOfFortyOneReviewPolicyPullsOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		between func(*testing.T, *WindowReconcile)
+		between func(*testing.T, *WindowReconcile, *windowTestGitHub)
 		rules   int64
 	}{
-		{"within five minutes of the rules read", func(*testing.T, *WindowReconcile) {}, 1},
-		{"five minutes after the rules read", func(t *testing.T, r *WindowReconcile) {
+		{"within five minutes of the rules read", func(*testing.T, *WindowReconcile, *windowTestGitHub) {}, 1},
+		{"five minutes after the rules read", func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) {
 			ageReadinessRuleCarry(t, r, windowReadinessSweepInterval)
 		}, 2},
-		{"after a policy change", func(t *testing.T, r *WindowReconcile) {
-			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-				values ('acme/widgets', 999, clock_timestamp(), '{"action": "deleted", "id": 999}')`); err != nil {
-				t.Fatal(err)
+		{"after a policy change during the pass", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
+			rulesAt := readinessCarriedRulesAt(t, r)
+			var changed atomic.Bool
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			fake.readinessQueryTime = func(string, string) {
+				if !changed.CompareAndSwap(false, true) {
+					return
+				}
+				if _, err := r.pool.Exec(t.Context(), `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+					values ('acme/widgets', 999, $1::timestamptz + interval '1 microsecond', '{"action": "deleted", "id": 999}')`,
+					rulesAt); err != nil {
+					t.Error(err)
+				}
 			}
 		}, 2},
 	} {
@@ -1817,18 +1891,20 @@ func TestReadinessReadsEachOfFortyOneReviewPolicyPullsOnce(t *testing.T) {
 			fake.mu.Unlock()
 			for pass := range 2 {
 				if pass == 1 {
-					tc.between(t, r)
+					tc.between(t, r, fake)
 				}
 				if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 					t.Fatalf("pass %d: %v", pass, err)
 				}
 			}
 			var current bool
-			if err := r.pool.QueryRow(t.Context(), `select coalesce((f.github_readiness#>>'{rules,policy_at}')::timestamptz
-					is not distinct from (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
-					and f.github_readiness->'head_checks' is not null, false)
+			if err := r.pool.QueryRow(t.Context(), `select coalesce(jsonb_typeof(f.github_readiness->'rules') = 'object'
+					and jsonb_typeof(f.github_readiness->'head_checks') = 'object'
+					and (f.github_readiness#>>'{rules,policy_at}')::timestamptz
+						is not distinct from (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
+					and (f.github_readiness->>'read_at')::timestamptz > `+readinessCensusAt+`, false)
 				from pull_request_window_facts f where f.repo = 'acme/widgets' and f.number = $1`, last).Scan(&current); err != nil || !current {
-				t.Errorf("#%d holds no head checks read under the current policy: %t, %v", last, current, err)
+				t.Errorf("#%d holds no fresh rules and head checks read under the current policy: %t, %v", last, current, err)
 			}
 			fake.mu.Lock()
 			defer fake.mu.Unlock()
