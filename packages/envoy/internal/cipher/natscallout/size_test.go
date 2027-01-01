@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
 const largestAllowed = 838860
@@ -151,11 +152,13 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	}
 	var tags []string
 	if subject.step != "" {
-		tags = []string{stepTags[string(subject.step)]}
+		tags = []string{"envoy-layout-" + string(subject.step)}
 	}
 	req := r.request(t, occupant, tags)
 	req.UserNkey, req.ServerID = r.userKey, r.server
-	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
+	deps := r.deps
+	deps.NeedsLayout = subject.step == natslayout.StepNative
+	decision, err := Decide(t.Context(), deps, settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
 	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now(), r.deps.LoginDraw)
 	require.Nil(t, refused, "%+v", subject)
@@ -186,6 +189,24 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		}
 		for _, user := range held {
 			subjects = append(subjects, answerSubject{kind: "operator", user: user, phase: "held", step: step})
+		}
+	}
+	for _, row := range reviewed.Placements("native") {
+		kind, subject := config.NATSServiceKind(row.Kind), answerSubject{kind: row.Kind, user: row.User, step: "native"}
+		switch {
+		case row.Kind == "session":
+			subjects = append(subjects, subject)
+		case kind == config.NATSOperator:
+			for _, subject.phase = range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
+				if row.User != natscred.HoldCensusUser || subject.phase == "held" {
+					subjects = append(subjects, subject)
+				}
+			}
+		case slices.Contains(sizedKinds, kind):
+			if row.User == (config.NATSService{Kind: kind}).User() {
+				subject.user = ""
+			}
+			subjects = append(subjects, subject)
 		}
 	}
 	return subjects
@@ -307,6 +328,7 @@ func TestLoginSizeNamesTheClient(t *testing.T) {
 		{answerSubject{kind: "session"}, "kind session"},
 		{answerSubject{kind: "session", step: "containment"}, "kind session (layout step containment)"},
 		{answerSubject{kind: "session", path: "native", step: "containment"}, "kind session (path native, layout step containment)"},
+		{answerSubject{kind: "jsread", user: "example-user", step: "native"}, "kind jsread (user example-user, layout step native)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held"}, "kind operator (user example-user, hold phase held)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held", step: "containment"}, "kind operator (user example-user, hold phase held, layout step containment)"},
 	} {
@@ -380,13 +402,12 @@ func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t))
 	settings := r.listing(t, 1)
-	native := answerSubject{kind: "session", path: sessionpath.Native}
-	require.NotContains(t, atAnyStep(r.measured(t, settings)), native)
+	require.NotContains(t, atAnyStep(r.measured(t, settings)), answerSubject{kind: "session", path: sessionpath.Native})
 	r.deps.NativeGrant = natsgrant.NativeSession
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_a")}, nil, nil)
 	r.deps.Lists = listAnswer("example-list", nil, nil)
 	measured := r.measured(t, settings)
-	require.Equal(t, r.sent(t, settings, answerSubject{kind: "session"}), measured[native])
+	require.Equal(t, r.sent(t, settings, answerSubject{kind: "session", step: "native"}), measured[answerSubject{kind: "session", path: sessionpath.Native, step: "native"}])
 	for _, step := range []natslayout.Step{"first-hold", "containment"} {
 		require.NotContains(t, measured, answerSubject{kind: "session", path: sessionpath.Native, step: step}, "an answer that the service does not give")
 		_, err := Decide(t.Context(), r.deps, settings.Services, r.request(t, natslayout.Occupant{Kind: natslayout.KindSession}, []string{stepTags[string(step)]}))

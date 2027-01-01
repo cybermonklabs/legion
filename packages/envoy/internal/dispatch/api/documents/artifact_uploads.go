@@ -446,7 +446,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack,
+			documentCtx, tx, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, version, documentMarkdown, documentReadBack,
 		); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -462,7 +462,7 @@ func (s *Server) storeArtifact(
 		artifact.Versions = []model.Version{version}
 		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
 	} else {
-		written = model.ArtifactVersion.New(written, actor,
+		written = model.ArtifactVersion.New(written, actor.After(version.Authors...),
 			docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges))
 	}
 	var published []*model.Event
