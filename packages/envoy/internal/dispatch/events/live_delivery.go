@@ -392,7 +392,7 @@ func (d *LiveDelivery) giveUpOverdue() {
 			d.timed = append(d.timed, key)
 			continue
 		}
-		d.giveUpWaitingLocked(event, overdue)
+		d.giveUpWaitingLocked(event, now)
 		if len(event.waiting) == 0 {
 			delete(d.events, key)
 			continue
