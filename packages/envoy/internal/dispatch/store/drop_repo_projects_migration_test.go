@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const repoProjectsDropVersion = 20270101051004
+const repoProjectsDropVersion = 20270101133004
 
 // TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForASecondAtMost has the runner drop the table while another
 // transaction has read projects and stays open, and reads projects again and again until the table is gone. Each read has

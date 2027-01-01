@@ -136,7 +136,9 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				changeRow(t, database, down)
+				for _, function := range onStandingTables(statedFunctions(t, down)) {
+					changeRow(t, database, function)
+				}
 			}
 			for _, child := range []struct{ table, insert string }{
 				{"comment_blocks", insertRacedBlock},

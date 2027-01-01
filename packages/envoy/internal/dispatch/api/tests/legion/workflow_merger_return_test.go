@@ -419,6 +419,7 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 		{merger: "generated", order: "the work's task first"},
 		{merger: "generated", order: "the merger's task first"},
 		{merger: "generated", order: "the work's task alone, then the merger's launch ends"},
+		{merger: "none", order: "a legacy result released before the failure"},
 		{merger: "none", order: "released before the failure"},
 		{merger: "none", order: "closed at the failure"},
 		{merger: "none", order: "its fix held, then closed and opened"},
@@ -458,6 +459,29 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 					"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
 			case "released before the failure":
 				m.openTask(t, m.closeTask(t, m.work))
+				m.publish("no", "fail", "failure")
+			case "a legacy result released before the failure":
+				apitest.SeedExec(t, m.Database, "restore the producer report recorded before GitHub IDs",
+					`update workflow_run_reports set pull_repository_id = null, pull_request_id = null,
+						pull_identity_checked = false, result_pull_request = result_pull_request - 'repository_id' - 'pull_id'
+					where issue_key = $1 and run_id = $2`, m.Issue.Key, m.work)
+				apitest.SeedExec(t, m.Database, "restore the producer launch recorded before GitHub IDs",
+					`update workflow_run_launches set placement = placement - 'repository_id' - 'pull_id'
+					where issue_key = $1 and run_id = $2 and launch = 1`, m.Issue.Key, m.work)
+				m.openTask(t, m.closeTask(t, m.work))
+				w, err := workflowstore.ReadTaskWorkflow(t.Context(), m.Database.Pool, m.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				source := w.Attempt(m.work)
+				result := w.TaskResultAttempt(w.Slot(source.TaskKey))
+				if result == nil || result.ID != source.ID || source.Current || w.DeliveryPull(source) != nil {
+					t.Fatalf("the released slot does not keep the legacy result without a delivery pull: %+v", result)
+				}
+				pull := w.ReportedPull(source)
+				if pull == nil || pull.State != "open" || pull.Head != apitest.TaskWorkflowHead || pull.RepositoryID <= 0 || pull.PullID <= 0 {
+					t.Fatalf("the legacy result's open head has no attributed pull observation: %+v", pull)
+				}
 				m.publish("no", "fail", "failure")
 			case "closed at the failure":
 				closed := m.closeTask(t, m.work)

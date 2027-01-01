@@ -19,8 +19,8 @@ const (
 // when the table has grown, so the function also searches an index where there is one.
 const onePlanSettings = " " + planOnceSetting + " " + searchIndexSetting
 
-// firstOnePlanFunctions is the list of 20261231060000_one_plan alone, without the functions that later files drop. A
-// deployed database does not run that file again, so a later function stands in onePlanFunctions and not here.
+// firstOnePlanFunctions is the list of 20261231060000_one_plan alone. A deployed database does not run that file again, so a
+// later function stands in onePlanFunctions and not here.
 var firstOnePlanFunctions = []string{
 	"agent_sessions_row_security_stamp()",
 	"answer_agreements_row_security_stamp()",
@@ -69,6 +69,7 @@ var firstOnePlanFunctions = []string{
 	"doc_ask_block_authors_row_security_stamp()",
 	"doc_checkpoints_row_security_stamp()",
 	"doc_closed_edit_sources_row_security_stamp()",
+	"doc_conditional_edit_queue_row_security_stamp()",
 	"doc_guarded_ranges_row_security_stamp()",
 	"doc_pending_authors_row_security_stamp()",
 	"doc_refused_clients_row_security_stamp()",
@@ -154,7 +155,7 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_result_supersessions_row_security_stamp()"})
+var onePlanFunctions = withoutDroppedTables(slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()"}))
 
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
@@ -185,6 +186,14 @@ func stampTables(functions []string) []string {
 		}
 	}
 	return tables
+}
+
+func withoutDroppedTables(functions []string) []string {
+	return slices.DeleteFunc(functions, func(function string) bool {
+		table, stamp := strings.CutSuffix(function, "_row_security_stamp()")
+		_, dropped := droppedTables[table]
+		return stamp && dropped
+	})
 }
 
 func markOnePlan(classes RowSecurityList, marked bool) {
@@ -277,6 +286,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
 	classes := beforeUnseenReaders(RowSecurityClasses)
+	maps.Copy(classes, droppedTables)
 	for _, name := range tables {
 		installed, found := contentInstalledRegistry[name]
 		if !found {
@@ -284,6 +294,7 @@ func primaryKeyReadStatements(down bool) (string, error) {
 		}
 		table := classes[name]
 		table.OneArtifactSearch = installed.OneArtifactSearch
+		table.onePlan, table.primaryKeyRead = true, true
 		classes[name] = table
 	}
 	predecessor := beforePrimaryKeyRead(classes)

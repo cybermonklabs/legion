@@ -724,3 +724,20 @@ func TestAPassThatEndsInAReadOfTheNeedsCountsNoLimit(t *testing.T) {
 	}
 	rig.wantTimeouts(readOfAllCommits, false)
 }
+
+func TestAReadOfTheNeedsThatFailsCountsNoLimit(t *testing.T) {
+	t.Parallel()
+	rig := newNeedsRig(t)
+	rig.exec(`alter view ci_repair_needs rename to ci_repair_needs_away`)
+	rig.passAt(time.Now(), time.Minute)
+	for _, failure := range []string{"read the needs that no commit's change shows", "compare the commits with the looks at them"} {
+		if lines := rig.logs.Lines("dispatch ci repair: " + failure); lines == "" {
+			t.Errorf("the pass logged no failure to %s:\n%s", failure, rig.logs)
+		}
+	}
+	if lines := rig.logs.Lines("ran out of time"); lines != "" {
+		t.Errorf("the pass logged a limit: %s", lines)
+	}
+	rig.wantTimeouts(readOfAllCommits, false)
+	rig.wantTimeouts(readOfComparison, false)
+}
