@@ -708,11 +708,9 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	if err := errors.Join(wrote, closed); err != nil {
 		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
-	if ok, err := held(); err != nil {
-		return err
-	} else if !ok {
-		return deviceLoginLockLost(deviceLoginLockStale)
-	}
+	// CONTROL FAULT (branch INFRA-3469-go-credentials-wip-r6fixg-control-save-lock): save renames
+	// without checking the lock. Never merge.
+	_ = held
 	if err := os.Rename(temp, path); err != nil {
 		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
