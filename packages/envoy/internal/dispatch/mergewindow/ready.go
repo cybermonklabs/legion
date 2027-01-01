@@ -29,12 +29,26 @@ func (pr PullRequest) unreadAs(fact, text string) Readiness {
 	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
 }
 
-// gitConflictAt is pr's git answer where it was given at pr's head and, for a pull request into
-// the branch the answer merged it with, at base, the head of that branch the caller judges pr at;
-// else nil. An answer for another head or another head of the default branch is no answer.
+// gitConflictAt is pr's git answer where it holds where the caller judges pr, at base, the head of
+// pr's base branch as the caller reads it (BaseHeads); else nil. The answer must be given at pr's
+// head. For a pull request into the branch the answer merged it with, the answer must be given at
+// base with no layer below; for an upper layer of a stack, on Below, the head of the layer under
+// it, which must be base: an answer on another head of the layer under it is no answer. base is not
+// the head of the default branch for an upper layer, so GitAnswersAt checks that head for each
+// answer of a snapshot. An answer that names no branch is a best answer of a hypothetical
+// judgement (WithGitClean), and holds at any base.
 func (pr *PullRequest) gitConflictAt(base string) *GitConflict {
 	g := pr.GitConflict
-	if g == nil || pr.Head == "" || g.Head != pr.Head || g.Branch != "" && g.Branch == pr.BaseRef && g.Base != base {
+	switch {
+	case g == nil || pr.Head == "" || g.Head != pr.Head:
+		return nil
+	case g.Branch == "":
+		return g
+	case g.Branch == pr.BaseRef:
+		if g.Base != base || g.Below != "" {
+			return nil
+		}
+	case g.Below == "" || g.Below != base:
 		return nil
 	}
 	return g
@@ -62,6 +76,27 @@ func (pr PullRequest) gitConflictUnread(base string) Readiness {
 		r.Cause = g.Cause
 	}
 	return r
+}
+
+// GitAnswersAt is s with no git answer given at another head of its default branch than s.BaseSHA:
+// the window gives each answer of a pass at the head of the default branch of its snapshot, and a
+// snapshot that holds one of another head holds a stale answer, for an upper layer of a stack too,
+// where gitConflictAt does not see that head.
+func GitAnswersAt(s Snapshot) Snapshot {
+	var stale []int
+	for k, p := range s.PullRequests {
+		if g := p.GitConflict; g != nil && g.Branch != "" && g.Branch == s.DefaultBranch && g.Base != s.BaseSHA {
+			stale = append(stale, k)
+		}
+	}
+	if len(stale) == 0 {
+		return s
+	}
+	s.PullRequests = slices.Clone(s.PullRequests)
+	for _, k := range stale {
+		s.PullRequests[k].GitConflict = nil
+	}
+	return s
 }
 
 // WithGitClean is pr with a clean answer of the git worker at its head and any base: the best

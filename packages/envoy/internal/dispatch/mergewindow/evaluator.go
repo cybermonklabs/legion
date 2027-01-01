@@ -612,7 +612,13 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
-	s, baseAnswers, baseAsked := e.askBase(workerCtx, m.repo, fetch, askBy, newWindow(s), &m.cost)
+	// The questions of the base come first, since the peer questions are of the pull requests the
+	// base's answers leave ready, and they may take half the worker's time at most: the peer questions
+	// keep the rest, and an unanswered question of the base is asked again at the next pass.
+	baseBy := started.Add(askTimeout / 2)
+	baseCtx, baseCancel := e.clock().WithDeadlineCause(workerCtx, baseBy, errPassDeadline)
+	s, baseAnswers, baseAsked := e.askBase(baseCtx, m.repo, fetch, baseBy, newWindow(s), &m.cost)
+	baseCancel()
 	m.snapshot = s
 	w := newWindow(s)
 	resultsUnread := false

@@ -132,6 +132,12 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	}
 	s := &seen.snapshot
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
+		if (r.Reason == LeftOutNotJudged || r.Reason == LeftOutFactNotRead) && gitAnswerUnread(pr, s, base) {
+			// Dispatch's git worker gave no answer for the member's head at this main, the one
+			// fact it lacks: an unknown answer is no conflict, and the window asks again at its next
+			// pass, so the conclusion waits for the answer, as for a peer read.
+			return Readiness{}, nil, errPeerReadPending
+		}
 		return r, nil, nil
 	}
 	if !found && !peerPending {
@@ -146,6 +152,15 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		return Readiness{}, nil, errPeerReadPending
 	}
 	return r, results.GroupTargets, nil
+}
+
+// gitAnswerUnread is whether pr, judged without the window's admission, waits on Dispatch's git
+// worker's answer at base before any other fact (mergewindow.UnreadMergeability). The window asks
+// the worker only of a pull request it may admit, so a draft, a refused review or a fact not read
+// is pr's own reason, and no wait for an answer the window does not ask.
+func gitAnswerUnread(pr mergewindow.PullRequest, s *mergewindow.Snapshot, base string) bool {
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
+	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
