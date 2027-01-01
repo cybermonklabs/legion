@@ -1529,8 +1529,13 @@ type discoveryRig struct {
 
 func newDiscoveryRig(t *testing.T, appKey, project, verification string) *discoveryRig {
 	t.Helper()
+	return newDiscoveryRigFrom(t, appKey, project, discoveryIssueFilled(t, appKey, project, verification, 0))
+}
+
+func newDiscoveryRigFrom(t *testing.T, appKey, project string, fixture storetest.Filled) *discoveryRig {
+	t.Helper()
 	identity := newParityIdentity(t, appKey)
-	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, storetest.OpenFilled(t, discoveryIssueFilled(t, appKey, project, verification)))
+	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, storetest.OpenFilled(t, fixture))
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]apitest.DiscoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
 	return &discoveryRig{
@@ -1543,11 +1548,20 @@ func discoveryIssueKey(project string) string {
 	return project + "-1"
 }
 
-func discoveryIssueFilled(t *testing.T, appKey, project, verification string) storetest.Filled {
+const (
+	discoveryOpenHead   = 41
+	discoveryMergedHead = 51
+)
+
+func discoveryIssueFilled(t *testing.T, appKey, project, verification string, headNumber int) storetest.Filled {
 	t.Helper()
+	key := fmt.Sprintf("issue %s of %s whose verification.md has the sha256 %x (discoveryIssueFilled)",
+		discoveryIssueKey(project), parityRepo, sha256.Sum256([]byte(verification)))
+	if headNumber != 0 {
+		key += fmt.Sprintf(", pull request %d and its results", headNumber)
+	}
 	return storetest.Filled{
-		Key: fmt.Sprintf("issue %s of %s whose verification.md has the sha256 %x (discoveryIssueFilled)",
-			discoveryIssueKey(project), parityRepo, sha256.Sum256([]byte(verification))),
+		Key: key,
 		Fill: func(_ context.Context, database *store.Store) error {
 			counter := parityStandIn(t, &parityGitHub{}, &parityCalls{counts: map[string]int{}})
 			documentClock := clocktest.New(time.Now())
@@ -1564,6 +1578,17 @@ func discoveryIssueFilled(t *testing.T, appKey, project, verification string) st
 			}
 			apitest.AwaitNoSettlementOwedOn(t, database, documentClock)
 			testserver.AwaitBackgroundWrites(t, served)
+			switch headNumber {
+			case discoveryOpenHead:
+				storeParityHead(t, database, headNumber, apitest.HeadCommit, issue.Key, time.Now().UTC().Truncate(time.Second).Add(-time.Hour))
+			case discoveryMergedHead:
+				apitest.WriteKnownMergeOnBase(t, database, parityRepo, headNumber, apitest.HeadCommit, issue.Key, "main", apitest.MergeCommit)
+			}
+			if headNumber != 0 {
+				recordDiscoveryResult(t, handler, issue.Key, passAtHead, "k1", "pass", apitest.HeadCommit)
+				recordDiscoveryResult(t, handler, issue.Key, failAtHead, "k3", "fail", apitest.HeadCommit)
+				testserver.AwaitBackgroundWrites(t, served)
+			}
 			return nil
 		},
 	}
@@ -1571,17 +1596,25 @@ func discoveryIssueFilled(t *testing.T, appKey, project, verification string) st
 
 func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
 	t.Helper()
-	rig := newDiscoveryRig(t, appKey, "FDQ", siblingChecks)
-	head := fmt.Sprintf("pull request 41 at %.7s", apitest.HeadCommit)
+	const project = "FDQ"
+	headNumber := discoveryOpenHead
 	if merged {
-		apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 51, apitest.HeadCommit, rig.issue, "main", apitest.MergeCommit)
-		head = fmt.Sprintf("pull request 51 at %.7s", apitest.HeadCommit)
-	} else {
-		storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
+		headNumber = discoveryMergedHead
 	}
-	rig.Record(t, passAtHead, "k1", "pass", apitest.HeadCommit)
-	rig.Record(t, failAtHead, "k3", "fail", apitest.HeadCommit)
-	return rig, head
+	rig := newDiscoveryRigFrom(t, appKey, project, discoveryIssueFilled(t, appKey, project, siblingChecks, headNumber))
+	// Each clone has both API-written results before the scenario makes any writes.
+	// Resolve their IDs in this clone so the assertions can still identify each row.
+	var pass, fail string
+	if err := rig.stack.rig.Database.Pool.QueryRow(t.Context(), `
+		with recorded as (select id, verdict from check_results where issue_key = $1 and commit_sha = $2)
+		select (select id::text from recorded where verdict = 'pass'),
+		       (select id::text from recorded where verdict = 'fail')
+	`, rig.issue, apitest.HeadCommit).Scan(&pass, &fail); err != nil {
+		t.Fatalf("find both recorded results of pull request %d: %v", headNumber, err)
+	}
+	rig.ids[passAtHead], rig.names[pass] = pass, passAtHead
+	rig.ids[failAtHead], rig.names[fail] = fail, failAtHead
+	return rig, fmt.Sprintf("pull request %d at %.7s", headNumber, apitest.HeadCommit)
 }
 
 func newStoreFailureRig(t *testing.T, appKey string, pulls func(issue string) string) *discoveryRig {
@@ -1599,16 +1632,21 @@ func (r *discoveryRig) Upload(t *testing.T, verification string) {
 
 func (r *discoveryRig) Record(t *testing.T, name, check, verdict, commit string) {
 	t.Helper()
+	id := recordDiscoveryResult(t, r.stack.rig.Handler, r.issue, name, check, verdict, commit)
+	r.ids[name], r.names[id] = id, name
+}
+
+func recordDiscoveryResult(t *testing.T, handler http.Handler, issue, name, check, verdict, commit string) string {
+	t.Helper()
 	var fields map[string]any
 	if verdict == "fail" {
 		fields = map[string]any{"failed": 1}
 	}
-	response := testserver.RecordResult(t, r.stack.rig.Handler, r.issue, apitest.ResultBody(check, verdict, commit, fields))
+	response := testserver.RecordResult(t, handler, issue, apitest.ResultBody(check, verdict, commit, fields))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record %s: status=%d body=%s", name, response.Code, response.Body.String())
 	}
-	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
-	r.ids[name], r.names[id] = id, name
+	return apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 }
 
 func (r *discoveryRig) recordUnheaded(t *testing.T) {
