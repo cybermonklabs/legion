@@ -33,6 +33,10 @@ func (s blockStand) stale() bool {
 	return *s.storeVersion != *s.latestIndexed
 }
 
+func (s blockStand) projectsTheStore() bool {
+	return s.version != nil && s.storeVersion != nil && *s.version == *s.storeVersion && !s.owed && !s.stale()
+}
+
 func (s blockStand) indexedAt(version, rule int) blockStand {
 	latest := version
 	if s.latestIndexed != nil && *s.latestIndexed > latest {
@@ -70,6 +74,8 @@ func (b BlockIndexing) queueStand(batch *store.WriteBatch) {
 	})
 }
 
+const RevisionFenceLock = `select 1 from document_block_versions where artifact_id = $1 for no key update`
+
 var RevisionFenceStatement = `
 		insert into document_block_versions (artifact_id, version, store_version, windows_owed_at) values ($1, $2, $2, now())
 		on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version,
@@ -104,32 +110,16 @@ func owedColumn(row, column string) string {
 	return row + "." + column
 }
 
-func OwedBlockIndexDebtsOver(markRule, retirements bool, form versions.Form) string {
-	owed := `b.version is null`
-	if markRule {
-		owed = `(` + owed + ` or ` + OwedMarkListed("b", "$1::integer") + `)`
-	}
-	debts := owedBlockIndexDebtsFrom(form) + `
-		where ` + owed
-	if retirements {
-		debts += `
-		  and ` + DocumentNotRetired("b.artifact_id")
-	}
-	return debts
-}
-
-var OwedBlockIndexDebts = OwedBlockIndexDebtsOver(true, true, versions.HeadForm)
-
-func owedBlockIndexDebtsFrom(form versions.Form) string {
-	return `
+var OwedBlockIndexDebts = `
 		select coalesce(
 		         (select v.created_at from artifact_versions v
-		          where v.artifact_id = b.artifact_id and ` + form.IsDocument("v") + `
+		          where v.artifact_id = b.artifact_id and ` + versions.HeadForm.IsDocument("v") + `
 		          order by v.number desc limit 1),
 		         a.created_at) as owed_at
 		from document_block_versions b
-		left join artifacts a on a.id = b.artifact_id`
-}
+		left join artifacts a on a.id = b.artifact_id
+		where (b.version is null or ` + OwedMarkListed("b", "$1::integer") + `)
+		  and ` + DocumentNotRetired("b.artifact_id")
 
 func OwedTimeText(at time.Time) string {
 	if at.IsZero() {

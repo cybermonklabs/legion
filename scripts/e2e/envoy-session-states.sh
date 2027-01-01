@@ -700,7 +700,7 @@ make_issue() {
       '{key:$k,name:$k,default_assignee:$a,actor:{id:$s,kind:"session"}}')"; then
     { [ "$api_status" = 409 ] && jq -e '.code == "PROJECT_EXISTS"' "$answer" >/dev/null; } || return 1
   fi
-  dispatch_api POST /api/v1/issues \
+  dispatch_api POST /api/v2/issues \
     "$(jq -cn --arg p "$dispatch_project" --arg t "$title" --arg s "$session" \
       '{project:$p,title:$t,force:true,spec:"A session-state proof issue.",actor:{id:$s,kind:"session"}}')" || return 1
   jq -er .key "$answer"
@@ -1086,7 +1086,7 @@ role_forwards_at_least() { [ "$(role_forwards "$1")" -ge "$2" ]; }
 
 outbox_event() {
   psql_env pg_dsn -X -At -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c \
-    "select $3 from events where issue_key = '$1' and type = 'comment.created'
+    "select $3 from event_delivery where issue_key = '$1' and type = 'comment.created'
        and actor ->> 'kind' = 'user' and payload::text like '%$2%'"
 }
 
@@ -1102,7 +1102,7 @@ check_role_route_reaches_its_holder() {
     refuse "the session could not take the role $role: $(head -c 200 "$answer")" || return 1
   issue=$(make_issue "$omp_session" "A role route reaches its holder") ||
     refuse "could not create the proof's issue" || return 1
-  dispatch_api PATCH "/api/v1/issues/$issue" \
+  dispatch_api PATCH "/api/v2/issues/$issue" \
     "$(jq -cn --arg s "$omp_session" --arg r "$role" '{route:("role:" + $r),actor:{id:$s,kind:"session"}}')" ||
     refuse "routing $issue to role:$role answered $api_status: $(head -c 300 "$answer")" || return 1
   watch_role_forwards "$omp_session" || return 1

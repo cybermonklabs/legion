@@ -69,20 +69,15 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 		with = "with " + strings.Join(writes, ", ") + "\n\t\t"
 	}
 	at := func(offset int) string { return fmt.Sprintf("$%d", len(args)+offset) }
-	var statement string
+	onConflict := `issue=design_gate_publications.issue`
 	if publication.Daemon {
-		statement = with + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
-		values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
-		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by
-		returning published_at, open`
-		args = append(args, publication.Open, publication.OpenPresent, by)
-	} else {
-		statement = with + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
-		values($1,clock_timestamp(),null,false,` + at(1) + `)
-		on conflict(issue) do update set issue=design_gate_publications.issue
-		returning published_at, open`
-		args = append(args, by)
+		onConflict = `published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by`
 	}
+	statement := with + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
+		values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
+		on conflict(issue) do update set ` + onConflict + `
+		returning published_at, open`
+	args = append(args, left.Open, left.OpenPresent, by)
 	var publishedAt time.Time
 	var open *bool
 	if err := tx.QueryRow(ctx, statement, args...).Scan(&publishedAt, &open); err != nil {

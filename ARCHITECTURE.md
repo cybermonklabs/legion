@@ -47,6 +47,7 @@ For a plan that lists tasks, it decides task readiness, who holds each attempt, 
 The daemon acts on those decisions.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
+The agent host entries describe calls from the TypeScript plugins.
 
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
   Each issue has its architect, and the daemon starts workers for ready tasks in the selected plan.
@@ -113,6 +114,7 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
   Where `role_service` is set in its `legion.yaml`, it sends its messages to roles over NATS to the role service instead of the listener, and asks that service who holds a role.
+  The Go command `legion gh wait-ci` reads a check settlement for one repository, pull request and full head SHA directly from the [Listener API](packages/envoy/docs/architecture.md#listener-api).
 
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
@@ -124,7 +126,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - The TypeScript packages are one Bun workspace.
   The root `go.work` binds the Go modules (`packages/atefake`, `packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
   `packages/atefake` is a test-only module: no shipped program links it.
-  But its go.mod, which requires the Agent Substrate fork, is in the same workspace, so the fork's go.mod sets the least version of each library that it shares with a shipped program, as it did for viper, cast and logrus.
+  The daemon's go.mod requires the Agent Substrate fork for the Control API stubs, so the fork's go.mod sets the least version of each library that it shares with a shipped program, as it does for viper, cast and logrus.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
@@ -145,7 +147,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
-  Only the Listener's comparison-pin writer receives the deploy key.
+  No release job receives a deploy key.
 
 - Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.

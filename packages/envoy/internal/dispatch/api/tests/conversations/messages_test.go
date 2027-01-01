@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -429,6 +430,57 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
 	if strings.Contains(events.Body.String(), `"type":"message.created"`) {
 		t.Fatalf("invalid target delivery must not append an event: %s", events.Body.String())
+	}
+}
+
+func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *testing.T) {
+	t.Parallel()
+	const registeredSessions = `[
+		{"session_id":"recorded","state":"unresponsive","last_seen":1,"machine_id":"m1","host":"m1","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]}
+	]`
+	var registered atomic.Bool
+	listener, listened := apitest.NewBroadcastListener(t, `[
+		{"session_id":"recorded","state":"unresponsive","last_seen":1,"title":"planner","capabilities":[],"topics":[],"from_record":true},
+		{"session_id":"live","state":"live","machine_id":"m1","host":"m1","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]},
+		{"session_id":"unresponsive","state":"unresponsive","machine_id":"m1","host":"m1","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]},
+		{"session_id":"legacy","state":"unresponsive","machine_id":"","host":"","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]},
+		{"session_id":"other-modes","state":"unresponsive","last_seen":1,"title":"planner","capabilities":["aside","btw"],"topics":[],"from_record":true}
+	]`, func(w http.ResponseWriter, r *http.Request) bool {
+		if !registered.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/recorded" {
+			return false
+		}
+		apitest.WriteSessionRecord(t, w, registeredSessions, "recorded")
+		return true
+	})
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Record-built rows", "before")
+	steer := func(session string) (model.Message, model.MessageDelivery) {
+		t.Helper()
+		message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+			"body": "A steer for " + session, "target": "session:" + session, "delivery": "steer",
+		}, "alice")
+		return message, testserver.SettledMessageDelivery(t, database, message.ID, 1)
+	}
+
+	recorded, delivery := steer("recorded")
+	if sent := listened.Targets(); len(recorded.Deliveries) != 1 || delivery.State != "sent" || !slices.Equal(sent, []string{"recorded"}) {
+		t.Fatalf("a steer to an unresponsive session read from its record with no capabilities: delivery %#v, sends to %v; want it sent once", delivery, sent)
+	}
+
+	registered.Store(true)
+	for _, row := range []struct{ name, session string }{
+		{"the same session once it has registered", "recorded"},
+		{"a live session read from its entry", "live"},
+		{"an unresponsive session read from its entry", "unresponsive"},
+		{"an unresponsive session read from a legacy entry that names no machine", "legacy"},
+		{"an unresponsive session read from its record, which names other modes", "other-modes"},
+	} {
+		refused, delivery := steer(row.session)
+		want := "session " + row.session + " (planner) does not advertise steer"
+		if sent := listened.Targets(); len(refused.Deliveries) != 1 || delivery.State != "failed" ||
+			delivery.Error == nil || *delivery.Error != want || !slices.Equal(sent, []string{"recorded"}) {
+			t.Errorf("a steer to %s: delivery %#v, sends to %v; want it refused with nothing sent", row.name, delivery, sent)
+		}
 	}
 }
 

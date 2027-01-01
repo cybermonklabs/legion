@@ -514,7 +514,7 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
       process.stdout.write(JSON.stringify(cases));
     `;
     const child = Bun.spawnSync([process.execPath, "-e", script], {
-      env: { PATH: process.env.PATH ?? "", ...bunCacheOff },
+      env: { PATH: process.env["PATH"] ?? "", ...bunCacheOff },
       timeout: 30_000,
     });
     expect(child.stderr.toString()).toBe("");
@@ -523,7 +523,7 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
       string,
       { parsed: ParsedCommand; reads: string[] }
     >;
-    expect(cases.valid?.parsed).toEqual({
+    expect(cases["valid"]?.parsed).toEqual({
       kind: "call",
       tool: "dispatch_planted",
       args: { shape: { quote: "x" }, tags: ["x"], count: 1 },

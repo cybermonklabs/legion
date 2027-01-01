@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerconn"
@@ -63,6 +64,7 @@ type listenerDeps struct {
 	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
+	checkWaitShutdown            context.Context
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
@@ -1258,7 +1260,7 @@ func main() {
 
 	knownCacheReadyCtx, knownCacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := known.WaitForCacheReady(knownCacheReadyCtx); err != nil {
-		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry answers 404 and a publish carries no recipient counts",
+		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry and a list that includes the unresponsive sessions can answer 503, and a publish carries no recipient counts",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
 	}
 	knownCacheReadyCancel()
@@ -1377,20 +1379,27 @@ func main() {
 			}
 			delivery.checkCounters = checkCounters
 			delivery.rewrites = rewrites
+			delivery.sessions = sessions
 			delivery.registrationCallBudget = storeRequestWait()
 			delivery.interestRowHeld = interestRowHeld
 			delivery.consumerCounts = deliverySeries.consumers
 			delivery.outcomes = deliverySeries.outcomes
+			if !cfg.HostListener {
+				delivery.paths = sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()})
+			}
+			delivery.handedOver.ctx = passesCtx
 			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 			if err != nil {
 				delivery.close()
 				return nil, err
 			}
+			delivery.followMarks()
 			relays.setLog(relayLog)
 			return relays, nil
 		})
 	observeSessionConsumers(delivery.consumers)
 	serveInterestRowsHeld(met, delivery)
+	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
@@ -1413,7 +1422,7 @@ func main() {
 			return connectRelaySockets(cfg, edge, start)
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
-		sockets.records = records
+		sockets.records, sockets.delivery = records, delivery
 	}
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
@@ -1450,6 +1459,8 @@ func main() {
 			"1 while the listener's last read, no more than 30 s ago, found the private projects' bucket missing or not finished by Dispatch's writer and this listener has never read a finished list, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on: a failed read after such a reading leaves no list, and envoy_private_projects_unknown reads 1",
 			private.absent)
 	}
+	checkWaitShutdown, stopCIWaits := context.WithCancel(context.Background())
+	defer stopCIWaits()
 	parts := listenerParts{
 		server:      server,
 		profile:     profileServer,
@@ -1466,6 +1477,7 @@ func main() {
 		records:     records,
 		rewrites:    rewrites,
 		handovers:   deliveryConfig.roleKeepDrains,
+		stopCIWaits: stopCIWaits,
 		stopPrivate: stopPrivate,
 		privateDone: privateDone,
 	}
@@ -1533,6 +1545,7 @@ func main() {
 		repositoryWarnings:   &repositoryWarningCache{},
 		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),
+		checkWaitShutdown:    checkWaitShutdown,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,
@@ -1610,6 +1623,7 @@ func main() {
 		startListenerReadyReports(passesCtx, wakes, logger, listenerReadyInterval)
 	}
 
+	kvLoopsDone = append(kvLoopsDone, delivery.startFollowingPaths(passesCtx))
 	startLegacySubjectsLog(passesCtx, logger, met, legacySubjectsLogInterval)
 
 	kvLoopsDone = append(kvLoopsDone, startPresenceObserver(passesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger))
@@ -1742,6 +1756,7 @@ type listenerParts struct {
 	records      *censusRecords
 	rewrites     *sessionRewrites
 	handovers    *roleKeepGuards
+	stopCIWaits  context.CancelFunc
 	stopPrivate  func()
 	privateDone  <-chan struct{}
 	clock        clock.Clock
@@ -1786,6 +1801,9 @@ func fatalListener(v ...any) {
 }
 
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	if parts.stopCIWaits != nil {
+		parts.stopCIWaits()
+	}
 	if parts.stopIntake != nil {
 		parts.stopIntake()
 	}
