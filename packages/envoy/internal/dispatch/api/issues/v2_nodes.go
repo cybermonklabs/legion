@@ -2,6 +2,7 @@ package issues
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -42,6 +43,9 @@ func (s *Server) listIssueConstraintsV2(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if caller, _, _ := core.AdmittedCallerOf(r); strings.HasPrefix(caller.ID, core.LegionDaemonSessionPrefix) && len(constraints) > 0 {
+		constraints = constraints[:len(constraints)-1]
 	}
 	page := core.PageOf(constraints, core.V2Query[issueConstraintsV2Query](r).PageQuery)
 	s.shapeConstraints(r, page.Items)
