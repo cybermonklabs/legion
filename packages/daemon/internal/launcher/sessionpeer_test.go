@@ -932,7 +932,7 @@ func (g *peerGeneration) orderOverACP(start *shimwire.LauncherStart) {
 	start.Agent = &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramOhMyPi, Role: "tester", RoleType: "tester", Directory: "/", Executable: g.exe,
 	}
-	g.m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, program agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
+	g.m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, program agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
 		process, err := host.Start(ctx, agentrun.Command{Argv: start.Argv, Environment: program.Command().Environment, Directory: "/"})
 		if err != nil {
 			return err
