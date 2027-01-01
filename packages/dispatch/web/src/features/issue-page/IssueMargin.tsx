@@ -189,7 +189,7 @@ export function IssueMarginPanel({
         : [routeControl.current];
     firstUsable(...rowControls, developmentHeading.current)?.focus();
   }, [editingField]);
-  const fieldFailure = useSaidFailure(writes.updateIssue);
+  const fieldFailure = useSaidFailure(writes.fieldWrites.route);
   const routeFailureShown =
     fieldFailure !== null &&
     fieldFailure.variables?.input.route !== undefined &&
@@ -432,7 +432,7 @@ export function IssueMarginPanel({
           {writes.parentSaveFailed ? (
             <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(
-                { error: writes.updateIssue.error, isClosed },
+                { error: writes.fieldWrites.parent.error, isClosed },
                 "the new parent",
                 "parent"
               ) ?? writes.parentError}
@@ -591,7 +591,7 @@ export function IssueMarginPanel({
                 ) ??
                 apiErrorMessage(fieldFailure.error, "Could not update this issue.")
               }
-              onRetry={isClosed ? undefined : writes.drafts.retry}
+              onRetry={isClosed ? undefined : writes.drafts.requestRouteSubmit}
               refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
               {...routeRetry}
             />

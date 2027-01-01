@@ -111,6 +111,7 @@ export interface InboxSelection {
   readonly lastMarked: () => string | null;
   readonly marked: ReadonlySet<string>;
   readonly markRange: (id: string, startsAnchor: boolean) => void;
+  readonly noteBarShown: () => void;
   readonly onMark: (id: string) => void;
   readonly selectAll: () => void;
   readonly selectedAsks: readonly string[];
@@ -273,15 +274,6 @@ export function useInboxSelection({
   };
 
   const barShown = selected.length > 0 || snoozing.size !== 0 || snoozeRefusal !== undefined;
-  useLayoutEffect(() => {
-    const record = readerBar.current;
-    if (record.pending) {
-      record.pending = false;
-      record.shown = barShown;
-    } else if (record.shown !== barShown) {
-      record.shown = null;
-    }
-  });
 
   return {
     allRows,
@@ -303,6 +295,15 @@ export function useInboxSelection({
     lastMarked: () => lastMarkedId.current,
     markRange,
     marked,
+    noteBarShown: () => {
+      const record = readerBar.current;
+      if (record.pending) {
+        record.pending = false;
+        record.shown = barShown;
+      } else if (record.shown !== barShown) {
+        record.shown = null;
+      }
+    },
     onMark,
     selectAll: () => {
       changedByReader();
