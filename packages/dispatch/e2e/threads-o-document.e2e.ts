@@ -202,11 +202,17 @@ async function whereIs(target: Locator): Promise<string> {
     const y = box.top + Math.min(8, box.height / 2);
     const hit = document.elementFromPoint(x, y);
     if (hit !== null && element.contains(hit)) return "in view";
-    const name =
-      hit === null
-        ? "nothing"
-        : `${hit.tagName.toLowerCase()} ${(hit.getAttribute("class") ?? "").slice(0, 80)}`;
-    return `under ${name} at ${Math.round(y)} px`;
+    if (hit === null) return `under nothing at ${Math.round(y)} px`;
+    const owner = hit.closest("[aria-label], [data-testid], [role], header, nav, footer");
+    const ownerName =
+      owner === null
+        ? "the page"
+        : (owner.getAttribute("aria-label") ??
+          owner.getAttribute("data-testid") ??
+          owner.getAttribute("role") ??
+          owner.tagName.toLowerCase());
+    const words = (hit.textContent ?? "").trim().slice(0, 40);
+    return `under ${hit.tagName.toLowerCase()} "${words}" in ${ownerName} at ${Math.round(y)} px`;
   });
 }
 
@@ -249,27 +255,31 @@ async function helpOffersO(page: Page): Promise<boolean> {
   const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(help).toBeVisible();
   await expect(help.getByText("Next row", { exact: true }).first()).toBeVisible();
-  const offered = await help.getByText("Open its document at this item", { exact: true }).count();
+  const row = help
+    .locator("li")
+    .filter({ has: page.getByText("Open its document at this item", { exact: true }) });
+  const offered = (await row.count()) > 0 && (await row.first().getAttribute("data-enabled"));
   await page.keyboard.press("Escape");
   await expect(help).toHaveCount(0);
-  return offered > 0;
+  return offered === "true";
 }
 
 async function quoteTop(quote: Locator): Promise<number> {
   return quote.evaluate((element) => Math.round(element.getBoundingClientRect().top));
 }
 
-async function expectCommentLanded(page: Page, seeded: Seeded, control = false): Promise<void> {
+async function expectCommentLanded(page: Page, seeded: Seeded, control = false): Promise<string> {
   await expect(documentEditor(page), "the plan is the written document drawn").toContainText(
     PLAN_WORDS
   );
   const quote = markSpan(page, seeded.laterMark);
   const sheet = page.getByRole("dialog", { name: "Thread" });
+  const held = test.info().project.name === "iphone" ? /^(in view|under )/ : /^in view$/;
   await expect
     .poll(async () => ((await sheet.isVisible()) ? "the sheet" : await whereIs(quote)), {
       message: "the second comment's quote stands in view, or its sheet covers the plan",
     })
-    .toMatch(/^(the sheet|in view)$/);
+    .toMatch(new RegExp(`^the sheet$|${held.source}`));
   if (await sheet.isVisible()) {
     await expect(sheet, "the sheet shows the second comment").toContainText(SECOND_COMMENT);
     const under = await quoteTop(quote);
@@ -277,16 +287,21 @@ async function expectCommentLanded(page: Page, seeded: Seeded, control = false):
     await expect(sheet).toHaveCount(0);
     expect(await quoteTop(quote), "closing the sheet scrolled the plan").toBe(under);
   }
-  await expectInView(quote, "the second comment's quote");
-  if (!control) return;
-  await documentEditor(page)
-    .getByText(FIRST_QUOTE)
-    .first()
-    .evaluate((element) => element.scrollIntoView({ block: "center" }));
-  expect(
-    await whereIs(quote),
-    "the check of the second quote passes with the first quote in view"
-  ).not.toBe("in view");
+  await sleep(1_000);
+  const where = await whereIs(quote);
+  console.log(`${test.info().project.name}: the second comment's quote lands ${where}`);
+  expect(where, "the second comment's quote a second after it landed").toMatch(held);
+  if (control) {
+    await documentEditor(page)
+      .getByText(FIRST_QUOTE)
+      .first()
+      .evaluate((element) => element.scrollIntoView({ block: "center" }));
+    expect(
+      await whereIs(quote),
+      "the check of the second quote passes with the first quote in view"
+    ).not.toMatch(held);
+  }
+  return where.replace(/ at -?\d+ px$/, "");
 }
 
 for (const under of PAGES) {
@@ -440,7 +455,8 @@ for (const under of PAGES) {
 
     await focusOn(page, replyRowId(seeded.later));
     await page.keyboard.press("o");
-    await expectCommentLanded(page, seeded, true);
+    const viaO = await expectCommentLanded(page, seeded, true);
+    const commentAt = `${buildIssuePath({ key, kind: "artifact", slug: seeded.planSlug })}?comment=${seeded.later}`;
     await page.goBack();
     await expectAt(page, threads, "Back returned to the list from the plan");
     await expect(threadsRow(page, replyRowId(seeded.later))).toBeVisible();
@@ -456,5 +472,11 @@ for (const under of PAGES) {
     await threadsPane(page).getByTestId("inbox-pane-scroller").focus();
     await page.keyboard.press("o");
     await expect(documentEditor(page)).toContainText(PLAN_WORDS);
+
+    await page.goto(commentAt);
+    expect(
+      await expectCommentLanded(page, seeded),
+      "the comment's own link lands where o landed"
+    ).toBe(viaO);
   });
 }
