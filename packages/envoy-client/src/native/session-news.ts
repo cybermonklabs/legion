@@ -64,6 +64,8 @@ export interface SessionNews {
   readonly followsGone?: true;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;
+  /** Whether Envoy knew a list of this session, or the end of one, from before this start. */
+  readonly knewList?: boolean;
   readonly listAskIsOver?: true;
   readonly projectRecord?: ProjectRecord;
   readonly notices?: readonly SessionWord[];

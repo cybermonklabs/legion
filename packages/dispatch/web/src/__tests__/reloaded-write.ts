@@ -5,8 +5,9 @@ import { createElement } from "react";
 
 import type { WriteRequest } from "../api/client";
 import { PendingWritesIndicator } from "../features/writes/PendingWritesIndicator";
+import { writesOf } from "../features/writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../features/writes/write-storage";
-import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
+import { plainWrite, type Writes } from "../features/writes/write-store";
 
 export function signedInClient(): QueryClient {
   const client = new QueryClient({
