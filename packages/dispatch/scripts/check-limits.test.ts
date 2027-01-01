@@ -7,9 +7,9 @@ import {
   compare,
   FILE_LENGTH,
   findings,
+  hiddenFindings,
   type List,
   parseList,
-  suppressions,
   unlinted,
 } from "../web/scripts/check-limits";
 
@@ -129,29 +129,26 @@ describe("compare", () => {
   });
 });
 
+test("hiddenFindings names each limit finding that only the unsuppressed lint reports", () => {
+  const found: List = { "a.ts": { [COMPLEX]: { count: 1 } } };
+  const unsuppressed: List = {
+    "a.ts": { [COMPLEX]: { count: 2 } },
+    "b.ts": { [FILE_LENGTH]: { count: 1, lines: 401 } },
+    "c.ts": {},
+  };
+  expect(hiddenFindings(found, unsuppressed)).toEqual([
+    `a suppression comment hides ${COMPLEX} in a.ts`,
+    `a suppression comment hides ${FILE_LENGTH} in b.ts`,
+  ]);
+  expect(hiddenFindings(found, { "a.ts": { [COMPLEX]: { count: 1 } } })).toEqual([]);
+});
+
 describe("files on disk", () => {
   const root = mkdtempSync(join(tmpdir(), "check-limits-"));
   const put = (path: string, text: string): void => {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), text);
   };
-
-  test("suppressions finds each suppression of a limit, in any place of a comment's rule list", () => {
-    put(
-      "src/a/x.ts",
-      [
-        "// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: one",
-        "// biome-ignore lint/complexity: a group",
-        "// biome-ignore-all lint: all",
-        "// biome-ignore-all lint/suspicious/noExplicitAny lint/style/noExcessiveLinesPerFile: second",
-        "{/* biome-ignore lint/complexity/noExcessiveLinesPerFunction: in JSX */}",
-        "// biome-ignore lint/style/noRestrictedImports: another rule",
-        "// biome-ignore lint/complexity/useLiteralKeys: another rule",
-        'const text = "biome-ignore lint/style/noExcessiveLinesPerFile: words in a string";',
-      ].join("\n")
-    );
-    expect(suppressions(root, "src").map((s) => s.text)).toHaveLength(5);
-  });
 
   test("touchedFiles names changed, added and deleted files, and no other", () => {
     put("head/src/same.ts", "a");

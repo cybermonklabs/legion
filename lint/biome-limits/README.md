@@ -20,7 +20,8 @@ change touches, the check fails on:
 - a finding that the list does not hold, or more findings than the list holds;
 - a file longer than its ceiling;
 - a listed count above today's count (the finding is gone: lower it);
-- a suppression comment of a limit.
+- a suppression comment of a limit, in any form that Biome obeys: the check lints a copy of those
+  files with each `biome-ignore` renamed and fails on a finding that only the copy reports.
 
 It also fails when the files that the change touches list more than at the change base, in a file
 or in a rule's total, so the list only gets shorter. A file moved whole keeps its totals. Biome

@@ -8,7 +8,8 @@
 //
 // In each file the change touches, it fails on a finding that the list does not hold, on a count
 // above the listed count, on a file longer than its ceiling, on a listed count above today's
-// (lower it: the finding is gone), and on a suppression comment of a limit. The files the change
+// (lower it: the finding is gone), and on a suppression comment of a limit (a finding that a lint
+// of a copy with each "biome-ignore" renamed reports and the real lint does not). The files the change
 // touches may not list more than at the change base, in a file or in a rule's total. A file the
 // change does not touch is the same as on main, so a difference there is drift on main: the check
 // reports it, and the list may record today's value for it. A run with no base tree (a local run)
@@ -17,8 +18,19 @@
 //   bun packages/dispatch/web/scripts/check-limits.ts           check (a local run checks every file)
 //   bun packages/dispatch/web/scripts/check-limits.ts --write   rewrite the list from the findings
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { changeBase, touchedFiles } from "./change-base";
 
 export const ROOT_DIR = "packages/dispatch/web/src";
@@ -29,17 +41,6 @@ export const LIMITS = new Set([
   "complexity/noExcessiveLinesPerFunction",
   FILE_LENGTH,
 ]);
-// The rule selectors of a suppression comment that reach a limit: the whole linter, a group that
-// holds one, or the rule.
-const SUPPRESSES_A_LIMIT = new Set([
-  "lint",
-  "lint/complexity",
-  "lint/style",
-  ...[...LIMITS].map((r) => `lint/${r}`),
-]);
-const DIRECTIVE =
-  /(?:\/\/|\/\*)\s*biome-ignore(?:-all|-start)?((?:[ \t]+[\w/]+(?:\([^)\n]*\))?)+)/g;
-
 export type Finding = { count: number; lines?: number };
 export type List = Record<string, Record<string, Finding>>;
 type Diagnostic = { category: string; message: string; location: { path: string } };
@@ -197,27 +198,70 @@ export function compare(
   return { problems, drift, report };
 }
 
-// Each suppression comment of a limit in the files under dir: a suppression hides a finding from
-// the list, so none is allowed. A comment may name several rules; each counts.
-export function suppressions(root: string, dir: string): { path: string; text: string }[] {
-  const out: { path: string; text: string }[] = [];
-  const walk = (rel: string): void => {
-    for (const name of readdirSync(join(root, rel)).sort()) {
-      const path = `${rel}/${name}`;
-      if (statSync(join(root, path)).isDirectory()) {
-        walk(path);
-      } else if (/\.(ts|tsx)$/.test(name)) {
-        for (const m of readFileSync(join(root, path), "utf8").matchAll(DIRECTIVE)) {
-          const selectors = (m[1] ?? "").trim().split(/\s+/);
-          if (selectors.some((s) => SUPPRESSES_A_LIMIT.has(s.replace(/\(.*$/, "")))) {
-            out.push({ path, text: m[0].trim() });
-          }
-        }
-      }
-    }
-  };
-  walk(dir);
+// Each limit finding that a suppression comment hides: a finding of the files linted with every
+// "biome-ignore" renamed (unsuppressed) that the real lint (found) does not report. Biome itself
+// reads the comments, so each comment form it obeys counts, and a string that holds the words
+// does not.
+export function hiddenFindings(found: List, unsuppressed: List): string[] {
+  const out: string[] = [];
+  for (const [path, rule, u] of entries(unsuppressed)) {
+    const f = found[path]?.[rule];
+    if (f === undefined || u.count > f.count)
+      out.push(`a suppression comment hides ${rule} in ${path}`);
+  }
   return out;
+}
+
+type Report = {
+  summary: { changed: number; unchanged: number; skipped: number };
+  diagnostics: Diagnostic[];
+};
+
+function lint(biome: string, cwd: string): Report {
+  const run = spawnSync(
+    biome,
+    [
+      "lint",
+      "--config-path=biome.limits.jsonc",
+      "--reporter=json",
+      "--max-diagnostics=none",
+      "--colors=off",
+      ROOT_DIR,
+    ],
+    { cwd, encoding: "utf8", maxBuffer: 1 << 30 }
+  );
+  // Biome exits 1 on any finding; only its report tells a run that could not read the tree.
+  if (run.error || !run.stdout.startsWith("{")) {
+    throw new Error(`biome did not finish: ${run.error?.message ?? run.stderr}`);
+  }
+  return JSON.parse(run.stdout) as Report;
+}
+
+function sourceFiles(root: string, dir: string, out: string[]): string[] {
+  for (const name of readdirSync(join(root, dir)).sort()) {
+    const path = `${dir}/${name}`;
+    if (statSync(join(root, path)).isDirectory()) sourceFiles(root, path, out);
+    else if (/\.(ts|tsx)$/.test(name)) out.push(path);
+  }
+  return out;
+}
+
+// The findings of the files at paths with every "biome-ignore" renamed to "biome-ignorX", which
+// keeps each line's length, in a copy under a temporary directory.
+function lintUnsuppressed(biome: string, root: string, paths: string[]): List {
+  if (paths.length === 0) return {};
+  const dir = mkdtempSync(join(process.env.TEST_TMPDIR ?? tmpdir(), "check-limits-"));
+  try {
+    copyFileSync(join(root, "biome.limits.jsonc"), join(dir, "biome.limits.jsonc"));
+    for (const path of paths) {
+      mkdirSync(join(dir, dirname(path)), { recursive: true });
+      const text = readFileSync(join(root, path), "utf8");
+      writeFileSync(join(dir, path), text.replaceAll("biome-ignore", "biome-ignorX"));
+    }
+    return findings(lint(biome, dir).diagnostics);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 const sortList = (list: List): List =>
@@ -236,26 +280,8 @@ const sortList = (list: List): List =>
 
 function main(): number {
   const root = join(import.meta.dir, "..", "..", "..", "..");
-  const run = spawnSync(
-    join(root, "node_modules", "@biomejs", "biome", "bin", "biome"),
-    [
-      "lint",
-      "--config-path=biome.limits.jsonc",
-      "--reporter=json",
-      "--max-diagnostics=none",
-      "--colors=off",
-      ROOT_DIR,
-    ],
-    { cwd: root, encoding: "utf8", maxBuffer: 1 << 30 }
-  );
-  // Biome exits 1 on any finding; only its report tells a run that could not read the tree.
-  if (run.error || !run.stdout.startsWith("{")) {
-    throw new Error(`biome did not finish: ${run.error?.message ?? run.stderr}`);
-  }
-  const report = JSON.parse(run.stdout) as {
-    summary: { changed: number; unchanged: number; skipped: number };
-    diagnostics: Diagnostic[];
-  };
+  const biome = join(root, "node_modules", "@biomejs", "biome", "bin", "biome");
+  const report = lint(biome, root);
   const read = report.summary.changed + report.summary.unchanged;
   // A lint of a tree it could not read reads as clean; a floor makes that fail.
   if (read < 1000) {
@@ -281,11 +307,14 @@ function main(): number {
   const touched =
     treeBase?.files === undefined ? undefined : touchedFiles(root, treeBase.files, [ROOT_DIR]);
   const { problems, drift, report: lines } = compare(found, listed, base, touched);
-  for (const s of suppressions(root, ROOT_DIR)) {
-    (touched === undefined || touched.has(s.path) ? problems : drift).push(
-      `a suppression of a limit: ${s.path}: "${s.text}"`
-    );
-  }
+  // A suppression of a limit in a file the change touches (in every file, with no base tree).
+  const scan =
+    touched === undefined
+      ? sourceFiles(root, ROOT_DIR, [])
+      : [...touched]
+          .filter((path) => /\.(ts|tsx)$/.test(path) && existsSync(join(root, path)))
+          .sort();
+  problems.push(...hiddenFindings(found, lintUnsuppressed(biome, root, scan)));
   if (report.summary.skipped > 0) problems.push(`biome skipped ${report.summary.skipped} file(s)`);
   for (const u of unlinted(report.diagnostics)) problems.push(`biome did not lint ${u}`);
   console.log(`check:limits: biome read ${read} files`);
