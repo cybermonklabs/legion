@@ -3300,6 +3300,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The pool refuses a text that begins or ends a transaction, and a `DO` block, whose statements it cannot read.
   The server refuses a `DATABASE_URL` that sets a query mode in which Postgres runs a part of a batch before it has parsed the rest.
 
+- A request's write transaction makes no call outside Postgres, because its locks would wait for the answer.
+  Three questions are the exception, and each has a limit of its own.
+  Before its commit, the transaction can ask the secrets broker or an identity issuer whether the credential still stands, for one second at most (`CredentialStandsOn`, `internal/dispatch/api/going/write_credential.go`).
+  A rebuild of a document, and an edit that may have lost text, ask the process that owns the document, for 500 milliseconds at most (`askRoomOwner`, `internal/dispatch/docs/room_ask.go`).
+  A transaction that only holds a lock while other work runs is no write transaction (`serializeGoingWrites`, `internal/dispatch/api/going/going_plan_caller.go`).
+
 - Work of a write route outside its own transactions and before its last commit, such as a call to another service or a write under `store.AsideFromRequest`, is done again by each new attempt (`writeAttempts`, `internal/dispatch/api/write_attempts.go`).
   A pull request that adds such work says why a new attempt can do it again.
   Work that goes on after the request starts through `GoDetached`, or through `core.GoReserved` where the handler reserved its place before the write.
