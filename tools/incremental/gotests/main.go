@@ -146,7 +146,7 @@ func run() error {
 	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
 	flag.BoolVar(&p.byUse, "start-by-use", false, "let a start-up variable whose first value does nothing else count only for a process that uses it")
-	at := flag.Int("p", max(1, processors/4), "how many processes of tests run at the same time")
+	at := flag.Int("p", 0, "how many processes of tests run at the same time. Without it as many as together run no more tests at once than go test does, so that a server that the tests share has no more to bear")
 	flag.Func("maker", "<package>=<test>[,<declaration>]: a test that makes what the others of its package copy, such as a database, and what it runs only then", func(text string) error {
 		of, rest, ok := strings.Cut(text, "=")
 		if !ok {
@@ -179,6 +179,9 @@ func run() error {
 	})
 	only := flag.Bool("list", false, "print which tests share a process, a line for each, and run nothing")
 	flag.Parse()
+	if *at == 0 && p.parallel > 0 {
+		*at = max(1, processors/p.parallel)
+	}
 	if p.size < 1 || p.parallel < 1 || *at < 1 {
 		return errors.New("-size, -parallel and -p take a number from 1 on")
 	}
