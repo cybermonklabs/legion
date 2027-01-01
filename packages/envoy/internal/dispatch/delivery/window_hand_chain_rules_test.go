@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // TestAChainMadeByHandIsReadUnderItsTrunksRules reads the readiness of a pull request based on the
@@ -177,5 +179,151 @@ func TestDeliveryReadsTheRulesOfTheTrunkTheWindowGivesAChainMadeByHand(t *testin
 				}
 			}
 		})
+	}
+}
+
+// seedHandLayer records acme/widgets#2, head branch l2, based on l1, which #1 heads, based on main:
+// a layer of a chain made by hand on main, read in no GitHub stack at its head and base, whose
+// readiness facts are o, read under the rules delivery reads for it, main's (rulesRef).
+func seedHandLayer(t *testing.T, r *WindowReconcile, o *mergewindow.GitHubReadiness) {
+	t.Helper()
+	ctx := t.Context()
+	for _, head := range []PullRequestHead{
+		{Repo: "acme/widgets", Number: 1, HeadRef: "l1", HeadSHA: "head-1", BaseRef: "main", State: "open"},
+		{Repo: "acme/widgets", Number: 2, HeadRef: "l2", HeadSHA: "head-2", BaseRef: "l1", State: "open"},
+	} {
+		if err := UpsertPullRequestHead(ctx, r.pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, stack_head, stack_base, github_readiness)
+		values ('acme/widgets', 2, 'head-2', 'head-2', 'l1', $1)
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, stack_head = excluded.stack_head,
+			stack_base = excluded.stack_base, stack_number = null, stack_base_ref = null, github_readiness = excluded.github_readiness`, o); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := r.readinessRepo(ctx, repo, "main", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := scope.rulesRef(windowGitHubPull{Number: 2, State: "OPEN", BaseRef: "l1"}); ref != o.Rules.Ref {
+		t.Fatalf("UNKNOWN: delivery reads #2 under the rules of %q, not %q, so the facts are not the ones it stores", ref, o.Rules.Ref)
+	}
+}
+
+// TestAStatusOfACheckTheTrunksRulesRequireMakesAHandLayersReadDue delivers a status on the head of
+// a layer of a chain made by hand, whose facts hold the rules of its chain's trunk that delivery
+// reads for it. A status of a check those rules require makes the layer's read due at once; a status
+// of a check they do not require leaves its facts as they are.
+func TestAStatusOfACheckTheTrunksRulesRequireMakesAHandLayersReadDue(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		context string
+		due     bool
+	}{{"extra", true}, {"other", false}} {
+		t.Run(row.context, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, _ := newReadinessTestReconcile(t)
+			seedWindowRepository(t, ctx, r.pool)
+			seedHandLayer(t, r, &mergewindow.GitHubReadiness{Head: "head-2", BaseRef: "l1", Base: "head-1", Review: "APPROVED", Conflict: "MERGEABLE",
+				Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok", "extra"}, Checks: mergewindow.BranchRules{Read: true}},
+				HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "head-2", Contexts: []mergewindow.GitHubCheckEvidence{
+					{Name: "ci-ok", State: "COMPLETED", Conclusion: "SUCCESS"}}}})
+			tx, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			status := &windowReadinessStatus{SHA: "head-2", Context: row.context, State: "pending"}
+			if err := invalidateWindowReadiness(ctx, tx, windowSource{repo: "acme/widgets", readinessStatus: status}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var due, checks bool
+			if err := r.pool.QueryRow(ctx, `
+				select github_readiness_invalidated_at is not null,
+					coalesce(jsonb_typeof(github_readiness->'head_checks'), 'null') <> 'null'
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 2`).Scan(&due, &checks); err != nil {
+				t.Fatal(err)
+			}
+			if due != row.due || checks == row.due {
+				t.Fatalf("a %s status on #2 left its read due %t with its head checks kept %t; want due %t", row.context, due, checks, row.due)
+			}
+		})
+	}
+}
+
+// TestATaskOwnedLayerOfAChainMadeByHandIsReadyUnderItsTrunksRules reads the workflow of the task
+// that owns #2, a layer of a chain made by hand, approved and fully read under the rules of its
+// chain's trunk, main, which delivery reads for it. The task reads it ready, as it reads a layer of
+// a GitHub stack read under its trunk's rules.
+func TestATaskOwnedLayerOfAChainMadeByHandIsReadyUnderItsTrunksRules(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _ := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{"acme/widgets"}); err != nil {
+		t.Fatal(err)
+	}
+	seedLinkIssues(t, ctx, r.pool, 1)
+	const issue = "LINK-1"
+	seedHandLayer(t, r, &mergewindow.GitHubReadiness{Head: "head-2", BaseRef: "l1", Base: "head-1", Review: "APPROVED", Conflict: "MERGEABLE",
+		ReadAt: windowTestStart, HeadApprovals: 1, OpenReviewRequests: new(0),
+		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}, Reviews: mergewindow.ReviewRules{Approvals: 1}}})
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads
+		set issue_key = $1, attribution_complete = true, event_at = now(), verified_repository_head_sha = head_sha,
+			verified_head_repository = repo, verified_repository_event_at = now()
+		where repo = 'acme/widgets' and number = 2`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
+		values ('acme/widgets', 'l1', 'head-1', now())
+		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	generation, source := int64(1), workflowstore.PlanSourceDefault
+	plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+		ID: "5b0c4a8e-2f7d-4c1e-9a36-8d2e7f1b4c05", Issue: issue, Generation: &generation, Source: &source,
+		Tasks: []workflowstore.PlanTask{
+			{ID: "work", Role: "implementer"},
+			{ID: "review", Role: "reviewer", Needs: &[]string{"work"}},
+		},
+	}, model.Actor{Kind: "system", ID: "test"}, windowTestStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 2, $1, 'default/work')`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, r.pool, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := workflow.Pull("acme/widgets", 2)
+	if pull == nil || pull.Head != "head-2" || pull.Base != "l1" {
+		t.Fatalf("UNKNOWN: the task reads #2 as %+v, want it at head-2 on l1", pull)
+	}
+	if got := pull.GitHubReadiness; got == nil || got.State != "YES" || got.Head != "head-2" {
+		t.Fatalf("the task reads #2's GitHub readiness %+v, want YES at head-2", got)
 	}
 }
