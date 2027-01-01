@@ -256,10 +256,7 @@ const budgetHoldLine = "supervise: the controller's failure budget ran out; the 
 // (forgiveLaunchFailures) or a turn starts or ends (PromptRetires, Deaths). The hold is logged at ERROR, as the end
 // it replaces was: a controller that never comes up leaves an error each hour.
 func (m *Machine) holdPastBudget(ctx context.Context, cause FailureCause, why string) error {
-	until, full := m.launchFailuresFull()
-	if !full {
-		until = m.deps.Clock.Now().Add(launchFailureWindow)
-	}
+	until := m.deps.Clock.Now().Add(launchFailureWindow)
 	b := m.claim.Budgets
 	return m.holdLaunch(ctx, until, endHeld(why), true, false, slog.LevelError, budgetHoldLine, "reason", why, "until", until,
 		"cause", string(cause), "window", launchFailureWindow, "launchFailures", b.LaunchFailures, "deaths", b.Deaths,
