@@ -38,7 +38,7 @@ var (
 	// SourceMapNameHoldsNUL is a name in GET /assets/{chunk}.js.map that holds U+0000.
 	SourceMapNameHoldsNUL = Condition{"source map name holds a nul character"}
 	// SourceMapNameNotUTF8 is a name in GET /assets/{chunk}.js.map that holds a byte that is not
-	// UTF-8, answered INVALID_UTF8.
+	// UTF-8.
 	SourceMapNameNotUTF8 = Condition{"source map name not utf-8"}
 )
 

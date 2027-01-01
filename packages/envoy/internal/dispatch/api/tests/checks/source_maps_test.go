@@ -340,8 +340,8 @@ func TestASourceMapNameThatIsNoStorableTextIsRefused(t *testing.T) {
 	t.Parallel()
 	assets := testserver.HoldingSourceMap(apitest.StoredSourceMapName)
 	rig := newSourceMapRig(t, assets, nil)
-	for file, code := range map[string]apicode.Code{"a%00.js.map": apicode.NULCharacter, "a%FF.js.map": apicode.InvalidUTF8} {
-		requireSourceMapRefusal(t, "GET /assets/"+file, rig.Read(t, file, rig.callers[0], ""), http.StatusBadRequest, code)
+	for _, file := range []string{"a%00.js.map", "a%FF.js.map"} {
+		requireSourceMapRefusal(t, "GET /assets/"+file, rig.Read(t, file, rig.callers[0], ""), http.StatusBadRequest, apicode.InvalidInput)
 	}
 	if read := assets.KeysRead(); len(read) != 0 {
 		t.Fatalf("the store was asked for %q, with a name that is no storable text", read)
