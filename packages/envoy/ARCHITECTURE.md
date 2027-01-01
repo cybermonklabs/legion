@@ -455,7 +455,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A callback can run several times, so it sets again each value that it leaves outside itself.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
   No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.
-  A state write keeps a set of answers for each issue that it closes, and starts that set again where a read of that issue went stale.
+  A state write keeps a set of answers for each issue that it closes, and starts every set again where the read of one issue went stale.
   An accepted run report, a merge gate round, a check result and a task launch that names no revision read GitHub again when they repeat.
   Background item and document indexes use the same transaction fence but leave overtaken work owed for the next tick after the first movement.
   Edit notices and issue task counts compare the schema directly before their commits: an overtaken notice stays due for the next sweep, and an overtaken batch of counts is counted again in its pass.
@@ -993,7 +993,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Dispatch judges the answer and the reason of a check's `pass_stands` on every result, for every reader, and takes the roles, the results and the commit that it names from the results the reader is shown.
   So a yes can come with no result named.
-  Each decision of a close, its dry run's included, counts every result too, and its refusal names the check and the reason.
+  Each decision of a close, its dry run's included, counts every result too, and its refusal names the check and its answer, with a reason only where one reason covers the check.
   Only `CLOSE_DEFECT_OPEN`, which the verified `POST /close` and `GET /close` give, names results: the failed ones that its caller may see.
 
 - A token that names a private project reaches it only when the person it acts for sees the project: Dispatch judges each write by what that person sees.
@@ -1557,8 +1557,10 @@ The four share one module, which pins their dependency versions, and one image; 
   No issue takes a GitHub answer that the close got for another member of its group.
   Two answers are this process's and serve every request: a lookup of a commit's pull requests that ended, and a default branch.
   While this process holds such a lookup as finished, or as failed for at most five minutes from its start, no issue and no repeat asks for it.
+  The process keeps no lookup that a dry run or a verified POST made.
   A close takes a default branch as this process last read it, at most five minutes ago, and otherwise asks; the verified POST keeps one that it read itself for that attempt alone.
   Each close begins anew where this process has learned another default branch since the close's read, and the verified POST also where another server has stored one.
+  A verified POST that its first read of the blockers refuses, or cancels for its reason, compares neither.
   Where a close starts again after a stale decision, a wait for a lock, a deadlock or a change of the board's order, it keeps of its own answers only whether one commit holds another, and asks GitHub again for what else storage lacks.
   A state write does the same for an issue that it reads again because its Verification document changed.
   The verified POST asks for each exact branch a second time before its transaction.
@@ -1576,7 +1578,9 @@ The four share one module, which pins their dependency versions, and one image; 
   It leaves the issue open, and a retry reads the facts again.
   A check that refuses the close on a fact of GitHub's that storage does not keep refuses it all the same.
   A refusal stands only while every branch answer that its live read took from storage, or stored, is still the stored one, whatever the second decision says.
-  A status change that its first read of the checks refuses, and that no later attempt closes, answers its last refusal instead.
+  A status change that its first read of the checks refuses confirms that read before it closes anything, and reads again each time the read went stale.
+  It answers the refusal that it confirms, or its last one where it confirms none of these attempts.
+  Once it confirms a read of an issue whose checks all pass, a later failure to confirm that issue answers 503 too.
   A dry run stores nothing and decides no check again over the stored facts, so it can answer 200 where the close answers 503.
 
 - A close of a Verification that nobody approved, where the close does not write that document itself, starts from the block index and only takes results away.

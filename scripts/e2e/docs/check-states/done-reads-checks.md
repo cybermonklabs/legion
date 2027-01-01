@@ -76,7 +76,7 @@ The listed assertion must fail; a setup failure or a failure only in another row
 - `after-merge` / `after-merge-refusal`: In `closeChecksRefusal`, skip checks whose `When` is not `before_merge` when selecting non-passing checks.
   The close with `k9` missing returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the stored decision refuses to confirm a missing check.
 
-- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `discoverIssueChecks` from `readCloseChecksUnderSchema` instead of `NoCommitNamed`.
+- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `DiscoverIssueChecks` from `readCloseChecksUnderSchema` instead of `NoCommitNamed`.
   With no open pull request, keep the normal comparison.
   The refusal wrongly lists `k6` from the open head, instead of only `k1`.
 
