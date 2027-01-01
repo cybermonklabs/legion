@@ -90,7 +90,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..40cb8b52960156dda0050883de5cb449
      mapping: ProsemirrorMapping;
      /**
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c636664269440a8a0 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..23916e009a2a82fc16098418d4b4887435322736 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -511,44 +511,41 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
  };
  
  /**
-@@ -1139,23 +1350,61 @@ const ytextTrans = (ytext) => {
+@@ -1139,23 +1350,58 @@ const ytextTrans = (ytext) => {
    }
  };
  
 +/**
-+ * What turns `str` into `wanted`. Patched by legion (patches/y-prosemirror@1.3.7.patch): a letter
-+ * beside its equal leaves several places for one change, and the place is where the person wrote,
-+ * in front of the caret, which stands at `caret` in `wanted`. So where `str` ends with all that
-+ * stands behind the caret, only what stands before it is compared. Without a caret in the text
-+ * (-1), and where the letters do not fit it, the comparison is upstream's.
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): beside an equal letter the caret says where.
 + *
 + * @param {string} str
 + * @param {string} wanted
 + * @param {number} caret
 + */
 +const textChange = (str, wanted, caret) => {
-+  const behind = caret < 0 ? null : wanted.slice(caret);
++  const behind = caret === -1 ? null : wanted.slice(caret);
 +  return behind === null || !str.endsWith(behind)
 +    ? diff.simpleDiff(str, wanted)
 +    : diff.simpleDiff(str.slice(0, str.length - behind.length), wanted.slice(0, caret));
 +};
 +
 +/**
-+ * Where `$caret` stands in the text nodes at `index` of `children`, the normalized content of
-+ * `node`, or -1. Added by legion (patches/y-prosemirror@1.3.7.patch).
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): where `$caret` is in `children`, or -1 and -1.
 + *
 + * @param {PModel.ResolvedPos | null} $caret
 + * @param {PModel.Node} node
 + * @param {NormalizedPNodeContent} children
-+ * @param {number} index
++ * @return {{ index: number, offset: number }}
 + */
-+const caretInText = ($caret, node, children, index) => {
-+  if ($caret === null || $caret.parent !== node) return -1;
-+  /** @param {PModel.Node | Array<PModel.Node>} child */
-+  const sizeOf = (child) => [child].flat().reduce((size, { nodeSize }) => size + nodeSize, 0);
-+  const before = children.slice(0, index).reduce((size, child) => size + sizeOf(child), 0);
-+  const caret = $caret.parentOffset - before;
-+  return caret <= sizeOf(children[index]) ? caret : -1;
++const caretIn = ($caret, node, children) => {
++  let offset = $caret !== null && $caret.parent === node ? $caret.parentOffset : -1;
++  for (let index = 0; index < children.length && offset >= 0; index++) {
++    const child = children[index];
++    const size = [child].flat().reduce((sum, { nodeSize }) => sum + nodeSize, 0);
++    if (child instanceof Array && offset <= size) return { index, offset };
++    offset -= size;
++  }
++  return { index: -1, offset: -1 };
 +};
 +
  /**
@@ -576,29 +573,35 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
    );
    ytext.delete(index, remove);
    ytext.insert(index, insert);
-@@ -1215,8 +1464,11 @@ const marksToAttributes = (marks, meta) => {
+@@ -1215,8 +1461,9 @@ const marksToAttributes = (marks, meta) => {
   * @param {Y.XmlFragment} yDomFragment
   * @param {any} pNode
   * @param {BindingMetadata} meta
-+ * @param {PModel.ResolvedPos | null} [$caret] the caret in `pNode`, or the later end of its
-+ * selection, after the change that is written. Added by legion
-+ * (patches/y-prosemirror@1.3.7.patch): `textChange` says what for
++ * @param {PModel.ResolvedPos | null} [$caret] added by legion (patches/y-prosemirror@1.3.7.patch)
   */
 -const updateYFragment = (y, yDomFragment, pNode, meta) => {
 +const updateYFragment = (y, yDomFragment, pNode, meta, $caret = null) => {
    if (
      yDomFragment instanceof Y__namespace.XmlElement &&
      yDomFragment.nodeName !== pNode.type.name
-@@ -1287,7 +1539,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1246,6 +1493,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   }
+   // update children
+   const pChildren = normalizePNodeContent(pNode);
++  const caret = caretIn($caret, pNode, pChildren);
+   const pChildCnt = pChildren.length;
+   const yChildren = yDomFragment.toArray();
+   const yChildCnt = yChildren.length;
+@@ -1287,7 +1535,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
        const rightP = pChildren[pChildCnt - right - 1];
        if (leftY instanceof Y__namespace.XmlText && leftP instanceof Array) {
          if (!equalYTextPText(leftY, leftP)) {
 -          updateYText(leftY, leftP, meta);
-+          updateYText(leftY, leftP, meta, caretInText($caret, pNode, pChildren, left));
++          updateYText(leftY, leftP, meta, left === caret.index ? caret.offset : -1);
          }
          left += 1;
        } else {
-@@ -1328,7 +1580,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1328,7 +1576,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (leftY),
              /** @type {PModel.Node} */ (leftP),
@@ -608,7 +611,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
            );
            left += 1;
          } else if (updateRight) {
-@@ -1336,7 +1589,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1336,7 +1585,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (rightY),
              /** @type {PModel.Node} */ (rightP),
@@ -618,7 +621,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
            );
            right += 1;
          } else {
-@@ -1418,12 +1672,24 @@ const setMeta = (view, key, value) => {
+@@ -1418,12 +1668,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
   *
@@ -644,7 +647,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
    if (pos === 0) {
      // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
      return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
-@@ -1432,6 +1698,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+@@ -1432,6 +1694,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
     * @type {any}
     */
    let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
@@ -671,7 +674,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
    while (n !== null && type !== n) {
      if (n instanceof Y__namespace.XmlText) {
        if (n._length >= pos) {
-@@ -2006,13 +2292,20 @@ const yCursorPlugin = (
+@@ -2006,13 +2288,20 @@ const yCursorPlugin = (
          const current = awareness.getLocalState() || {};
          if (view.hasFocus()) {
            const selection = getSelection(view.state);
@@ -693,7 +696,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
            );
            /**
             * @type {Y.RelativePosition}
-@@ -2020,7 +2313,8 @@ const yCursorPlugin = (
+@@ -2020,7 +2309,8 @@ const yCursorPlugin = (
            const head = absolutePositionToRelativePosition(
              selection.head,
              ystate.type,
@@ -703,7 +706,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..285be294755d0fdd836b548c63666426
            );
            if (
              current.cursor == null ||
-@@ -2145,9 +2439,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2145,9 +2435,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        const hasUndoOps = undoManager.undoStack.length > 0;
        const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
@@ -816,7 +819,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a257f1e8cbbc7e6b4ae3aa9da4dac8972f502fe0 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..05106a29fb33d61027acadad2bd66ff65a6a44a6 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -1237,44 +1240,41 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a257f1e8cbbc7e6b4ae3aa9da4dac897
  }
  
  /**
-@@ -1065,23 +1276,61 @@ const ytextTrans = (ytext) => {
+@@ -1065,23 +1276,58 @@ const ytextTrans = (ytext) => {
    }
  }
  
 +/**
-+ * What turns `str` into `wanted`. Patched by legion (patches/y-prosemirror@1.3.7.patch): a letter
-+ * beside its equal leaves several places for one change, and the place is where the person wrote,
-+ * in front of the caret, which stands at `caret` in `wanted`. So where `str` ends with all that
-+ * stands behind the caret, only what stands before it is compared. Without a caret in the text
-+ * (-1), and where the letters do not fit it, the comparison is upstream's.
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): beside an equal letter the caret says where.
 + *
 + * @param {string} str
 + * @param {string} wanted
 + * @param {number} caret
 + */
 +const textChange = (str, wanted, caret) => {
-+  const behind = caret < 0 ? null : wanted.slice(caret)
++  const behind = caret === -1 ? null : wanted.slice(caret)
 +  return behind === null || !str.endsWith(behind)
 +    ? simpleDiff(str, wanted)
 +    : simpleDiff(str.slice(0, str.length - behind.length), wanted.slice(0, caret))
 +}
 +
 +/**
-+ * Where `$caret` stands in the text nodes at `index` of `children`, the normalized content of
-+ * `node`, or -1. Added by legion (patches/y-prosemirror@1.3.7.patch).
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): where `$caret` is in `children`, or -1 and -1.
 + *
 + * @param {PModel.ResolvedPos | null} $caret
 + * @param {PModel.Node} node
 + * @param {NormalizedPNodeContent} children
-+ * @param {number} index
++ * @return {{ index: number, offset: number }}
 + */
-+const caretInText = ($caret, node, children, index) => {
-+  if ($caret === null || $caret.parent !== node) return -1
-+  /** @param {PModel.Node | Array<PModel.Node>} child */
-+  const sizeOf = (child) => [child].flat().reduce((size, { nodeSize }) => size + nodeSize, 0)
-+  const before = children.slice(0, index).reduce((size, child) => size + sizeOf(child), 0)
-+  const caret = $caret.parentOffset - before
-+  return caret <= sizeOf(children[index]) ? caret : -1
++const caretIn = ($caret, node, children) => {
++  let offset = $caret !== null && $caret.parent === node ? $caret.parentOffset : -1
++  for (let index = 0; index < children.length && offset >= 0; index++) {
++    const child = children[index]
++    const size = [child].flat().reduce((sum, { nodeSize }) => sum + nodeSize, 0)
++    if (child instanceof Array && offset <= size) return { index, offset }
++    offset -= size
++  }
++  return { index: -1, offset: -1 }
 +}
 +
  /**
@@ -1302,29 +1302,35 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a257f1e8cbbc7e6b4ae3aa9da4dac897
    )
    ytext.delete(index, remove)
    ytext.insert(index, insert)
-@@ -1141,8 +1390,11 @@ const marksToAttributes = (marks, meta) => {
+@@ -1141,8 +1387,9 @@ const marksToAttributes = (marks, meta) => {
   * @param {Y.XmlFragment} yDomFragment
   * @param {any} pNode
   * @param {BindingMetadata} meta
-+ * @param {PModel.ResolvedPos | null} [$caret] the caret in `pNode`, or the later end of its
-+ * selection, after the change that is written. Added by legion
-+ * (patches/y-prosemirror@1.3.7.patch): `textChange` says what for
++ * @param {PModel.ResolvedPos | null} [$caret] added by legion (patches/y-prosemirror@1.3.7.patch)
   */
 -export const updateYFragment = (y, yDomFragment, pNode, meta) => {
 +export const updateYFragment = (y, yDomFragment, pNode, meta, $caret = null) => {
    if (
      yDomFragment instanceof Y.XmlElement &&
      yDomFragment.nodeName !== pNode.type.name
-@@ -1213,7 +1465,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1172,6 +1419,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   }
+   // update children
+   const pChildren = normalizePNodeContent(pNode)
++  const caret = caretIn($caret, pNode, pChildren)
+   const pChildCnt = pChildren.length
+   const yChildren = yDomFragment.toArray()
+   const yChildCnt = yChildren.length
+@@ -1213,7 +1461,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
        const rightP = pChildren[pChildCnt - right - 1]
        if (leftY instanceof Y.XmlText && leftP instanceof Array) {
          if (!equalYTextPText(leftY, leftP)) {
 -          updateYText(leftY, leftP, meta)
-+          updateYText(leftY, leftP, meta, caretInText($caret, pNode, pChildren, left))
++          updateYText(leftY, leftP, meta, left === caret.index ? caret.offset : -1)
          }
          left += 1
        } else {
-@@ -1254,7 +1506,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1254,7 +1502,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (leftY),
              /** @type {PModel.Node} */ (leftP),
@@ -1334,7 +1340,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a257f1e8cbbc7e6b4ae3aa9da4dac897
            )
            left += 1
          } else if (updateRight) {
-@@ -1262,7 +1515,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1262,7 +1511,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
              y,
              /** @type {Y.XmlFragment} */ (rightY),
              /** @type {PModel.Node} */ (rightP),

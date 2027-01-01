@@ -26,14 +26,6 @@ export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
   );
 }
 
-/**
- * Where a caret or an end of a selection of text at pos, whose other end is at other, stays when
- * somebody else writes there. Yjs keeps a place by what stands behind it, so a caret would move along
- * with the other's letters, and the words of two who type at one place would be torn. So a caret and
- * the later end of a selection stay behind what stands before them: a letter, a picture, a line break
- * or the start of the line. The earlier end stays in front of its first letter, so that the
- * selection keeps its words alone.
- */
 export function placeOfAnEnd(
   place: Y.RelativePosition,
   pos: number,

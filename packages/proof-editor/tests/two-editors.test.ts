@@ -4,7 +4,6 @@ import { typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
 import { withTwoEditors } from "./two-editors";
 
-/** Each letter of view's document with the name that it carries. */
 function writers(view: EditorView): [letter: string, by: string | undefined][] {
   const found: [string, string | undefined][] = [];
   view.state.doc.descendants((node) => {

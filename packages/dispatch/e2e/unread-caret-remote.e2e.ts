@@ -129,72 +129,112 @@ test("a caret at the start of a line stays there while somebody else types in fr
   }
 });
 
-for (const { after, before, count, where, words } of [
-  {
-    after: "",
-    before: (index: number) => `Line ${index}:`,
-    count: 20,
-    where: "at the end of one line",
-    words: [" first", " other"],
-  },
-  {
-    after: " ends here.",
-    before: (index: number) => `Line ${index}`,
-    count: 10,
-    where: "in front of a space, each a space and a word,",
-    words: [" first", " other"],
-  },
-  {
-    after: " ends here.",
-    before: (index: number) => `Line ${index}`,
-    count: 10,
-    where: "in front of a space, each a word and a space,",
-    words: ["first ", "other "],
-  },
+const LINES = 20;
+
+// SLOW(>=2s): two signed-in readers type at once into each of twenty lines, a key every 40 ms.
+test("two who type at the same moment at the end of one line write whole words, in each of twenty lines", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const lines = Array.from({ length: LINES }, (_, index) => `Line ${index}:`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${lines.join("\n\n")}\n`,
+    title: "Two at the end of one line",
+  });
+  const [alice, bob] = await Promise.all([
+    openAs(browser, "alice", issue.key),
+    openAs(browser, "bob", issue.key),
+  ]);
+  try {
+    const words = [" first", " other"] as const;
+    for (const [index, line] of lines.entries()) {
+      await Promise.all(
+        [alice, bob].map(({ page }) => placeCaret(page, "after", line, paragraph(page, index + 1)))
+      );
+      await Promise.all([
+        alice.page.keyboard.type(words[0], { delay: 40 }),
+        bob.page.keyboard.type(words[1], { delay: 40 }),
+      ]);
+    }
+    const typed = lines.join("").length + LINES * words.join("").length;
+    const storedLines = async () =>
+      (await getArtifactText(issue.primary_artifact_id)).markdown.trimEnd().split("\n\n");
+    await expect.poll(async () => (await storedLines()).join("").length).toBe(typed);
+    const stored = await storedLines();
+    const torn = stored.filter((line, index) => {
+      const whole = [words.join(""), [...words].reverse().join("")];
+      return !whole.map((both) => `${lines[index]}${both}`).includes(line);
+    });
+    expect(torn, "the lines in which a word is torn").toEqual([]);
+    for (const { page } of [alice, bob]) {
+      await expect.poll(() => shownParagraphs(page)).toEqual(stored);
+    }
+  } finally {
+    await bob.context.close();
+    await alice.context.close();
+  }
+});
+
+for (const { each, words } of [
+  { each: "a space and a word", words: [" first", " other"] },
+  { each: "a word and a space", words: ["first ", "other "] },
 ] as const) {
-  // SLOW(>=2s): two signed-in readers type at once into each of the lines, a key every 40 ms.
-  test(`two who type at the same moment ${where} write whole words, in each of ${count} lines`, async ({
+  // SLOW(>=2s): two signed-in readers, and each waits for the other's letter before the next key.
+  test(`two who type in front of a space, each ${each}, write whole words, when each key crosses and when whole words do`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
-    const starts = Array.from({ length: count }, (_, index) => before(index));
+    const starts = ["Each key", "Whole words"];
     const issue = await createIssue({
       project: "CORE",
-      spec: `${starts.map((start) => `${start}${after}`).join("\n\n")}\n`,
-      title: "Two at one place of a line",
+      spec: `${starts.map((start) => `${start} crossed.`).join("\n\n")}\n`,
+      title: "Two in front of a space",
     });
-    const [alice, bob] = await Promise.all([
-      openAs(browser, "alice", issue.key),
-      openAs(browser, "bob", issue.key),
-    ]);
+    const contexts = await Promise.all(["alice", "bob"].map((login) => asUser(browser, login)));
     try {
-      for (const [index, start] of starts.entries()) {
-        await Promise.all(
-          [alice, bob].map(({ page }) =>
-            placeCaret(page, "after", start, paragraph(page, index + 1))
-          )
-        );
-        await Promise.all([
-          alice.page.keyboard.type(words[0], { delay: 40 }),
-          bob.page.keyboard.type(words[1], { delay: 40 }),
-        ]);
-      }
-      const both = [words.join(""), [...words].reverse().join("")];
-      const typed = starts.join("").length + count * `${words.join("")}${after}`.length;
-      const storedLines = async () =>
-        (await getArtifactText(issue.primary_artifact_id)).markdown.trimEnd().split("\n\n");
-      await expect.poll(async () => (await storedLines()).join("").length).toBe(typed);
-      const stored = await storedLines();
-      const torn = stored.filter(
-        (line, index) => !both.map((whole) => `${starts[index]}${whole}${after}`).includes(line)
+      const people = await Promise.all(
+        contexts.map(async (context) => {
+          const page = await context.newPage();
+          const transport = await documentTransport(page);
+          await page.goto(`/issues/${issue.key}/spec`);
+          await expect(connectedDot(page)).toHaveText("connected");
+          return { page, transport };
+        })
       );
-      expect(torn, "the lines in which a word is torn").toEqual([]);
-      for (const { page } of [alice, bob]) {
-        await expect.poll(() => shownParagraphs(page)).toEqual(stored);
+      const letters = [...words[0]].map((letter, index) => [letter, words[1].charAt(index)]);
+      for (const [index, crossing] of [letters, [words]].entries()) {
+        for (const { page } of people) {
+          await placeCaret(page, "after", starts[index] ?? "", paragraph(page, index + 1));
+        }
+        let length = `${starts[index]} crossed.`.length;
+        for (const typed of crossing) {
+          for (const { transport } of people) {
+            transport.holdServerFrames(({ sync }) => sync === "update");
+          }
+          await Promise.all(
+            people.map(({ page }, person) => page.keyboard.type(typed[person] ?? ""))
+          );
+          for (const { transport } of people) await transport.releaseServerFrames();
+          length += typed.join("").length;
+          for (const { page } of people) {
+            await expect
+              .poll(async () => (await shownParagraphs(page))[index]?.length, "both typed")
+              .toBe(length);
+          }
+        }
       }
+      const shown = await Promise.all(people.map(({ page }) => shownParagraphs(page)));
+      expect(shown[1], "the other page").toEqual(shown[0]);
+      const both = [words.join(""), [...words].reverse().join("")];
+      for (const [index, start] of starts.entries()) {
+        expect(both.map((whole) => `${start}${whole} crossed.`)).toContain(shown[0]?.[index]);
+      }
+      await expect
+        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+        .toBe(`${shown[0]?.join("\n\n")}\n`);
     } finally {
-      await bob.context.close();
-      await alice.context.close();
+      for (const context of contexts) await context.close();
     }
   });
 }

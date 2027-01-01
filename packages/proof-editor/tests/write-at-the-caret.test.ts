@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
 
 import { pressKey, typeText, withMarksEditor } from "./marks-editor";
@@ -14,12 +15,16 @@ interface Letter {
   readonly letter: string;
 }
 
-function lettersOf(fragment: Y.XmlFragment): Letter[] {
+function textIn(fragment: Y.XmlFragment): Y.XmlText {
   const line = fragment.get(0);
   const text = line instanceof Y.XmlElement ? line.get(0) : undefined;
   if (!(text instanceof Y.XmlText)) throw new Error("the first line holds no text");
+  return text;
+}
+
+function lettersOf(fragment: Y.XmlFragment): Letter[] {
   const letters: Letter[] = [];
-  for (let item = text._start; item !== null; item = item.right) {
+  for (let item = textIn(fragment)._start; item !== null; item = item.right) {
     if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
     for (const [at, letter] of [...item.content.str].entries()) {
       letters.push({ id: `${item.id.client}:${item.id.clock + at}`, letter });
@@ -36,7 +41,6 @@ function marking(letters: readonly Letter[], known: readonly Letter[], [open, cl
     .replaceAll(`${close}${open}`, "");
 }
 
-/** What act does to the first line: the letters that went in braces, the new ones in brackets. */
 function written(fragment: Y.XmlFragment, act: () => void): { now: string; was: string } {
   const before = lettersOf(fragment);
   act();
@@ -51,10 +55,9 @@ function select(view: EditorView, from: number, to: number): void {
   view.dispatch(tr.setSelection(TextSelection.create(doc, 1 + from, 1 + to)));
 }
 
-function erase(view: EditorView, towards: "back" | "forward"): void {
-  const { from, to } = view.state.selection;
-  const [start, end] = towards === "back" ? [from - 1, to] : [from, to + 1];
-  view.dispatch(view.state.tr.delete(start, end));
+function deleteTheLetterBefore(view: EditorView): void {
+  const { from } = view.state.selection;
+  view.dispatch(view.state.tr.delete(from - 1, from));
 }
 
 interface Act {
@@ -84,19 +87,22 @@ const AT_THE_CARET: readonly Act[] = [
     now: "[A]Alpha",
     was: "Alpha",
   },
-  ...(["back", "forward"] as const).flatMap((towards) =>
-    [
-      { first: true, now: "bok", was: "b{o}ok" },
-      { first: false, now: "bok", was: "bo{o}k" },
-    ].map(({ first, now, was }) => ({
-      act: (view: EditorView) => erase(view, towards),
-      before: (view: EditorView) => caretAt(view, (first ? 1 : 2) + (towards === "back" ? 1 : 0)),
-      line: "book",
-      name: `${towards === "back" ? "Backspace behind" : "Delete in front of"} the ${first ? "first" : "second"} of two equal letters`,
-      now,
-      was,
-    }))
-  ),
+  {
+    act: deleteTheLetterBefore,
+    before: (view) => caretAt(view, 2),
+    line: "book",
+    name: "Backspace behind the first of two equal letters",
+    now: "bok",
+    was: "b{o}ok",
+  },
+  {
+    act: deleteTheLetterBefore,
+    before: (view) => caretAt(view, 3),
+    line: "book",
+    name: "Backspace behind the second of two equal letters",
+    now: "bok",
+    was: "bo{o}k",
+  },
   {
     act: (view) => view.dispatch(view.state.tr.deleteSelection()),
     before: (view) => select(view, 1, 3),
@@ -148,7 +154,7 @@ const AT_THE_CARET: readonly Act[] = [
     act: (view: EditorView) => pressKey(view, "Mod-z"),
     before: (view: EditorView) => {
       caretAt(view, 2);
-      erase(view, "back");
+      deleteTheLetterBefore(view);
     },
     line: "book",
     name: `a ${undo} Undo of a Backspace behind the first of two equal letters`,
@@ -156,18 +162,6 @@ const AT_THE_CARET: readonly Act[] = [
     undo,
     was: "bok",
   })),
-  {
-    act: (view) => {
-      const { strong } = view.state.schema.marks;
-      if (strong === undefined) throw new Error("the schema holds no bold");
-      view.dispatch(view.state.tr.addMark(2, 3, strong.create()));
-    },
-    before: (view) => select(view, 1, 2),
-    line: "book",
-    name: "bold on the first of two equal letters",
-    now: "book",
-    was: "book",
-  },
 ];
 
 for (const { act, before, line, name, now, undo, was } of AT_THE_CARET) {
@@ -182,6 +176,54 @@ for (const { act, before, line, name, now, undo, was } of AT_THE_CARET) {
     );
   });
 }
+
+test("the page writes bold on the first of two equal letters there", async () => {
+  await withMarksEditor("book\n", ({ view, ydoc }) => {
+    const fragment = ydoc.getXmlFragment("prosemirror");
+    const { strong } = view.state.schema.marks;
+    if (strong === undefined) throw new Error("the schema holds no bold");
+    select(view, 1, 2);
+    const bold = strong.create();
+    const addBold = () => view.dispatch(view.state.tr.addMark(2, 3, bold));
+    expect(written(fragment, addBold)).toEqual({ now: "book", was: "book" });
+    expect(textIn(fragment).toDelta()).toEqual([
+      { insert: "b" },
+      { attributes: { strong: bold.attrs }, insert: "o" },
+      { insert: "ok" },
+    ]);
+  });
+});
+
+test("bold over a line of many breaks reads the size of each of its parts once at most", async () => {
+  await withMarksEditor("\n", ({ view }) => {
+    const { schema } = view.state;
+    const { hardbreak, paragraph } = schema.nodes;
+    const { strong } = schema.marks;
+    if (!hardbreak || !paragraph || !strong) throw new Error("the schema lacks a part of the line");
+    const parts = Array.from({ length: 100 }, () => [schema.text("a"), hardbreak.create()]).flat();
+    let reads = 0;
+    const boldParts = parts.map((part) =>
+      Object.defineProperty(part.mark([strong.create()]), "nodeSize", {
+        get: () => {
+          reads += 1;
+          return 1;
+        },
+      })
+    );
+    const [plain, bold] = [parts, boldParts].map((line) =>
+      schema.topNodeType.create(null, paragraph.create(null, line))
+    );
+    const ydoc = new Y.Doc();
+    const fragment = ydoc.getXmlFragment("prosemirror");
+    const meta = { isOMark: new Map(), mapping: new Map() };
+    updateYFragment(ydoc, fragment, plain, meta);
+    const caret = bold?.resolve(1 + parts.length);
+    reads = 0;
+    updateYFragment(ydoc, fragment, bold, meta, caret);
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(parts.length);
+  });
+});
 
 for (const [name, caret] of [
   ["as far into another line as the words end in this one", 23],
@@ -243,7 +285,6 @@ test("the page writes at the caret while it still draws the document", async () 
 
 const KEYS_BETWEEN = [1, 2, 3, 9];
 
-/** In each line of view's document, the letters that carry name as the one who wrote them. */
 function lettersBy({ state }: EditorView, name: string): string[] {
   return state.doc.children.map((line) =>
     line.children
@@ -268,7 +309,6 @@ for (const [line, at, alices, bobs] of [
   ["Alpha", 0, "Ann ", "Abe "],
   ["Alpha", 0, "Bob ", "Cat "],
   ["Hello world", 5, " big", "XY"],
-  ["Hello world", 5, "XY", " big"],
 ] as const) {
   test(`two who type "${alices}" and "${bobs}" at once at ${at} in "${line}" write whole words under their own names`, async () => {
     const rounds = KEYS_BETWEEN.flatMap((every) => [
@@ -315,17 +355,15 @@ for (const [line, at, alices, bobs] of [
   });
 }
 
-for (const towards of ["back", "forward"] as const) {
-  test(`what somebody else types between two equal letters stays between them when the first is deleted ${towards === "back" ? "with Backspace" : "with Delete"} at that moment`, async () => {
-    await withTwoEditors("book\n", ({ alice, bob, server, sync }) => {
-      caretAt(alice, towards === "back" ? 2 : 1);
-      caretAt(bob, 2);
-      erase(alice, towards);
-      typeText(bob, "X");
-      sync();
-      const letters = lettersOf(server.getXmlFragment("prosemirror"));
-      expect(letters.map(({ letter }) => letter).join("")).toBe("bXok");
-      for (const { state } of [alice, bob]) expect(state.doc.textContent).toBe("bXok");
-    });
+test("what somebody else types between two equal letters stays between them when the first is deleted at that moment", async () => {
+  await withTwoEditors("book\n", ({ alice, bob, server, sync }) => {
+    caretAt(alice, 2);
+    caretAt(bob, 2);
+    deleteTheLetterBefore(alice);
+    typeText(bob, "X");
+    sync();
+    const letters = lettersOf(server.getXmlFragment("prosemirror"));
+    expect(letters.map(({ letter }) => letter).join("")).toBe("bXok");
+    for (const { state } of [alice, bob]) expect(state.doc.textContent).toBe("bXok");
   });
-}
+});

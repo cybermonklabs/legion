@@ -33,7 +33,6 @@ interface Place {
   readonly before: string;
   readonly markdown: string;
   readonly name: string;
-  /** Yjs holds a text at the place, which both write into; else each makes one of its own. */
   readonly oneText: boolean;
   readonly store?: (server: Y.Doc) => void;
 }
