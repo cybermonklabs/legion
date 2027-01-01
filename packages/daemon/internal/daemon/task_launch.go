@@ -42,7 +42,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
-	if pending || slot.Ready {
+	if !legacyProductionTask(slot.Key) && (pending || slot.Ready) {
 		if !pending {
 			var basis string
 			if len(slot.DependencyInputs) != 0 {
@@ -81,9 +81,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		if err := w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
 			return err
 		}
-		if w.life != nil {
-			go w.wakeTaskObservation(w.life, snapshot.Issue)
-		}
+		w.readTaskIssueAgain(snapshot.Issue)
 		return nil
 	}
 	if !slot.LaunchReady || slot.Attempt == "" || slot.ClosedAt != nil || slot.Cancelled {
@@ -177,12 +175,14 @@ func taskCustodyRefusal(err error) bool {
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
 }
 
+func dispatchForbidden(err error) bool {
+	var refused *dispatch.Error
+	return errors.As(err, &refused) && refused.Status == http.StatusForbidden
+}
+
 const launchPullIdentityUnavailable = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
 
-type taskLaunchRefusal struct {
-	error
-	launch claim.TaskLaunch
-}
+type taskLaunchRefusal struct{ error }
 
 func (r taskLaunchRefusal) Unwrap() error { return r.error }
 
@@ -190,7 +190,7 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, 
 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 	var answer *dispatch.Error
 	if taskCustodyRefusal(err) || errors.As(err, &answer) && answer.Code == launchPullIdentityUnavailable {
-		err = taskLaunchRefusal{error: err, launch: launch}
+		err = taskLaunchRefusal{err}
 	}
 	return confirmed, err
 }
@@ -229,16 +229,31 @@ func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.Ta
 	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), err
 }
 
+func (w *workflowRuntime) launchRefused(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, err error) error {
+	var refusal taskLaunchRefusal
+	if !errors.As(err, &refusal) {
+		return errors.Join(err, w.custodyRefusals.refused(ctx, launch.Claim, launch, err))
+	}
+	refused, _ := refusedTaskLaunch(launch, err)
+	w.custodyRefusals.note(w.log, refused.TaskLaunch, err)
+	return w.settleRefusedLaunch(ctx, client, issue, revision, sent, launch, err)
+}
+
 func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, refusal error) error {
-	owed, err := w.taskLaunchOwed(ctx, client, sent, launch)
+	refused, ending := refusedTaskLaunch(launch, refusal)
+	waiting, cause := launch, "Dispatch has not confirmed it"
+	if ending {
+		waiting.Launch, cause = max(launch.Launch, refused.Launch+1), "Dispatch has not ended it"
+	}
+	owed, err := w.taskLaunchOwed(ctx, client, sent, waiting)
 	if dispatch.Missing(err) || err == nil && !owed {
 		return nil
 	}
 	if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 		return err
 	}
-	w.deferTaskLaunch(launch, revision, "Dispatch has not confirmed it", errors.Join(refusal, err))
-	return w.custodyRefusals.refused(ctx, launch.Claim, launch, refusal)
+	w.deferTaskLaunch(refused, revision, cause, errors.Join(refusal, err))
+	return w.custodyRefusals.refused(ctx, launch.Claim, waiting, refusal)
 }
 
 func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision int64, cause string, reason error) {
@@ -653,7 +668,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	var retired uint64
+	var ended uint64
 	if found && launch.EndedAt != nil {
 		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
 			if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
@@ -667,16 +682,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
-		retirement, err := w.retireSelectedTaskLaunch(ctx, attempt, launch)
-		switch {
-		case err == nil:
-			retired = launch.Launch
-		case !dispatch.ReportMissing(err):
-			return err
+		retirement, err := w.endTaskLaunch(ctx, launch)
+		if err != nil {
+			return w.launchRefused(ctx, client, issue, snapshot.Revision, slot, launch, err)
 		}
-		if w.reportStands(snapshot.Issue, retirement) {
+		if retirement.Receipt != nil {
+			w.readTaskIssueAgain(snapshot.Issue)
 			return nil
 		}
+		ended = launch.Launch
 	}
 	if !found || launch.EndedAt != nil {
 		number := uint64(1)
@@ -957,21 +971,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
-	passed, err := w.endPassedTaskLaunches(ctx, attempt, launch, retired)
-	if w.reportStands(snapshot.Issue, passed) {
+	earlier, err := w.endEarlierTaskLaunches(ctx, attempt, launch, ended)
+	if earlier.Receipt != nil {
+		w.readTaskIssueAgain(snapshot.Issue)
 		return nil
 	}
 	var confirmed report.Confirmation
 	if err == nil {
 		confirmed, err = confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
 	}
-	var refusal taskLaunchRefusal
-	if errors.As(err, &refusal) {
-		w.custodyRefusals.note(w.log, refusal.launch, err)
-		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
-	}
 	if err != nil {
-		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
+		return w.launchRefused(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if confirmed.Placement == nil {
 		return errors.New("Dispatch returned no task launch placement")
@@ -988,7 +998,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 	}
-	if strings.HasPrefix(slot.Key, "generated/production/") &&
+	if legacyProductionTask(slot.Key) &&
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
 		return store.ErrTaskCustodyChanged
 	}
@@ -1195,6 +1205,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
+	var refusal taskLaunchRefusal
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
@@ -1223,7 +1234,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	retirement, err := w.endTaskCheckoutMismatch(ctx, launch)
-	w.reportStands(snapshot.Issue, retirement)
+	if retirement.Receipt != nil {
+		w.readTaskIssueAgain(snapshot.Issue)
+	}
 	return err
 }
 
@@ -1601,7 +1614,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 		return b
 	}
-	if strings.HasPrefix(slot.Key, "generated/production/") {
+	if legacyProductionTask(slot.Key) {
 		return b
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest
@@ -1994,7 +2007,6 @@ func (w *workflowRuntime) importStoppedTask(ctx context.Context, issue string, s
 }
 
 func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string, started, closed time.Time) (bool, error) {
-	labeled := false
 	for after := int64(0); ; {
 		page, err := w.dispatch.EventsPage(ctx, issue, after)
 		if err != nil {
@@ -2005,10 +2017,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 				Type      string    `json:"type"`
 				CreatedAt time.Time `json:"created_at"`
 				Payload   struct {
-					Status  string   `json:"status"`
-					Labels  []string `json:"labels"`
-					Changed []string `json:"changed"`
-					Parent  any      `json:"parent"`
+					Status            string   `json:"status"`
+					Changed           []string `json:"changed"`
+					LegionLabelChange string   `json:"legion_label_change"`
 				} `json:"payload"`
 			}
 			if err := json.Unmarshal(raw, &event); err != nil {
@@ -2019,10 +2030,8 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 			}
 			stop := event.Type == intake.StopReachedEventType || event.Type == "issue.closed"
 			if intake.IsIssueEvent(event.Type) {
-				now := dispatch.CarriesLegionLabel(event.Payload.Labels)
-				stop = stop || labeled && !now && event.Payload.Parent == nil ||
+				stop = stop || event.Payload.LegionLabelChange == "removed" ||
 					slices.Contains(event.Payload.Changed, "status") && intake.TaskIssueParked(event.Payload.Status)
-				labeled = now
 			}
 			if stop && event.CreatedAt.After(started) {
 				return true, nil
@@ -2591,7 +2600,7 @@ func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.Sav
 func taskLaunchEndSaid(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {
 	a, _ := taskAttemptOf(snapshot, launch.Attempt)
 	return slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-		return l.Number == launch.Launch && l.Retired && l.EndedAt == nil
+		return l.Number == launch.Launch && l.Retired && l.EndedAt == nil && l.EndResult != report.RepositoryCorrected
 	})
 }
 

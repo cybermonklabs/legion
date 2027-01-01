@@ -131,7 +131,7 @@ func TestARebuildAcrossAWaitingTypesInstallStatesNoRemovalItsFirstRunStaged(t *t
 				t.Fatal(err)
 			}
 			const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-			issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?"))
+			issue := newSpecIssue(t, head+specAskBlock("q-gone", "Which store holds the corpus?"))
 			ask := issue.answer(issue.spec, "q-gone", "The database we run.")
 			reconcileBlockIndex(t, issue.service, "")
 			var waiting int
@@ -373,7 +373,7 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			useCalloutKindUncreatable(t)
-			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+			issue := newSpecIssue(t, head+specAskBlock("q-own", "Which store holds the corpus?"))
 			ask := issue.answer(issue.spec, "q-own", "The database we run.")
 			if row.browser {
 				browserReplaceText(t, issue.service, issue.spec, head, alice)
@@ -417,7 +417,7 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("the write: %v", err)
 			}
-			held := heldRemovalsOf(t, issue, ask)
+			held := heldRemovalsOf(t, issue.database, ask)
 			if !row.stated {
 				if len(held) != 0 {
 					t.Errorf("the ask %s holds the removals %+v, want none: only the overtaken upload dropped it", ask, held)
