@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -550,7 +551,7 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 		t.Fatalf("mark s2 read: status=%d body=%s", marked.Code, marked.Body.String())
 	}
 
-	states := apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "ALICE"))
+	states := apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "ALICE"))
 	if len(states) == 0 {
 		t.Fatalf("no per-session state for ALICE, want s1 and s2")
 	}
@@ -570,7 +571,7 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 	assertRootCarriesDelivery(t, database, root.ID, "s1")
 }
 
-func unreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID string, state core.UserAgentStateForTest) int {
+func unreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID string, state inbox.UserAgentStateForTest) int {
 	t.Helper()
 	watermark := time.Time{}
 	for _, at := range []*string{state.ReadThrough, state.ClearedBefore} {
@@ -700,7 +701,7 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 		t.Fatalf("seed its reply: %v", err)
 	}
 
-	states := apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "ALICE"))
+	states := apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, "ALICE"))
 	if got := states["s1"].UnreadReplies; got != 0 {
 		t.Fatalf("unread_replies = %d, want 0: a delivered-only root is not a direct message this viewer sent", got)
 	}
@@ -840,7 +841,7 @@ func TestRepliesReadByIDMarkOnlyThoseReplies(t *testing.T) {
 	if marked.Code != http.StatusOK {
 		t.Fatalf("read by id: status=%d body=%s", marked.Code, marked.Body.String())
 	}
-	if answered := apitest.DecodeBody[core.UserAgentStateForTest](t, marked); answered.UnreadReplies != 1 || answered.ReadThrough != nil {
+	if answered := apitest.DecodeBody[inbox.UserAgentStateForTest](t, marked); answered.UnreadReplies != 1 || answered.ReadThrough != nil {
 		t.Fatalf("the PUT answered %#v, want the older answer alone unread and no read mark", answered)
 	}
 	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
