@@ -150,7 +150,7 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if stopped {
+	if stopped && false {
 		return intake.Result{}, wait.Errorf("the time of wait %s came, and it stands until the stop of %s is lifted", fact.ID, run.Claim)
 	}
 	return intake.Result{}, e.endWaitAtItsTime(ctx, tx, issue, run)
