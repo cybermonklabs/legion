@@ -682,14 +682,6 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
 	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
-	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
-	publish = append(publish, bus.ControllerDeliveryServicePrefix+"*", bus.ControllerDeliveryReplyPrefix+"*")
-	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
-	publish = append(publish, topology.MarkedExpirySubject,
-		jsAPI+"CONSUMER.INFO."+markedConsumer,
-		jsAPI+"CONSUMER.MSG.NEXT."+markedConsumer,
-		jsAck+markedConsumer+".>",
-	)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -743,7 +735,6 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
-	subscribe = append(subscribe, bus.ControllerDeliveryServicePrefix+"* "+bus.ControllerDeliveryServiceQueue, bus.ControllerDeliveryReplyPrefix+"*")
 	publish = append(publish, dispatchEndpointSubjects(machineID)...)
 	served := dispatchEndpointsServed(machineID)
 	publish = append(publish, served.Publish...)
@@ -755,6 +746,35 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 		Publish:     publish,
 		Subscribe:   subscribe,
 		PublishDeny: append(listener.PublishDeny, resumeLane),
+	})
+}
+
+// DispatchStaged is what the auth service gives a dispatch entry beyond Dispatch, ahead of Dispatch's
+// published grant: rights that code of this or a later release may ask for, which no Dispatch release
+// may require before production's brokers serve them. These are the reads of another service's
+// consumer on the notifications stream and of the session consumers' bucket, and the controller
+// rights: the controller delivery service and its replies, the controller feed receipts' message read,
+// and the marked-expiry notice with the reads of its durable. cmd/dispatch-grant renders it apart
+// (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a deployment's pin rule
+// counts it on the broker's side alone. A later release moves each entry into Dispatch.
+func DispatchStaged() Permissions {
+	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
+			jsAPI + "STREAM.MSG.GET." + kvStream + consumernames.SessionBucket,
+			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
+			bus.ControllerDeliveryServicePrefix + "*",
+			bus.ControllerDeliveryReplyPrefix + "*",
+			topology.MarkedExpirySubject,
+			jsAPI + "CONSUMER.INFO." + markedConsumer,
+			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
+			jsAck + markedConsumer + ".>",
+		},
+		Subscribe: []string{
+			bus.ControllerDeliveryServicePrefix + "* " + bus.ControllerDeliveryServiceQueue,
+			bus.ControllerDeliveryReplyPrefix + "*",
+		},
 	})
 }
 
