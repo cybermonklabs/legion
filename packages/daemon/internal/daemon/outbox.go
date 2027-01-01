@@ -1380,7 +1380,7 @@ func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) err
 	case err != nil:
 		return err
 	case !stands:
-		return fmt.Errorf("end the start of claim %s: %w", ends.stopped, errStopLifted)
+		return nil
 	case ends.word == "":
 		return nil
 	}
