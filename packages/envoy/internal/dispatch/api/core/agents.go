@@ -41,31 +41,36 @@ const SessionHeldText = "held_messages: {count, reason}, the number of messages 
 	"message records do not answer, and why, as the session last reported them (PATCH " +
 	"/api/v2/agents/{session_id}); left out while it holds none, and while the session is not live."
 
-// AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
-// with why there is none. Its callers leave out the sessions that the caller of r may not see.
-func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
+// AnsweredRoster returns the listener's answer with every session, whoever asks, and the request to go on with, which
+// carries what CallerAfterWait answers where the roster Waited. It answers the request itself where there is no roster or the
+// caller is refused after the wait. Its callers leave out the sessions that the caller of the request may not see.
+func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (*http.Request, RouteRoster, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return RouteRoster{}, false
+		return r, RouteRoster{}, false
 	}
 
-	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
+	ctx := r.Context()
+	roster, err := s.sendRouteRoster(ctx).whole(ctx, s, true)
+	if err == nil && !roster.Answered && s.Lifetime.Err() != nil {
+		roster = s.ListRouteRoster(ctx)
+	}
+	if err == nil && roster.Waited {
+		ctx, err = s.CallerAfterWait(ctx)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return RouteRoster{}, false
-	}
-	if !roster.Answered && s.Lifetime.Err() != nil {
-		roster = s.ListRouteRoster(r.Context())
+		return r, RouteRoster{}, false
 	}
 	if !roster.Answered {
 		if roster.Reason == model.RouteReasonRefilling {
 			WriteEnvoyRefilling(w, r, roster.RetryAfter)
-			return RouteRoster{}, false
+			return r, RouteRoster{}, false
 		}
 		s.WriteEnvoyError(w, r, roster.Err)
-		return RouteRoster{}, false
+		return r, RouteRoster{}, false
 	}
-	return roster, true
+	return r.WithContext(ctx), roster, true
 }
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +

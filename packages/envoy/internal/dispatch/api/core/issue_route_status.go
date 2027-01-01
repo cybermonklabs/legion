@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// RouteRoster is an answer of the listener. Waited is whether the read that returned it waited for the listener, so the
+// projects of its caller were read before that (Server.CallerAfterWait).
 type RouteRoster struct {
 	Answered   bool            `json:"-" dispatch:"private"`
 	Reason     string          `json:"-" dispatch:"private"`
@@ -35,6 +37,7 @@ type RouteRoster struct {
 	byID       []string
 	hidden     map[string]bool
 	Err        error `json:"-" dispatch:"private"`
+	Waited     bool  `json:"-" dispatch:"private"`
 	sent       time.Time
 }
 
@@ -144,7 +147,9 @@ func (s *Server) sendRouteRoster(ctx context.Context) *QueuedRouteRoster {
 	return read
 }
 
-func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead, roster RouteRoster, left time.Duration, now, seen time.Time) (RouteRoster, error) {
+func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead, roster RouteRoster, left time.Duration, now, seen time.Time) (answer RouteRoster, err error) {
+	waited := false
+	defer func() { answer.Waited = waited }()
 	cache := &s.Rosters
 	asked := now
 	var rechecked time.Time
@@ -175,18 +180,20 @@ func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 			if err := cache.await(ctx, storage.stored); err != nil {
 				return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}, nil
 			}
+			waited = true
 			if ordinary || cache.expires(storage.roster).After(asked) {
 				return storage.roster, nil
 			}
 		}
-		var err error
 		if roster, left, now, seen, err = stored(ctx); err != nil {
 			return RouteRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
 		}
 	}
 }
 
-func (s *Server) currentRouteRoster(ctx context.Context, read *QueuedRouteRoster) RouteRoster {
+func (s *Server) currentRouteRoster(ctx context.Context, read *QueuedRouteRoster) (answer RouteRoster) {
+	waited := false
+	defer func() { answer.Waited = waited }()
 	cache := &s.Rosters
 	since := read.sent
 	if read.known.After(since) {
@@ -219,6 +226,7 @@ func (s *Server) currentRouteRoster(ctx context.Context, read *QueuedRouteRoster
 		if err := cache.await(ctx, fetch.answered); err != nil {
 			return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}
 		}
+		waited = true
 		if fetch.ahead.IsZero() {
 			fallback, ordinary = fetch.answer, true
 		}
@@ -614,11 +622,13 @@ func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	var refilling *envoy.RefillingError
 	switch {
 	case errors.As(err, &refilling):
-		return RouteRoster{Reason: model.RouteReasonRefilling, RetryAfter: refilling.RetryAfter, Err: err}
+		return RouteRoster{Reason: model.RouteReasonRefilling, RetryAfter: refilling.RetryAfter, Err: err, Waited: true}
 	case err != nil:
-		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}
+		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err, Waited: true}
 	}
-	return buildRouteRoster(sessions)
+	roster := buildRouteRoster(sessions)
+	roster.Waited = true
+	return roster
 }
 
 func buildRouteRoster(listed []envoy.Session) RouteRoster {

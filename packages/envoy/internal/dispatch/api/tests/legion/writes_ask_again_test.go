@@ -24,23 +24,29 @@ import (
 
 type eventfulListener struct {
 	envoy.Directory
-	lock     sync.Mutex
-	atAnswer func()
+	lock             sync.Mutex
+	atList, atAnswer func()
 }
 
-func (listener *eventfulListener) answers() {
+func (listener *eventfulListener) run(event *func()) {
 	listener.lock.Lock()
 	defer listener.lock.Unlock()
-	runOnce(&listener.atAnswer)
+	runOnce(event)
+}
+
+func (listener *eventfulListener) Sessions(ctx context.Context) ([]envoy.Session, error) {
+	sessions, err := listener.Directory.Sessions(ctx)
+	listener.run(&listener.atList)
+	return sessions, err
 }
 
 func (listener *eventfulListener) SessionIncludingStopped(ctx context.Context, session string) (envoy.Session, error) {
-	listener.answers()
+	listener.run(&listener.atAnswer)
 	return listener.Directory.SessionIncludingStopped(ctx, session)
 }
 
 func (listener *eventfulListener) Interest(_ context.Context, _, subject string) (listenerwire.InterestRow, error) {
-	listener.answers()
+	listener.run(&listener.atAnswer)
 	return listenerwire.InterestRow{Topics: []string{subject[:strings.LastIndex(subject, ".")+1] + ">"}}, nil
 }
 

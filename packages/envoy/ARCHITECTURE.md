@@ -3901,6 +3901,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A caller who lost the agent gets `AGENT_HISTORY_NO_ANSWER` for the page and `AGENT_NO_ANSWER` with the cause `no_responder` for the stop, and what the stop took back stays recorded.
   That question reads the caller's projects after each wait.
   An answer from the server's memory is no wait: a read of agents decides again only where the pod reader read the bindings or the series, or joined such a read.
+  The listener's list of sessions is such a wait too, and the read that returns it says whether it waited (`RouteRoster.Waited`).
   Where that read fails, the page and the stop stand on the first one while the caller saw every row and its access epoch still stands, so a failed read of access withholds no answer while nothing is restricted, and the server logs the route.
   A read that goes on to the database after its wait, as the lists of agents and the broadcast do, ends with the error.
   After a wait, a read repeats each check that stood before its handler, and a route for full members then answers `RESTRICTED_MEMBER`, for a page of history and a stop too.

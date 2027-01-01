@@ -446,7 +446,13 @@ func (s *Server) openStepConversations(w http.ResponseWriter, r *http.Request, r
 		return recorded.rooted, nil
 	}
 
-	roster := s.RouteRosterOrUnknown(ctx)
+	after, roster := ctx, s.RouteRosterOrUnknown(ctx)
+	if roster.Waited {
+		var err error
+		if after, err = s.CallerAfterWait(ctx); err != nil {
+			return nil, err
+		}
+	}
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {
@@ -455,7 +461,7 @@ func (s *Server) openStepConversations(w http.ResponseWriter, r *http.Request, r
 			}
 		}
 	}
-	after, visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
+	after, visible, err := s.AgentRosterVisibility(after, w, listed, nil)
 	if err != nil {
 		return nil, err
 	}

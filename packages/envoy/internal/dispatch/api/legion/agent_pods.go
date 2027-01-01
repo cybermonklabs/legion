@@ -53,7 +53,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		routing.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
-	roster, ok := s.AnsweredRoster(w, r)
+	r, roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
 		return
 	}
