@@ -527,7 +527,7 @@ func (run *issueStateRun) apply(
 			adapter.Moved = append(adapter.Moved, move)
 		}
 	}
-	movedOrders, err := issuekit.Of(s).LockRankOrders(ctx, tx, planned.joined.RankSeeds, run.writer.Actor)
+	movedOrders, err := issuekit.Of(s).LockRankOrders(ctx, tx, planned.joined.RankWrite, run.writer.Actor)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}

@@ -665,7 +665,7 @@ func (s *Server) PrepareIssueWrite(
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
-		if movedOrders, err = s.LockRankOrders(ctx, tx, append(blockers, key), actor, call.OutageEnd.Project); err != nil {
+		if movedOrders, err = s.LockRankOrders(ctx, tx, RankWrite{Seeds: append(blockers, key), Enters: []string{key}}, actor, call.OutageEnd.Project); err != nil {
 			return IssueWriteResult{}, err
 		}
 		replayed, err := call.OutageEnd.Prepare(ctx, tx, key)
@@ -968,14 +968,17 @@ func (s *Server) PrepareIssueWrite(
 	movesOrder := restoreRank || input.Rank != nil || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 ||
 		deliveryrank.StatusMoves(before.Status, afterStatus)
 	if call.OutageEnd == nil && (movesOrder || statusChanged || priorityProvided) {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.Targets, above.keys())
+		write := RankWrite{Seeds: slices.Concat([]string{key}, before.BlockedBy, targets.Targets, above.keys()), Enters: above.keys()}
+		if deliveryrank.InOrder(afterStatus) {
+			write.Enters = append(write.Enters, key)
+		}
 		for _, position := range rankPlaced.Rewritten {
-			seeds = append(seeds, position.Key)
+			write.Seeds = append(write.Seeds, position.Key)
 		}
 		for _, descendant := range inheriting {
-			seeds = append(seeds, descendant.Key)
+			write.Seeds = append(write.Seeds, descendant.Key)
 		}
-		if movedOrders, err = scope.lockRankOrders(ctx, tx, seeds, movesOrder, actor); err != nil {
+		if movedOrders, err = scope.lockRankOrders(ctx, tx, write, movesOrder, actor); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}

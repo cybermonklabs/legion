@@ -100,11 +100,14 @@ func orderGroupOf(status string) orderGroup {
 		return orderDone
 	case status == "todo":
 		return orderTodo
-	case slices.Contains(UnorderedStatuses, status):
+	case !InOrder(status):
 		return orderUnfinished
 	}
 	return orderActive
 }
+
+// InOrder reports whether an issue of this status stands in its project's committed order.
+func InOrder(status string) bool { return !slices.Contains(UnorderedStatuses, status) }
 
 // StatusMoves reports whether an issue that goes from one status to another can move a project's
 // committed order. rankInputs reads a status only as one of four groups: done, the other

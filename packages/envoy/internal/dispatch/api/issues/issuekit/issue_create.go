@@ -299,7 +299,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		// Take the project owner lock before authorizing against its controller row. A
 		// publication or clear takes these locks in the same order.
-		movedOrders, err = s.LockRankOrders(r.Context(), tx, blockers, actor, input.Project)
+		movedOrders, err = s.LockRankOrders(r.Context(), tx, RankWrite{Seeds: blockers}, actor, input.Project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

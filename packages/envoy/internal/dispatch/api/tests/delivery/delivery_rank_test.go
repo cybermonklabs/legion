@@ -417,6 +417,37 @@ func TestAWriteThatChangesNoInputOfTheOrderPublishesNothing(t *testing.T) {
 	testserver.RequirePublishedOrder(t, handler, database, "the writes that change no input of the order", "CORE", 1, a, b)
 }
 
+func TestAWriteStagesOnlyAProjectWhoseOrderHoldsAnIssueThatItAffects(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	ordered := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n")
+	blocker, active := ordered[0], ordered[1]
+	apitest.SeedExec(t, database, "one issue of CORE in progress", `update issues set status = 'in_progress' where key = $1`, active)
+	waiter := apitest.RankOrderIssues(t, handler, database, "SIDE", "a")[0]
+	for _, write := range []struct {
+		name, issue string
+		body        map[string]any
+		staged      []string
+	}{
+		{"a waiter outside the order on a blocker outside the order", waiter, map[string]any{"needs_add": []string{blocker}}, nil},
+		{"the blocker's entry into the order", blocker, map[string]any{"status": "todo"}, []string{"CORE"}},
+		{"the waiter's close, which takes its rank from the blocker in the order", waiter, map[string]any{"status": "done"}, []string{"CORE"}},
+		{"the blocker's exit from the order", blocker, map[string]any{"status": "backlog"}, []string{"CORE"}},
+		{"the waiter's entry into the order", waiter, map[string]any{"status": "in_progress"}, []string{"SIDE"}},
+		{"the blocker's close, whose waiter is in the order", blocker, map[string]any{"status": "done"}, []string{"SIDE"}},
+	} {
+		apitest.SeedExec(t, database, "forget the orders staged so far", `delete from delivery_rank_order_wakes`)
+		apitest.PatchRankOrderIssue(t, handler, write.issue, write.body)
+		var staged []string
+		if err := database.Pool.QueryRow(t.Context(), `select array_agg(distinct project_key order by project_key) from delivery_rank_order_wakes`).Scan(&staged); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(staged, write.staged) {
+			t.Errorf("%s staged %v, want %v", write.name, staged, write.staged)
+		}
+	}
+}
+
 func TestABlockerTakesTheRankOfTheIssueItBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -461,7 +492,7 @@ func TestTheCommittedOrderPlacesAnEligibleActiveIssueBeforeTheTodoOfItsRank(t *t
 	apitest.PatchRankOrderIssue(t, handler, active, map[string]any{"needs_add": []string{blocker}})
 	testserver.RequirePublishedOrder(t, handler, database, "the blocker "+blocker+" of "+active, "CORE", 2, higher, waiting, active)
 	apitest.PatchRankOrderIssue(t, handler, blocker, map[string]any{"status": "done"})
-	testserver.RequirePublishedOrder(t, handler, database, "the ordinary close of "+blocker, "CORE", 2, higher, waiting, active)
+	testserver.RequirePublishedOrder(t, handler, database, "the ordinary close of "+blocker, "CORE", 3, higher, waiting, active)
 
 	unranked := apitest.RankOrderIssues(t, handler, database, "EDGE", "", "")
 	apitest.SeedExec(t, database, "the older unranked issue to do",
@@ -484,18 +515,18 @@ func TestTheCommittedOrderUsesTheBlockersVerifiedClose(t *testing.T) {
 	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseOrdinary {
 		t.Fatalf("the ordinary close left mark %+v", mark)
 	}
-	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the ordinary close", "CORE", 1, waiting, active)
+	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the ordinary close", "CORE", 2, waiting, active)
 	apitest.PatchRankOrderIssue(t, rig.Handler, rig.Issue, map[string]any{"status": "in_progress"})
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
 	rig.Verification(t, apitest.CloseDocumentCheck)
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
 	rig.PassStands(t, "d1", model.PassStandsYes)
-	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the reopened blocker", "CORE", 1, waiting, active)
+	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the reopened blocker", "CORE", 3, waiting, active)
 	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
 		t.Fatalf("the verified close left mark %+v", mark)
 	}
-	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the verified close", "CORE", 2, active, waiting)
+	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the verified close", "CORE", 4, active, waiting)
 }
 
 func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *testing.T) {
@@ -568,7 +599,7 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 			t.Errorf("a status write and a link write of one project's order side by side: %d %s", response.Code, response.Body.String())
 		}
 	}
-	testserver.RequirePublishedOrder(t, handler, database, "the move of "+b+" to backlog beside the link from "+top+" to "+c, "CORE", 2, c, a)
+	testserver.RequirePublishedOrder(t, handler, database, "the move of "+b+" to backlog beside the link from "+top+" to "+c, "CORE", 1, c, a)
 }
 
 func TestAProjectsDaemonReadsItsCommittedOrder(t *testing.T) {

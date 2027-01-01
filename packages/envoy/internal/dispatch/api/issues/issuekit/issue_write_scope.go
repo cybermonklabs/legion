@@ -22,7 +22,7 @@ type issueWriteScope interface {
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller core.ProjectTie) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
-	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, moves bool, actor model.Actor) ([]string, error)
+	lockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, moves bool, actor model.Actor) ([]string, error)
 	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error)
 	lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error
 	refuseUnlockedStop(key string, recipients []string) error
@@ -95,8 +95,8 @@ func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, pl
 
 func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove) error { return nil }
 
-func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, moves bool, actor model.Actor) ([]string, error) {
-	projects, err := Of(lone.server).LockRankOrders(ctx, tx, seeds, actor)
+func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, moves bool, actor model.Actor) ([]string, error) {
+	projects, err := Of(lone.server).LockRankOrders(ctx, tx, write, actor)
 	if err != nil || !moves {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ type IssueWriteTransaction struct {
 	Trees          *treelocks.Trees    `json:"-" dispatch:"private"`
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
-	RankSeeds      []string            `json:"-" dispatch:"private"`
+	RankWrite      RankWrite           `json:"-" dispatch:"private"`
 	RankMoves      bool                `json:"-" dispatch:"private"`
 	Unblocked      []string            `json:"-" dispatch:"private"`
 }
@@ -172,8 +172,8 @@ func (joined *IssueWriteTransaction) prepareReopenAbove(ctx context.Context, tx 
 	return Of(joined.Server).prepareReopenAboveComments(ctx, tx, above)
 }
 
-func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, seeds []string, moves bool, _ model.Actor) ([]string, error) {
-	joined.RankSeeds = append(joined.RankSeeds, seeds...)
+func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, write RankWrite, moves bool, _ model.Actor) ([]string, error) {
+	joined.RankWrite.add(write)
 	joined.RankMoves = joined.RankMoves || moves
 	return nil, nil
 }

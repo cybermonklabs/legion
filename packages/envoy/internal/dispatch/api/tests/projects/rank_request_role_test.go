@@ -66,6 +66,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "three issues to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b, hidden})
 	rig.MakePrivate(t)
 	apitest.RequireTaken(t, "move the last issue to todo", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+c, map[string]any{"status": "todo"}), http.StatusOK)
+	testserver.PublishRankOrders(t, rig.Database)
 	published := apitest.RankOrderPublications(t, rig.Database, apitest.BrokerTestProject)
 	if len(published) == 0 {
 		t.Fatal("the move published no order")
