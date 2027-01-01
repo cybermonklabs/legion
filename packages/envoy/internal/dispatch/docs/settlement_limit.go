@@ -186,6 +186,7 @@ func (l *settlementLimit) named(err error) error {
 	return err
 }
 
+<<<<<<< eb335d009d76754bdfaa5dcf616895ac47c93215
 func (st *settlement) noteHold() {
 	l := st.limit
 	l.mu.Lock()
@@ -195,20 +196,27 @@ func (st *settlement) noteHold() {
 	if !locked.IsZero() {
 		st.service.store.Pool.NoteHold(store.BackgroundStep{Name: "settlement", Subject: st.room, Hold: hold}, l.clock.Now().Sub(locked))
 	}
+=======
+type settlementWait struct{ left time.Duration }
+
+type settlementWaitKey struct{}
+
+func withSettlementWait(ctx context.Context, wait *settlementWait) context.Context {
+	return context.WithValue(ctx, settlementWaitKey{}, wait)
+>>>>>>> 0f754e8c273f7159d3cf2d5cbfc43c70d2bd4c41
 }
 
-type settlementNowKey struct{}
-
-func withSettlementNow(ctx context.Context) context.Context {
-	return context.WithValue(ctx, settlementNowKey{}, true)
+func settlementWaitOf(ctx context.Context) *settlementWait {
+	wait, _ := ctx.Value(settlementWaitKey{}).(*settlementWait)
+	return wait
 }
 
 func (st *settlement) mayGoEarly() bool {
-	return st.parent.Value(settlementNowKey{}) != nil || onPeerReadLoop(st.parent) || st.service.shuttingDown(st.room)
+	return settlementWaitOf(st.parent) != nil || onPeerReadLoop(st.parent) || st.service.shuttingDown(st.room)
 }
 
 func (st *settlement) endedByTime(err error) bool {
-	return st.limit.ended() != nil || st.parent.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+	return st.limit.ended() != nil || st.parent.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && !errors.Is(err, store.ErrStepWaited)
 }
 
 func (st *settlement) wasStopped(outcome settleOutcome) bool {

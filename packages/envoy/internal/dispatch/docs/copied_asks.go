@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -270,6 +271,13 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil
+}
+
+func openWithProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
+	if owner.IssueKey != nil || owner.Project == "" {
+		return nil
+	}
+	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: fmt.Sprintf("%d, hashtext($1)", advisorystore.ProjectCopiesNamespace), Arg: owner.Project})
 }
 
 func ownerDocuments(owner artifactOwner) (string, string) {

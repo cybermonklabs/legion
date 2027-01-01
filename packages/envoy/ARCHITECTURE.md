@@ -796,13 +796,20 @@ The four share one module, which pins their dependency versions, and one image; 
   One exception leaves nothing: an update that waited for another one and is stored after it.
 
 - In one process, the settlements that timers start run one at a time for each issue (`settleLines`).
-  A close or an answer can arm hundreds of them at once, and each would hold a connection while it waits for the issue's lock.
-  One that waits in the line holds no connection and opens no document, and another write to the issue gets the lock between two settlements.
-  The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
+  A close or an answer can arm hundreds of them at once, and one that waits in the line opens no document and takes none of the four places that the next point describes.
+  Another write to the issue gets the lock between two settlements.
   A settlement learns its issue from one short read, and these reads run one at a time in the process too.
-  Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
+  Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line could take a place from the other issues.
   Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
+- At most four settlements run at one time in a process, whatever starts them (`settleLines.places`).
+  Each opens its document and renders all of it, so hundreds at once would take the memory and the connections of the process.
+  A settlement takes its place before it asks for any lock, so one that waits for a place holds up no write.
+  It waits for its issue's lock as a step of `store.Pool.InBackground`: in memory, without a connection, and behind the writes that wait, for a few seconds.
+  A settlement that a request or a stop waits for lets no write go first.
+  A close waits at most 3 s in all for the places and the locks of its settlements, and the same holds for an accept or a reject.
+  What is still owed then is armed again and settles later.
 
 - A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
   Until its first change of the open document or its last write, it has 60 s, which grow with the document, and 5 s from the time it got the lock.

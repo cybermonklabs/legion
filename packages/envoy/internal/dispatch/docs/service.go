@@ -602,7 +602,7 @@ func New(deps Deps) *Service {
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
-		settleLines:       settleLines{lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)},
+		settleLines:       newSettleLines(),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,
@@ -929,7 +929,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 						mu.Unlock()
 					}
 					if owes {
-						s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
+						s.settleAtStop(drainCtx, room.name, room.generation, room.armed)
 					}
 				})()
 			}
