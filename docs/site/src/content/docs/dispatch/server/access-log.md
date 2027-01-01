@@ -154,6 +154,29 @@ The line of a `POST` to a document's `edits` route also has these fields:
   An edit that fails after it changed the document, at its version or at its commit, keeps the size.
   If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
+- `edit_again_under_lock`: why the edit loaded or copied its document again under the lock, or rendered the whole of it there.
+  An edit does this work before the lock, so almost no edit has this field, and each one that has it held the lock for longer.
+  Its value is the first of these cases that the edit met:
+
+  - `waiting_update`: this process has the document open, and the document held an update that waits for a missing one when the edit came, or took one in between the edit's copy of it and the lock.
+
+  - `new_schema`: a new block schema was installed between the edit's load and its commit.
+
+  - `replaced_history`: a rebuild replaced the document's history between the edit's load and its lock.
+
+  - `compacted_history`: a compaction took in an update that was stored after the edit's load.
+
+  - `unstored_text`: the edit had copied text that the database then refused or lost, or a repair by the server that was not stored yet.
+
+  - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
+
+  - `many_changes`: this process has the document open, and other writes added more than 1 MiB of changes to it between the edit's copy of it and the lock.
+
+  - `opened_document`: this process opened the document, or closed it and opened it again, after the edit's load, or its open document lacked a stored write and got it while the edit had the lock.
+
+- `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
+  This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
+
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
 `edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
