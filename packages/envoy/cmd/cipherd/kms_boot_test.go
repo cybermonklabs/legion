@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -194,5 +195,82 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	}
 	if count := strings.Count(logged.String(), bindingLine); count != 1 {
 		t.Fatalf("the boot logged %d binding lines; want one", count)
+	}
+}
+
+func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
+	t.Parallel()
+	const name = "SESSION"
+	const version = policytest.FixtureGoogleSessionKeyVersion
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := kmssigntest.Start(t)
+	stub.AddVersion(version, key)
+	kms := &secrets.KMS{Signers: stub.Client()}
+	cfg := config.Config{
+		Secrets:       awsSecretsConfig(t, policytest.Prefix),
+		KMSAppSecrets: map[string]string{name: version},
+	}
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	req := secrets.MintRequest{
+		Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
+		Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
+	}
+	result, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if result.Value != "" || secrets.MintErrorClass(err) != "binding" || len(stub.Asked()) != 0 {
+		t.Fatalf("GitHub-only binding returned token %t, class %s and calls %v", result.Value != "", secrets.MintErrorClass(err), stub.Asked())
+	}
+	cfg.GoogleSessionSecrets = map[string]string{name: version}
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	result, err = m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if calls := stub.Asked(); err != nil || result.Value == "" || len(calls) != 1 || calls[0] != version {
+		t.Fatalf("Google binding returned token %t, calls %v and error %v", result.Value != "", calls, err)
+	}
+}
+
+// Controls: build the minter with no PersonDomain, with another setting's domain, or with any
+// domain hardcoded. A person's owner is the local part of their email, so the domain the boot
+// gives the minter is the whole of what keeps one person's subject from being asserted for a
+// person of another domain. Two configurations, each minting for its own domain and refusing the
+// other's, so no fixed domain in the boot can satisfy both rows.
+func TestGoogleSessionMinterTakesItsSignInDomainFromTheConfiguration(t *testing.T) {
+	t.Parallel()
+	const name = "SESSION"
+	const version = policytest.FixtureGoogleSessionKeyVersion
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := kmssigntest.Start(t)
+	stub.AddVersion(version, key)
+	for _, row := range []struct{ domain, mints, refused string }{
+		{"example.com", "ada@example.com", "ada@other.example"},
+		{"other.example", "ada@other.example", "ada@example.com"},
+	} {
+		t.Run(row.domain, func(t *testing.T) {
+			cfg := config.Config{
+				Secrets:              awsSecretsConfig(t, policytest.Prefix),
+				GoogleSessionSecrets: map[string]string{name: version},
+				SignIn:               approval.SignIn{Domain: row.domain},
+			}
+			m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
+			req := secrets.MintRequest{
+				Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
+				Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
+			}
+			req.Person = row.mints
+			minted, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+			if err != nil || minted.Value == "" {
+				t.Fatalf("%s, a person of the configured sign-in domain, returned token %t and error %v", row.mints, minted.Value != "", err)
+			}
+			signatures := len(stub.Asked())
+			req.Person = row.refused
+			refused, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+			if refused.Value != "" || secrets.MintErrorClass(err) != "refused" || len(stub.Asked()) != signatures {
+				t.Fatalf("%s, a person of another domain, returned token %t, class %s (%v) and %d new signatures", row.refused, refused.Value != "", secrets.MintErrorClass(err), err, len(stub.Asked())-signatures)
+			}
+		})
 	}
 }

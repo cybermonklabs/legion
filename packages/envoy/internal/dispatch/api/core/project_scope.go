@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,6 +45,9 @@ func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
 // Tied reports whether the credential is bound at all.
 func (tie ProjectTie) Tied() bool { return tie.gone || tie.project != "" }
 
+// Lost reports whether the credential is bound to a project that it lost.
+func (tie ProjectTie) Lost() bool { return tie.gone }
+
 // Is reports whether the credential is bound to exactly this project. One that is bound to none
 // meets the empty project of a record that names none, and one that lost its project meets no
 // record at all.
@@ -64,18 +68,26 @@ func (tie ProjectTie) Named() string {
 	return "project " + tie.project
 }
 
-// Credential is what the binding covers, for a caller who is or is not held to it alone.
-func (tie ProjectTie) Credential(restricted bool) access.Credential {
+// Credential is what the binding covers for reader, the person of token as the request reads them. A
+// token that writes by its list alone (access.WritesByItsListAlone) reaches its project whether or not reader
+// sees it. Token is nil where reader already holds such a token's project (HoldListed).
+func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) access.Credential {
 	if tie.gone {
-		return access.Credential{Lost: true, Restricted: restricted}
+		return access.Credential{Lost: true, Restricted: reader.Restricted}
 	}
-	return access.Credential{Listed: []string{tie.project}, Restricted: restricted}
+	return access.CredentialOf(token, reader, tie.project)
 }
 
-// TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
-// their projects a named one and a results one are, since no other was bound to its list.
+// boundToItsList reports whether a broker token of this kind is bound to the one project that it
+// lists. A delegated token is: the project scope of its caller is named (oauthwire.BaseProjectScope).
+func boundToItsList(projectScope string, resultsOnly bool) bool {
+	return projectScope == cipheroauth.ProjectScopeNamed || resultsOnly
+}
+
+// TieOf is the project that an admitted caller's credential is bound to. A token that lost its
+// project stays bound if its kind was.
 func TieOf(actor model.Actor) ProjectTie {
-	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == ciphertoken.ProjectScopeNamed || token.ResultsOnly) {
+	if token := actor.Credential; token.LostEveryProject() && boundToItsList(token.ProjectScope, token.ResultsOnly) {
 		return ProjectTie{gone: true}
 	}
 	return TiedTo(Deref(actor.Project))
@@ -201,7 +213,8 @@ func Unaddressed(err error) bool {
 // whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers ProjectTie) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
-		"this request's credential names %s, and this write resolves to no project", covers.Named())
+		"this request's credential names %s, and this write resolves to no project that it may write: the target does not exist, "+
+			"or the person the credential acts for is not on its project's list, which the project's owner can change", covers.Named())
 }
 
 func AddressesOneSession(route ApiRoute) bool {
@@ -226,7 +239,7 @@ func SignInRefusal(actor model.Actor, broker bool) error {
 		*actor.Service)
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
+var writingServiceScopes = []string{cipheroauth.ProjectScopeNamed, cipheroauth.ProjectScopePublic, cipheroauth.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)

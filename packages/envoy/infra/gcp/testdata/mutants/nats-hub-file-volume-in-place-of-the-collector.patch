@@ -1,0 +1,15 @@
+# nats-hub-file-volume-in-place-of-the-collector: on a hub with accounts, the patch of the file's volume takes the place of the one that adds the collector of the waiting items, so nothing serves the port that the scrape and the alert read.
+# package: ./infra/gcp/
+# must fail: TestClusteredNatsHubChartRendersWaitingItemsMetrics/with_accounts
+# must fail: TestTheWaitingItemsCollectorCountsTheAccountThatTheLayoutDeclares
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -372,7 +372,7 @@
+ 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
+ 	} else {
+ 		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
+-		podPatch, container["patch"] = append(podPatch, clusteredHubFileVolume(s)...), clusteredHubFileMount()
++		podPatch, container["patch"] = clusteredHubFileVolume(s), clusteredHubFileMount()
+ 	}
+ 	jetstream := pulumi.Map{
+ 		"enabled":     pulumi.Bool(true),

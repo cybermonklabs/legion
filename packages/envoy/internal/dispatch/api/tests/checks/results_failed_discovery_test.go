@@ -34,8 +34,6 @@ const (
 	linkedUnheadedCommit = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 )
 
-const standInInstallation = 77
-
 const (
 	passAtHead     = "k1's pass at the head"
 	failAtHead     = "k3's fail at the head"
@@ -51,7 +49,7 @@ var (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
+func TestAFailedCommitDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := apitest.FixtureAppPEM(t)
 
@@ -170,7 +168,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.Record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 			rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
 			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
-			rig.github.Answer(parityLinkedCall(parityRepository), discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+			rig.github.Answer(parityLinkedCall(parityRepository), apitest.DiscoveryAnswer{Status: http.StatusNotFound, Body: `{"message":"Not Found"}`})
 
 			read, asked := rig.Read(t, caller, "the read of a linked repository the App cannot see")
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
@@ -303,6 +301,12 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			})
 		}
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("commit-pulls of the issue's own commit answers 500 while the linked repository's discovery answers, so the linked result reads unknown for read_failed and names no repository, since its own repository's read answered", func(t *testing.T) {
 		t.Parallel()
@@ -351,10 +355,10 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 				started = append(started, testwait.Receive(t, "the read's first discoveries to reach GitHub", gate.arrived))
 			}
 			limited := started[0]
-			gate.Answer(limited, &discoveryRateLimited)
+			gate.Answer(limited, &apitest.DiscoveryRateLimited)
 			ledger := ratelimit.New(rig.stack.rig.Database.Pool)
 			testwait.Eventually(t, "the GitHub client to record the installation's rate limit", func() bool {
-				wait, _, err := ledger.Wait(t.Context(), githubapp.InstallationScope(standInInstallation))
+				wait, _, err := ledger.Wait(t.Context(), githubapp.InstallationScope(apitest.StandInInstallation))
 				return err == nil && wait > 0
 			})
 			gate.Release()
@@ -445,6 +449,12 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			notKnown(t, rig, read, head)
 		})
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("a pull request at the commit whose commit messages GitHub fails to list is stored without its attribution, so the check reads unknown for read_failed", func(t *testing.T) {
 		t.Parallel()
@@ -722,6 +732,12 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			})
 		})
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("control: a read with no failed discovery, whose discoveries name no pull request, keeps other_commit", func(t *testing.T) {
 		t.Parallel()
@@ -772,13 +788,13 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
 			rig.recordUnheaded(t)
 			repository := parityRepository + " of " + parityRepo
-			rig.github.Answer(repository, discoveryRateLimited)
+			rig.github.Answer(repository, apitest.DiscoveryRateLimited)
 			read, asked := rig.Read(t, caller, "the read whose read of the repository GitHub answers a rate limit")
 			wantAsked(t, asked, repository, 1)
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
 			notKnown(t, rig, read, head)
 			ledger := ratelimit.New(rig.stack.rig.Database.Pool)
-			limit, found, err := ledger.Get(t.Context(), githubapp.InstallationScope(standInInstallation))
+			limit, found, err := ledger.Get(t.Context(), githubapp.InstallationScope(apitest.StandInInstallation))
 			if err != nil || !found {
 				t.Fatalf("read the installation's rate limit: found %v, error %v; want the limit the repository's read met", found, err)
 			}
@@ -901,6 +917,64 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		}
 	})
 
+	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiscoveryRig(t, appKey, "FDL")
+			rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
+			storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
+			rig.linksTools(t)
+			rig.Record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
+			if repo := apitest.StoredCommitRepo(t, rig.stack.rig.Database, displaymodel.CheckResult{ID: rig.ids[trunkAtLinked]}); repo == nil || *repo != parityLinkedRepo {
+				t.Fatalf("%s is stored as of %v, want %s", trunkAtLinked, repo, parityLinkedRepo)
+			}
+			repository := parityLinkedCall(parityRepository)
+			rig.github.Answer(repository, discoveryServerError)
+			read, asked := rig.Read(t, caller, "the read whose read of the linked repository GitHub answers 500")
+			wantAsked(t, asked, repository, 1)
+			rig.wantStands(t, read, "k5", trunkAtLinked, notKnownResult+" of "+parityLinkedRepo)
+			rig.github.Answer(repository, linkedRepositoryAnswered)
+			read, asked = rig.Read(t, caller, "the read once GitHub answers the linked repository again")
+			wantAsked(t, asked, repository, 1)
+			rig.wantStands(t, read, "k5", trunkAtLinked, model.CommitOtherCommit+" of "+parityLinkedRepo)
+		})
+	})
+
+	t.Run("control: a repository the App cannot read keeps repository_unreadable", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.stack.github.loseRepository()
+			read, asked := rig.Read(t, caller, "the read of a repository the App lost")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			unreadable := model.CommitUnknown + " (" + model.ReasonRepositoryUnreadable + ")"
+			rig.wantStands(t, read, "k1", passAtUnheaded, unreadable)
+			rig.wantStands(t, read, "k1", passAtSecond, unreadable)
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+		})
+	})
+
+	t.Run("control: inside the claim of a read whose discovery answered, the stored rows answer", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.Read(t, discoveryWriter, "the writer's read that claims the commits")
+			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+			rig.clock.advance(time.Minute)
+			read, asked := rig.Read(t, caller, "the read inside the claim")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			keptAnswer(t, rig, read, head)
+		})
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestResultsThatSpellOneRepositoryTwoWaysAskGitHubOnce(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
+
 	const (
 		againAtLinked     = "k1's second pass at the commit of the linked repository no head names"
 		capitalLinkedRepo = "Acme/Tools"
@@ -1001,7 +1075,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 				t.Parallel()
 				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 					rig := spelledPairRig(t, "k4", spelled.older, spelled.newer, mergesTools)
-					rig.github.Answer(parityLinkedCall(parityCompare), discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+					rig.github.Answer(parityLinkedCall(parityCompare), apitest.DiscoveryAnswer{Status: http.StatusNotFound, Body: `{"message":"Not Found"}`})
 					read, asked := rig.Read(t, caller, "the read of the two after_merge results")
 					wantAsked(t, asked, parityLinkedCall(parityRepository), 1)
 					wantAsked(t, asked, parityLinkedCall(parityCompare), 1)
@@ -1012,58 +1086,6 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 				})
 			})
 		}
-	})
-
-	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newDiscoveryRig(t, appKey, "FDL")
-			rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
-			storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
-			rig.linksTools(t)
-			rig.Record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
-			if repo := apitest.StoredCommitRepo(t, rig.stack.rig.Database, displaymodel.CheckResult{ID: rig.ids[trunkAtLinked]}); repo == nil || *repo != parityLinkedRepo {
-				t.Fatalf("%s is stored as of %v, want %s", trunkAtLinked, repo, parityLinkedRepo)
-			}
-			repository := parityLinkedCall(parityRepository)
-			rig.github.Answer(repository, discoveryServerError)
-			read, asked := rig.Read(t, caller, "the read whose read of the linked repository GitHub answers 500")
-			wantAsked(t, asked, repository, 1)
-			rig.wantStands(t, read, "k5", trunkAtLinked, notKnownResult+" of "+parityLinkedRepo)
-			rig.github.Answer(repository, linkedRepositoryAnswered)
-			read, asked = rig.Read(t, caller, "the read once GitHub answers the linked repository again")
-			wantAsked(t, asked, repository, 1)
-			rig.wantStands(t, read, "k5", trunkAtLinked, model.CommitOtherCommit+" of "+parityLinkedRepo)
-		})
-	})
-
-	t.Run("control: a repository the App cannot read keeps repository_unreadable", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
-			rig.stack.github.loseRepository()
-			read, asked := rig.Read(t, caller, "the read of a repository the App lost")
-			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
-			unreadable := model.CommitUnknown + " (" + model.ReasonRepositoryUnreadable + ")"
-			rig.wantStands(t, read, "k1", passAtUnheaded, unreadable)
-			rig.wantStands(t, read, "k1", passAtSecond, unreadable)
-			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
-		})
-	})
-
-	t.Run("control: inside the claim of a read whose discovery answered, the stored rows answer", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
-			rig.Read(t, discoveryWriter, "the writer's read that claims the commits")
-			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
-			rig.clock.advance(time.Minute)
-			read, asked := rig.Read(t, caller, "the read inside the claim")
-			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
-			keptAnswer(t, rig, read, head)
-		})
 	})
 }
 
@@ -1077,7 +1099,7 @@ func TestAnUnreadDefaultBranchDoesNotHideAFailedLinkedMergeDiscovery(t *testing.
 		rig.recordLinked(t)
 		apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 51, apitest.HeadCommit, rig.issue, "slice/one", apitest.MergeCommit)
 		ownRepositoryRead := parityRepository + " of " + parityRepo
-		rig.github.Answer(ownRepositoryRead, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+		rig.github.Answer(ownRepositoryRead, apitest.DiscoveryAnswer{Status: http.StatusNotFound, Body: `{"message":"Not Found"}`})
 		rig.github.Answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
 
 		read, asked := rig.Read(t, caller, "the default branch is unread and discovery failed in a linked repository")
@@ -1354,39 +1376,20 @@ func forEachCaller(t *testing.T, row func(t *testing.T, caller discoveryCaller))
 	}
 }
 
-type discoveryAnswer struct {
-	status int
-	header map[string]string
-	body   string
-}
-
-func (a discoveryAnswer) Write(w http.ResponseWriter) {
-	for name, value := range a.header {
-		w.Header().Set(name, value)
-	}
-	w.WriteHeader(a.status)
-	fmt.Fprint(w, a.body)
-}
-
 var (
-	discoveryBadGateway  = discoveryAnswer{status: http.StatusBadGateway, body: `{"message":"Bad Gateway"}`}
-	discoveryServerError = discoveryAnswer{status: http.StatusInternalServerError, body: `{"message":"Internal Server Error"}`}
-	discoveryRefused     = discoveryAnswer{status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`}
-	discoveryRateLimited = discoveryAnswer{
-		status: http.StatusForbidden,
-		header: map[string]string{"X-RateLimit-Remaining": "0", "Retry-After": "60"},
-		body:   fmt.Sprintf(`{"message":"API rate limit exceeded for installation ID %d."}`, standInInstallation),
-	}
+	discoveryBadGateway  = apitest.DiscoveryAnswer{Status: http.StatusBadGateway, Body: `{"message":"Bad Gateway"}`}
+	discoveryServerError = apitest.DiscoveryAnswer{Status: http.StatusInternalServerError, Body: `{"message":"Internal Server Error"}`}
+	discoveryRefused     = apitest.DiscoveryAnswer{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}
 )
 
-func discoveryAnswered(body string) discoveryAnswer {
-	return discoveryAnswer{status: http.StatusOK, body: body}
+func discoveryAnswered(body string) apitest.DiscoveryAnswer {
+	return apitest.DiscoveryAnswer{Status: http.StatusOK, Body: body}
 }
 
 type discoveryGitHub struct {
 	mu      sync.Mutex
 	asked   map[string]int
-	answers map[string]discoveryAnswer
+	answers map[string]apitest.DiscoveryAnswer
 	hold    func(w http.ResponseWriter, r *http.Request, key string) bool
 }
 
@@ -1434,7 +1437,7 @@ func (g *discoveryGitHub) intercept(w http.ResponseWriter, r *http.Request, rout
 	return true
 }
 
-func (g *discoveryGitHub) Answer(key string, answer discoveryAnswer) {
+func (g *discoveryGitHub) Answer(key string, answer apitest.DiscoveryAnswer) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.answers[key] = answer
@@ -1465,12 +1468,12 @@ func (g *discoveryGitHub) Since(before map[string]int) map[string]int {
 type pullsGate struct {
 	mu      sync.Mutex
 	arrived chan string
-	waiting map[string]chan *discoveryAnswer
+	waiting map[string]chan *apitest.DiscoveryAnswer
 	open    bool
 }
 
 func newPullsGate() *pullsGate {
-	return &pullsGate{arrived: make(chan string, 64), waiting: map[string]chan *discoveryAnswer{}}
+	return &pullsGate{arrived: make(chan string, 64), waiting: map[string]chan *apitest.DiscoveryAnswer{}}
 }
 
 func (g *pullsGate) Hold(w http.ResponseWriter, r *http.Request, key string) bool {
@@ -1478,7 +1481,7 @@ func (g *pullsGate) Hold(w http.ResponseWriter, r *http.Request, key string) boo
 	if key != pullsKey(parityRepo, sha) {
 		return false
 	}
-	answer := make(chan *discoveryAnswer, 1)
+	answer := make(chan *apitest.DiscoveryAnswer, 1)
 	g.mu.Lock()
 	if g.open {
 		g.mu.Unlock()
@@ -1499,7 +1502,7 @@ func (g *pullsGate) Hold(w http.ResponseWriter, r *http.Request, key string) boo
 	}
 }
 
-func (g *pullsGate) Answer(sha string, given *discoveryAnswer) {
+func (g *pullsGate) Answer(sha string, given *apitest.DiscoveryAnswer) {
 	g.mu.Lock()
 	waiting := g.waiting[sha]
 	delete(g.waiting, sha)
@@ -1511,7 +1514,7 @@ func (g *pullsGate) Release() {
 	g.mu.Lock()
 	g.open = true
 	waiting := g.waiting
-	g.waiting = map[string]chan *discoveryAnswer{}
+	g.waiting = map[string]chan *apitest.DiscoveryAnswer{}
 	g.mu.Unlock()
 	for _, held := range waiting {
 		held <- nil
@@ -1533,7 +1536,7 @@ func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
 	t.Helper()
 	identity := newParityIdentity(t, appKey)
 	stack := identity.stack(t, "the row's Dispatch", parityWriterToken)
-	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]discoveryAnswer{}}
+	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]apitest.DiscoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
 	issue := testserver.IssueInRepository(t, stack.rig.Handler, project, parityRepo, "Work whose commits GitHub is asked about")
 	return &discoveryRig{

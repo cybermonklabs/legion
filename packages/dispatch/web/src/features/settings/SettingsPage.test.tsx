@@ -16,6 +16,7 @@ import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SendStoppedError } from "../writes/keyed-write";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
 
@@ -192,6 +193,67 @@ test("while a member's kind is saved every member's list opens and a pick in it 
   } finally {
     saved.resolve();
     cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test.each([
+  ["with a kept answer", () => Response.json({ email: MEMBER, member_kind: "restricted" })],
+  [
+    "that it was made",
+    () => Response.json({ code: "KEY_COMMITTED", error: "made" }, { status: 409 }),
+  ],
+] as const)(
+  "a member's kind that somebody changed since shows once a save is answered %s",
+  async (_answered, answer) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries(true);
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let reads = 0;
+    answerRequests(
+      http.get("/api/v2/members", () => {
+        reads += 1;
+        const items = [{ email: MEMBER, member_kind: "full" }];
+        return Response.json({ items, limit: 100, offset: 0, total: 1 });
+      }),
+      http.put("/api/v2/members/:email", () => answer())
+    );
+    try {
+      renderPage(queryClient);
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+      const before = reads;
+      await pickIn(user, () => kind, "Limited member");
+      await waitFor(() => expect(reads).toBeGreaterThan(before));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(kind).toHaveTextContent(/^Full member$/);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
+
+test("a member's kind that nobody confirmed says so, and what picking it again does", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const save = spyOn(api, "putMember").mockRejectedValue(new SendStoppedError());
+  answerOneMember();
+  try {
+    renderPage();
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+    await pickIn(user, () => kind, "Limited member");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Dispatch has not confirmed the member change: it may have been saved. Picking a kind again " +
+        "is a new write, so check first that nobody has made a newer change."
+    );
+  } finally {
+    cleanup();
+    save.mockRestore();
     credentials.mockRestore();
     for (const spy of Object.values(unrelated)) spy.mockRestore();
   }
@@ -430,7 +492,7 @@ test("Settings scrolls to the section again once the broker's read has drawn the
   const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
     () => pending.promise
   );
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([]);
   const layout = installPageLayout();
   try {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -476,7 +538,7 @@ test.each([
     const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
       () => pending.promise
     );
-    const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
+    const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([]);
     const layout = installPageLayout();
     try {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -539,26 +601,24 @@ test("lists live grants once credential requests are configured, and Revoke is o
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
     pending: [],
   });
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      {
-        approver: "sami@example.com",
-        created_at: "2026-09-30T00:00:00Z",
-        decided_by: "sami@example.com",
-        enrollment: {
-          kind: "session",
-          operator: "sami@example.com",
-          runtime_id: "box-1",
-          slot: null,
-        },
-        expires_at: "2026-09-30T01:00:00Z",
-        grant_id: "grant-1",
-        granted: "approval",
-        names: ["DEEL_API_KEY"],
-        record_id: "rec-1",
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    {
+      approver: "sami@example.com",
+      created_at: "2026-09-30T00:00:00Z",
+      decided_by: "sami@example.com",
+      enrollment: {
+        kind: "session",
+        operator: "sami@example.com",
+        runtime_id: "box-1",
+        slot: null,
       },
-    ],
-  });
+      expires_at: "2026-09-30T01:00:00Z",
+      grant_id: "grant-1",
+      granted: "approval",
+      names: ["DEEL_API_KEY"],
+      record_id: "rec-1",
+    },
+  ]);
   const revokeCredentialGrant = spyOn(api, "revokeCredentialGrant").mockResolvedValue(undefined);
 
   try {
@@ -591,32 +651,30 @@ test("names how each grant was granted: automatically, or approved by whom", asy
     runtime_id: "example-host-devbox:4242:1",
     slot: null,
   };
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      {
-        approver: "mallory@example.com",
-        created_at: "2026-09-30T00:00:00Z",
-        decided_by: "mallory@example.com",
-        enrollment,
-        expires_at: "2026-09-30T01:00:00Z",
-        grant_id: "grant-1",
-        granted: "approval",
-        names: ["DEEL_API_KEY"],
-        record_id: "rec-1",
-      },
-      {
-        approver: null,
-        created_at: "2026-09-30T00:00:00Z",
-        decided_by: null,
-        enrollment,
-        expires_at: "2026-09-30T01:00:00Z",
-        grant_id: "grant-2",
-        granted: "automatic",
-        names: ["GWS_READ_TOKEN"],
-        record_id: null,
-      },
-    ],
-  });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    {
+      approver: "mallory@example.com",
+      created_at: "2026-09-30T00:00:00Z",
+      decided_by: "mallory@example.com",
+      enrollment,
+      expires_at: "2026-09-30T01:00:00Z",
+      grant_id: "grant-1",
+      granted: "approval",
+      names: ["DEEL_API_KEY"],
+      record_id: "rec-1",
+    },
+    {
+      approver: null,
+      created_at: "2026-09-30T00:00:00Z",
+      decided_by: null,
+      enrollment,
+      expires_at: "2026-09-30T01:00:00Z",
+      grant_id: "grant-2",
+      granted: "automatic",
+      names: ["GWS_READ_TOKEN"],
+      record_id: null,
+    },
+  ]);
 
   try {
     renderPage();
@@ -651,13 +709,11 @@ test("two grants on one pod read apart by their slots", async () => {
     names: ["DEEL_API_KEY"],
     record_id: `rec-${grantId}`,
   });
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      grant("grant-1", "implementer-g1"),
-      grant("grant-2", "reviewer-g1"),
-      grant("grant-3", null),
-    ],
-  });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    grant("grant-1", "implementer-g1"),
+    grant("grant-2", "reviewer-g1"),
+    grant("grant-3", null),
+  ]);
 
   try {
     renderPage();
@@ -692,9 +748,10 @@ test("a grant with no expiry says it ends when its session ends", async () => {
     names: [grantId === "grant-1" ? "DEEL_API_KEY" : "GWS_READ_TOKEN"],
     record_id: null,
   });
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [grant("grant-1", null), grant("grant-2", "2026-09-30T01:00:00Z")],
-  });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    grant("grant-1", null),
+    grant("grant-2", "2026-09-30T01:00:00Z"),
+  ]);
 
   try {
     renderPage();

@@ -85,11 +85,11 @@ func personalToken(login string, projects ...string) model.Actor {
 
 func seededCallers() []seededCaller {
 	return []seededCaller{
-		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"bob", cookie(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
-		{"carol", cookie(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
-		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
-		{"dave", cookie(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
+		{"alice", cookie(alice), model.Viewer{Person: alice, AtOwnSignIn: true, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"bob", cookie(bob), model.Viewer{Person: bob, AtOwnSignIn: true, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
+		{"carol", cookie(carol), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"dave", cookie(dave), model.Viewer{Person: dave, AtOwnSignIn: true, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
 		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
@@ -99,6 +99,10 @@ func seededCallers() []seededCaller {
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
 			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"alice's broker token that lost PRIV and kept PUB", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", Projects: []string{"PUB"}, LostProjects: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PUB"}, Issued: []string{"PUB", "PRIV"}}},
+		{"alice's broker token that lost its only project PRIV", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", LostProjects: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Issued: []string{"PRIV"}}},
 	}
 }
 
@@ -250,12 +254,16 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                 ItemClause("c", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
+		"ConversationClause":         ConversationClause("m", "$1"),
+		"AttemptClause":              AttemptClause("m", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),
 		"RoleClause":                 RoleClause("r.id", "$1"),
 		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
+		"HiddenSessionClause":        HiddenSessionClause("s.id", "$1"),
+		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
@@ -412,10 +420,10 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"SessionClause ses_pub", SessionClause("$2", "$1"), "ses_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"SessionClause ses_both", SessionClause("$2", "$1"), "ses_both", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"SessionClause ses_priv_other", SessionClause("$2", "$1"), "ses_priv_other", passes(byBob), openAnd(byBob, byBobPriv)},
-		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd()},
-		{"SessionClause ses_new_pub", SessionClause("$2", "$1"), "ses_new_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(byCarol, byCarolPriv), openAnd()},
-		{"SessionClause ses_new_empty", SessionClause("$2", "$1"), "ses_new_empty", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
+		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv), openAnd()},
+		{"SessionClause ses_new_pub", SessionClause("$2", "$1"), "ses_new_pub", passes(), openAnd()},
+		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(), openAnd()},
+		{"SessionClause ses_new_empty", SessionClause("$2", "$1"), "ses_new_empty", passes(), openAnd()},
 		{"SessionClause ses_new_none", SessionClause("$2", "$1"), "ses_new_none", passes(), openAnd()},
 		{"SessionClause ses_neither", SessionClause("$2", "$1"), "ses_neither", passes(), openAnd()},
 		{"RoleClause priv-architect", RoleClause("$2", "$1"), "priv-architect", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
@@ -428,8 +436,8 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byCarol, byCarolPriv), openAnd()},
 		{"SessionClause ses_pub_carol", SessionClause("$2", "$1"), "ses_pub_carol", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
-		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
+		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
+		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause of no stated parties", PartyClause("$2::text[]", "$1"), []string(nil), passes(), openAnd()},
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
 		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
@@ -490,7 +498,7 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 		"legion-priv-architect", "legion-priv-planner-2", "legion-pub-x", "legion-infra-infra-12-architect",
 		"legion-ab-x", "legion-a-x", "legion-abcdefghij-x", "legion-abcdefghijk-x", "legion-a1-x", "legion-1a-x",
 		"legion-Priv-x", "legion-PRIV-x", "legion-ßk-x", "legion-priv-", "legion-priv", "legion--x", "legion-_-x",
-		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "",
+		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "legion-priv-\n", "",
 	} {
 		want := contracts.RoleProject(role)
 		var got *string
@@ -507,6 +515,6 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 }
 
 func viewersEqual(a, b model.Viewer) bool {
-	return a.Person == b.Person && a.Session == b.Session && a.Restricted == b.Restricted &&
-		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
+	return a.Person == b.Person && a.Session == b.Session && a.AtOwnSignIn == b.AtOwnSignIn && a.Restricted == b.Restricted &&
+		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists) && slices.Equal(a.Issued, b.Issued)
 }

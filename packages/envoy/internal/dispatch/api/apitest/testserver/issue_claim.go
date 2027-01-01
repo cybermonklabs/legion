@@ -30,7 +30,7 @@ func ClaimIssueKey(t *testing.T, handler http.Handler, status string) string {
 	if project.Code != http.StatusCreated && project.Code != http.StatusConflict {
 		t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": "TEST", "title": "Claimable work",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -39,12 +39,9 @@ func ClaimIssueKey(t *testing.T, handler http.Handler, status string) string {
 	key := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{
+	apitest.ChangeIssue(t, handler, key, map[string]string{
 		"status": status,
 	}, "alice")
-	if moved.Code != http.StatusOK {
-		t.Fatalf("move issue to %s: status=%d body=%s", status, moved.Code, moved.Body.String())
-	}
 	return key
 }
 
@@ -63,7 +60,7 @@ func LabelledIssueKey(t *testing.T, handler http.Handler, project, title string,
 	if parent != "" {
 		body["parent"] = parent
 	}
-	issue := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	issue := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if issue.Code != http.StatusCreated {
 		t.Fatalf("create issue %s: status=%d body=%s", title, issue.Code, issue.Body.String())
 	}

@@ -18,6 +18,7 @@ Through a Cognito pool, remove the pool user for a reassigned address from `DISP
 The address's new holder has the same login, as the same pool user or as another, so before the new holder can sign in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`, with the address in lower case; on `UPDATE 0`, check its spelling.
 Then revoke the old holder's personal tokens, which outlive the sessions: `update agent_tokens set revoked_at = now() where owner = '<address>' and revoked_at is null`, and the same on `agent_read_tokens`.
 Run both again ten seconds later, because a process can accept an ended session from its cache for a few seconds (`IdentityCacheTTL`), and a token made in that time escapes the first run.
+In place of the token updates, a person whom `DISPATCH_ADMINS` names can revoke each token with [`DELETE /api/v2/agent-tokens/{id}`](/legion/dispatch/server/credentials-and-scopes/), which also records who revoked it.
 The old holder's machine logins and `agent-secrets login` sign-ins stay too: the new holder revokes both once signed in ([End a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login), [End your sign-in on a machine](/legion/broker/guides/revoke-a-session/#end-your-sign-in-on-a-machine)).
 End the old holder's sessions on the broker's approval page with `envoy-broker end-sessions <address>` ([Ending a person's sessions](/legion/broker/operate/#ending-a-persons-sessions)).
 Give the new holder another pool user: the same one keeps the old holder's linked GitHub account.
@@ -65,12 +66,15 @@ Use a dedicated test database for dev sign-in, because tokens it mints and sign-
 Every answer to a request whose credential resolved carries `Dispatch-Caller`, the caller that credential resolved as: on both versions' routes, on `GET /auth/whoami`, `POST /auth/logout`, the RUM forward, the GitHub link's start and completion and `/api/github/rest/...`, and in the upgrade answer of `/ws/live` and `/ws/doc/{room}`; a `2xx`, a `304`, a refusal after the credential resolved and a keyed write's replay alike, each naming that request's own credential.
 Its value is an RFC 9651 Dictionary whose members are the identity and cut `GET /api/v2/me` answers for the same credential, in that answer's order: `kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and `sign_in_required`.
 `member_kind`, the membership of the person the credential acts for, and `admin`, whether the caller's own browser sign-in is authorized to manage members, which `GET /api/v2/me` reads from the request's viewer, are not among them, so the header costs no read of its own.
+`project_lost`, true in that answer for a token that lost the one project it named, is not among them either.
 A member `GET /api/v2/me` answers null is left out.
 A results-only credential omits its configured person from public identity and caller headers, including refusals after resolution; its internal authorization still uses that person.
 A text is an sf-string (`"…"`), or a Display String (`%"…"`) where it is not printable ASCII; `cut` is the text `GET /api/v2/me` answers.
 `scopes` is an Inner List of sf-strings, `()` for none, and `sign_in_required` a Boolean, which RFC 9651 writes as the key alone where it is true and `sign_in_required=?0` where it is false.
 A personal token of `alice@example.com` holding `person` is answered `Dispatch-Caller: kind="agent", person="alice@example.com", scopes=("person"), sign_in_required=?0`.
 A request that presents no credential, or whose credential is refused, gets no `Dispatch-Caller`, and neither does an answer of the sign-in routes (`/auth/start`, `/auth/callback`, `/auth/_dev/signin`), the GitHub link's callback and relay and the CSP reports, which read no credential the request presents, of the dashboard's files, or of an unknown path.
+Nor does the fixed `INTERNAL` 500 that answers a handler's panic: it is written outside the layer that names the caller.
+A request whose credential ends while it runs gets no `Dispatch-Caller` on its 401 either; where the later check of the credential fails without an answer, the refusal still names the caller.
 A route whose handler reads no caller carries it where the request's credential resolved all the same: a personal token and a broker-issued token resolve on every route of the table, before its handler.
 The header is set on each request's own answer and never kept with one, so a comment list answered from what the server kept and a keyed write's replay each name the caller of the request they answer.
 Background socket credential checks cannot replace the caller admitted by the foreground upgrade.

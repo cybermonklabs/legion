@@ -7,6 +7,12 @@
         "string"
       ]
     },
+    "entries": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionEntry"
+      },
+      "type": "array"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/Decision"

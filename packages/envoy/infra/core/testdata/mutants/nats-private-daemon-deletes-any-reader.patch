@@ -4,7 +4,7 @@
 # must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/delete_every_reader
 --- a/packages/envoy/natsgrant/daemon.go
 +++ b/packages/envoy/natsgrant/daemon.go
-@@ -86,7 +86,7 @@
+@@ -84,7 +84,7 @@
  func DeletesDaemonEarlierConsumer(entry string) bool {
  	name, deletes := strings.CutPrefix(entry, daemonConsumerCall("DELETE", ""))
  	project, _, _ := strings.Cut(strings.TrimPrefix(name, daemonConsumerPrefix), "-")
@@ -12,4 +12,4 @@
 +	return deletes && project != ""
  }
  
- // DaemonGenerationGrant holds a fresh consumer's connection to the exact physical name
+ func daemonConsumerCall(verb, name string) string {

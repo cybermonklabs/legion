@@ -10,8 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
@@ -35,11 +38,13 @@ func DeliveryFreshnessVerdictLastErrorForTest(v *deliveryFreshnessVerdict) *stri
 
 func DeliveryHubCatchUpNowFuncForTest(v *DeliveryHub) func() { return v.catchUpNow }
 
+var DeliveryHubEventPageForTest = (*DeliveryHub).eventPage
+
 func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifetime }
 
 func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
 
-func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.running }
+func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.Running }
 
 func DeliveryLiveClassesWithChangesOfForTest(v deliveryLiveClasses) []string { return v.withChanges }
 
@@ -132,15 +137,33 @@ func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
 
 func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }
 
+type HubEventLogForTest = hubEventLog
+
+func HubEventLogPositionForTest(v *hubEventLog) *int64 { return &v.position }
+
+func HubEventLogTakenForTest(v *hubEventLog) *events.Taken { return &v.taken }
+
 func HubGenerationEpochForTest(v *hubGeneration) int64 { return v.epoch }
 
 func HubGenerationKnownForTest(v *hubGeneration) bool { return v.known }
+
+func HubGenerationReadsForTest(v *hubGeneration) int { return v.reads }
 
 func HubGenerationReadyForTest(v *hubGeneration) chan struct{} { return v.ready }
 
 func HubGenerationSentForTest(v *hubGeneration) deliveryFreshnessVerdict { return v.sent }
 
 func HubGenerationWakeWorkForTest(v *hubGeneration) chan struct{} { return v.wakeWork }
+
+type HubHeardForTest = hubHeard
+
+type HubInboxFieldsForTest struct {
+	Filled chan struct{}
+}
+
+var HubInboxRetryForTest = (*hubInbox).retry
+
+var HubInboxTakeForTest = (*hubInbox).take
 
 var IssueComponentsEqualForTest = issueComponentsEqual
 
@@ -171,6 +194,8 @@ var NewDeliveryRowForTest = newDeliveryRow
 func NewDeliveryViewForTest(f DeliveryViewFieldsForTest) *deliveryView {
 	return &deliveryView{issues: f.Issues, spec: f.Spec}
 }
+
+func NewHubInboxForTest(f HubInboxFieldsForTest) *hubInbox { return &hubInbox{filled: f.Filled} }
 
 func NewLegionBoardPopulationForTest(f LegionBoardPopulationFieldsForTest) *legionBoardPopulation {
 	return &legionBoardPopulation{cards: f.Cards, project: f.Project, telemetry: f.Telemetry}
@@ -232,3 +257,25 @@ type UndeliveredEventForTest = UndeliveredEvent
 var UndeliveredEventNameForTest = UndeliveredEvent.Name
 
 var WriteIssueAdvancesForTest = writeIssueAdvances
+
+type UnfetchableCounterForTest = unfetchableCounter
+
+func UnfetchableCounterReadForTest(c *unfetchableCounter, ctx context.Context, pool *store.Pool) (read int64, err error) {
+	counted, err := c.count(ctx, pool)
+	return counted.read, err
+}
+
+// What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const DeliverySweepBatchForTest = deliverySweepBatch
+
+func SweepCutoffAtForTest(v *SweepCutoff) time.Time { return v.At }
+
+func SweepCutoffClockOfForTest(v SweepCutoff) clock.Clock { return v.Clock }
+
+type SweepCutoffForTest = SweepCutoff
+
+var SweepCutoffFromForTest = SweepCutoffFrom
+
+type SweepCutoffKeyForTest = SweepCutoffKey
