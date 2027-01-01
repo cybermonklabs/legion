@@ -7,6 +7,12 @@ import { acquireExclusiveFlock } from "./file-flock.ts";
 import { asObject } from "./json.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 
+export class ReportLockContention extends Error {
+  constructor(path: string) {
+    super(`Cannot lock owner proxy report file: ${path}`);
+  }
+}
+
 export function runReportPath(): string {
   const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
   return join(state, "legion", "owner-proxy", "reports.jsonl");
@@ -40,8 +46,9 @@ export async function withRunReport<T>(
       throw new Error(`Unsafe owner proxy report file: ${path}`);
     }
     if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    if (!(await acquireExclusiveFlock(file.fd, lockWaitSeconds * 1_000)))
-      throw new Error(`Cannot lock owner proxy report file: ${path}`);
+    if (!(await acquireExclusiveFlock(file.fd, lockWaitSeconds * 1_000))) {
+      throw new ReportLockContention(path);
+    }
     return await use(file);
   } finally {
     await file.close();

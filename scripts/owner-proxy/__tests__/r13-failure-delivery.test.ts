@@ -22,6 +22,7 @@ const nextArtifactPath = "/api/v1/issues/REPORTS-9/artifacts";
 const versionPath = "/api/v1/artifacts/full-list/versions/1";
 const fixtureFile = "file:owner-reports.jsonl";
 const sourceFailure = "The Dispatch question grant could not read the source.";
+const liveWork = "dispatch://LOCK-1/ask/da5d83c6-9b21-4bde-9429-1d4c9310d66a";
 
 const transport = join(import.meta.dir, "fixtures", "r13-fast-transport.ts");
 const monitoring = join(import.meta.dir, "fixtures", "monitoring.ts");
@@ -35,15 +36,18 @@ const makeDirectory = temporaryDirectories("owner-proxy-r13", {
 });
 
 const wake = `
+import { open } from "node:fs/promises";
 import { parentPort } from "node:worker_threads";
 import { installWakeProbeDispatchTransport } from ${JSON.stringify(transport)};
 import { loadConfig } from ${JSON.stringify(`${scripts}lib/config.ts`)};
 import { newEntry } from ${JSON.stringify(`${scripts}lib/entry.ts`)};
+import { acquireExclusiveFlock } from ${JSON.stringify(`${scripts}lib/file-flock.ts`)};
 import { sendFailureWithDestination } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
 import { deliverFailure, reportUsingLedger } from ${JSON.stringify(`${scripts}lib/failure-report.ts`)};
 import { reportUnknownDispatchCreate } from ${JSON.stringify(`${scripts}lib/report-unknown-create.ts`)};
 import { withReportDocumentByteLimit, withReportNoticeItemLimit } from ${JSON.stringify(`${scripts}lib/report-notice.ts`)};
 import { openLedger } from ${JSON.stringify(`${scripts}lib/ledger.ts`)};
+import { runReportPath } from ${JSON.stringify(`${scripts}lib/run-report-file.ts`)};
 import { checkWakeDeadline } from ${JSON.stringify(`${scripts}lib/wake-deadline.ts`)};
 import { runWake } from ${JSON.stringify(`${scripts}lib/wake-engine.ts`)};
 installWakeProbeDispatchTransport();
@@ -54,12 +58,42 @@ const session = process.env.OMP_SESSION_ID;
 const deadlineMs = 5_000;
 let deadline = 0;
 const ledger = openLedger(config.ledger);
-const append = (fields) => ledger.append(newEntry({ ...fields, at: now.toISOString(), session, actor: session }));
+const append = (fields) => ledger.append(newEntry({
+  ...JSON.parse(JSON.stringify(fields)), at: now.toISOString(), session, actor: session,
+}));
 const records = await ledger.readDays();
 if (!records.some(({ type }) => type === "start")) {
   records.push(await append({ type: "start", kind: "proxy", state: "running", dispatch_events_off: true }));
 }
 const empty = { ok: true, items: [], count: 0, emptyConfirmed: true };
+const lockWake = process.env.FIXTURE_LOCK_WAKE;
+const visible = lockWake ? {
+  ok: true, count: 1,
+  items: [{ item: ${JSON.stringify(liveWork)}, project: "LOCK", arrived: now.toISOString(), revision: 1 }],
+} : empty;
+let heldReport;
+let blockedReplay = false;
+if (lockWake === "journal" || lockWake === "replay") {
+  const spawn = Bun.spawn;
+  Bun.spawn = (...args) => {
+    const command = args[0];
+    const timeout = Array.isArray(command) && command[0] === "flock"
+      ? command.indexOf("--timeout")
+      : -1;
+    // Keep the real conflicting flock and shorten only its wait to fit the test's default cap.
+    if (timeout >= 0) {
+      args[0] = [...command];
+      args[0][timeout + 1] = "0.05";
+    }
+    const child = Reflect.apply(spawn, Bun, args);
+    if (lockWake === "replay" && timeout >= 0) {
+      void child.exited.then((status) => {
+        if (status === 75) blockedReplay = true;
+      });
+    }
+    return child;
+  };
+}
 async function reportDueCommit() {
   return reportUnknownDispatchCreate(config, {
     key: "unattributed-project-day",
@@ -91,9 +125,23 @@ if (process.env.FIXTURE_STANDALONE_FAILURE) {
   process.exit(0);
 }
 const run = () => runWake({
-  config, session, now, records, append, alwaysAsk: [],
+  config, session, now, records, alwaysAsk: [],
   deadlineMs, monotonicNow: () => deadline,
-  sources: [{ kind: "questions", mode: () => "shadow", waiting: async () => empty, full: async () => empty }],
+  sources: [{ kind: "questions", mode: () => "shadow", waiting: async () => visible, full: async () => visible }],
+  append: async (fields) => {
+    if (lockWake === "replay" && fields.type === "report" && fields.state === "observed") {
+      if (!blockedReplay) throw new Error("The fixture did not block the replay");
+      throw new Error("Cannot append report observation: ENOSPC");
+    }
+    const entry = await append(fields);
+    if ((lockWake === "journal" || lockWake === "replay") && fields.type === "wake") {
+      const path = lockWake === "replay" ? runReportPath() + ".dispatch-creates.jsonl" : runReportPath();
+      heldReport = await open(path, "r+");
+      if (!(await acquireExclusiveFlock(heldReport.fd, 0)))
+        throw new Error("The fixture could not hold the report lock");
+    }
+    return entry;
+  },
   beforeWork: async (state) => {
     for (const failure of await Bun.file(process.env.FIXTURE_FAILURES).json()) await state.report(failure);
     for (const { item, resolved } of JSON.parse(process.env.FIXTURE_JUDGMENTS)) {
@@ -120,9 +168,14 @@ const run = () => runWake({
   },
 });
 const byteLimit = Number(process.env.FIXTURE_DOCUMENT_BYTES);
-const result = byteLimit
-  ? await withReportNoticeItemLimit(1, () => withReportDocumentByteLimit(byteLimit, run))
-  : await run();
+let result;
+try {
+  result = byteLimit
+    ? await withReportNoticeItemLimit(1, () => withReportDocumentByteLimit(byteLimit, run))
+    : await run();
+} finally {
+  await heldReport?.close();
+}
 if (parentPort) parentPort.postMessage(JSON.stringify(result));
 else console.log(JSON.stringify(result));
 `;
@@ -142,6 +195,7 @@ interface Call {
 }
 interface FixtureOptions {
   ceiling?: number;
+  reportLock?: "journal" | "replay";
   fault?:
     | "known commit"
     | "lost notice response"
@@ -470,6 +524,7 @@ installMonitoringStartFixture("REPORTS-10", ${JSON.stringify(join(directory, "ma
       FIXTURE_JUDGMENTS: JSON.stringify(judgments),
       FIXTURE_DUE_COMMIT: options.dueCommit ? "1" : undefined,
       FIXTURE_DOCUMENT_BYTES: options.documentByteLimit?.toString(),
+      FIXTURE_LOCK_WAKE: options.reportLock && (minute === 0 ? options.reportLock : "work"),
     };
     return cold ? run([probe], extra) : runWorker(extra);
   }
@@ -542,6 +597,59 @@ function incidents(count: number, distinct: boolean, start = 0): Failure[] {
     };
   });
 }
+
+test("a contended report flush returns listed work and delivers its notice on the next wake", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const failure = {
+        type: "follow_failed",
+        kind: "questions",
+        key: "staged-before-the-report-lock",
+        item: liveWork,
+        message: "The wake must deliver this notice after the report lock is released.",
+      };
+      const first = await rig.wake([failure]).catch((error: unknown) => ({
+        error: error instanceof Error ? error.stack : String(error),
+      }));
+      const listed = (await rig.ledger.readDays()).findLast(({ type }) => type === "wake");
+      expect(listed, JSON.stringify(first)).toMatchObject({
+        work: [{ kind: "questions", item: liveWork }],
+      });
+      expect(first).toMatchObject({ work: [{ kind: "questions", item: liveWork }] });
+      expect(rig.calls.filter(({ method }) => method === "POST")).toEqual([]);
+
+      await rig.coldWake([], 5);
+      expect(rig.calls.filter(({ method }) => method === "POST")).toMatchObject([
+        { path: commentPath, body: { body: expect.stringContaining(failure.message) } },
+      ]);
+    },
+    { reportLock: "journal" }
+  );
+});
+
+test("a contended report replay does not hide a later ledger append failure", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const [saved, fresh] = incidents(2, true);
+      if (!saved || !fresh) throw new Error("Expected two distinct failures");
+      const seeded = await rig.seedMigrated(saved);
+      expect(seeded.code, seeded.stderr).toBe(0);
+      expect(seeded.stdout).toContain("no confirmed receipt");
+      expect(rig.calls.filter(({ method }) => method === "POST")).toHaveLength(1);
+
+      const outcome = await rig.wake([fresh]).catch((error: unknown) => ({
+        error: error instanceof Error ? error.message : String(error),
+      }));
+      const listed = (await rig.ledger.readDays()).findLast(({ type }) => type === "wake");
+      expect(listed).toMatchObject({ work: [{ kind: "questions", item: liveWork }] });
+      expect(outcome).toEqual({ error: "Cannot append report observation: ENOSPC" });
+      expect(rig.calls.filter(({ method }) => method === "POST")).toHaveLength(1);
+    },
+    { fault: "lost notice response", reportLock: "replay" }
+  );
+});
 
 test.each(["start", "wake"] as const)(
   "R13 refuses missing report_to before %s creates any file or request",

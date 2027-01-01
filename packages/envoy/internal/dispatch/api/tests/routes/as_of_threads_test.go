@@ -995,18 +995,30 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	}
 	growAsks := func(statements ...apitest.CutBulkStatement) {
 		t.Helper()
-		apitest.RunCutBulk(t, database, "seed other scopes' asks without queuing search and text indexing", slices.Concat(
-			[]apitest.CutBulkStatement{{Text: `alter table asks
-				disable trigger asks_search_items_queue, disable trigger asks_search_term_queue,
-				disable trigger asks_item_blocks_owed, disable trigger asks_refs_grammar_owed_insert,
-				disable trigger asks_refs_forms_owed_insert`}},
+		apitest.RunCutBulk(t, database, "seed other scopes' asks without maintaining their read-side projections", slices.Concat(
+			[]apitest.CutBulkStatement{
+				{Text: `alter table asks
+					disable trigger asks_search_items_queue, disable trigger asks_search_term_queue,
+					disable trigger asks_item_blocks_owed, disable trigger asks_refs_grammar_owed_insert,
+					disable trigger asks_refs_forms_owed_insert, disable trigger asks_scope_marks,
+					disable trigger meaning_vectors_ask_insert, disable trigger user_threads_ask,
+					disable trigger zz_row_security_propagate`},
+				{Text: `alter table events
+					disable trigger events_issue_sessions_inserted, disable trigger person_answers_event_written,
+					disable trigger zz_row_security_propagate`},
+			},
 			statements,
 			[]apitest.CutBulkStatement{
 				{Text: `set constraints all immediate`},
 				{Text: `alter table asks
 					enable trigger asks_search_items_queue, enable trigger asks_search_term_queue,
 					enable trigger asks_item_blocks_owed, enable trigger asks_refs_grammar_owed_insert,
-					enable trigger asks_refs_forms_owed_insert`},
+					enable trigger asks_refs_forms_owed_insert, enable always trigger asks_scope_marks,
+					enable trigger meaning_vectors_ask_insert, enable trigger user_threads_ask,
+					enable trigger zz_row_security_propagate`},
+				{Text: `alter table events
+					enable trigger events_issue_sessions_inserted, enable trigger person_answers_event_written,
+					enable trigger zz_row_security_propagate`},
 			},
 		))
 	}
@@ -1057,10 +1069,14 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		newest = last
 		keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
 		apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d and a document for each", first, last), slices.Concat(
-			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
+			[]apitest.CutBulkStatement{{Text: `alter table artifacts
+				disable trigger artifacts_scope_marks, disable trigger artifacts_search_items_queue,
+				disable trigger zz_row_security_propagate`}},
 			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
 			[]apitest.CutBulkStatement{
-				{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
+				{Text: `alter table artifacts
+					enable always trigger artifacts_scope_marks, enable trigger artifacts_search_items_queue,
+					enable trigger zz_row_security_propagate`},
 				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 			}))
 	}

@@ -2,6 +2,7 @@ import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { flushWakeReports } from "./report-planned-delivery.ts";
+import { ReportLockContention } from "./run-report-file.ts";
 import {
   discoverObservations,
   type SourceObservation,
@@ -81,7 +82,11 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
         }
         if (healthy.size === runtime.sources.length) healthy.add("proxy");
       }
-      await flushWakeReports(current, healthy);
+      try {
+        await flushWakeReports(current, healthy);
+      } catch (error) {
+        if (!(error instanceof ReportLockContention)) throw error;
+      }
       return result;
     });
   } catch (error) {

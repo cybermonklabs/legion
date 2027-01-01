@@ -17,8 +17,8 @@ import {
 } from "./report-destination.ts";
 import {
   deliverReportDocument,
-  reconcilePriorReportDocuments,
   type ReportDocument,
+  reconcilePriorReportDocuments,
 } from "./report-document.ts";
 import { relocateReportDocument, reportDocumentURL } from "./report-document-markdown.ts";
 import { reportDocumentByteLimit } from "./report-notice.ts";
