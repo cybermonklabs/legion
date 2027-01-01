@@ -20,8 +20,8 @@ type HeldSave struct {
 
 // HeldSavesError is a migration that the lock watch broke off at its work, because a read or a save
 // had waited for it past Locking.HoldLimit. RetryLockTimeouts does not try it again, since it would
-// hold the same sessions up again. A migration that itself waited for a lock at that moment ends as
-// a *LockTimeoutError whose Held is set, and is tried again.
+// hold the same sessions up again. A migration that itself waited for a lock while that read or save
+// waited ends as a *LockTimeoutError whose Held is set, and is tried again.
 type HeldSavesError struct {
 	Migration string
 	Ran       time.Duration
@@ -71,6 +71,7 @@ type heldSaves struct {
 	limit     time.Duration
 	statement *time.Time
 	longest   time.Duration
+	queuedAt  time.Time
 	queued    bool
 	cut       *HeldSave
 }
@@ -101,8 +102,11 @@ func (h *heldSaves) read(ctx context.Context, conn *pgx.Conn, pid uint32) error 
 		return err
 	}
 	h.statement, h.longest = statement, max(h.longest, save.Waited)
+	if queued {
+		h.queuedAt = time.Now()
+	}
 	if cancelled && h.cut == nil {
-		h.queued, h.cut = queued, &save
+		h.queued, h.cut = time.Since(h.queuedAt) < save.Waited, &save
 	}
 	return nil
 }

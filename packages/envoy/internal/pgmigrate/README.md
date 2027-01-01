@@ -7,7 +7,7 @@ Only Dispatch's `migrationOptions` (`packages/envoy/cmd/dispatch/startup_databas
 
 Past the limit, the lock watch cancels the migration.
 One that was at work ends as a `*HeldSavesError`, which `RetryLockTimeouts` does not try again, because it would hold the same sessions up again.
-One that waited for a lock of its own ends as a `*LockTimeoutError` with `Held` set, and is tried again.
+One that waited for a lock of its own while that read or save waited ends as a `*LockTimeoutError` with `Held` set, and is tried again.
 The limit is on the wait and not on the migration's own time, so a long migration that holds nobody up runs on within its `statement_timeout`.
 
 The watch cancels only a statement that its reading before saw too, which it tells by the statement's start time.

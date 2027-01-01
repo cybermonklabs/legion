@@ -1,0 +1,18 @@
+# nats-native-refusal-needs-a-sender: a refusal of a message that no session has sent is no record.
+# package: ./listenerwire/native/
+# must fail: TestARefusalWithoutASenderIsARecord
+--- a/packages/envoy/listenerwire/native/dead_letter.go
++++ b/packages/envoy/listenerwire/native/dead_letter.go
+@@ -82,11 +82,11 @@
+ 			r.fail("copy mailbox does not match the dead-letter form")
+ 		}
+ 	}
+ 	d.MailboxStreamID = r.streamIdentity("mailbox_stream_id")
+ 	d.Reason = r.object("reason", r.fields["reason"]).deadLetterReason()
+-	if r.has("sender_routing") {
++	{
+ 		routing := r.object("sender_routing", r.fields["sender_routing"])
+ 		routing.keys([]string{"session_id", "subject"})
+ 		d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
+ 		d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
+ 	}

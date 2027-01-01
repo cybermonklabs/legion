@@ -356,6 +356,29 @@ func TestHeldSavesMakeAFileThatWaitsForARowStepAside(t *testing.T) {
 	}
 }
 
+func TestHeldSavesMakeAFileThatHasJustGotItsLockStepAside(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	r := newHeldRig(t, ctx)
+	holder := r.holder(t, ctx, "select count(*) from things")
+	attempts := make(chan error, 8)
+	r.apply(t, ctx, r.locking, "alter table things add column a int; select work(8)", func(err error) { attempts <- err })
+	testwait.Until(t, "the file to wait for its table", func() (bool, bool) {
+		waits := r.reads(t, ctx, "select mode = 'AccessExclusiveLock' from pg_locks where pid = $1 and not granted", r.runner.PgConn().PID())
+		return waits, waits
+	})
+	waiter, _ := r.session(t, ctx, "insert into things (id) values (100)")
+	r.awaitWaited(t, ctx, waiter, heldLimit/2)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := testwait.Receive(t, "the file's first attempt to end", attempts)
+	var aside *LockTimeoutError
+	if !errors.As(first, &aside) || aside.Held == nil || aside.Held.PID != waiter {
+		t.Fatalf("the first attempt ended with %v, want the file to step aside for session %d, which began to wait while the file waited too", first, waiter)
+	}
+}
+
 func TestHeldSavesLeaveAFileWithNobodyBehindItToItsLockTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
