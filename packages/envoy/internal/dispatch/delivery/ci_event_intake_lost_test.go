@@ -190,7 +190,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		if r.gapCounter() != 1 {
 			t.Fatalf("first gap count %d, want 1", r.gapCounter())
 		}
-		r.awaitForgotten(lost)
+		r.awaitStreamFirst(lost + 1)
 		r.setMaxAge(time.Hour)
 		setBeforeCommit(t, r.tuning, nil)
 		r.awaitAckFloor(r.publishDelivery(ciTestKind, "applied-after-the-loss", `{}`))
@@ -298,39 +298,13 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 	}
 }
 
-// A continuous stream of committed work does not become behind merely because
-// the intake never becomes quiet. Mutant: advance behind_since only when quiet.
-func TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap(t *testing.T) {
-	t.Parallel()
-	const maxAge, handedBackFor = time.Hour, 50 * time.Minute
-	pool := storetest.Open(t).Pool
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	reading := ciStreamReading{epoch: 1, consumerCreated: 7, maxAge: maxAge, oldestFound: true}
-	for at := time.Duration(0); at <= 4*maxAge; at += 5 * time.Minute {
-		reading.lastSeq++
-		reading.now, reading.oldest = base.Add(at), base.Add(at.Truncate(handedBackFor))
-		_, counted, err := watchCIPosition(t.Context(), pool, ciRigPositionKey, func(context.Context, ciPosition) (ciStreamReading, error) {
-			return reading, nil
-		}, reading.now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(counted) != 0 {
-			t.Fatalf("after %s of continuous traffic the check counted gaps %+v, want none: the oldest open message is %s old, and MaxAge is %s",
-				at, counted, reading.now.Sub(reading.oldest), maxAge)
-		}
-	}
-	var gaps int
-	if err := pool.QueryRow(t.Context(), `select count(*) from ci_event_gaps`).Scan(&gaps); err != nil {
-		t.Fatal(err)
-	}
-	if gaps != 0 {
-		t.Errorf("continuous traffic stored %d gap rows, want none", gaps)
-	}
-}
+const outlastsAStall = time.Minute
 
 // The first two messages stand in the stream before the intake starts, so one fetch brings both, and
 // its check dates behind_since from the one that is then applied. From then on it has to be the other.
+//
+// A pull whose end the process sleeps through can drop a message, and NATS sends it again only after
+// the durable's ack wait. So a pull is long here, and each check comes from one more message.
 //
 // Mutant: behind_since advances only when quiet (it reads the time of the bind; fails).
 func TestAHandedBackMessageDatesBehindSinceWhileNewerOnesAreApplied(t *testing.T) {
@@ -343,7 +317,7 @@ func TestAHandedBackMessageDatesBehindSinceWhileNewerOnesAreApplied(t *testing.T
 			return nil
 		}))
 	r := newCIRig(t, registry, ciRigOptions{maxAge: time.Hour})
-	r.tuning.retryLaterDelay = time.Hour
+	r.tuning.retryLaterDelay, r.tuning.fetchWait = time.Hour, outlastsAStall
 	r.publishDelivery(ciTestKind, "traffic-0", `{}`)
 	oldest := r.publishDelivery(ciTestKind, "later-0", `{}`)
 	msg, err := r.js.GetMsg(ciRigStream, oldest)
@@ -360,13 +334,49 @@ func TestAHandedBackMessageDatesBehindSinceWhileNewerOnesAreApplied(t *testing.T
 			return fmt.Sprintf("floor %d, ack pending %d", info.AckFloor.Stream, info.NumAckPending),
 				info.AckFloor.Stream == oldest-1 && info.NumAckPending == i+1
 		})
-		r.awaitWatches(2)
+		r.awaitApplied(r.publishDelivery(ciTestKind, fmt.Sprintf("checked-%d", i), `{}`))
 		if p, _ := r.position(); p.behindSince == nil || !p.behindSince.Equal(stored) {
 			t.Fatalf("with %d newer messages applied behind_since is %v, want %s, when the stream stored the oldest handed-back message", i, p.behindSince, stored)
 		}
 	}
 	if gaps := r.gapRows(); len(gaps) != 0 {
 		t.Errorf("continuous traffic produced gaps %+v", gaps)
+	}
+}
+
+// The intake hands three messages back again and again, and the test lets one after the other be
+// applied. Each time the next one is the oldest.
+//
+// Mutant: behind_since advances only when quiet (it keeps the time of the bind; fails).
+func TestBehindSinceStepsToTheNextHandBackOnceTheOldestIsApplied(t *testing.T) {
+	t.Parallel()
+	var released atomic.Uint64
+	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_steps", &recordingCI{},
+		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
+			if msg.StreamSeq > released.Load() {
+				return fmt.Errorf("%w: until the test releases it", cievents.RetryLater)
+			}
+			return nil
+		}))
+	r := newCIRig(t, registry, ciRigOptions{maxAge: time.Hour})
+	r.tuning.retryLaterDelay, r.tuning.fetchWait = 50*time.Millisecond, outlastsAStall
+	last := r.publishDeliveries(ciTestKind, 3)
+	r.start()
+	for seq := uint64(1); seq <= last; seq++ {
+		msg, err := r.js.GetMsg(ciRigStream, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := msg.Time.Truncate(time.Microsecond)
+		testwait.Until(t, fmt.Sprintf("behind_since to be %s, when the stream stored message %d, the oldest one handed back", stored, seq), func() (*time.Time, bool) {
+			p, _ := r.position()
+			return p.behindSince, p.behindSince != nil && p.behindSince.Equal(stored)
+		})
+		released.Store(seq)
+	}
+	r.awaitAckFloor(last)
+	if gaps := r.gapRows(); len(gaps) != 0 {
+		t.Errorf("hand-backs that were all applied produced gaps %+v", gaps)
 	}
 }
 

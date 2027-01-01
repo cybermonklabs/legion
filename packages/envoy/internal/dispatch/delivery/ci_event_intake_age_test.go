@@ -64,6 +64,37 @@ func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 	}
 }
 
+// A continuous stream of committed work does not become behind merely because
+// the intake never becomes quiet. Mutant: advance behind_since only when quiet.
+func TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap(t *testing.T) {
+	t.Parallel()
+	const maxAge, handedBackFor = time.Hour, 50 * time.Minute
+	pool := storetest.Open(t).Pool
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 1, firstSeq: 1, consumerCreated: 7, metadataOnly: true, maxAge: maxAge, oldestFound: true}
+	for at := time.Duration(0); at <= 4*maxAge; at += 5 * time.Minute {
+		reading.lastSeq++
+		reading.now, reading.oldest = base.Add(at), base.Add(at.Truncate(handedBackFor))
+		_, counted, err := watchCIPosition(t.Context(), pool, ciRigPositionKey, func(context.Context, ciPosition) (ciStreamReading, error) {
+			return reading, nil
+		}, reading.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(counted) != 0 {
+			t.Fatalf("after %s of continuous traffic the check counted gaps %+v, want none: the oldest open message is %s old, and MaxAge is %s",
+				at, counted, reading.now.Sub(reading.oldest), maxAge)
+		}
+	}
+	var gaps int
+	if err := pool.QueryRow(t.Context(), `select count(*) from ci_event_gaps`).Scan(&gaps); err != nil {
+		t.Fatal(err)
+	}
+	if gaps != 0 {
+		t.Errorf("continuous traffic stored %d gap rows, want none", gaps)
+	}
+}
+
 // The check before the commits dates behind_since from the older message, which a commit then applies,
 // and the next check, four minutes later, finds that time past MaxAge. Only a message that is still
 // handed back is lost by then.
