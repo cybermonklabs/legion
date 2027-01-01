@@ -61,6 +61,9 @@ type nativeFile struct {
 	Services []nativeServiceRow `json:"services"`
 	Streams  []nativeStreamRow  `json:"streams"`
 	Families []nativeFamilyRow  `json:"families"`
+
+	FamiliesHereAlone   []nativeOwnFamilyRow  `json:"families_here_alone"`
+	ExceptionsHereAlone []nativeExceptionsRow `json:"exceptions_here_alone"`
 }
 
 type nativeServiceRow struct {
@@ -81,6 +84,20 @@ type nativeFamilyRow struct {
 	Pattern        string   `json:"pattern"`
 	WriterAccounts []string `json:"writer_accounts"`
 	CaptureAccount string   `json:"capture_account"`
+}
+
+type nativeOwnFamilyRow struct {
+	Pattern        string   `json:"pattern"`
+	Writers        []string `json:"writers"`
+	Class          Class    `json:"class"`
+	Except         []string `json:"except"`
+	WriterAccounts []string `json:"writer_accounts"`
+	CaptureAccount string   `json:"capture_account"`
+}
+
+type nativeExceptionsRow struct {
+	Pattern string   `json:"pattern"`
+	Except  []string `json:"except"`
 }
 
 func decodeNative(raw []byte, into *reviewedData) error {
@@ -112,7 +129,7 @@ func decodeNative(raw []byte, into *reviewedData) error {
 		return err
 	}
 	into.native = NativeLayout{Accounts: file.Accounts, Absent: file.Absent, Crossings: crossings}
-	return addNativeFamilies(file, accounts, into.families)
+	return addNativeFamilies(file, accounts, into)
 }
 
 func checkNativePlacements(file nativeFile, accounts []string, placements []Placement) error {
@@ -153,7 +170,8 @@ func nativeCrossings(file nativeFile, accounts []string) ([]NativeCrossing, erro
 	return crossings, nil
 }
 
-func addNativeFamilies(file nativeFile, accounts []string, families []Family) error {
+func addNativeFamilies(file nativeFile, accounts []string, into *reviewedData) error {
+	into.nativeExcept, into.nativeFamilies = map[string][]string{}, nil
 	var patterns []string
 	for _, row := range file.Families {
 		if row.Pattern == "" || slices.Contains(patterns, row.Pattern) {
@@ -168,10 +186,34 @@ func addNativeFamilies(file nativeFile, accounts []string, families []Family) er
 				return fmt.Errorf("a writer of the family %s stands in %q, which is no account", row.Pattern, account)
 			}
 		}
-		if index := slices.IndexFunc(families, func(f Family) bool { return f.Pattern == row.Pattern }); index >= 0 {
-			families[index].WriterAccounts[NativeStep] = row.WriterAccounts
-			families[index].CaptureAccount[NativeStep] = row.CaptureAccount
+		if index := slices.IndexFunc(into.families, func(f Family) bool { return f.Pattern == row.Pattern }); index >= 0 {
+			into.families[index].WriterAccounts[NativeStep] = row.WriterAccounts
+			into.families[index].CaptureAccount[NativeStep] = row.CaptureAccount
 		}
+	}
+	for _, row := range file.FamiliesHereAlone {
+		if row.Pattern == "" || slices.ContainsFunc(append(into.families, into.nativeFamilies...), func(f Family) bool { return f.Pattern == row.Pattern }) {
+			return fmt.Errorf("the family %q has no pattern or another row", row.Pattern)
+		}
+		if err := knownOnce(row.Writers); err != nil {
+			return fmt.Errorf("the family %s: %w", row.Pattern, err)
+		}
+		if !slices.Contains(classes, row.Class) {
+			return fmt.Errorf("the family %s has the class %q, which is none of the three", row.Pattern, row.Class)
+		}
+		for _, account := range append(slices.Clone(row.WriterAccounts), row.CaptureAccount) {
+			if !slices.Contains(accounts, account) {
+				return fmt.Errorf("the family %s is written or kept in %q, which is no account", row.Pattern, account)
+			}
+		}
+		into.nativeFamilies = append(into.nativeFamilies, Family{
+			Pattern: row.Pattern, Writers: row.Writers, Except: row.Except, Class: row.Class,
+			WriterAccounts: map[string][]string{NativeStep: row.WriterAccounts},
+			CaptureAccount: map[string]string{NativeStep: row.CaptureAccount},
+		})
+	}
+	for _, row := range file.ExceptionsHereAlone {
+		into.nativeExcept[row.Pattern] = row.Except
 	}
 	return nil
 }

@@ -7,17 +7,12 @@ accounts {
     exports: [
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}
-      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_1"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_2"}
@@ -172,16 +167,12 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}, "share": true}
       {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}, "share": true}
       {"service": {"account": "ROLELEASES", "subject": "$JS.FC.KV_envoy_role_leases.>"}}
       {"service": {"account": "ROLELEASES", "subject": "$KV.envoy_role_leases.>"}}
       {"service": {"account": "ROLESUCCESSION", "subject": "$KV.envoy_role_succession.>"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_role_outcomes.>"}}
-      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.*.*.*"}}
       {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.0.*.*.*"}}
       {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.1.*.*.*"}}
       {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.2.*.*.*"}}
@@ -215,7 +206,6 @@ accounts {
     imports: [
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_2"}, "share": true}

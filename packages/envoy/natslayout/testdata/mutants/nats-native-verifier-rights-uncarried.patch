@@ -1,0 +1,14 @@
+# nats-native-verifier-rights-uncarried: a right that nothing carries to its store passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-right-that-nothing-carries
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-write-that-nothing-carries
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -62,7 +62,6 @@
+ 	closedListCaptured,
+ 	closedListCrossed,
+ 	reviewedCrossing,
+-	rightWithoutCrossing,
+ 	crossingWithoutRight,
+ 	exactCrossing,
+ 	serverCallAlias,

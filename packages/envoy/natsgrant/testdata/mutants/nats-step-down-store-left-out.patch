@@ -5,7 +5,7 @@
 # must fail: TestTheLeaderOfEachNewStoreCanMove
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -1002,7 +1002,7 @@
+@@ -1005,7 +1005,7 @@
  	for n := range topology.RoleMailStreams {
  		streams = append(streams, n.Name())
  	}

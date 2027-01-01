@@ -6,10 +6,10 @@
 # must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-prefix-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -953,7 +953,7 @@
- }
- 
- func catchupSessionImport(j *judge) {
+@@ -1064,7 +1064,7 @@
+ 		catchupSessionImportAtNative(j)
+ 		return
+ 	}
 -	if !beforeSession(j.l.Step) {
 +	if j.l.Step != natslayout.StepFirstHold {
  		return

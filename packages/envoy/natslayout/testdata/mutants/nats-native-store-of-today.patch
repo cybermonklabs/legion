@@ -3,16 +3,20 @@
 # must fail: TestNativeLayoutIsTheReviewedOne/accounts
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -29,7 +29,7 @@
+@@ -27,10 +27,10 @@
+ 	for _, store := range topology.Declared() {
+ 		streams = append(streams, store.Name())
  	}
- 	for _, bucket := range []string{
- 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket,
--		native.FanoutBucket, topology.FanoutLivenessBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket,
-+		native.FanoutBucket, topology.FanoutLivenessBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket, "envoy_presence",
- 	} {
- 		streams = append(streams, kvStream+bucket)
- 	}
-@@ -51,6 +51,7 @@
+-	return slices.DeleteFunc(streams, func(stream string) bool {
++	return append([]string{kvStream + "envoy_presence"}, slices.DeleteFunc(streams, func(stream string) bool {
+ 		servers, err := topology.ServersOf(stream)
+ 		return err != nil || servers != topology.NativeServers
+-	})
++	})...)
+ }
+ 
+ func nativeStores(streams []string) ([]nativeStore, error) {
+@@ -47,6 +47,7 @@
  		{topology.FanoutLivenessBucket, StoreAccount},
  		{topology.SessionRecordsBucket, StoreAccount},
  		{bus.RoleOutcomesBucket, StoreAccount},

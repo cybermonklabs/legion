@@ -3,12 +3,12 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/inputs-from-the-layout
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -237,18 +237,7 @@
+@@ -262,17 +262,6 @@
  		Streams:   map[string][]string{},
  		Consumers: map[string][]string{},
  		Captures:  map[string][]string{},
--		Families:  reviewed.Families(),
- 	}
+-		Families:  reviewed.FamiliesAt(string(in.Layout.Step)),
+-	}
 -	for _, a := range in.Layout.Accounts {
 -		if a.JetStream == nil {
 -			continue
@@ -18,7 +18,6 @@
 -		for _, stream := range a.JetStream.Streams {
 -			c.Captures[a.Name] = append(c.Captures[a.Name], in.Captures[stream]...)
 -		}
--	}
+ 	}
  	return c
  }
- 

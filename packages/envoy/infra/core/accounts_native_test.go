@@ -3,6 +3,7 @@ package core_test
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func nativeRenderInput() core.Authorization {
@@ -88,6 +90,23 @@ func TestTheNativeRenderTakesTheAuthServicesUserAlone(t *testing.T) {
 			text, err := a.Render(hubHeader)
 			require.Empty(t, text)
 			requireInputError(t, err, row.input, row.msg)
+		})
+	}
+}
+
+func TestTheNativeFileSaysItsLoginLevel(t *testing.T) {
+	t.Parallel()
+	for level := range natslevel.Newest() + 1 {
+		t.Run(strconv.Itoa(level), func(t *testing.T) {
+			t.Parallel()
+			a := nativeRenderInput()
+			a.LoginLevel = &level
+			text, err := a.Render(nil)
+			require.NoError(t, err)
+			got, set, err := core.LoginLevelOf([]byte(text))
+			require.NoError(t, err)
+			require.True(t, set)
+			require.Equal(t, level, got)
 		})
 	}
 }

@@ -3,7 +3,7 @@
 # must fail: TestEachRightOfASessionHasAWayAtNative
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -151,7 +151,7 @@
+@@ -149,7 +149,7 @@
  	for _, call := range SessionCallSubjects() {
  		n.stream(SessionAccount, ClientsAccount, call)
  	}
