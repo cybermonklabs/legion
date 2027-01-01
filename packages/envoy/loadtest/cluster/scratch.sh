@@ -718,10 +718,10 @@ cmd_prepare() {
   [ -n "$part" ] ||
     die "prepare: --instance-part PART is required: the part of the new scratch instance's name, which the tool completes as $SCRATCH_PREFIX<PART>-<6 random characters>"
   [ -n "$delete_after" ] ||
-    die "prepare: --delete-after <time> is required: when the deployment's sweeper deletes the instance (UTC YYYY-MM-DDTHH:MM:SSZ, at most $SCRATCH_DELETE_AFTER_MAX_HOURS hours ahead); every shape run clones it before then"
+    die "prepare: --delete-after <time> is required: when the deployment's sweeper deletes the instance (UTC YYYY-MM-DDTHH:MM:SSZ, at most $(scratch_max_hours "$part") hours ahead); every shape run clones it before then"
   scratch_sql_check prepare create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}
-  scratch_part "$part-m1" ||
-    die "prepare: PART '$part' leaves no room for the 1x clone's part $part-m1, at most $SCRATCH_PART_MAX characters"
+  scratch_part "${part#"$SCRATCH_PREPARED_PART"}-m1" ||
+    die "prepare: PART '$part' leaves no room for the 1x clone's part ${part#"$SCRATCH_PREPARED_PART"}-m1, at most $SCRATCH_PART_MAX characters"
   [[ ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} =~ ^[1-9][0-9]*[mh]$ ]] &&
     (($(duration_seconds "${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}") >= 1800)) ||
     die "prepare: --m1-life '${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}' must be whole minutes or hours, at least 30m"
@@ -1185,7 +1185,7 @@ prepare_m1_clone() {
   copy_end=$(date -u -d "${OPT[delete-after]}" +%s) || die "prepare: reading --delete-after '${OPT[delete-after]}' failed"
   PREPARE_M1_DELETE_AFTER=$(hold_at $((end < copy_end ? end : copy_end)))
   note "prepare: the 1x clone's --m1-life ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} ends at $PREPARE_M1_DELETE_AFTER, no later than the copy's --delete-after"
-  scratch_clone "$1" "$2-m1" "$PREPARE_M1_DELETE_AFTER"
+  scratch_clone "$1" "${2#"$SCRATCH_PREPARED_PART"}-m1" "$PREPARE_M1_DELETE_AFTER"
   PREPARE_M1=$SCRATCH_SQL_NAME line=$RUN_DIR/instance-$SCRATCH_SQL_NAME.json
   PREPARE_M1_ADDRESS=$(jq -er '.address | strings' "$line") && PREPARE_M1_SECRET=$(jq -er '.secret | strings' "$line") ||
     die "prepare: reading the 1x clone $PREPARE_M1's address and login Secret from $line failed"
