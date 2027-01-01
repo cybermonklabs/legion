@@ -154,7 +154,7 @@ func ParseWrittenKeeping(kept map[int]string) func(markdown string, live *Node) 
 // the document itself.
 func ParseWrittenToCheck(markdown string) (*Node, WrittenReadBack, error) {
 	schema, budget := ServedSchema(), NewWriteBudget()
-	doc, _, _, err := parseForWriteHolding(markdown, nil, nil, true, "", dropLeadingMark, budget)
+	doc, _, _, err := parseForWriteHolding(markdown, nil, nil, true, "", dropLeadingMark, budget, nil)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
