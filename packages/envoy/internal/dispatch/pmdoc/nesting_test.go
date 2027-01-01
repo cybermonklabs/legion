@@ -437,7 +437,7 @@ func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 	if _, err := Render(deepest); err != nil {
 		t.Fatalf("render a tree %d deep: %v", expectedMaxTreeDepth, err)
 	}
-	token, err := deepest.TokenJSON()
+	token, err := EncodeTokenJSON(deepest, nil)
 	if err != nil || !json.Valid(token) {
 		t.Fatalf("token of a tree %d deep: valid JSON %t, %v; want JSON encoding/json reads", expectedMaxTreeDepth, json.Valid(token), err)
 	}

@@ -59,6 +59,7 @@ class Desk {
   held: Held | undefined;
   allowed = true;
   otherProcessLives = false;
+  hidden: string | undefined;
   readonly calls: string[] = [];
   readonly told: string[] = [];
   readonly mail: string[] = [];
@@ -78,6 +79,11 @@ class Desk {
     this.#epoch += 1n;
     this.held = { session, process, epoch: this.#epoch, handedBack: false };
     return this;
+  }
+
+  behindHolder(session: string): this {
+    this.hidden = session;
+    return this.someone(session);
   }
 
   loseLease(): this {
@@ -149,8 +155,10 @@ class Desk {
     }
     const free = held === undefined || held.handedBack || (mine && !this.otherProcessLives);
     const forced = call.mode === "hard" && (call.seen === undefined || held?.epoch === call.seen);
-    if (!free && !forced)
-      return { result: "refused", reason: "held_by_other", holder: holderOf(held) };
+    if (!free && !forced) {
+      const holder = held?.session === this.hidden ? {} : { holder: holderOf(held) };
+      return { result: "refused", reason: "held_by_other", ...holder };
+    }
     this.someone(ME.session, process);
     return { result: "held", holder_epoch: this.#epoch };
   }
@@ -159,6 +167,7 @@ class Desk {
     const { held } = this;
     if (held === undefined) return { result: this.allowed ? "no_lease" : "not_allowed" };
     if (!this.allowed && held.session !== ME.session) return { result: "not_allowed" };
+    if (held.session === this.hidden) return { result: "no_lease" };
     return { result: "lease", holder: holderOf(held), holder_epoch: held.epoch };
   }
 
@@ -270,10 +279,10 @@ describe("a claim", () => {
   });
 
   test("K4: without an epoch it does not go again by itself, but reads the holder first", () => {
-    const desk = new Desk().silent("claim");
+    const desk = new Desk().behindHolder("s2").silent("claim");
     desk.lease = take(desk.lease, desk.now, undefined);
-    desk.run().silent().someone("s3").repeat();
-    expect(desk.calls).toEqual(["read", "claim hard", "read"]);
+    desk.run().answer().run().silent().someone("s3").repeat();
+    expect(desk.calls).toEqual(["read", "claim soft", "claim hard", "read"]);
     expect([desk.held?.session, desk.told]).toEqual(["s3", ["lost s3"]]);
   });
 
@@ -692,23 +701,24 @@ describe("new rights while a call has no answer", () => {
     }
   });
 
-  test("K4: a claim by force that saw no epoch looks again where the connection changes after the look", () => {
-    const desk = new Desk().silent("read", "claim");
+  test("K4: a claim by force that saw no epoch looks again where the connection changes after the refusal that it follows", () => {
+    const desk = new Desk().behindHolder("s2").silent("claim");
     desk.lease = take(desk.lease, desk.now, undefined);
     desk.run().answer();
     desk.lease = connected(desk.lease, desk.now);
-    expect(desk.run().since()).toEqual(["read", "read"]);
+    expect(desk.run().since()).toEqual(["read", "claim soft", "read", "claim soft"]);
     expect(desk.answer().run().since()).toEqual(["claim hard"]);
   });
 
   test("K4: a claim by force that saw no epoch does not go again", () => {
-    const desk = new Desk().silent("claim");
+    const desk = new Desk().behindHolder("s2").silent("claim");
     desk.lease = take(desk.lease, desk.now, undefined);
-    expect(changed(desk.run().someone("s2"))).toEqual(["read", "claim hard", "read"]);
+    desk.run().answer().run().someone("s3");
+    expect(changed(desk)).toEqual(["read", "claim soft", "claim hard", "read"]);
     expect(desk.told).toEqual([]);
     desk.now += 5_000;
     expect(desk.run().since()).toEqual(["read"]);
-    expect(desk.told).toEqual(["lost s2"]);
+    expect(desk.told).toEqual(["lost s3"]);
   });
 
   test("rule 8: a role that another session has is not claimed under the new rights", () => {
@@ -1122,6 +1132,7 @@ describe("rule 15: a claim that went out can win until it is settled", () => {
     isSettled,
   });
   const MARGIN = 5 * SECOND;
+  const LOOKED = { call: 9, at: 0 };
 
   test("by a look that went out the margin later, whatever else has gone out", () => {
     for (const first of [0, SECOND]) {
@@ -1130,16 +1141,16 @@ describe("rule 15: a claim that went out can win until it is settled", () => {
         const last = second ?? first;
         for (const looked of [Number.NEGATIVE_INFINITY, first, first + MARGIN, last + MARGIN]) {
           const isOpen = looked < last + MARGIN;
-          expect(canStillWin(claims, looked, MARGIN)).toBe(isOpen);
+          expect(canStillWin(claims, { call: 9, at: looked }, MARGIN)).toBe(isOpen);
         }
       }
     }
   });
 
   test("and one that is settled by its own answer or by its epoch counts no more", () => {
-    expect(canStillWin([], 0, MARGIN)).toBe(false);
-    expect(canStillWin([claim(1, 0, true)], 0, MARGIN)).toBe(false);
-    expect(canStillWin([claim(1, 0, true), claim(2, 0)], 0, MARGIN)).toBe(true);
+    expect(canStillWin([], LOOKED, MARGIN)).toBe(false);
+    expect(canStillWin([claim(1, 0, true)], LOOKED, MARGIN)).toBe(false);
+    expect(canStillWin([claim(1, 0, true), claim(2, 0)], LOOKED, MARGIN)).toBe(true);
   });
 
   const outs = (count: number) => {
@@ -1148,7 +1159,7 @@ describe("rule 15: a claim that went out can win until it is settled", () => {
     desk.lease = giveUp(desk.lease, desk.now, "release");
     return desk;
   };
-  const isOut = ({ lease }: Desk) => canStillWin(lease.claims, lease.lookedAt, 10 * SECOND);
+  const isOut = ({ lease }: Desk) => canStillWin(lease.claims, lease.looked, 10 * SECOND);
 
   test("a look that names a new epoch of ours settles the claim before it, if it is the only one", () => {
     for (const [count, isLeft] of [
@@ -1172,10 +1183,11 @@ describe("rule 15: a claim that went out can win until it is settled", () => {
     }
   });
 
-  test("an answer that tells it to wait settles nothing", () => {
+  test("an answer that tells it to wait settles nothing, and a look that goes out after that answer does", () => {
     const desk = new Desk().silent("claim").start();
     desk.lease = putOff(desk.lease, desk.last.number, MINUTE, desk.now, least);
     expect(isOut(desk)).toBe(true);
+    expect([desk.beat().since().at(-1), isOut(desk)]).toEqual(["read", false]);
   });
 });
 
@@ -1191,7 +1203,7 @@ test("rule 15: twenty-four hours without answers keep bounded claim facts and a 
     .wait(60 * MINUTE)
     .beat();
   expect(desk.lease.claims.length).toBeLessThanOrEqual(33);
-  expect(canStillWin(desk.lease.claims, desk.lease.lookedAt, 10 * SECOND)).toBe(false);
+  expect(canStillWin(desk.lease.claims, desk.lease.looked, 10 * SECOND)).toBe(false);
 });
 
 test("rule 15: an early look that is answered late does not settle the one entry for two old claims", () => {
@@ -1213,5 +1225,5 @@ test("rule 15: an early look that is answered late does not settle the one entry
   });
   lease = readAnswered(lease, 3, { result: "lease", holder, holder_epoch: 1n }, now, least).lease;
   expect(epochOf(lease)).toBe(1n);
-  expect(canStillWin(lease.claims, lease.lookedAt, 5 * SECOND)).toBe(true);
+  expect(canStillWin(lease.claims, lease.looked, 5 * SECOND)).toBe(true);
 });

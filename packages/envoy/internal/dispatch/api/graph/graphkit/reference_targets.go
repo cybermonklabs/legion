@@ -54,6 +54,8 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	answers := make([]displaymodel.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
+	documents := make([]string, len(raw))
+	var holding []string
 	pieces := make([]bool, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
@@ -63,6 +65,16 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		}
 		target, _ := refs.TargetOf(ref)
 		named[index] = target
+		if target.Kind == "block" {
+			documents[index], _, _ = strings.Cut(target.ID, "#")
+			holding = append(holding, documents[index])
+		}
+	}
+	// Read before the names: a pass that ends between the two leaves a new name with the mark, and never an old name
+	// without it.
+	behind, err := refs.BlockIndexesBehind(ctx, s.Deps.Store.Pool, who, holding)
+	if err != nil {
+		return nil, err
 	}
 	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins)
 	if err != nil {
@@ -76,6 +88,9 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
 				return nil, err
 			}
+			if !answers[index].Gone {
+				continue
+			}
 		}
 		if name, found := names[target]; found {
 			answer := &answers[index]
@@ -86,8 +101,8 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			continue
 		}
 		if target.Kind == "block" {
-			document, block, _ := strings.Cut(target.ID, "#")
-			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: parsed[index].Pin})
+			_, block, _ := strings.Cut(target.ID, "#")
+			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: documents[index], Block: block, Pin: parsed[index].Pin})
 			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
 	}
@@ -102,6 +117,11 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
+	}
+	for index, document := range documents {
+		if behind[document] {
+			answers[index].Gone, answers[index].IndexOwed = false, true
+		}
 	}
 	referenceTargetNameTrees(answers, pieces, trees != nil)
 	return answers, nil
@@ -118,6 +138,10 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 		return err
 	}
 	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
+	if node.Pin.State == model.BlockPinSaved {
+		answer.Gone = false
+		answer.Name = refs.BlockExcerpt(node.Pin.Text, s.Deps.Origins)
+	}
 	if trees == nil {
 		return nil
 	}

@@ -704,7 +704,7 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 	if !held {
 		t.Fatal("no kind document")
 	}
-	for listsName, lists := range map[string]core.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+	for listsName, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
 		for _, kinds := range []searchkit.SearchKinds{0, documents} {
 			off := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists}))
 			on := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists, Rerank: true}))

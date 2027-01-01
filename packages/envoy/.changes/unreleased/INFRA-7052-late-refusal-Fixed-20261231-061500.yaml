@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A NATS request is no longer taken for refused, and left unsent, because the refusal of the request
+  before it to the same subject is still being reported.
+time: 2026-12-31T06:15:00Z
+custom:
+  Issue: INFRA-7052

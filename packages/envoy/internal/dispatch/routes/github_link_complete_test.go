@@ -117,6 +117,20 @@ type linkCompletionRig struct {
 	connections *github.Connections
 	github      *linkGitHub
 	clock       *clocktest.Fake
+	principals  *answeredPrincipals
+}
+
+type answeredPrincipals struct {
+	auth.PrincipalStore
+	answered func()
+}
+
+func (s *answeredPrincipals) BoundPrincipal(ctx context.Context, email, run string) (auth.Principal, bool, error) {
+	principal, bound, err := s.PrincipalStore.BoundPrincipal(ctx, email, run)
+	if s.answered != nil {
+		s.answered()
+	}
+	return principal, bound, err
 }
 
 func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
@@ -408,13 +422,14 @@ func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 
 // A link is recorded for a person who is signed in when it is: a completion whose form ends after
 // their sign-in did asks GitHub for nothing, and one whose sign-in ends while GitHub answers, or
-// while the record waits for another transaction, keeps nothing and gives the token
-// it was handed back. A relink refused there leaves the account it would have replaced linked, with
+// while the record waits for another transaction, or right after the last answer about the person,
+// keeps nothing and gives the token it was handed back. A relink refused there leaves the account it would have replaced linked, with
 // its token. The same waits under a live sign-in link the account once.
 //
 // Controls: the person read before the form alone links the account in the first row, the person
-// not read again before the record links it in the second, and a record that asks nothing before its
-// commit links it in the two after that.
+// not read again before the record links it in the second, a record that asks nothing before its
+// commit links it in the two after that, and one whose person counts as read once the answer is there
+// links it in the row whose last answer is slow.
 func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 	t.Parallel()
 	held := func() *linkGitHub { return &linkGitHub{arrived: make(chan struct{}, 1), release: make(chan struct{})} }
@@ -439,6 +454,15 @@ func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 		}
 		return testwait.Receive(t, "the completion's answer", done)
 	}
+	slowlyAnswered := func(_ *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder {
+		rig.principals.answered = func() {
+			if len(rig.github.seen(http.MethodGet, "/user")) != 0 {
+				signOut()
+				rig.clock.Advance(10 * time.Second)
+			}
+		}
+		return rig.completeWith(linkOrigin, cookies, strings.NewReader(form))
+	}
 	for _, row := range []struct {
 		name      string
 		github    *linkGitHub
@@ -462,12 +486,19 @@ func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 		{"its relink's record, held by another transaction, is", held(), recordHeld, 1, true, false},
 		{"its held record is and the sign-in lives", held(), recordHeld, 1, false, true},
 		{"its relink's held record is and the sign-in lives", held(), recordHeld, 1, true, true},
+		{"its last answer about the person is slow, and the sign-in", &linkGitHub{}, slowlyAnswered, 1, false, false},
+		{"its last answer about the person is slow and the sign-in lives", &linkGitHub{}, slowlyAnswered, 1, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			fake := clocktest.New(time.Now())
-			rig := newLinkCompletionRigOn(t, row.github, nil, nil, func(ctx *AppContext) { ctx.apiDeps.Clock = fake })
-			rig.clock = fake
+			fake, principals := clocktest.New(time.Now()), &answeredPrincipals{}
+			rig := newLinkCompletionRigOn(t, row.github, nil, nil, func(ctx *AppContext) {
+				ctx.apiDeps.Clock = fake
+				people := ctx.Identity.(identity.CookieIdentity)
+				principals.PrincipalStore, people.Principals = people.Principals, principals
+				ctx.Identity = people
+			})
+			rig.clock, rig.principals = fake, principals
 			wantReturned, wantGeneration := []string{}, int64(0)
 			if row.linked {
 				linkAccount(t, rig.connections)
