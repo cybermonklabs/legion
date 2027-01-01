@@ -94,42 +94,60 @@ async function timed(url: URL) {
   return { ms: performance.now() - begun, status: response.status, body };
 }
 
+// The slow read blocks its worker's event loop until the probe writes `release`. The probe records
+// the order in which the fast read, the preview, the release and the slow read finish. In pool mode it
+// writes the release only after the fast read and the preview answer, so they answer while the slow
+// read still holds its worker or the row ends at its guard. In inline mode they cannot answer before
+// the release, so the probe writes it once both are sent.
 async function probeStall(mode: "pool" | "inline") {
   const directory = temp();
-  const server = await serveFixture(mode, { directory });
+  const release = join(directory, "release");
+  const server = await serveFixture(mode, { directory, holdSlow: release, deadlineMs: 60_000 });
+  const order: string[] = [];
+  const answer = (name: string, path: string) =>
+    fetch(new URL(path, server.url), { headers }).then(async (response) => {
+      order.push(name);
+      return { status: response.status, body: await response.json() };
+    });
   try {
-    const slow = fetch(new URL("/api/fixture/slow", server.url), { headers });
+    const slow = answer("slow", "/api/fixture/slow");
     await until("the slow read to start", () =>
       readdirSync(directory).some((name) => name.startsWith("slow-"))
     );
-    const fast = await timed(new URL("/api/fixture/fast", server.url));
-    const preview = await timed(new URL(apiRoutes.preview, server.url));
-    const finished = await slow;
-    return { fast, preview, slow: { status: finished.status, body: await finished.json() } };
+    const fast = answer("fast", "/api/fixture/fast");
+    const preview = answer("preview", apiRoutes.preview);
+    if (mode === "pool")
+      await settled(
+        "the fast read and the preview to answer while the slow read holds its worker",
+        Promise.all([fast, preview])
+      );
+    order.push("release");
+    writeFileSync(release, "");
+    const answers = await settled("every read to answer", Promise.all([fast, preview, slow]));
+    return { order, fast: answers[0], preview: answers[1], slow: answers[2] };
   } finally {
     await server.stop();
   }
 }
 
 processRow(
-  "a read that blocks its worker for two seconds leaves data reads and the preview answering",
+  "a read that blocks its worker leaves data reads and the preview answering",
   async () => {
-    const { fast, preview, slow } = await probeStall("pool");
-    expect(fast.status).toBe(200);
-    expect(fast.ms).toBeLessThan(300);
-    expect(preview.status).toBe(200);
-    expect(preview.ms).toBeLessThan(300);
-    expect(slow.status).toBe(200);
+    const { order, fast, preview, slow } = await probeStall("pool");
+    expect(order.slice(0, 2).sort()).toEqual(["fast", "preview"]);
+    expect(order.slice(2)).toEqual(["release", "slow"]);
+    expect([fast.status, preview.status, slow.status]).toEqual([200, 200, 200]);
     expect(fast.body.pid).not.toBe(slow.body.pid);
   }
 );
 
 processRow(
-  "the stall probe measures the wait when the slow read runs on the server's event loop",
+  "the stall probe sees the wait when the slow read runs on the server's event loop",
   async () => {
-    const { fast, slow } = await probeStall("inline");
-    expect(fast.status).toBe(200);
-    expect(fast.ms).toBeGreaterThan(1_000);
+    const { order, fast, slow } = await probeStall("inline");
+    expect(order.indexOf("release")).toBeLessThan(order.indexOf("slow"));
+    expect(order.indexOf("slow")).toBeLessThan(order.indexOf("fast"));
+    expect([fast.status, slow.status]).toEqual([200, 200]);
     expect(fast.body.pid).toBe(slow.body.pid);
   }
 );

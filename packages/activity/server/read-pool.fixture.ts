@@ -10,7 +10,10 @@ import { type ReadLane, type ReadProcess, serveReads, startReadPool } from "./re
 /**
  * `gate`: a reader waits until this file exists before it loads, so a test can hold a restarted
  * worker for as long as it needs instead of racing its start. Each reader writes
- * `lane-<lane>-<pid>` once it has loaded, so a test can tell the lanes apart.
+ * `lane-<lane>-<pid>` once it has loaded, so a test can tell the lanes apart. `holdSlow`: the
+ * slow read blocks its worker's event loop until this file exists, instead of for two seconds.
+ * `deadlineMs`: the fixture server's request deadline, so a test can hold a read past the
+ * default one.
  */
 export type FixtureConfig = {
   directory: string;
@@ -18,6 +21,8 @@ export type FixtureConfig = {
   database?: string;
   gate?: string;
   releaseReads?: string;
+  holdSlow?: string;
+  deadlineMs?: number;
 };
 
 export const fixturePoolRoutes = {
@@ -45,6 +50,13 @@ async function waitForRelease(file: string, signal: AbortSignal) {
   while (!signal.aborted && !existsSync(file)) await Bun.sleep(10);
 }
 
+// Blocks the event loop until `file` exists. It gives up after 30 s, past a row's guard, so a
+// worker that no test releases still ends.
+function blockUntil(file: string) {
+  const end = performance.now() + 30_000;
+  while (!existsSync(file) && performance.now() < end) block(1);
+}
+
 /** Counts its own calls, so a caller can tell whether every request reaches one process. */
 export function fixtureMainRoutes(): Route[] {
   let calls = 0;
@@ -57,7 +69,12 @@ export function fixtureMainRoutes(): Route[] {
   ];
 }
 
-export function fixtureRoutes({ directory, database, releaseReads }: FixtureConfig): Route[] {
+export function fixtureRoutes({
+  directory,
+  database,
+  releaseReads,
+  holdSlow,
+}: FixtureConfig): Route[] {
   const scratch = new Database(":memory:");
   const model = database === undefined ? undefined : openReadModel(database);
   return [
@@ -66,7 +83,8 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
       schema: z.strictObject({ pid: z.int() }),
       async handle({ signal }) {
         writeFileSync(join(directory, `slow-${process.pid}`), "");
-        if (releaseReads === undefined) block(2_000);
+        if (holdSlow !== undefined) blockUntil(holdSlow);
+        else if (releaseReads === undefined) block(2_000);
         else await waitForRelease(releaseReads, signal);
         return { pid: process.pid };
       },
@@ -231,7 +249,8 @@ if (import.meta.main) {
       pool === undefined
         ? [...fixtureMainRoutes(), ...fixtureRoutes(config)]
         : [routeRunner(fixtureMainRoutes()), pool];
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createHandler(routes) });
+    const handler = createHandler(routes, { deadlineMs: config.deadlineMs });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
     console.info(server.url.href);
   }
 }

@@ -626,13 +626,13 @@ test("a refusal whose body never ends is still tried again, and keeps the text t
     { retry: { delaysMs: [1, 1, 1] } }
   );
   try {
-    const started = performance.now();
+    // The signal never aborts, so a reader that waited for the body to end would hang until the
+    // row's guard instead of trying again.
     const refused = await Array.fromAsync(
-      read("SELECT 1 AS value", {}, decode, AbortSignal.timeout(10_000))
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal)
     ).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(StoreUnavailableError);
     expect(requests).toBe(4);
-    expect(performance.now() - started).toBeLessThan(3_000);
     const cause = refused instanceof Error ? refused.cause : null;
     expect(cause instanceof StoreResponseError ? cause.storeText : null).toBe(
       "upstream connect error"
@@ -668,15 +668,24 @@ test("a reader with retry repeats a read whose connection the store closed, and 
       await Array.fromAsync(read("SELECT 1 AS value", {}, decode, new AbortController().signal))
     ).toEqual([{ value: 1 }]);
     expect(connections).toBe(2);
-    // An abort during the wait ends the read at once, not after the delay.
+    // An abort during the wait ends the read at once. The delay is longer than the row's guard, so
+    // a wait that ignored the abort would fail the row.
     connections = 0;
-    const waiting = createReader({ TRANSCRIPT_STORE_URL: url }, { retry: { delaysMs: [60_000] } });
     const controller = new AbortController();
-    const started = performance.now();
+    const waiting = createReader(
+      { TRANSCRIPT_STORE_URL: url },
+      {
+        retry: {
+          delaysMs: [60_000],
+          // The reader calls onRetry just before the wait, and the wait listens for the abort
+          // before it yields, so this aborts the running wait, not one that has not begun.
+          onRetry: () => queueMicrotask(() => controller.abort(new Error("stopped"))),
+        },
+      }
+    );
     const result = Array.fromAsync(waiting("SELECT 1 AS value", {}, decode, controller.signal));
-    setTimeout(() => controller.abort(new Error("stopped")), 50);
     await expect(result).rejects.toThrow("stopped");
-    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(connections).toBe(1);
   } finally {
     door.stop(true);
   }

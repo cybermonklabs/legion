@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import type { ApiRoute } from "../shared/routes";
-import { defineRoute } from "./http";
+import { abortedResult, defineRoute } from "./http";
 import { runService, type ServiceEntry, start } from "./index";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
@@ -50,6 +50,7 @@ export const fixtureServiceRoutes = {
   probeAsk: "/api/probe/ask",
   probeKeep: "/api/probe/keep",
   probeRunning: "/api/probe/running",
+  probeAborts: "/api/probe/aborts",
   probeMain: "/api/probe/main",
 } as const;
 export type ServiceRoute =
@@ -93,6 +94,8 @@ const probe: SurfaceModule = {
       return deps[key];
     }
     const running = new Set<number>();
+    // The status each aborted ask would answer: 499 when its caller hung up, 504 at its deadline.
+    const aborts: number[] = [];
     function spawn(question: string) {
       const ready = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<z.infer<typeof answerSchema>>();
@@ -118,7 +121,14 @@ const probe: SurfaceModule = {
         schema: answerSchema,
         async handle({ url, signal }) {
           const { child, answered } = spawn(url.searchParams.get("question") ?? "");
-          signal.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
+          signal.addEventListener(
+            "abort",
+            () => {
+              aborts.push(abortedResult(signal).status);
+              child.kill("SIGKILL");
+            },
+            { once: true }
+          );
           try {
             await child.started;
             return await answered;
@@ -141,6 +151,11 @@ const probe: SurfaceModule = {
         path: fixtureServiceRoutes.probeRunning,
         schema: z.array(z.int()),
         handle: () => [...running],
+      }),
+      defineRoute({
+        path: fixtureServiceRoutes.probeAborts,
+        schema: z.array(z.int()),
+        handle: () => [...aborts],
       }),
       defineRoute({
         path: fixtureServiceRoutes.probeMain,

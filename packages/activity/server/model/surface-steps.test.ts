@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { writerSetup, writerStores } from "../index";
 import type { StoreReader } from "../sources/store";
 import { refreshRetryDelaysMs, StoreResponseError, surfaceRetryDelaysMs } from "../sources/store";
@@ -150,40 +151,58 @@ test("a surface whose write fails half way is rolled back to its savepoint", asy
 test("a surface past its budget counts as failed, even if it ignores its signal", async () => {
   const model = openModel(":memory:", migrations);
   const errors = quiet();
+  // The budget runs on a clock that moves only when the test moves it. A stall of this process
+  // then cannot push surface "a" past its budget, and the slow surface times out without a wait.
+  jest.useFakeTimers();
   try {
     let aborted = false;
+    let preparing = false;
     const waits = step("slow", (stepSignal) => {
+      preparing = true;
       stepSignal.addEventListener("abort", () => {
         aborted = true;
       });
       return new Promise<void>(() => undefined);
     });
-    const started = performance.now();
-    const published = await model.refresh(source(), cut(1), signal(), [step("a"), waits], {
+    const refreshing = model.refresh(source(), cut(1), signal(), [step("a"), waits], {
       surfaceBudgetMs: 200,
     });
-    expect(performance.now() - started).toBeLessThan(10_000);
+    await turnsUntil("the slow surface to start its preparation", () => preparing);
+    // One more turn lets surface "a" finish its preparation before the clock moves.
+    await turn();
+    jest.advanceTimersByTime(199);
+    expect(aborted).toBe(false);
+    jest.advanceTimersByTime(1);
     expect(aborted).toBe(true);
+    const published = await refreshing;
     expect(rows(model)).toEqual([{ surface: "a", generation: published.id }]);
     expect(surfacePreparation(model.db, "slow")).toMatchObject({
       generation: null,
       reason: "its refresh took longer than 200 ms",
     });
-    // A write that ends past the budget is rolled back too.
-    const slowWrite: RefreshStep = {
-      surface: "slow",
+    // A write that ends past the budget is rolled back too; one that ends at it is kept.
+    const writes = (surface: string, ms: number): RefreshStep => ({
+      surface,
       async prepare() {
         return (db, generation) => {
-          db.run("INSERT INTO probe VALUES ('slow', ?)", [generation]);
-          const until = performance.now() + 300;
-          while (performance.now() < until);
+          db.run("INSERT INTO probe VALUES (?, ?)", [surface, generation]);
+          jest.advanceTimersByTime(ms);
           return undefined;
         };
       },
-    };
-    await model.refresh(source(), cut(2), signal(), [slowWrite], { surfaceBudgetMs: 200 });
-    expect(rows(model).filter(({ surface }) => surface === "slow")).toEqual([]);
+    });
+    const second = await model.refresh(
+      source(),
+      cut(2),
+      signal(),
+      [writes("at", 200), writes("past", 201)],
+      { surfaceBudgetMs: 200 }
+    );
+    expect(rows(model).filter(({ surface }) => surface !== "a")).toEqual([
+      { surface: "at", generation: second.id },
+    ]);
   } finally {
+    jest.useRealTimers();
     errors.mockRestore();
     model.close();
   }
@@ -528,12 +547,10 @@ test("a surface's other steps stop when one of them fails", async () => {
         });
       });
     });
-    const started = performance.now();
     await model.refresh(source(), cut(1), signal(), [failing, sibling], {
       surfaceBudgetMs: 20_000,
     });
     expect(siblingStopped).toBe(true);
-    expect(performance.now() - started).toBeLessThan(15_000);
     expect(surfacePreparation(model.db, "pair")?.reason).toBe(
       "its refresh failed: the read failed"
     );

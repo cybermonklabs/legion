@@ -264,15 +264,15 @@ processRowWithSetup(
         async () => (await (await service.get("/api/probe/running")).json())[0]
       );
       expect(alive(pid)).toBe(true);
-      const cancelled = performance.now();
       caller.abort();
       await expect(asked).rejects.toThrow();
       await until("the cancelled child to exit", async () => {
         const running = await (await service.get("/api/probe/running")).json();
         return running.length === 0;
       });
-      // Well before the 4 s request deadline, which also aborts the route's signal.
-      expect(performance.now() - cancelled).toBeLessThan(2_000);
+      // The route's 4 s deadline also aborts its signal and kills the child. The route saw the
+      // caller's hang-up (499), not its deadline (504), so the hang-up stopped the child.
+      expect(await (await service.get("/api/probe/aborts")).json()).toEqual([499]);
       expect(alive(pid)).toBe(false);
     } finally {
       await service.stop();

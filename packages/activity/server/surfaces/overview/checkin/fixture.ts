@@ -143,7 +143,6 @@ export async function fixture(
   db.run(`INSERT INTO issues (issue_key, project, title, status) VALUES
     ('MAPLE-3001', 'MAPLE', 'Root A', 'todo'), ('MAPLE-3002', 'MAPLE', 'Root B', 'todo'),
     ('MAPLE-3013', 'MAPLE', 'Outside', 'todo')`);
-  const started = performance.now();
   for (const step of checkinRefresh(sourceReader(dispatchRows))) {
     const write = await prepared(step, { ...cut, previous: null }, db);
     write(db, "first");
@@ -153,12 +152,10 @@ export async function fixture(
       surface,
       cut.observedAt,
     ]);
-  const refreshMs = performance.now() - started;
   stampTargets(db, "first", null);
   const handle = createHandler(checkinRoutes({ model, dispatchOrigin: origin, pulls, hours }));
   return {
     db,
-    refreshMs,
     close: () => model.close(),
     /** Prepares `ms` of agent time for the issue tree `key` in the whole hour `hour`. */
     hours: (key: string, hour: number, ms: number) =>

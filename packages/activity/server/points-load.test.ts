@@ -169,11 +169,11 @@ processRow(
         },
       ]);
       const g2 = (await running.publish("b", newCount, 300)).id;
-      const published = performance.now();
       const answers: Answer[] = [];
       // Two reads at a time, so both model-lane workers that serve answer, also during their
       // loads. A worker that opened with the old generation loads the new points itself; a
-      // restarted worker, which loads them when it opens, does not count.
+      // restarted worker, which loads them when it opens, does not count. A worker that never
+      // checks for new points fails here at the row's guard; how often it checks is not timed.
       await until("a model-lane worker to load the new generation's points", async () => {
         const batch = await Promise.all(
           [1, 2].map(() => running.get("/api/points", `ids=${g1},${g2}`))
@@ -184,9 +184,6 @@ processRow(
         }
         return batch.some(([, answer]) => answer.openedWith === g1 && answer.points[g2] !== null);
       });
-      // The worker checks every second. The guard allows time to load points under contention
-      // and still catches a check that runs only every 15 s.
-      expect(performance.now() - published).toBeLessThan(10_000);
       // Each answer holds exactly one generation's whole points: the old generation's until the
       // worker's load completes, then the new one's, never both and never none.
       for (const { points } of answers) {

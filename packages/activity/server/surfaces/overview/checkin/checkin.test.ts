@@ -368,9 +368,12 @@ test("an experiment selection has no issue-record figures, says why for each, ke
 });
 
 test("the summary heading pattern reads a long run of Markdown marks in linear time and still finds status headings", async () => {
+  // A pattern that backtracks over the run reads it in time that grows with its square: about
+  // 10 s for 100,000 marks on a loaded machine, so over a minute for this run, past the row's
+  // guard. The linear pattern reads it in under a millisecond.
   const f = await fixture([
     dispatch("1", "comment.created", 1, { id: "update", body: "## Status update\nAll pass." }),
-    dispatch("2", "comment.created", 2, { id: "marks", body: `${"*".repeat(5_000)} no heading` }),
+    dispatch("2", "comment.created", 2, { id: "marks", body: `${"*".repeat(300_000)} no heading` }),
     dispatch(
       "3",
       "comment.created",
@@ -386,7 +389,6 @@ test("the summary heading pattern reads a long run of Markdown marks in linear t
       "bold",
       "update",
     ]);
-    expect(f.refreshMs).toBeLessThan(250);
   } finally {
     f.close();
   }
