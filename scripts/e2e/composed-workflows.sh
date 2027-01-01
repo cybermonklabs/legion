@@ -158,11 +158,9 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 if [[ -n "$readers_case" && -n "$upgrade_case" ]]; then
   combined_status=0
-  nice -n 10 bash "$0" --cases readers --seed writers --evidence-dir "$evidence/readers" >"$evidence/readers.log" 2>&1 &
-  readers_run=$!
-  bash "$0" --cases upgrade --seed writers --evidence-dir "$evidence/upgrade" || combined_status=$?
-  wait "$readers_run" || combined_status=$?
-  cat "$evidence/readers.log"
+  for combined in readers upgrade; do
+    bash "$0" --cases "$combined" --seed writers --evidence-dir "$evidence/$combined" || combined_status=$?
+  done
   exit "$combined_status"
 fi
 
@@ -239,8 +237,7 @@ if [[ -n "$upgrade_case" ]]; then
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
   upgrade_status=0
   set +e
-  # The readers case starts beside the first release, so the release with the longest test runs last.
-  releases=(legion-v35.2.2 legion-v34.1.0)
+  releases=(legion-v34.1.0 legion-v35.2.2)
   for release in "${releases[@]}"; do
     (
       set -e
