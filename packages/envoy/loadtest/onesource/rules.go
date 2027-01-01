@@ -385,6 +385,7 @@ type Item struct {
 	Item    string          `json:"item"`
 	Largest bool            `json:"largest,omitempty"`
 	Write   bool            `json:"write,omitempty"`
+	At      string          `json:"at,omitempty"`
 	Smaller *Met            `json:"smaller,omitempty"`
 	Runs    int             `json:"runs"`
 	Rows    int64           `json:"rows"`
@@ -394,7 +395,42 @@ type Item struct {
 	Limit   float64         `json:"limit_ms"`
 	Planned int             `json:"planned,omitempty"`
 	Plans   map[string]Plan `json:"plans,omitempty"`
+	Takes   *Taken          `json:"takes,omitempty"`
 	None    Word            `json:"none,omitempty"`
+
+	Background bool  `json:"background,omitempty"`
+	Live       int64 `json:"live,omitempty"`
+}
+
+func (i Item) each() map[string]float64 {
+	pages := map[string]float64{}
+	if i.Takes != nil {
+		for id, calls := range i.Takes.Calls {
+			pages[id] = calls * i.Takes.Alone[id].Pages
+		}
+		return pages
+	}
+	for id, plan := range i.Plans {
+		pages[id] = plan.Pages()
+	}
+	return pages
+}
+
+func grown(before, after Item) (most Grown) {
+	was, is := before.each(), after.each()
+	for _, id := range slices.Sorted(maps.Keys(is)) {
+		if most.ID == "" || is[id]-was[id] > most.After-most.Before {
+			most = Grown{id, was[id], is[id]}
+		}
+	}
+	return most
+}
+
+// Grown is the statement of an item whose pages grew the most.
+type Grown struct {
+	ID     string  `json:"id"`
+	Before float64 `json:"before"`
+	After  float64 `json:"after"`
 }
 
 // Loss is an item that is slower or reads more with the later build.
@@ -406,6 +442,7 @@ type Loss struct {
 	After        float64 `json:"after"`
 	MedianBefore float64 `json:"median_before_ms"`
 	MedianAfter  float64 `json:"median_after_ms"`
+	Most         Grown   `json:"grew_the_most"`
 }
 
 const (
@@ -419,7 +456,8 @@ const (
 
 // Compare gives each item that reads over a tenth and over ten pages more with the later build, or
 // whose median is over a tenth and over 5 ms longer. An item for which the two builds return another
-// number of rows is no comparison: it comes back in left, for somebody to say why.
+// number of rows is no comparison: it comes back in left, for somebody to say why. A background pass is
+// neither a list nor a write, and it reads each short answer of the last hour, so it is not compared.
 func Compare(before, after []Item) (losses, left []Loss, compared int) {
 	type key struct{ subject, item string }
 	later := map[key]Item{}
@@ -438,8 +476,11 @@ func Compare(before, after []Item) (losses, left []Loss, compared int) {
 	}
 	for _, b := range before {
 		a := later[key{b.Subject, b.Item}]
-		loss := Loss{Subject: b.Subject, Item: b.Item, Before: b.Pages, After: a.Pages, MedianBefore: b.Median, MedianAfter: a.Median}
+		loss := Loss{Subject: b.Subject, Item: b.Item, Before: b.Pages, After: a.Pages, MedianBefore: b.Median, MedianAfter: a.Median, Most: grown(b, a)}
 		if a.Runs > 0 && b.Runs > 0 {
+			if a.Background {
+				continue
+			}
 			switch {
 			case a.Rows != b.Rows:
 				loss.Why = otherRows

@@ -431,27 +431,28 @@ func (s *Station) Alone(ctx context.Context, build Build, only ...Word) (items [
 	}
 	items = append(items, inner...)
 	all := o.shop.Issues
-	places := []int{0}
-	if len(all) > 2 {
-		places = append(places, len(all)/2)
-	}
-	for _, place := range places {
+	for place, group := range s.chosen.Stock.Alone {
+		key, err := o.shop.Level(ctx, s.Log, o.DB, group)
+		if err != nil {
+			return nil, err
+		}
 		writes := Writes()
 		if place > 0 {
 			writes = slices.DeleteFunc(writes, func(w Write) bool { return w.Once })
 		}
-		o.shop.Issues = all[place : place+1]
-		written, err := o.Writes(ctx, o.shop, writes, fmt.Sprintf("open issue #%d %s", place+1, all[place]), place == 0)
+		o.shop.Issues = []string{key}
+		written, err := o.Writes(ctx, o.shop, writes, fmt.Sprintf("open issue #%d", group.Place), place == 0)
 		if err != nil {
 			return nil, err
 		}
 		for i, write := range writes {
+			written[i].At = key
 			switch {
 			case place > 0 || write.Once:
 			case write.Name == writeOnDocument:
 				written[i].Smaller = s.chosen.Stock.Documents.smaller()
 			default:
-				written[i].Smaller = s.chosen.Stock.Issues.smaller()
+				written[i].Smaller = met(group.rows(), s.chosen.Stock.Issues.Largest)
 			}
 		}
 		items = append(items, written...)
@@ -484,6 +485,7 @@ func (o *opened) withRuns(ctx context.Context, asked []Asked) ([]Asked, error) {
 const (
 	newerAnswer Word = "the check for a newer short answer"
 	overduePass Word = "the pass that ends overdue short answers"
+	liveAnswers      = `select count(*) from graph_nodes where kind = 'interaction' and state <> 'gone' and attributes->>'source' = 'going_requests'`
 )
 
 var overAnswers = regexp.MustCompile(`\b(?:` + runsTable + `|going_request_facts)\b`)
@@ -579,7 +581,12 @@ func (s *Station) inner(ctx context.Context, build Build, o *opened) ([]Item, er
 		if err := o.Replay(ctx, &item, sent); err != nil {
 			return err
 		}
-		item.Request = item.Median
+		if item.Request = item.Median; name == overduePass {
+			item.Background = true
+			if err := o.DB.QueryRow(ctx, liveAnswers).Scan(&item.Live); err != nil {
+				return Fail("the live short answers", err)
+			}
+		}
 		items = append(items, item)
 		return nil
 	}

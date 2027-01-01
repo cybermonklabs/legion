@@ -250,6 +250,11 @@ func WhileItGoes(ctx context.Context, n Newer, shop *Shop, direct *Direct, do fu
 	return (&opened{Bench: &Bench{Direct: direct}, shop: shop}).whileItGoes(ctx, n, do)
 }
 
+// WriteInTurn makes a write ready as it is beside the load.
+func WriteInTurn(ctx context.Context, shop *Shop, write Write) (Timed, error) {
+	return shop.beside(ctx, write)
+}
+
 // Smaller gives both sizes where the first of the places is clearly smaller than the largest.
 func Smaller(p Places) *Met { return p.smaller() }
 

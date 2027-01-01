@@ -1,15 +1,19 @@
 package onesource
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,9 +38,53 @@ type Shop struct {
 	Session   string
 	Marked    string
 
-	mu   sync.Mutex
-	turn int
-	undo []Call
+	of     *Shop
+	mu     sync.Mutex
+	turn   int
+	agents int
+	undo   []Call
+}
+
+// As gives the shop to another agent, whose name begins with that of the shop. What this agent makes,
+// the shop takes away with the rest.
+func (s *Shop) As(name string) *Shop {
+	s = s.whole()
+	return &Shop{Client: s.Client, Documents: s.Documents, Person: s.Person, People: s.People, Session: s.Session + "-" + name, Marked: s.Marked, of: s}
+}
+
+// Newcomer is the shop for an agent that has written nothing yet. An agent's write reads the questions
+// that it has asked before, so one agent for all of them would make each later write read more.
+func (s *Shop) Newcomer() *Shop { return s.As(strconv.Itoa(s.nextAgent())) }
+
+func (s *Shop) beside(ctx context.Context, write Write) (Timed, error) {
+	s = s.As("load-" + strconv.Itoa(s.nextAgent()%ownPeople))
+	calls, err := write.Make(ctx, s, 1)
+	if err != nil {
+		return nil, leftOut(err)
+	}
+	return func(ctx context.Context) (time.Duration, error) {
+		answer, err := s.Client.Do(ctx, calls[0])
+		if err != nil {
+			return 0, leftOut(err)
+		}
+		s.Made(calls[0], answer)
+		return answer.Took, nil
+	}, nil
+}
+
+func (s *Shop) whole() *Shop {
+	if s.of != nil {
+		return s.of
+	}
+	return s
+}
+
+func (s *Shop) nextAgent() int {
+	s = s.whole()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agents++
+	return s.agents
 }
 
 const (
@@ -45,6 +93,7 @@ const (
 	manyMarks  = 500
 	ownPeople  = 60
 	probed     = "PROBEA"
+	inTheLoad  = 40
 )
 
 // Places are issues or documents by size, with the comments and questions of the first one and those
@@ -54,15 +103,91 @@ type Places struct {
 	Rows, Largest int64
 }
 
-func (p Places) smaller() *Met {
-	if float64(p.Rows) < sizeAtLeast*float64(p.Largest) {
-		return &Met{p.Rows, p.Largest}
+func (p Places) smaller() *Met { return met(p.Rows, p.Largest) }
+
+func (a Alike) rows() int64 { return a.Comments + a.Questions }
+
+func met(rows, largest int64) *Met {
+	if float64(rows) < sizeAtLeast*float64(largest) {
+		return &Met{rows, largest}
 	}
 	return nil
 }
 
-// Stock is where the writes go. Each build of a clone takes the same.
-type Stock struct{ Issues, Documents Places }
+// Alike are issues of about one size for the writes that are measured alone, with the most comments and
+// questions that one of them holds. Place is that of the one that the others are like.
+type Alike struct {
+	Place     int      `json:"place"`
+	IDs       []string `json:"ids"`
+	Comments  int64    `json:"comments"`
+	Questions int64    `json:"questions"`
+}
+
+// Stock is where the writes go. Beside the load, each build of a clone takes the same issues. Alone, each
+// pass takes another issue of one size: a write leaves rows behind, and the next pass would read them.
+type Stock struct {
+	Issues, Documents Places
+	Alone             []Alike
+}
+
+const passesAlone = 8
+
+type sized struct {
+	id                  string
+	comments, questions int64
+}
+
+const bySize = `select i.key, coalesce(c.rows, 0), coalesce(a.rows, 0) from issues i join projects p on p.key = i.project_key
+	left join (select issue_key, count(*) as rows from comments group by 1) c on c.issue_key = i.key
+	left join (select issue_key, count(*) as rows from asks group by 1) a on a.issue_key = i.key
+	where i.status in ('todo', 'in_progress') and p.visibility = 'public' and i.key <> all($1) and coalesce(c.rows, a.rows) is not null
+	order by coalesce(c.rows, 0) + coalesce(a.rows, 0) desc, i.key limit 2000`
+
+func alike(all []sized, at, many int) (Alike, []sized) {
+	like := all[at]
+	far := func(one sized) float64 {
+		return math.Abs(float64(one.comments-like.comments))/float64(like.comments+10) + math.Abs(float64(one.questions-like.questions))/float64(like.questions+10)
+	}
+	near := slices.Concat([]sized{like}, all[:at], all[at+1:])
+	slices.SortStableFunc(near[1:], func(a, b sized) int { return cmp.Compare(far(a), far(b)) })
+	var group Alike
+	for _, one := range near[:many] {
+		group.IDs = append(group.IDs, one.id)
+		group.Comments, group.Questions = max(group.Comments, one.comments), max(group.Questions, one.questions)
+	}
+	return group, slices.DeleteFunc(slices.Clone(all), func(one sized) bool { return slices.Contains(group.IDs, one.id) })
+}
+
+func forThePasses(ctx context.Context, db *pgx.Conn, taken []string) ([]Alike, error) {
+	rows, err := db.Query(ctx, bySize, taken)
+	if err != nil {
+		return nil, err
+	}
+	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (one sized, err error) {
+		return one, row.Scan(&one.id, &one.comments, &one.questions)
+	})
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	many := min(max(len(all)/3, 1), passesAlone)
+	first, left := alike(all, 0, many)
+	first.Place = 1
+	if len(left) < 2 {
+		return []Alike{first}, nil
+	}
+	middle := left[min(len(left), inTheLoad)/2]
+	second, _ := alike(left, slices.Index(left, middle), many)
+	second.Place = slices.Index(all, middle) + 1
+	return []Alike{first, second}, nil
+}
+
+func (s Stock) every() []string {
+	all := slices.Clone(s.Issues.IDs)
+	for _, group := range s.Alone {
+		all = append(all, group.IDs...)
+	}
+	return all
+}
 
 const inStock = `with counted as materialized (select %[1]s as id, count(*) as rows from (select %[1]s from comments union all select %[1]s from asks) x where %[1]s is not null group by 1),
 	sized as materialized (select n.id::text as id, n.rows from counted n %[2]s)
@@ -73,17 +198,24 @@ const inStock = `with counted as materialized (select %[1]s as id, count(*) as r
 // one of taken, the items of the lists. A write leaves rows behind, so it would change the list that the
 // next build is asked for.
 func Stocked(ctx context.Context, db *pgx.Conn, taken []string) (stock Stock, err error) {
+	taken = append([]string{""}, taken...)
+	if stock.Alone, err = forThePasses(ctx, db, taken); err != nil {
+		return stock, Fail("the issues for the writes alone", err)
+	}
+	for _, group := range stock.Alone {
+		taken = append(taken, group.IDs...)
+	}
 	for _, one := range []struct {
 		to   *Places
 		what Word
 		sql  string
 	}{
 		{&stock.Issues, "the issues for the writes", fmt.Sprintf(inStock, "issue_key", `join issues i on i.key = n.id join projects p on p.key = i.project_key
-			where i.status in ('todo', 'in_progress') and p.visibility = 'public'`, 40)},
+			where i.status in ('todo', 'in_progress') and p.visibility = 'public'`, inTheLoad)},
 		{&stock.Documents, "the documents for the writes", fmt.Sprintf(inStock, "artifact_id", `join artifacts a on a.id = n.id join projects p on p.key = a.project_key
 			where a.issue_key is null and p.visibility = 'public' and a.name <> '`+markedName+`'`, 10)},
 	} {
-		rows, err := db.Query(ctx, one.sql, append([]string{""}, taken...))
+		rows, err := db.Query(ctx, one.sql, taken)
 		if err != nil {
 			return stock, Fail(one.what, err)
 		}
@@ -101,8 +233,11 @@ func Stocked(ctx context.Context, db *pgx.Conn, taken []string) (stock Stock, er
 			return stock, Fail(one.what, err)
 		}
 	}
-	if len(stock.Issues.IDs) == 0 {
+	if len(stock.Alone) == 0 {
 		return stock, Refuse("no open issue for the writes")
+	}
+	if len(stock.Issues.IDs) == 0 {
+		stock.Issues.IDs, stock.Issues.Rows = stock.Alone[0].IDs, stock.Alone[0].rows()
 	}
 	return stock, nil
 }
@@ -114,11 +249,11 @@ func OpenShop(ctx context.Context, db *pgx.Conn, client *Client, reader string, 
 	if domain == reader {
 		domain = "measures.invalid"
 	}
-	s := &Shop{Client: client, Person: "measures-10253@" + domain, Session: ownSession}
+	s := &Shop{Client: client, Person: "measures-10253@" + domain, Session: ownSession + "-" + uuid.NewString()[:8]}
 	for i := range ownPeople {
 		s.People = append(s.People, fmt.Sprintf("measures-10253-%d@%s", i, domain))
 	}
-	closed, err := column(ctx, db, `select key from issues where key = any($1) and status not in ('todo', 'in_progress')`, stock.Issues.IDs)
+	closed, err := column(ctx, db, `select key from issues where key = any($1) and status not in ('todo', 'in_progress')`, stock.every())
 	if err != nil {
 		return nil, Fail("the issues for the writes", err)
 	}
@@ -222,6 +357,7 @@ func (s *Shop) agent(body map[string]any) map[string]any {
 }
 
 func (s *Shop) next() int {
+	s = s.whole()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turn++
@@ -229,6 +365,7 @@ func (s *Shop) next() int {
 }
 
 func (s *Shop) later(undo Call) {
+	s = s.whole()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.undo = append(s.undo, undo)
@@ -236,6 +373,7 @@ func (s *Shop) later(undo Call) {
 
 func (s *Shop) issue() string {
 	turn := s.next()
+	s = s.whole()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.Issues[turn%len(s.Issues)]
@@ -254,6 +392,45 @@ func (s *Shop) StillOpen(ctx context.Context, db *pgx.Conn) error {
 	defer s.mu.Unlock()
 	s.Issues = open
 	return nil
+}
+
+// Level gives the issue of a group that holds the fewest rows beyond those of the group, and fills it up
+// to as many comments and questions. So each pass of the writes finds as many as the one before it.
+func (s *Shop) Level(ctx context.Context, log *Log, db *pgx.Conn, group Alike) (string, error) {
+	const step = "the issue for the writes alone"
+	rows, err := db.Query(ctx, `select x.key, (select count(*) from comments c where c.issue_key = x.key), (select count(*) from asks a where a.issue_key = x.key)
+		from unnest($1::text[]) with ordinality x(key, place) order by x.place`, group.IDs)
+	if err != nil {
+		return "", Fail(step, err)
+	}
+	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (one sized, err error) {
+		return one, row.Scan(&one.id, &one.comments, &one.questions)
+	})
+	if err != nil {
+		return "", Fail(step, err)
+	}
+	beyond := func(one sized) int64 {
+		return max(0, one.comments-group.Comments) + max(0, one.questions-group.Questions)
+	}
+	one := slices.MinFunc(all, func(a, b sized) int { return cmp.Compare(beyond(a), beyond(b)) })
+	filler := s.As("fill")
+	for range group.Comments - one.comments {
+		if _, err := s.made(ctx, post(s.Person, onIssue(one.id, "comments"), body())); err != nil {
+			return "", Fail(step, err)
+		}
+	}
+	for range group.Questions - one.questions {
+		id, err := s.made(ctx, post("", onIssue(one.id, "asks"), filler.agent(map[string]any{"question": plainWords})))
+		if err == nil {
+			_, err = s.Client.Do(ctx, filler.closing(id))
+		}
+		if err != nil {
+			return "", Fail(step, err)
+		}
+	}
+	log.Say("where a pass of the writes goes", Count("place", group.Place), ID("issue", one.id), Count("comments", group.Comments), Count("questions", group.Questions),
+		Count("filled_up", max(0, group.Comments-one.comments)+max(0, group.Questions-one.questions)), Count("more_than_the_group", beyond(one)))
+	return one.id, nil
 }
 
 func (s *Shop) document() string { return s.Documents[s.next()%len(s.Documents)] }
@@ -354,6 +531,7 @@ func (s *Shop) Made(call Call, answer Answer) {
 // Clean takes away what the writes left: it deletes the comments and closes the questions and the
 // runs. A comment that a measured write has deleted already, or a run that has ended, is no failure.
 func (s *Shop) Clean(ctx context.Context) (left int, err error) {
+	s = s.whole()
 	s.mu.Lock()
 	undo := s.undo
 	s.undo = nil

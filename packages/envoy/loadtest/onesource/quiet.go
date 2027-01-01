@@ -238,7 +238,7 @@ type Field struct {
 // Name is a name that the program or the catalog of the database gives: a route, a list, an index.
 func Name(key, name Word) Field { return Field{key, string(name)} }
 
-var printedID = regexp.MustCompile(`\A(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[A-Z][A-Z0-9]{1,15}(?:-[1-9][0-9]{0,8})?|[0-9a-f]{40}|[0-9]{1,19})\z`)
+var printedID = regexp.MustCompile(`\A(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[A-Z][A-Z0-9]{1,15}(?:-[1-9][0-9]{0,8})?|[0-9a-f]{40}|-?[0-9]{1,19})\z`)
 
 // ID is an id of a row or the key of a project or an issue. A value of another form is held back.
 func ID(key Word, id string) Field {

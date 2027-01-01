@@ -1,8 +1,10 @@
 package onesource_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -29,6 +31,7 @@ type board struct {
 	touched  []string
 	opened   []string
 	going    func(id string)
+	stored   *pgx.Conn
 }
 
 func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -63,10 +66,12 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case kind == "issues" && last == "comments", kind == "artifacts" && last == "comments":
 		id := made()
 		b.comments[id], b.touched = who, append(b.touched, parts[3])
+		b.store(r.Context(), `insert into comments (issue_key) values ($1)`, parts[3])
 		answer(http.StatusCreated, id)
 	case last == "asks":
 		id := made()
 		b.open[id], b.touched = true, append(b.touched, parts[3])
+		b.store(r.Context(), `insert into asks (issue_key) values ($1)`, parts[3])
 		answer(http.StatusCreated, id)
 	case last == "going-requests":
 		id := made()
@@ -96,6 +101,14 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		answer(http.StatusNotFound, "")
+	}
+}
+
+func (b *board) store(ctx context.Context, sql, issue string) {
+	if b.stored != nil {
+		if _, err := b.stored.Exec(ctx, sql, issue); err != nil {
+			b.touched = append(b.touched, err.Error())
+		}
 	}
 }
 
@@ -177,21 +190,24 @@ func TestTheWritesGoToTheLargestPlacesThatNoListTakes(t *testing.T) {
 		name              string
 		taken             []string
 		issues, documents onesource.Places
-		smaller           [2]*onesource.Met
+		smaller           *onesource.Met
+		alone             []onesource.Alike
 	}{
-		{"no list takes one", nil, onesource.Places{IDs: []string{"ONE-1", "ONE-2", "ONE-4"}, Rows: 10, Largest: 10}, onesource.Places{IDs: []string{loose, another}, Rows: 8, Largest: 8}, [2]*onesource.Met{}},
-		{"the lists take the largest, and the next one has nine tenths of it", []string{"ONE-1", loose}, onesource.Places{IDs: []string{"ONE-2", "ONE-4"}, Rows: 9, Largest: 10},
-			onesource.Places{IDs: []string{another}, Rows: 5, Largest: 8}, [2]*onesource.Met{nil, {Rows: 5, Largest: 8}}},
-		{"the lists take both large ones and each document", []string{"ONE-1", "ONE-2", loose, another}, onesource.Places{IDs: []string{"ONE-4"}, Rows: 3, Largest: 10}, onesource.Places{Largest: 8}, [2]*onesource.Met{{Rows: 3, Largest: 10}, {Largest: 8}}},
+		{"no list takes one", nil, onesource.Places{IDs: []string{"ONE-2"}, Rows: 9, Largest: 10}, onesource.Places{IDs: []string{loose, another}, Rows: 8, Largest: 8}, nil,
+			[]onesource.Alike{{Place: 1, IDs: []string{"ONE-1"}, Comments: 6, Questions: 4}, {Place: 3, IDs: []string{"ONE-4"}, Comments: 2, Questions: 1}}},
+		{"the lists take the largest, and the next one has nine tenths of it", []string{"ONE-1", loose}, onesource.Places{IDs: []string{"ONE-4"}, Rows: 3, Largest: 10},
+			onesource.Places{IDs: []string{another}, Rows: 5, Largest: 8}, &onesource.Met{Rows: 5, Largest: 8}, []onesource.Alike{{Place: 1, IDs: []string{"ONE-2"}, Questions: 9}}},
+		{"the lists take both large ones and each document", []string{"ONE-1", "ONE-2", loose, another}, onesource.Places{IDs: []string{"ONE-4"}, Rows: 3, Largest: 10}, onesource.Places{Largest: 8}, &onesource.Met{Largest: 8},
+			[]onesource.Alike{{Place: 1, IDs: []string{"ONE-4"}, Comments: 2, Questions: 1}}},
 	} {
 		stock, err := onesource.Stocked(t.Context(), conn, c.taken)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := stock.Issues; !slices.Equal(got.IDs, c.issues.IDs) || got.Rows != c.issues.Rows || got.Largest != c.issues.Largest || !reflect.DeepEqual(onesource.Smaller(got), c.smaller[0]) {
-			t.Errorf("%s: the issues are %+v; want %+v", c.name, got, c.issues)
+		if got := stock.Issues; !slices.Equal(got.IDs, c.issues.IDs) || got.Rows != c.issues.Rows || got.Largest != c.issues.Largest || !reflect.DeepEqual(stock.Alone, c.alone) {
+			t.Errorf("%s: the issues are %+v, and %+v for the writes alone; want %+v and %+v", c.name, got, stock.Alone, c.issues, c.alone)
 		}
-		if got := stock.Documents; !slices.Equal(got.IDs, c.documents.IDs) || got.Rows != c.documents.Rows || got.Largest != c.documents.Largest || !reflect.DeepEqual(onesource.Smaller(got), c.smaller[1]) {
+		if got := stock.Documents; !slices.Equal(got.IDs, c.documents.IDs) || got.Rows != c.documents.Rows || got.Largest != c.documents.Largest || !reflect.DeepEqual(onesource.Smaller(got), c.smaller) {
 			t.Errorf("%s: the documents are %+v; want %+v", c.name, got, c.documents)
 		}
 	}
@@ -206,18 +222,137 @@ func TestTheWritesGoToTheLargestPlacesThatNoListTakes(t *testing.T) {
 	}
 }
 
+func TestThePassesOfTheWritesGetIssuesOfOneSize(t *testing.T) {
+	t.Parallel()
+	conn := placed(t)
+	mustExec(t, conn, `truncate public.comments, public.asks, public.issues;
+		insert into public.issues select 'ONE-' || n, 'ONE', 'todo' from generate_series(1, 90) n;
+		insert into public.comments (issue_key) select 'ONE-' || n from generate_series(1, 90) n, generate_series(1, 200 - 10 * ((n - 1) % 15));
+		insert into public.asks (issue_key) select 'ONE-' || n from generate_series(1, 90) n, generate_series(1, 20)`)
+	stock, err := onesource.Stocked(t.Context(), conn, []string{"ONE-1"})
+	if err != nil || len(stock.Alone) != 2 {
+		t.Fatalf("%+v, %v; want two groups", stock.Alone, err)
+	}
+	like := func(n int) (ids []string) {
+		for copied := n; copied <= 90; copied += 15 {
+			if copied != 1 {
+				ids = append(ids, fmt.Sprintf("ONE-%d", copied))
+			}
+		}
+		return ids
+	}
+	first, second := stock.Alone[0], stock.Alone[1]
+	if len(first.IDs) != 8 || !sameOf(first.IDs[:5], like(1)) || first.Place != 1 || first.Comments != 200 || first.Questions != 20 {
+		t.Errorf("for the largest issue the passes get %+v; want its five other copies first", first)
+	}
+	if len(second.IDs) != 8 || !sameOf(second.IDs[:6], like(5)) || second.Place != 29 || second.Comments != 170 || second.Questions != 20 {
+		t.Errorf("for the one in the middle the passes get %+v; want its six copies first", second)
+	}
+	if len(stock.Issues.IDs) != 40 || slices.ContainsFunc(stock.Issues.IDs, func(id string) bool { return slices.Contains(first.IDs, id) || slices.Contains(second.IDs, id) }) {
+		t.Errorf("beside the load the writes go to %q; want forty others", stock.Issues.IDs)
+	}
+}
+
+func sameOf(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+func TestEachPassOfTheWritesFindsAsManyRowsAsTheOneBefore(t *testing.T) {
+	t.Parallel()
+	conn := placed(t)
+	mustExec(t, conn, `truncate public.comments, public.asks; insert into public.comments (issue_key) select key from (values ('ONE-1', 5), ('ONE-2', 5), ('ONE-4', 2)) x(key, many), generate_series(1, many);
+		insert into public.asks (issue_key) select key from (values ('ONE-1', 3), ('ONE-2', 3), ('ONE-4', 1)) x(key, many), generate_series(1, many)`)
+	b := &board{stored: conn}
+	shop := shopOn(t, b)
+	group := onesource.Alike{Place: 1, IDs: []string{"ONE-1", "ONE-2", "ONE-4"}, Comments: 5, Questions: 3}
+	for _, pass := range []struct{ issue, leaves, says string }{
+		{"ONE-1", `insert into public.asks (issue_key) select 'ONE-1' from generate_series(1, 4)`, `"filled_up":0,"more_than_the_group":0`},
+		{"ONE-2", `insert into public.comments (issue_key) values ('ONE-2')`, `"filled_up":0,"more_than_the_group":0`},
+		{"ONE-4", `insert into public.comments (issue_key) select 'ONE-4' from generate_series(1, 2)`, `"filled_up":5,"more_than_the_group":0`},
+		{"ONE-2", `select 1`, `"filled_up":0,"more_than_the_group":1`},
+	} {
+		var log bytes.Buffer
+		issue, err := shop.Level(t.Context(), onesource.NewLog(&log, time.Now), conn, group)
+		if err != nil || issue != pass.issue || !strings.Contains(log.String(), pass.says) {
+			t.Errorf("a pass goes to %q, %v, and says %q; want %s with %s", issue, err, log.String(), pass.issue, pass.says)
+		}
+		var comments, questions int64
+		if err := conn.QueryRow(t.Context(), `select (select count(*) from public.comments where issue_key = $1), (select count(*) from public.asks where issue_key = $1)`, pass.issue).Scan(&comments, &questions); err != nil {
+			t.Fatal(err)
+		}
+		if comments < group.Comments || questions < group.Questions {
+			t.Errorf("the pass on %s finds %d comments and %d questions; want 5 and 3 at least", pass.issue, comments, questions)
+		}
+		mustExec(t, conn, pass.leaves)
+	}
+	if len(b.open) != 0 || len(b.comments) != 3 {
+		t.Errorf("%d questions are open and %d comments stand; want each question closed that filled an issue up, and its 3 comments", len(b.open), len(b.comments))
+	}
+}
+
+func TestEachWriteAloneHasAnAgentOfItsOwnAndTheLoadHasSixty(t *testing.T) {
+	t.Parallel()
+	b := &board{}
+	shop := shopOn(t, b)
+	ask := onesource.Writes()[1]
+	if ask.Name != "a comment by an agent" {
+		t.Fatalf("the second write is %q", ask.Name)
+	}
+	authors := func(n int, one func()) int {
+		b.comments = map[string]string{}
+		for range n {
+			one()
+		}
+		seen := map[string]bool{}
+		for _, who := range b.comments {
+			if seen[who] = true; !strings.HasPrefix(who, "a-session-") {
+				t.Errorf("an agent is %q; want the name of the shop first", who)
+			}
+		}
+		return len(seen)
+	}
+	alone := authors(70, func() {
+		own := shop.Newcomer()
+		calls, err := ask.Make(t.Context(), own, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := shop.Client.Do(t.Context(), calls[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		own.Made(calls[0], answer)
+	})
+	if left, err := shop.Clean(t.Context()); alone != 70 || left != 0 || err != nil || len(b.comments) != 0 {
+		t.Errorf("70 writes alone are by %d agents, and the shop leaves %d of them, %d, %v; want 70 and none", alone, len(b.comments), left, err)
+	}
+	beside := authors(130, func() {
+		timed, err := onesource.WriteInTurn(t.Context(), shop, ask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took, err := timed(t.Context()); err != nil || took <= 0 {
+			t.Fatalf("a write beside the load takes %s, %v", took, err)
+		}
+	})
+	if left, err := shop.Clean(t.Context()); beside != 60 || left != 0 || err != nil || len(b.comments) != 0 {
+		t.Errorf("130 writes beside the load are by %d agents, and the shop leaves %d of them, %d, %v; want 60 and none", beside, len(b.comments), left, err)
+	}
+}
+
 func TestEachBuildWritesToTheSamePlaces(t *testing.T) {
 	t.Parallel()
 	conn := placed(t)
 	b := &board{}
 	client := shopOn(t, b).Client
-	stock := onesource.Stock{Issues: onesource.Places{IDs: []string{"ONE-3", "ONE-4"}}, Documents: onesource.Places{IDs: []string{another}}}
+	mustExec(t, conn, `insert into public.issues values ('ONE-6', 'ONE', 'done')`)
+	stock := onesource.Stock{Issues: onesource.Places{IDs: []string{"ONE-3", "ONE-4"}}, Documents: onesource.Places{IDs: []string{another}}, Alone: []onesource.Alike{{IDs: []string{"ONE-1", "ONE-6"}}}}
 	shop, err := onesource.OpenShop(t.Context(), conn, client, "someone@here.invalid", stock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(shop.Issues, stock.Issues.IDs) || !slices.Equal(shop.Documents, stock.Documents.IDs) || !slices.Equal(b.opened, []string{"ONE-3"}) {
-		t.Errorf("the shop writes to %v and %v after it opened %v; want what was chosen, with the closed issue open again", shop.Issues, shop.Documents, b.opened)
+	if !slices.Equal(shop.Issues, stock.Issues.IDs) || !slices.Equal(shop.Documents, stock.Documents.IDs) || !slices.Equal(slices.Sorted(slices.Values(b.opened)), []string{"ONE-3", "ONE-6"}) {
+		t.Errorf("the shop writes to %v and %v after it opened %v; want what was chosen, with both closed issues open again", shop.Issues, shop.Documents, b.opened)
 	}
 	b.refuses = "/ONE-3"
 	if _, err := onesource.OpenShop(t.Context(), conn, client, "someone@here.invalid", stock); err == nil || !strings.Contains(err.Error(), "opening an issue for the writes again") {

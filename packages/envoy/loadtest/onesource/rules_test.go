@@ -146,6 +146,35 @@ func TestPartThreeNamesAnItemThatIsClearlyDearer(t *testing.T) {
 	}
 }
 
+func TestABackgroundPassIsNotComparedAndALossNamesItsStatement(t *testing.T) {
+	t.Parallel()
+	plan := func(pages float64) onesource.Plan { return onesource.Plan{Node: onesource.Node{Hit: pages}} }
+	takes := func(one, two float64) *onesource.Taken {
+		return &onesource.Taken{Calls: map[string]float64{"1": 1, "-2": 3}, Alone: map[string]onesource.Cost{"1": {Pages: one}, "-2": {Pages: two}}}
+	}
+	before := []onesource.Item{
+		{Subject: "a pass", Item: "all", Runs: 30, Pages: 100, Background: true, Live: 5}, {Subject: "a write", Item: "#1", Runs: 30, Pages: 130, Takes: takes(100, 10), Plans: map[string]onesource.Plan{"1": plan(1)}},
+		{Subject: "a list", Item: "#1", Runs: 30, Pages: 30, Plans: map[string]onesource.Plan{"7": plan(10), "8": plan(20)}},
+	}
+	after := []onesource.Item{
+		{Subject: "a pass", Item: "all", Runs: 30, Pages: 900, Background: true, Live: 50}, {Subject: "a write", Item: "#1", Runs: 30, Pages: 200, Takes: takes(110, 30), Plans: map[string]onesource.Plan{"1": plan(900)}},
+		{Subject: "a list", Item: "#1", Runs: 30, Pages: 80, Plans: map[string]onesource.Plan{"8": plan(20), "9": plan(60)}},
+	}
+	losses, left, compared := onesource.Compare(before, after)
+	if compared != 2 || len(left) != 0 || len(losses) != 2 {
+		t.Fatalf("%d compared, %+v, left out %+v; want the write and the list", compared, losses, left)
+	}
+	if want := (onesource.Grown{ID: "-2", Before: 30, After: 90}); losses[0].Most != want {
+		t.Errorf("of the write %+v grew the most; want %+v", losses[0].Most, want)
+	}
+	if want := (onesource.Grown{ID: "9", After: 60}); losses[1].Most != want {
+		t.Errorf("of the list %+v grew the most; want %+v", losses[1].Most, want)
+	}
+	if losses, _, _ := onesource.Compare(before, after[1:]); len(losses) != 3 {
+		t.Errorf("a pass that one build did not measure is no loss: %+v", losses)
+	}
+}
+
 func TestAnItemIsComparedOnlyWhereBothBuildsDidTheSame(t *testing.T) {
 	t.Parallel()
 	same := onesource.Item{Subject: "a list", Item: "#1", Runs: 30, Rows: 7, Pages: 100, Median: 5, Planned: 1}

@@ -461,27 +461,29 @@ func Counted(ctx context.Context, db *pgx.Conn, ids []int64) (map[string]Use, er
 // which comes after its commit.
 func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item string, largest bool) ([]Item, error) {
 	type ready struct {
+		shop  *Shop
 		write Write
 		calls []Call
 		plans map[string]Plan
 	}
 	var all []ready
 	for _, write := range writes {
+		shop := shop.Newcomer()
 		_, explained, left, err := b.look(ctx, shop, write)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, ready{write, left, byID(explained)})
+		all = append(all, ready{shop, write, left, byID(explained)})
 	}
 	var items []Item
 	for _, one := range all {
-		taken, err := b.takesWrite(ctx, shop, one.calls, one.plans)
+		taken, err := b.takesWrite(ctx, one.shop, one.calls, one.plans)
 		if err != nil {
 			return nil, Fail(one.write.Name, err)
 		}
 		items = append(items, Item{
 			Subject: string(one.write.Name), Item: item, Largest: largest, Write: true, Runs: len(one.calls), Limit: writeLimits.P95,
-			Median: taken.RequestMs, Request: taken.RequestMs, Pages: taken.pages(), Plans: one.plans,
+			Median: taken.RequestMs, Request: taken.RequestMs, Pages: taken.pages(), Plans: one.plans, Takes: &taken,
 		})
 	}
 	return items, nil

@@ -332,20 +332,7 @@ func (s *Station) paces(k *known, client *Client, shop *Shop, direct lending, st
 	}
 	paces = append(paces, k.newer.pace(shop, direct, pacing.Write))
 	for _, write := range Writes() {
-		paces = append(paces, Pace{Name: write.Name, Limits: writeLimits, Every: pacing.Write, Ready: func(ctx context.Context) (Timed, error) {
-			calls, err := write.Make(ctx, shop, 1)
-			if err != nil {
-				return nil, leftOut(err)
-			}
-			return func(ctx context.Context) (time.Duration, error) {
-				answer, err := client.Do(ctx, calls[0])
-				if err != nil {
-					return 0, leftOut(err)
-				}
-				shop.Made(calls[0], answer)
-				return answer.Took, nil
-			}, nil
-		}})
+		paces = append(paces, Pace{Name: write.Name, Limits: writeLimits, Every: pacing.Write, Ready: func(ctx context.Context) (Timed, error) { return shop.beside(ctx, write) }})
 	}
 	return paces
 }

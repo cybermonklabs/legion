@@ -348,6 +348,14 @@ func (r *run) judgeThree(h *Half) {
 	for _, left := range result.LeftOut {
 		r.sayLoss("part 3 leaves an item out", left)
 	}
+	for _, was := range before {
+		for _, is := range after {
+			if was.Background && was.Subject == is.Subject {
+				r.log.Say("part 3 does not judge a background pass", Name("subject", Word(was.Subject)), Count("pages_before", was.Pages), Count("pages_after", is.Pages),
+					Count("live_before", was.Live), Count("live_after", is.Live))
+			}
+		}
+	}
 	for _, index := range result.GoneIndexes {
 		r.log.Say("the deletion removes an index", Name("index", Word(index)), Yes("in_a_plan_of_part_two", slices.Contains(result.GoneInPlans, index)))
 	}
@@ -490,7 +498,8 @@ func (r *run) sayControl(result *Result, found without) {
 
 func (r *run) sayLoss(what Word, loss Loss) {
 	r.log.Say(what, Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("why", loss.Why), Count("pages_before", loss.Before), Count("pages_after", loss.After),
-		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter))
+		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter),
+		ID("grew_the_most", loss.Most.ID), Count("its_pages_before", loss.Most.Before), Count("its_pages_after", loss.Most.After))
 }
 
 func (r *run) sayPartTwo(result *Result) {

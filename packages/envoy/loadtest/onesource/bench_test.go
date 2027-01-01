@@ -90,6 +90,9 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 	}
+	if k.beside != nil {
+		onesource.HoldFor(k.tap, 20*time.Millisecond)
+	}
 	if err := k.tick(r.Context()); err != nil {
 		fail(err)
 		return
@@ -97,9 +100,6 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if r.Method == http.MethodPost {
-		if k.beside != nil {
-			onesource.HoldFor(k.tap, 20*time.Millisecond)
-		}
 		if k.posts++; slices.Contains(k.bursts, k.posts) {
 			if err := k.burst(r.Context()); err != nil {
 				fail(err)
@@ -602,16 +602,34 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
-	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{rowFor("light"), rowFor("heavy")}, "a place", true)
+	var agents []string
+	writes := []onesource.Write{rowFor("light"), rowFor("heavy")}
+	for i, write := range writes {
+		writes[i].Make = func(ctx context.Context, shop *onesource.Shop, n int) ([]onesource.Call, error) {
+			agents = append(agents, shop.Session)
+			return write.Make(ctx, shop, n)
+		}
+	}
+	items, err := bench.Writes(ctx, &onesource.Shop{Session: "s"}, writes, "a place", true)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(agents, []string{"s-1", "s-2"}) {
+		t.Errorf("the agents of the two writes are %q; want one for each", agents)
 	}
 	if len(items) != 2 || items[0].Pages > pages/10 || items[1].Pages < pages || items[1].Pages > pages*3/2 {
 		t.Errorf("%v pages for a plain row and %v for one whose trigger reads the %v pages of the notes", items[0].Pages, items[1].Pages, pages)
 	}
 	for _, item := range items {
-		if item.Runs != 3 || item.Limit != 500 || item.Median <= 0 || item.Median != item.Request || len(item.Plans) == 0 {
-			t.Errorf("the item is %+v", item)
+		if item.Runs != 3 || item.Limit != 500 || item.Median <= 0 || item.Median != item.Request || len(item.Plans) == 0 || item.Takes == nil {
+			t.Fatalf("the item is %+v", item)
+		}
+		var pages float64
+		for id, calls := range item.Takes.Calls {
+			pages += calls * item.Takes.Alone[id].Pages
+		}
+		if pages != item.Pages {
+			t.Errorf("the statements that the record keeps read %v pages of the %v of the item", pages, item.Pages)
 		}
 	}
 	var made int

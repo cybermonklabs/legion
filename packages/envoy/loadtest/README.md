@@ -986,7 +986,11 @@ At `-second-clone-until` it stops waiting for the second copy.
 A half whose copy does not come in time has failed.
 
 A write leaves rows behind, also a deleted comment.
-So the writes go to the largest open issue, and the largest document of no issue, that no list measures, and each build writes to the same.
+So the writes go to open issues, and the largest document of no issue, that no list measures.
+Beside the load, each build writes to the same.
+Alone, each pass of the writes takes another issue of one size, and a new agent for each write: the pass after it would otherwise read what it left.
+Eight issues are for the passes at the largest place, and eight at one in the middle.
+An issue with fewer comments or questions than the largest of its eight is filled up first, and the log names both.
 Where such a place has under nine tenths of the comments and questions of the largest one, the program names both sizes.
 
 While a later build migrates, somebody writes beside it, and the result names the longest wait beside each migration.
@@ -998,6 +1002,9 @@ Each statement counts with the median of its runs.
 To tell them apart, the program holds each statement of one request for a moment: where the answer comes meanwhile, it did not need that statement.
 What the server does by itself, or only after its answer, does not count: it meets whichever request comes next, and would make a write look dearer that is not.
 The time of the database's processors holds all of it.
+
+The pass of the server that ends overdue short answers reads each one of the last hour, so it reads more after each pass of the writes.
+It is neither a list nor a write: part 3 names its pages and does not judge them.
 
 Before anybody measures or reads, each build gives each old question, comment and message the index of its blocks.
 The program waits for that, and stops once the rows that wait have not fallen for ten minutes, or after four hours.
