@@ -59,7 +59,7 @@ func placedLinks(kinds string) string {
 				from graph_tuples stated
 				where stated.from_kind = '` + refs.BlockNodeKind + `' and stated.from_id = n.id
 				  and stated.to_kind = '` + graphstore.KindValue + `' and stated.kind = '` + graphstore.AttributeState + `'
-				order by stated.seq limit 1), true)
+				order by stated.seq limit 1), true) is not null
 			from graph_tuples first
 			where first.from_kind = '` + refs.BlockNodeKind + `' and first.from_id = n.id
 			  and first.to_kind <> '` + graphstore.KindValue + `' and first.kind = '` + graphstore.TuplePartOf + `'
