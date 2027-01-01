@@ -339,7 +339,10 @@ test("the Children tab and a document page draw the plan's rows that belong to t
     "the new child drawn on the Children tab"
   ).toContainText("Parse the footnotes");
 
-  await page.getByRole("link", { name: "CORE Core" }).first().click();
+  await page
+    .getByRole("region", { name: "Projects", exact: true })
+    .getByRole("link", { name: "Core", exact: true })
+    .click();
   await page.getByRole("tab", { name: /Documents/u }).click();
   await page
     .getByRole("link", { name: /The sextant rota/u })

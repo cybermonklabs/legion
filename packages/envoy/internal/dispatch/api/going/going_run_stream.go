@@ -354,6 +354,7 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	if !ok {
 		return nil, false
 	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
 	if !ok {
 		return nil, false
@@ -366,8 +367,6 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
-
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	var held struct {
 		Recipients *model.WriteRecipients `json:"write_recipients"`
 	}
@@ -380,19 +379,14 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 }
 
 func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingrun.Run, bool) {
-	run, err := s.readOwnGoingRun(r.Context(), id, caller)
+	run, err := s.ownGoingRun(r.Context(), id, caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
 	return run, err == nil
 }
 
-func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) error {
-	_, err := s.readOwnGoingRun(ctx, id, caller)
-	return err
-}
-
-func (s *Server) readOwnGoingRun(ctx context.Context, id string, caller model.Actor) (goingrun.Run, error) {
+func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) (goingrun.Run, error) {
 	stop := core.AuthTimeOf(ctx).Span()
 	run, err := goingrun.Read(ctx, s.Deps.Store.Pool, id, caller)
 	stop()
@@ -419,7 +413,8 @@ func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
 		return err
 	}
 	person.Credential = caller.Credential
-	return s.ownGoingRun(ctx, started.ID, person)
+	_, err = s.ownGoingRun(ctx, started.ID, person)
+	return err
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
