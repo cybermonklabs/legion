@@ -823,7 +823,6 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	out.QueueCountStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{queueCountStatement})
 	out.RecountStatements = recountStatementsIn(startStatements, endStatements)
-	out.JoinStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{indexJoinStatement})
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	if opt.counting != nil {

@@ -332,7 +332,7 @@ func (k *keywordIndexReading) lines(measures []measure) []string {
 	case k.Unmeasured != "":
 		return []string{"Unmeasured, since " + k.Unmeasured + "."}
 	}
-	out := []string{k.NewText.text(), k.firstLargeJoinText(), k.joinStepsText()}
+	out := []string{k.NewText.text()}
 	for _, m := range measures {
 		n, search := k.Searches[m.ID]
 		if !search || m.State != measureFail {

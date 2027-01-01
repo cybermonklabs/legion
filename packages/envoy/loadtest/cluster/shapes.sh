@@ -1245,13 +1245,11 @@ shape_clone_readings() {
   # shellcheck disable=SC2016 # jq's interpolation
   shape_reading "$LATE_JOBS_BEFORE_FILE" '"overdue background work on the clone before its servers start: \([.jobs[] | select(.due > 0) | "\(.job) \(.due)"] | join("; ") | if . == "" then "none" else . end); left out: \((.left_out // {}) | keys | join(", ") | if . == "" then "none" else . end)"' \
     $'DSN_DBNAME=dispatch\n' late-jobs
-  shape_keyword_parts "$KEYWORD_PARTS_BEFORE_FILE" "on the clone before its servers start"
   shape_readings_ship
 }
 
 # Google publishes no most bytes that an instance sends, so the run measures it.
 shape_idle_readings() {
-  shape_keyword_parts "$KEYWORD_PARTS_AFTER_FILE" "at the end of the run"
   # shellcheck disable=SC2016 # jq's interpolation
   shape_reading server-speed.json '"one fixed computation on one connection took \(.seconds | map(. * 1000 | round / 1000 | tostring) | join(", ")) s on the idle instance"' "" server-speed
   shape_round_trip "$ROUND_TRIP_AFTER_FILE" "on the idle instance"
