@@ -49,6 +49,9 @@ wait) ;;
 exec)
   shift; [ "$1" != -i ] || shift
   pod=$1; shift 4
+  if [[ -e "$F/late" && "$*" = *setsid* ]]; then
+    rm "$F/late"; "$@"; echo "Unable to connect to the server" >&2; exit 1
+  fi
   [ "$pod" = runner-0 ] && exec "$@"
   up || { echo "Error from server (NotFound): pods" >&2; exit 1; }
   if [ "$2" = server-log-read ]; then exec cat "$F/root/log"; fi
@@ -80,6 +83,7 @@ esac
 type cluster struct {
 	*onesource.There
 	dir, password string
+	database      *pgx.ConnConfig
 	out           *bytes.Buffer
 
 	silence func()
@@ -125,7 +129,7 @@ func inCluster(t *testing.T) *cluster {
 	t.Helper()
 	config := storetest.Open(t).Pool.Config().ConnConfig.Copy()
 	dir := t.TempDir()
-	c := &cluster{dir: dir, password: passwordOf(config), out: &bytes.Buffer{}}
+	c := &cluster{dir: dir, password: passwordOf(config), database: config, out: &bytes.Buffer{}}
 	log := onesource.NewLog(c.out, time.Now)
 	c.There = &onesource.There{
 		Log: log, Out: c.out, Dir: filepath.Join(dir, "logs"), Deferred: 50 * time.Millisecond, Expected: onesource.Expected{Bare: true}, LookEvery: time.Millisecond,
@@ -211,12 +215,22 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	if err != nil || id != "copy-one" {
 		t.Fatalf("the clone is %q, %v", id, err)
 	}
+	c.write(t, "late", "")
 	if err := c.Serve(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgx.ConnectConfig(ctx, c.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(ctx) }()
+	mustExec(t, db, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (1, 'public', 'graph_tuples', $1, now()) on conflict do nothing`, onesource.ControlIndexes[0])
+	if err := c.Drop(ctx, onesource.ControlIndexes); err != nil {
 		t.Fatal(err)
 	}
 	items, err := c.Alone(ctx, onesource.Original)
 	if err != nil || len(items) != 1 {
-		t.Fatalf("alone: %v, %v", items, err)
+		t.Fatalf("alone without the indexes that the control dropped: %v, %v", items, err)
 	}
 	hour, err := c.Hour(ctx, onesource.Original, "one")
 	if err != nil || hour.Broken != "" || len(hour.Numbers) != 2 {
@@ -249,7 +263,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if started := c.read(t, "work/first-clone/started"); started != "\n" {
-		t.Errorf("the measuring started %d times", len(started))
+		t.Errorf("the measuring started %d times; want once, also where the answer to its start was lost", len(started))
 	}
 	var deeds []string
 	for _, one := range c.asked {
