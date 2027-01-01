@@ -103,7 +103,7 @@ Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server
 Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
 Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
-A comment or a direct message that is too large for the role service is not delivered, and a comment on its issue says so. At `listener` it arrives without its text. An event that is too large goes out without its payload at either value.
+A comment, a direct message or an event that is too large for one message arrives without its text at either value, and the agent reads the item in Dispatch.
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
@@ -806,11 +806,11 @@ text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
-at `delivery_reconcile`, which checks the same App's access and does the work of the events that
-[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
-A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
-failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
+The delivery intake has no entry of its own.
+With a GitHub App, `delivery_reconcile` checks its access and does the work of the events [the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A worker with NATS and a database but no GitHub reader still stores pull request events and replays any pull request events it kept.
+Without the App, the reconcile pass records no GitHub read attempt.
+A failed read by a worker using the broker reader appears in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -1667,10 +1667,15 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 77 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
-| `api,worker` or `all` | 141 | 50 |
+| `worker` or `rooms,worker` | 142 | 52 |
+| `api,worker` or `all` | 143 | 52 |
 
-Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
+All 52 lease callers run in `worker`.
+They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
+The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
+The CI intake's three holds and renewals use six callers.
+The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
+The push sender, the embedding queue and the search upkeep each use two for their hold and renewal.
 
 ### Delivery-rank cutover
 

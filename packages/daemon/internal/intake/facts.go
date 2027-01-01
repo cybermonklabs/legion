@@ -1065,6 +1065,16 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
+// ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
+// leaves the claim queued in the session it kept, until a retry or the next task start of the child starts it again.
+type ChildArchitectStopped struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+}
+
+func (f ChildArchitectStopped) namedIssue() (string, bool) { return f.Issue, true }
+
 func NamedClaim(c supervise.Claim) claim.Token {
 	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
 	if err != nil {

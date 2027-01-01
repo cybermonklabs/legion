@@ -38,11 +38,10 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 	if architect, err := core.CurrentTaskArchitect(ctx, pool, issue); err != nil || architect == "" {
 		return err
 	}
-	type failure struct{ check, commit string }
-	failures := map[string]failure{}
+	results := map[string]displaymodel.CheckResult{}
 	for _, check := range checks {
 		for _, result := range check.Results {
-			failures[result.ID] = failure{check: check.BlockID, commit: result.CommitSHA}
+			results[result.ID] = result
 		}
 	}
 	bounded, cancel := context.WithTimeout(ctx, core.CheckDefectSettleBound)
@@ -71,12 +70,15 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 		return err
 	}
 	notices := make([]legionkit.TaskNoticeMessage, 0, len(owed))
-	for _, result := range owed {
-		failed := failures[result]
-		notices = append(notices, legionkit.TaskNoticeMessage{Session: architect, DedupeID: core.CheckDefectNoticeKeyPrefix + result, Body: fmt.Sprintf(
-			"Dispatch recorded a defect: check `%s` failed after the merge, in result `%s` at commit `%s`. "+
+	for _, defect := range owed {
+		failed, commit := results[defect], ""
+		if failed.IssueKey == issue {
+			commit = fmt.Sprintf(" at commit `%s`", failed.CommitSHA)
+		}
+		notices = append(notices, legionkit.TaskNoticeMessage{Session: architect, DedupeID: core.CheckDefectNoticeKeyPrefix + defect, Body: fmt.Sprintf(
+			"Dispatch recorded a defect: check `%s` failed after the merge, in result `%s`%s. "+
 				"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
-			failed.check, result, failed.commit, result)})
+			failed.CheckBlockID, defect, commit, defect)})
 	}
 	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, notices)
 	if err != nil {

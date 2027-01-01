@@ -1924,27 +1924,21 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
 	write := joinedLiveWrite(ctx, artifactID)
-	if write == nil || write.fork != nil || len(write.updates) > 0 {
+	if write == nil || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
 	}
-	live, err := s.residentRoom(ctx, artifactID)
+	fork, err := s.forkLive(ctx, write)
 	if err != nil {
 		return nil, err
 	}
-	if live != nil {
-		return s.liveTree(live)
+	if write.prepared.tree.Node() == nil {
+		read, err := s.readMarkedTree(fork)
+		if err != nil {
+			return nil, err
+		}
+		write.prepared = read
 	}
-	edit, err := s.preloaded(ctx, write)
-	if err != nil {
-		return nil, editLoadError(clientEndedLoad(ctx, err))
-	}
-	if edit == nil {
-		return s.storedTree(ctx, artifactID)
-	}
-	if read, _ := edit.prepared(); read.tree.Node() != nil {
-		return read.tree.Node(), nil
-	}
-	return treeOf(edit.loaded.Doc)
+	return write.prepared.tree.Node(), nil
 }
 
 var (
@@ -2089,6 +2083,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			return EditOutcome{}, err
 		}
 		write.prevalidated = prevalidated
+		s.releasePassedFork(ctx, joinedLiveWrite(ctx, artifactID))
 	}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -2160,13 +2155,13 @@ func (w *batchWrite) run(start *batchTree, before string) (editBatch, []model.Ed
 			return editBatch{}, nil, err
 		}
 	}
-	if w.prevalidated.serves(start.node, before) {
-		unguarded, err := w.prevalidated.coverage.unguarded(start)
-		return w.prevalidated.batch, unguarded, err
-	}
 	var snapshots []tableAnchorSnapshot
-	if w.prevalidated != nil {
-		snapshots = w.prevalidated.snapshots
+	if first := w.prevalidated; first != nil {
+		if first.serves(start.node, before) {
+			unguarded, err := first.coverage.unguarded(start)
+			return first.batch, unguarded, err
+		}
+		snapshots = first.snapshots
 	}
 	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(snapshots), before, w.working)
 }
@@ -2254,19 +2249,28 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	if err := working(); err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
-	var runs []pmdoc.BlockRun
-	var rendered *pmdoc.RenderedDocument
-	if before, err := previous(); err == nil {
-		runs = before.RunsTo(written.Node())
-		rendered = splicedRendering(before, runs, written.Node())
+	before, err := previous()
+	if err != nil {
+		before = nil
 	}
-	if rendered == nil {
-		if rendered, err = renderedDocumentOf(pmdoc.ServedSchema(), written); err != nil {
-			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
-		}
+	rendered, runs, err := renderedAfter(before, pmdoc.ServedSchema(), written)
+	if err != nil {
+		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
 	outcome.Written = batch.readBack(rendered.Tree, rendered.Markdown, rendered.Offsets)
 	return outcome, written, renderedTree{tree: rendered.Tree, markdown: rendered.Markdown, offsets: rendered.Offsets, layout: rendered.Layout, runs: runs}, nil
+}
+
+func renderedAfter(before *pmdoc.RenderedDocument, schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, []pmdoc.BlockRun, error) {
+	var runs []pmdoc.BlockRun
+	if before != nil {
+		runs = before.RunsTo(tree.Node())
+		if rendered := splicedRendering(before, runs, tree.Node()); rendered != nil {
+			return rendered, runs, nil
+		}
+	}
+	rendered, err := renderedDocumentOf(schema, tree)
+	return rendered, runs, err
 }
 
 func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, after *pmdoc.Node) *pmdoc.RenderedDocument {
