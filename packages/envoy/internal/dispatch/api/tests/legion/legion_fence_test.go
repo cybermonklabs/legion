@@ -1417,15 +1417,14 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 }
 
 type fenceRouteWrite struct {
-	route          string
-	also           string
-	before         func(t *testing.T)
-	request        func(t *testing.T) *http.Request
-	key            string
-	file           []byte
-	reads          bool
-	refusedAtLeast int64
-	admitted       func(t *testing.T, response *httptest.ResponseRecorder)
+	route    string
+	also     string
+	before   func(t *testing.T)
+	request  func(t *testing.T) *http.Request
+	key      string
+	file     []byte
+	reads    bool
+	admitted func(t *testing.T, response *httptest.ResponseRecorder)
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the table here lists, a
@@ -1746,9 +1745,6 @@ func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.M
 	moved := map[string]int64{"request/passed": 1}
 	if !write.reads {
 		moved[refusals] = 1
-		if write.refusedAtLeast > 0 {
-			moved[refusals] = max(write.refusedAtLeast, rig.checkCounts(t)[refusals]-checks[refusals])
-		}
 	}
 	rig.requireChecksCounted(t, name, checks, moved)
 	if write.admitted == nil || t.Failed() {
