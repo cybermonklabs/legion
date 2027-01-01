@@ -169,7 +169,7 @@ func (s askServer) KeepOpened(ctx context.Context, b *store.WriteBatch, opened a
 	} else {
 		point.ArtifactID = opened.Ask.ArtifactID
 	}
-	return core.QueueRequestKeyRecovery(ctx, b, point)
+	return core.RecoveryHandle[core.AskRecovery]{}.Queue(ctx, b, point)
 }
 
 func (s askServer) ReviewRequested(

@@ -746,6 +746,64 @@ func TestAskComparisonThatFailsLosesNoQuestion(t *testing.T) {
 	}
 }
 
+func TestAskComparisonThatMeetsAnotherWriteAsksTheModelOnce(t *testing.T) {
+	t.Parallel()
+	for _, struck := range []struct {
+		name, statement string
+		runs            int
+		outcome, reason string
+		rows            int
+	}{
+		{"before the model", "and visibility = 'public'", 2, "refused", "", 1},
+		{"at the read of whom the question waits on", "as artifact_id) a", 1, "not_made", "search", 1},
+		{"at the row", "insert into near_copy_checks", 1, "not_made", "unrecorded", 0},
+	} {
+		t.Run(struck.name, func(t *testing.T) {
+			t.Parallel()
+			w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst})
+			w.answered(w.earlier, "May I push the rebased branch to origin?", "Yes, each time.")
+			apitest.ExpectConflict(t)
+			path := "/api/v2/issues/" + w.next + "/asks"
+			apitest.ArmConflict(t, w.handler, http.MethodPost, path, 1, store.BeforeStatement, struck.statement)
+
+			verdict := w.try(nil)
+			if verdict.Outcome != struck.outcome || verdict.Reason != struck.reason {
+				t.Errorf("the verdict is %+v, want %s %s", verdict, struck.outcome, struck.reason)
+			}
+			runs := testserver.AttemptsOf(t, w.handler, http.MethodPost, path)
+			if len(runs) != struck.runs || len(runs[0].Refusals) != 1 {
+				t.Errorf("the comparison ran as %+v, want %d runs, the first with one conflict", runs, struck.runs)
+			}
+			if asked := len(w.stand.Requests()); asked != 1 {
+				t.Errorf("the model was asked %d times, want once", asked)
+			}
+			if rows := w.count("near_copy_checks where id = $1", verdict.ID); rows != struck.rows {
+				t.Errorf("the comparison left %d rows, want %d", rows, struck.rows)
+			}
+		})
+	}
+}
+
+func TestAskComparisonIsTiedOnceByACreateThatRunsAgain(t *testing.T) {
+	t.Parallel()
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
+	w.answered(w.earlier, "May I push the rebased branch to origin?", "Yes, each time.")
+	tried := w.try(nil)
+	apitest.ExpectConflict(t)
+	path := "/api/v2/issues/" + w.next + "/asks"
+	apitest.ArmConflict(t, w.handler, http.MethodPost, path, 1, store.CommitConflict, "")
+
+	before := len(testserver.AttemptsOf(t, w.handler, http.MethodPost, path))
+	created := w.create(map[string]any{"comparison": tried.ID})
+	if runs := len(testserver.AttemptsOf(t, w.handler, http.MethodPost, path)) - before; runs != 2 {
+		t.Errorf("the create ran %d times, want 2", runs)
+	}
+	w.wantTied(created, tried.ID, map[string]any{"outcome": "passed"})
+	if asks := w.count("asks where issue_key = $1", w.next); asks != 1 {
+		t.Errorf("the create that ran again left %d questions, want 1", asks)
+	}
+}
+
 func TestAskComparisonCreateWithoutItsFieldsWritesNoRow(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
