@@ -16,7 +16,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/me/push": {Target: "/api/v2/me/push", Status: http.StatusForbidden,
 		FromMemory: "the browser gate refuses both tokens before the handler reads the deployment's public key from memory"},
 	"GET /api/v2/server-processes": {Target: "/api/v2/server-processes", Statement: apitest.StatementOf(`\bfrom\s+server_processes\s+where\s+heartbeat_at\b`)},
-	"GET /api/v1/server-processes": {Target: "/api/v1/server-processes", Statement: apitest.StatementOf(`\bfrom\s+server_processes\s+where\s+heartbeat_at\b`)},
 	"GET /api/v2/source-maps/{file}": {
 		Target:     "/api/v2/source-maps/" + apitest.DriveSourceMap,
 		FromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",

@@ -13,8 +13,10 @@ import (
 var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTextRead{
 	"GET /api/v2/comments/{id}": {also: []string{
 		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
-		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
-	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
+		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply", "/api/v2/comments/$suggestion",
+	}, why: "the drive names a thread root, which answers no reply_block and suggests no replacement, and a comment that carries no footer"},
+	"GET /api/v2/comments/{id}/body": {also: []string{"/api/v2/comments/$footerComment/body", "/api/v2/comments/$pieceComment/body"},
+		why: "the drive names a comment whose body holds no HTML and no U+FEFF, which reads alike in both modes and as a whole text or a piece"},
 	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 })

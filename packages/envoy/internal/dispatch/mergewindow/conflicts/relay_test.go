@@ -297,7 +297,7 @@ func TestTheFirstAnswerHasABoundOfItsOwn(t *testing.T) {
 		if _, err := conn.Read(make([]byte, 64)); err != nil {
 			return
 		}
-		testwait.Pause(slow)
+		testwait.Span(t, slow, "the span is the load, an origin that answers slowly")
 		if _, err := io.WriteString(conn, "answer"); err == nil {
 			readAll(conn)
 		}

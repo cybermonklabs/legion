@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -17,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
@@ -114,15 +113,17 @@ var _ = apitest.AppendRows(&callerIssuePlanMounts, "callerIssuePlanMounts", apit
 	"PUT /api/v2/issues/{key}/plans/{id}",
 })
 
-var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
-	"legion": func(owned crossProject) map[string]string {
-		return map[string]string{
-			"GET /api/v2/workflow-changes":                   url.Values{"day": {"2026-12-07"}}.Encode(),
-			"GET /api/v2/design-gate-changes":                url.Values{"day": {"2026-12-07"}}.Encode(),
-			"GET /api/v2/projects/{key}/legion/observations": routeProbeSearchedWindow(),
-			"GET /api/v2/issues/{key}/handoffs/bodies":       url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
-		}
-	},
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// A full member who does not see the private project is told that it does not exist.
+	"PUT /api/v1/projects/{key}/legion/daemon",
+	"DELETE /api/v1/projects/{key}/legion/daemon",
+	"PUT /api/v2/projects/{key}/legion/daemon",
+	"DELETE /api/v2/projects/{key}/legion/daemon",
+	// They admit the session that the request names, on its own token, and no other caller.
+	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
+	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",
+	"PUT /api/v2/issues/{key}/runs/{run}/reports",
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
 })
 
 var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
@@ -297,7 +298,7 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return callerSend{method: mount.method, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: apiMoveLegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+				body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
 		opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")

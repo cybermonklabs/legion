@@ -23,10 +23,11 @@ func EventHead(t *testing.T, database *store.Store) int64 {
 }
 
 type FeedEvent struct {
-	ID       int64           `json:"id"`
-	IssueKey *string         `json:"issue_key"`
-	Type     string          `json:"type"`
-	Payload  json.RawMessage `json:"payload"`
+	ID       int64                      `json:"id"`
+	IssueKey *string                    `json:"issue_key"`
+	Type     string                     `json:"type"`
+	Payload  json.RawMessage            `json:"payload"`
+	Trees    map[string]json.RawMessage `json:"trees"`
 }
 
 func RenameIssue(t *testing.T, handler http.Handler, key, title string) {

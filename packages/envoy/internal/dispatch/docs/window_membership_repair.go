@@ -5,9 +5,12 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // kept for one release: window-membership-repair
@@ -30,17 +33,20 @@ type WindowMembershipRepair struct {
 
 // kept for one release: window-membership-repair
 const (
-	refusedLiveText     lastingRefusal = "the live text is not the latest version, and no settlement will bring it into one"
+	refusedLiveText     lastingRefusal = "the live text is not the latest version, and no settlement makes a version of it"
 	refusedRetiredIndex lastingRefusal = "the retired document has blocks, but no row says of which version"
 )
 
 // ReconcileWindowMembership runs the block-index worker's bounded inherited-membership pass.
 // It runs after ordinary indexing and windows, so repair cannot hold back newly written text.
+// Each step first asks for a page of owners, also once all are listed: that call opens a repair that a
+// release before this one ended, and a closed repair refuses what the step decides.
 // It answers true where the next step should follow at once: owners are still to be listed, or this
 // step settled one or stored why it never can be.
 //
 // kept for one release: window-membership-repair
 func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMembershipRepair) (bool, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
 	if state.done {
 		return false, nil
 	}
@@ -52,7 +58,7 @@ func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMe
 	if state.size == 0 {
 		state.size = 1
 	}
-	for !state.seeded && time.Since(started) < windowMembershipTickBudget/2 {
+	for first := true; first || !state.seeded && time.Since(started) < windowMembershipTickBudget/2; first = false {
 		batch, err := refs.SeedWindowMembershipBatch(ctx, s.store.Pool, state.size)
 		if err != nil {
 			state.size = 1
@@ -118,7 +124,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 		return s.repairDocumentWindowMembership(ctx, id)
 	}
 	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.BeginTx(ctx, refs.WindowMembershipTransaction)
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, refs.WindowMembershipSettings)
 	if err != nil {
 		return false, err
 	}
@@ -135,10 +141,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 
 // kept for one release: window-membership-repair
 func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipTransaction)
-	if errors.Is(err, ErrSchemaChangedDuringRead) {
-		return false, nil
-	}
+	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipSettings, true)
 	if err != nil {
 		return false, err
 	}
@@ -173,11 +176,8 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		}
 		return false, cause
 	}
-	if err := source.requireLiveIDs(ctx, id); err != nil {
-		return false, err
-	}
 	stray, unnamed := source.readable && source.judged == liveIsStray, source.judged == liveIsUnnamed
-	markdown, blocks, cause := source.windowText()
+	cause := source.text.err
 	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
 		return false, cause
 	}
@@ -198,12 +198,12 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		return settle()
 	case !source.known:
 		return refuse(refusedRetiredIndex)
-	case source.readable && source.settling && (unnamed || cause != nil && !source.owner.Retired):
+	case source.readable && source.settling && (unnamed || cause != nil && !source.owner.Retired), cause != nil && source.judged == liveIsHeldByRoom:
 		return false, nil
 	case cause != nil:
 		return refuse(cause)
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {
+	if err := refs.WriteDocumentWindows(ctx, tx, id, source.text.markdown, source.text.blocks); err != nil {
 		return false, err
 	}
 	return settle()

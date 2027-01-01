@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -164,7 +165,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 		t.Fatalf("commit the removal of %s: %v", d.RefKey, err)
 	}
 	response := testwait.Receive(t, "the lens write on "+dAddress+" to answer after the removal", answered)
-	want := core.NodeGoneForTest(graphstore.KindArtifact, d.RefKey).(*apicode.Refused)
+	want := graphkit.NodeGoneForTest(graphstore.KindArtifact, d.RefKey).(*apicode.Refused)
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != want.Code.V1Status() || refusal.Code != want.Code.V1Name() || refusal.Error != want.Message {
 		t.Errorf("the lens write on %s that waited behind its removal answers %d %s, want 409 NODE_GONE naming %s", dAddress, response.Code, response.Body.String(), d.RefKey)

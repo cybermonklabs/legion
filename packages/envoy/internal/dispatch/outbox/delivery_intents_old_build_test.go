@@ -61,7 +61,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	`, message, relayIssue, author, messageBody, target); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	// Attempt 1 as the old build's create committed it, unclaimed (api/messages.go), and its sender
+	// Attempt 1 as the old build's create committed it, unclaimed (api/core/messages.go), and its sender
 	// then claimed it and died before its settle, more than a lapse ago.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)

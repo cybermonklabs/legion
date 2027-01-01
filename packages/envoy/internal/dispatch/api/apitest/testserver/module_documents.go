@@ -41,6 +41,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/me/definitions":                {Target: "/api/v2/me/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
 	"GET /api/v2/words":                         {Target: "/api/v2/words?reader=$person", Statement: apitest.StatementOf(`\bfrom\s+word_questions\s+q\b`)},
 	"GET /api/v2/me/reviews":                    {Target: "/api/v2/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
+	"GET /api/v2/block-schema":                  {Target: "/api/v2/block-schema", FromMemory: "the block schema is a constant of the document package"},
 })
 
 var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
@@ -74,7 +75,6 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/artifacts/{id}/versions/{number}":               {From: "GET /api/v1/artifacts/{id}/versions/{number}"},
 	"GET /api/v2/artifacts/{id}":                                 {From: "GET /api/v1/artifacts/{id}/text", Target: "/api/v2/artifacts/$notes?include=text,blocks"},
 	"GET /api/v2/artifacts/{id}/changes":                         {From: "GET /api/v1/artifacts/{id}/changes", Target: "/api/v2/artifacts/$notes/changes?version_from=1&version_to=2"},
-	"GET /api/v2/block-schema":                                   {From: "GET /api/v1/schema/blocks", Target: "/api/v2/block-schema"},
 	"GET /api/v2/_test/artifacts/rooms":                          {From: "GET /api/v1/artifacts/_test/rooms", Target: "/api/v2/_test/artifacts/rooms"},
 	"GET /api/v2/_test/artifacts/schema-rechecks":                {From: "GET /api/v1/artifacts/_test/schema-rechecks", Target: "/api/v2/_test/artifacts/schema-rechecks"},
 	"GET /api/v2/_test/artifacts/{id}/ask-attributes":            {From: "GET /api/v1/artifacts/{id}/_test/ask-attributes", Target: "/api/v2/_test/artifacts/$spec/ask-attributes"},

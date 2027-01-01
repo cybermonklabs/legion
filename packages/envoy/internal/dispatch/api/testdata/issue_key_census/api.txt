@@ -2,10 +2,12 @@ inbox.agentMarkV2Input cleared_before none
 inbox.agentMarkV2Input pinned none
 inbox.agentMarkV2Input read_replies[] none
 inbox.agentMarkV2Input read_through none
-inbox.AskMarkV2Input snoozed_until none
-api.capabilityCheckRequest command none
-api.capabilityCheckRequest policy{} issue
-api.capabilityCheckRequest targets{} issue
+inbox.AskMarkV2Input snoozed_until none decoded as null or an RFC 3339 time, else refused; holds no issue key
+requestkit.CapabilityCheckRequest command none
+requestkit.CapabilityCheckRequest policy{key} none
+requestkit.CapabilityCheckRequest policy{} issue any JSON value, placed in the judged step's path or body; that route's own checks judge an unknown or foreign issue key
+requestkit.CapabilityCheckRequest targets{key} none
+requestkit.CapabilityCheckRequest targets{} issue
 inbox.documentMarkV2Input read_version none
 inbox.documentReadInput version none
 inbox.inboxDismissRequest artifact none
@@ -15,7 +17,8 @@ inbox.inboxDismissRequest kind[] none
 inbox.inboxDismissRequest priority[] none
 inbox.inboxDismissRequest project[] none
 inbox.inboxDismissRequest restore none
-inbox.inboxDismissRequest seen_replies{} none
+inbox.inboxDismissRequest seen_replies{key} none
+inbox.inboxDismissRequest seen_replies{} none decoded as {version} for a reply row or {newest_reply, unread_replies} reply uuids for an agent row, else refused; holds no issue key
 inbox.inboxDismissRequest threads[] none
 inbox.inboxDismissRequest urgency[] none
 inbox.inboxReadRequest artifact none
@@ -111,4 +114,3 @@ inbox.userIssueStateInput seq none
 path marks/{id} issue
 path marks/{kind} none
 path threads/{id} none
-routes.AskSnoozeInput snoozed_until none

@@ -40,8 +40,8 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 					t.Fatalf("the route answered %d: %s", response.Code, response.Body.String())
 				}
 				messages := rig.notificationMessages(t)
-				if len(messages) != held+2 || !contracts.IsGitHubCIReceiptSubject(messages[held+1].Subject) {
-					t.Fatalf("the notification stream holds %d messages, want the reference and receipt after %d", len(messages), held)
+				if len(messages) != held+2 || !contracts.IsGitHubCIReceiptSubject(messages[held].Subject) {
+					t.Fatalf("the notification stream holds %d messages, want the receipt and the reference after %d", len(messages), held)
 				}
 				copies := rig.streamMessages(t, "ENVOY_CI_COPIES")
 				if len(copies) != held/2+1 {

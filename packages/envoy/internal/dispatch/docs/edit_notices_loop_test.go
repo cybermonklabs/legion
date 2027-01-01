@@ -106,7 +106,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	leases := excerptLeases(t, counted)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake, 0) })
 	waitFor(t, 10*time.Second, "the sweep's boot pass to take its lease and give it back", func() bool {
-		return counter.Count() > 0 && leases.Stat().AcquiredConns() == 0
+		return counter.Count() > 0 && storetest.OpenedLeases(t, leases).Stat().AcquiredConns() == 0
 	})
 
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}

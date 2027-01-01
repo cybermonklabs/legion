@@ -36,3 +36,11 @@ func UnreadableBody(r *http.Request, err error) *apicode.Refused {
 		append([]any{"code", apicode.RequestBodyUnreadable.Name(), "operation", RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
 	return Errorf(apicode.RequestBodyUnreadable, "could not read the request body")
 }
+
+type BodyReadFailure struct {
+	Cause error `json:"-" dispatch:"private"`
+}
+
+func (BodyReadFailure) Error() string { return "could not read the request body" }
+
+func (f BodyReadFailure) Unwrap() error { return f.Cause }

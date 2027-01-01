@@ -17,12 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// A credential that holds no scope, and a session's own token, are held to what the request names.
+	"POST /api/v2/going-runs",
+})
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/going-runs": {postCall: postCall{succeeds: true, body: map[string]any{
@@ -111,7 +116,7 @@ func callerGoingPlanWrite(reversal bool) callerRequest {
 				send.target += "/reversal"
 			} else {
 				send.target += "/plan-review"
-				send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+				send.body = apigoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 					Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 			}
 			return send

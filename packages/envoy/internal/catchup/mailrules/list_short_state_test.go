@@ -24,7 +24,7 @@ type bounds struct {
 	mail, changes, ends, resumes, handovers, closes, renewals, late, unanswered int
 	full, rights, taken, unseen, over, latesend                                 int
 	stops, live, forever                                                        bool
-	expire, lower                                                               bool
+	expire, outlived, lower                                                     bool
 }
 
 var bound bounds

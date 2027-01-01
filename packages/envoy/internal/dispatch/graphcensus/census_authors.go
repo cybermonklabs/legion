@@ -173,7 +173,7 @@ func commentPeople(authors string) string {
 
 // reasoningAuthored is the author every lens, finding (graphstore.FindingIDSQL), risk and
 // constraint states now, as (kind, id, at) (storedAuthors): the far end of its current
-// authored_by into a person or a session. Their one writer (api's writeReasoningNodes)
+// authored_by into a person or a session. Their one writer (api's WriteReasoningNodes)
 // states that tuple to the writer graphstore.AuthorOf names of the node's made_by, and that
 // writer's own node beside it (graphstore.AuthorFacts), whatever the credential proved (spec v46
 // R12), so the far end is a person or a session the store owes a node, and the owner the server
@@ -184,7 +184,7 @@ var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphs
 	` or (held.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("held.id") + `))`)
 
 // goneRunsAuthored is the author every run whose row is gone states now - one the sweep stated gone
-// and removed the rows of an hour after it was asked (api's sweepGoingRequests), or one a process
+// and removed the rows of an hour after it was asked (api's SweepGoingRequests), or one a process
 // of the release before deleted an hour old during a roll, whose interaction the sweep or the
 // backfill stated gone (backfillGoneRuns) - in the shape of reasoningAuthored. The row that named
 // the author went with the run, so the store's own record of the writer stands on the row side, as
@@ -335,7 +335,7 @@ func storedOwners(authors string) string {
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
-// (api's settleRelayIntent), from which the outbox records that session as well
+// (api's SettleRelayIntent), from which the outbox records that session as well
 // (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
 // keeps its state and its session id in the log whatever becomes of either, so a session only a
 // mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its
@@ -403,10 +403,9 @@ func recordedSessions(authors string) string {
 // names. The rows are a comment mention's target, a message's target and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
 // every message event recorded, the target of each mention a comment's create or edit event named,
-// and each role an answer's text named (an ask.answered event's named_targets), which no row holds. A
-// node is history and never goes, so an issue routed to one role and then re-routed to another
-// still owes the first its node and its page: issues.route names only the second, and the
-// issue's own events name both.
+// and each role an answer's text named (an ask.answered event's named_targets). A node is history
+// and never goes, so an issue routed to one role and then re-routed to another still owes the first
+// its node and its page: issues.route names only the second, and the issue's own events name both.
 //
 // It is one definition read by two: the census's role and page row side (roleNames)
 // and the backfill's role pass (backfillRoles), so the roles the backfill gives a node are

@@ -10,7 +10,7 @@ import (
 // AbsentField is absent.Field, which a route's policy names without importing asof.
 //
 // Each route of kind answers states its list on its own declaration (the AbsentFields of package
-// api's routeDecl, or of its routeRow for a /api/v2 row with a read class of its own), from the
+// api's RouteDecl, or of its routeRow for a /api/v2 row with a read class of its own), from the
 // builders and the reasons below. The lists hold the plan's list
 // "Absent fields, by route", and beside it the members that the list does not name for a field
 // the records at the cut do not give (decision 5): the delivery mode and the session of a
@@ -48,13 +48,7 @@ const (
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
-	// ReasonSessionPublication leaves out both items and total when the window contains a
-	// matching human-authored event whose published_destinations name the session's topic
-	// but whose published_at is unset or later than the cut. The outbox dates settlement,
-	// not publication to each topic (sessionanswers.ErrPublicationAtCutUnknown).
-	ReasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
-		"No event records when the outbox reached that topic."
-	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
+	reasonReplyBlock    = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		ReasonParts
 	// ReasonAnchorBlock applies to the place of an anchored block.
 	ReasonAnchorBlock = "A stored document version records the id of a typed block only. " +
@@ -67,8 +61,8 @@ const (
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
-	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
-	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
+	// A write can defer indexing to reconciliation when the index of a version takes many rows
+	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."

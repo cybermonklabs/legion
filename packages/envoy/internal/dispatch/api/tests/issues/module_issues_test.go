@@ -12,6 +12,12 @@ import (
 var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTextRead{
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
 		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership"},
+	"GET /api/v2/issues/{key}/events": {also: []string{"/api/v2/issues/$closedIssue/events"},
+		why: "the drive names an issue that stands open and was created with no reason for its components"},
+	"GET /api/v2/issues/{key}/tree": {
+		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan", "/api/v2/issues/$issue/tree?view=conversation"},
+		why:  "issue children, the Plan view and the conversation view answer their stored texts through reads of their own",
+	},
 })
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{

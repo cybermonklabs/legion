@@ -316,8 +316,8 @@ func newParentWaitRig(t *testing.T) *parentWaitRig {
 	t.Cleanup(front.Close)
 	board.acceptProofsAt(front.URL)
 	r.cfg.DispatchURL = front.URL
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Parent wait"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Parent wait"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project, map[string]string{"default_repository": liveRepo}, nil)
 	r.client = typedPlanDispatchClient(t, r.cfg)
 
 	r.p4 = createBlockersIssue(t, board.base, cfg.Project, "Other parent with its own work", "", nil)
@@ -762,7 +762,7 @@ func (g *parentWaitGrants) distinct(issue string) []string {
 // observe records the idempotency key of each admission check the daemon asks Dispatch for.
 func (g *parentWaitGrants) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if issue, ok := strings.CutPrefix(r.URL.Path, "/api/v1/issues/"); ok && r.Method == http.MethodPatch && !strings.Contains(issue, "/") {
+		if issue, ok := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); ok && r.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 			body, err := io.ReadAll(r.Body)
 			r.Body.Close()
 			if err != nil {

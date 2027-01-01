@@ -36,7 +36,7 @@ func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.GitHub.ServePullReads()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: h.Store, MergeWindowRepos: []string{mergewindowtest.Repo}, Tracer: tracer})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": "WIN", "name": "Window"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}

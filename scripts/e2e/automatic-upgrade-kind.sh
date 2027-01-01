@@ -24,9 +24,15 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part2-the-first-round-keeps-the-pod-with-unpushed-work
-  [discard-task]=part2-the-task-resumes-in-its-session-with-its-work
-  [discard-work]=part2-the-task-resumes-in-its-session-with-its-work
+  [replace-unsafe]=the-task-stays-in-its-pod-on-the-first-image
+  [discard-task]=the-task-resumes-in-its-session-with-its-unpushed-work
+  [discard-work]=the-task-resumes-in-its-session-with-its-unpushed-work
+)
+declare -A control_reason=(
+  [controller-minute]="a turn of the project's controller agreeing the upgrade's minute did not happen"
+  [replace-unsafe]="the original issue pod is absent or changed:"
+  [discard-task]="the daemon lists a different session after the upgrade:"
+  [discard-work]="the resumed task's workspace does not hold unpushed work "
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)
@@ -118,11 +124,13 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
+nats_stamp=$("$root/packages/envoy/scripts/nats-server-stamp.sh") || fail "could not read the NATS build stamp"
+mapfile -t nats_flags <<< "$nats_stamp"
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
@@ -188,6 +196,7 @@ pass
 
 run_driver() {
   local name=$1 control='' out status host
+  local -a proof_status
   [ "$name" = positive ] || control=$name
   out=$evidence/$name
   mkdir -p "$out"
@@ -214,10 +223,12 @@ run_driver() {
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
     "$driver" "$work/automatic-upgrade.test" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
     tee "$out/proof.log"
-  status=${PIPESTATUS[0]}
+  proof_status=("${PIPESTATUS[@]}")
   set -e
   docker rm -f -v "$driver" >/dev/null 2>&1 || true
   driver=
+  [ "${proof_status[1]}" -eq 0 ] || fail "could not write this run's driver output to $out/proof.log"
+  status=${proof_status[0]}
   if [ -z "$control" ]; then
     [ "$status" -eq 0 ] || fail "the driver failed (exit $status); its FAIL line is in $out/proof.log, its report in $out/report.json"
     missing=$(go_tests_passed "$out/proof.log" "$test_name") ||
@@ -225,11 +236,26 @@ run_driver() {
     note "the proof passed: $out/report.json"
     return
   fi
-  local want=${control_step[$control]} got
-  got=$(sed -n 's/^FAIL \([a-z0-9-]*\): .*/\1/p' "$out/proof.log" | head -n 1)
+  local want=${control_step[$control]} reason=${control_reason[$control]} got
+  got=$(awk '/^FAIL / { print; exit }' "$out/proof.log")
   [ "$status" -ne 0 ] || fail "the control $control ran to a pass, where it must fail at $want"
-  [ "$got" = "$want" ] || fail "the control $control failed at ${got:-none of the driver steps}, where it must fail at $want; see $out/proof.log"
-  note "the control $control failed at $want, where it must"
+  [[ "$got" == "FAIL $want: $reason"* ]] ||
+    fail "the control $control failed with ${got:-no driver failure line}, where it must fail at $want with \"$reason\"; see $out/proof.log"
+  case "$control" in
+    replace-unsafe)
+      grep -q '^   the control deleted the draining pod ' "$out/proof.log" ||
+        fail "the replace-unsafe control did not delete the original pod; see $out/proof.log"
+      ;;
+    discard-task)
+      grep -q '^   the operator asked for a fresh session, leaving session ' "$out/proof.log" ||
+        fail "the discard-task control did not observe a fresh session; see $out/proof.log"
+      ;;
+    discard-work)
+      grep -q '^   the control abandoned the local commit ' "$out/proof.log" ||
+        fail "the discard-work control did not abandon the commit; see $out/proof.log"
+      ;;
+  esac
+  note "the control $control failed as expected: $got"
 }
 
 for name in "${runs[@]}"; do

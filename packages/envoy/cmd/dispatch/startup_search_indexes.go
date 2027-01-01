@@ -27,9 +27,8 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, bo
 		slog.Error(lines.sizeFailed, "error", err)
 		return true
 	}
-	forceBackground := boot.forcesSearchIndexBackground()
-	if limit := database.LargeTableBytes(); forceBackground || size > limit {
-		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", limit, "test_hook", forceBackground)
+	if limit := database.LargeTableBytes(); boot.forcesSearchIndexBackground() || size > limit {
+		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", limit)
 		return true
 	}
 	started := time.Now()
@@ -65,8 +64,8 @@ const (
 	searchIndexesBeforeServingLine     = "dispatch: built the search indexes before serving"
 	searchIndexesBackgroundLine        = "dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"
 	searchIndexesWorkerBuildsLine      = "dispatch: search_items is too large to build the search indexes before serving; a worker process builds them in the background while this process serves"
-	searchIndexesDeferredLine          = "dispatch: the search index builds would wait behind another session's index build; building them in the background while this process serves"
-	searchIndexesWorkerDeferredLine    = "dispatch: the search index builds would wait behind another session's index build; a worker process builds them in the background while this process serves"
+	searchIndexesDeferredLine          = "dispatch: the search index builds would wait; building them in the background while this process serves"
+	searchIndexesWorkerDeferredLine    = "dispatch: the search index builds would wait; a worker process builds them in the background while this process serves"
 	searchIndexesSizeFailedLine        = "dispatch: reading the size of search_items failed; building the search indexes in the background"
 	searchIndexesWorkerSizeFailedLine  = "dispatch: reading the size of search_items failed; a worker process builds the search indexes in the background"
 	searchIndexesBuildFailedLine       = "dispatch: building the search indexes before serving failed; building them in the background"
@@ -77,7 +76,7 @@ const (
 const (
 	searchIndexesMigrateBuiltLine       = "dispatch: built the search indexes in the migrate step"
 	searchIndexesMigrateBackgroundLine  = "dispatch: search_items is too large to build the search indexes in the migrate step; the worker processes build them in the background once they are ready"
-	searchIndexesMigrateDeferredLine    = "dispatch: the search index builds would wait behind another session's index build; the worker processes build them in the background once they are ready"
+	searchIndexesMigrateDeferredLine    = "dispatch: the search index builds would wait; the worker processes build them in the background once they are ready"
 	searchIndexesMigrateReadFailedLine  = "dispatch: reading whether the search indexes are built failed in the migrate step; the worker processes build them in the background once they are ready"
 	searchIndexesMigrateSizeFailedLine  = "dispatch: reading the size of search_items in the migrate step failed; the worker processes build the search indexes in the background once they are ready"
 	searchIndexesMigrateBuildFailedLine = "dispatch: building the search indexes in the migrate step failed; the worker processes build them in the background once they are ready"
@@ -94,7 +93,7 @@ func (startup *startupState) startSearchIndexBuild() {
 		return
 	}
 	if !startup.searchIndexesInBackground {
-		go startup.clearSearchIndexFirstTries()
+		go search.ClearSearchIndexFirstTries(startup.ctx, slog.Default(), startup.database)
 		return
 	}
 	startup.runner.startJob(jobSearchIndexBuild, func() {
@@ -111,19 +110,13 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 		case err != nil:
 			slog.Error(searchIndexesReadFailedLine, "error", err)
 		case ready:
-			startup.clearSearchIndexFirstTries()
+			search.ClearSearchIndexFirstTries(startup.ctx, slog.Default(), startup.database)
 			return
 		default:
 			slog.Info(searchIndexesOnceReadyLine)
 		}
 		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
-}
-
-func (startup *startupState) clearSearchIndexFirstTries() {
-	if err := startup.database.ClearSearchIndexFirstTries(startup.ctx); err != nil && startup.ctx.Err() == nil {
-		slog.Error("dispatch: clearing settled search index first tries failed", "error", err)
-	}
 }
 
 func (startup *startupState) searchIndexBuildRetry() time.Duration {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -854,7 +855,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		backends <- tx.Conn().PgConn().PID()
+		backends <- store.BackendPID(tx)
 		if second, err = broker.Append(writeCtx, tx, issueUpdated("PP-2")); err != nil {
 			written <- err
 			return
@@ -917,7 +918,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the second write: %v", err)
 			}
-			secondPID := tx.Conn().PgConn().PID()
+			secondPID := store.BackendPID(tx)
 			written := make(chan error, 1)
 			var second model.Event
 			go func() {
@@ -1042,7 +1043,7 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 		{name: "missing owner before invalid owner", events: []model.Event{missing, badOwner}, wantError: "lock issue for event", noRows: true},
 		{name: "first encoding error queues no lock", events: []model.Event{badJSON}, wantError: "encode event payload", noLocks: true},
 		{name: "encoding error before missing owner", events: []model.Event{missingBadJSON}, wantError: "encode event payload", noLocks: true},
-		{name: "valid prefix before row database error", events: []model.Event{first, second, badRow}, callbacks: 2, wantError: "unsupported Unicode escape sequence", state: "22P05"},
+		{name: "valid prefix before row database error", events: []model.Event{first, second, badRow}, callbacks: 2, wantError: "unsupported Unicode escape sequence", state: pgerrcode.UntranslatableCharacter},
 		{name: "missing project", events: []model.Event{{ProjectKey: new("MISSING"), Type: "settings.spec_source.updated", Payload: model.SpecSourceEventPayload{}}}, wantError: "lock project for event", noRows: true},
 		{name: "missing artifact", events: []model.Event{{ArtifactID: new("00000000-0000-4000-8000-000000000099"), Type: "artifact.renamed", Payload: model.ArtifactRenamedEventPayload{}}}, wantError: "lock unlinked artifact for event", noRows: true},
 		{name: "linked artifact", events: []model.Event{{ArtifactID: new(artifactID), Type: "artifact.renamed", Payload: model.ArtifactRenamedEventPayload{}}}, wantError: "lock unlinked artifact for event", noRows: true},
@@ -1127,7 +1128,7 @@ func TestOwnerAppendsRollBackWithSurroundingWritesAndDoNotPublish(t *testing.T) 
 		batch.Queue("refuse the transaction", `select 1 / 0`)
 		return nil
 	})
-	if !store.ReadSQLState(err).Is("22012") || len(written) != 2 {
+	if !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) || len(written) != 2 {
 		t.Fatalf("write error=%v callbacks=%d, want division by zero after two callbacks", err, len(written))
 	}
 	if err := tx.Rollback(ctx); err != nil {

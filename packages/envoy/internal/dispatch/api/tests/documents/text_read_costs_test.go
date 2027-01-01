@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -409,9 +410,9 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 	r.exchanges[scopedReadVariant(read, true)] = exchanges
 	r.Serve(t, target, "", read.wantStatus(), "the warming")
 	r.coldConnections(t)
-	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	_, counts["cold"], exchanges["cold"] = r.measure(t, target, "", read.wantStatus(), "cold")
-	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	warm, warmCount, warmExchanges := r.measure(t, target, "", read.wantStatus(), "warm")
 	counts["warm"], exchanges["warm"] = warmCount, warmExchanges
 	if read.kept && !read.asOf {
@@ -501,7 +502,21 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 	}
 	closeIdle(r.pool)
-	for _, open := range []func() (*pgxpool.Pool, error){r.pool.Rooms, r.pool.RoomAppends, r.pool.Compaction, r.pool.Horizon, r.pool.DocumentChecks} {
+	for _, open := range []func() (store.SeparatePool, error){r.pool.Rooms, r.pool.DocumentChecks, r.pool.Compaction} {
+		separate, err := open()
+		if err != nil {
+			t.Fatalf("open a separate pool of the counted store: %v", err)
+		}
+		for separate.Stat().IdleConns() > 0 {
+			conn, err := separate.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("take an idle connection of a separate pool: %v", err)
+			}
+			_ = conn.Conn().Close(ctx)
+			conn.Release()
+		}
+	}
+	for _, open := range []func() (*pgxpool.Pool, error){r.pool.RoomAppends, r.pool.Horizon} {
 		separate, err := open()
 		if err != nil {
 			t.Fatalf("open a separate pool of the counted store: %v", err)
@@ -515,7 +530,7 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 		closeIdle(separate)
 	}
-	conn, err := r.pool.Acquire(ctx)
+	conn, err := r.pool.AcquireJudged(ctx)
 	if err != nil {
 		t.Fatalf("dial the counted connection: %v", err)
 	}

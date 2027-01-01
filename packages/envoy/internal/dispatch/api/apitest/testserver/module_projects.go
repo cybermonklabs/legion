@@ -9,10 +9,6 @@ import (
 )
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v1/projects/{key}/controller": {
-		Target:    "/api/v1/projects/$project/controller",
-		Statement: apitest.ProjectControllerReadStatement,
-	},
 	"GET /api/v2/projects/{key}/controller": {
 		Target:    "/api/v2/projects/$project/controller",
 		Statement: apitest.ProjectControllerReadStatement,

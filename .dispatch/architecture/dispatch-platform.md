@@ -38,6 +38,7 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/internal/dispatch/accesslog
+  - packages/envoy/internal/dispatch/httpanswer
   - packages/envoy/internal/dispatch/processes
   - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup
@@ -49,7 +50,9 @@ paths:
   - packages/envoy/internal/dispatch/platform/apiform
   - packages/envoy/internal/dispatch/platform/threadpage
   - packages/envoy/internal/dispatch/platform/ownhistory
+  - packages/envoy/internal/dispatch/platform/serverlog
   - packages/envoy/internal/dispatch/horizontest
+  - packages/envoy/internal/dispatch/pgchannels
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
   - packages/envoy/internal/dispatch/webcaps
@@ -67,6 +70,7 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_platform.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/platform.txt
+  - packages/envoy/internal/dispatch/api/tests/access/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_platform_test.go

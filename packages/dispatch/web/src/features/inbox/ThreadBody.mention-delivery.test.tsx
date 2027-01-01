@@ -97,6 +97,7 @@ function rootWith(deliveries: readonly CommentDelivery[]): Comment {
 }
 
 interface Served {
+  held?: Promise<void>;
   thread: [Comment, ...Comment[]];
 }
 
@@ -120,6 +121,7 @@ function openThread(served: Served, before?: (client: QueryClient) => void): Que
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
     spyOn(api, "getComment").mockImplementation(async () => {
       const [root, ...replies] = served.thread;
+      await served.held;
       return { comment: root, replies };
     })
   );
@@ -245,12 +247,16 @@ test("Retry in a thread sends once, and the line goes once the server says the a
   expect(retry).toHaveBeenCalledTimes(1);
   expect(retry).toHaveBeenCalledWith(ROOT, MARLIN_TARGET, "steer", keyedAttempt);
   const taken = mentionAttempt(ROOT, { attempt: 2 });
+  const reread = Promise.withResolvers<void>();
+  served.held = reread.promise;
   served.thread = [rootWith([refusedMention(ROOT), taken])];
   await act(async () => {
     answer.resolve(taken);
     await answer.promise;
   });
   await waitFor(() => expect(deliveriesOf(turnOf(ROOT))).toBeNull());
+  await act(async () => reread.resolve());
+  expect(deliveriesOf(turnOf(ROOT))).toBeNull();
   expect(retry).toHaveBeenCalledTimes(1);
 });
 
@@ -259,7 +265,9 @@ test("a Retry in a thread that fails again keeps the line with the new reason an
   const again = "refused again by the test's gate";
   const second = refusedMention(ROOT, { attempt: 2, error: again });
   const served: Served = { thread: [rootWith([refusedMention(ROOT)])] };
+  const reread = Promise.withResolvers<void>();
   const retry = spyOn(api, "createCommentDelivery").mockImplementation(async () => {
+    served.held = reread.promise;
     served.thread = [rootWith([refusedMention(ROOT), second])];
     return second;
   });
@@ -272,5 +280,7 @@ test("a Retry in a thread that fails again keeps the line with the new reason an
   expect(kept).not.toHaveTextContent(GATE_REFUSAL);
   expect(within(kept).getAllByRole("listitem")).toHaveLength(1);
   expect(within(kept).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-disabled");
+  await act(async () => reread.resolve());
+  expect(deliveriesOf(turnOf(ROOT))).toHaveTextContent(again);
   expect(retry).toHaveBeenCalledTimes(1);
 });

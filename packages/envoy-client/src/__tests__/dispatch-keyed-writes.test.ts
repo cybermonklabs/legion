@@ -407,6 +407,7 @@ describe("DispatchClient's writes", () => {
       "acceptCommentDelivery",
       "answerAsk",
       "deleteArtifact",
+      "deleteMessage",
       "followAsk",
       "reportUnsubscribeRequest",
       "reportWorkflowRun",

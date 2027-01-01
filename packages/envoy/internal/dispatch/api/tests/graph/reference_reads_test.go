@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -254,13 +255,70 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		apitest.DecodeBody[core.ErrorBodyForTest](t, none).Code != "INVALID_QUERY" {
 		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
 	}
-	past := make([]string, core.ReferenceTargetsMaxForTest+1)
+	past := make([]string, graphkit.ReferenceTargetsMaxForTest+1)
 	for index := range past {
 		past[index] = summary
 	}
 	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf("v1", past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
 		apitest.DecodeBody[core.ErrorBodyForTest](t, over).Code != "CAP_EXCEEDED" {
 		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
+	}
+}
+
+func TestAReadOfSeveralRecordsNamesTheRoutesOfItsReadsOnItsLine(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+	first := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "The first comment of the request.")
+	second := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "The second comment of the request.")
+	reads := []string{
+		"/api/v1/comments/" + first.ID,
+		"/api/v2/comments/" + first.ID,
+		"/api/v1/no-such-route/" + issue.Key + "?marker=of-the-query",
+		"/api/v1/comments/" + second.ID,
+	}
+	lineOf := func(target, route string) (string, *httptest.ResponseRecorder) {
+		before := len(apitest.AccessLines(t, logged))
+		response := testserver.ListRead(t, handler, target, apitest.ListReadOptions{})
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s answered status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return apitest.RequestLineSince(t, logged, before, http.MethodGet, route), response
+	}
+	for _, outer := range []struct {
+		version  string
+		page     string
+		statuses []int
+		routes   string
+	}{
+		{"v1", "", []int{http.StatusOK, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=2,unmatched=2"},
+		{"v2", "", []int{http.StatusOK, http.StatusOK, http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1"},
+		{"v2", "&limit=2&offset=2", []int{http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=1,unmatched=1"},
+	} {
+		line, response := lineOf(apitest.ReferenceReadsOf(outer.version, reads...)+outer.page, "/api/"+outer.version+"/reference-reads")
+		var statuses []int
+		for _, member := range apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response).Items {
+			statuses = append(statuses, member.Status)
+		}
+		if !slices.Equal(statuses, outer.statuses) {
+			t.Errorf("%s%s: the reads answered %v, want %v: %s", outer.version, outer.page, statuses, outer.statuses, response.Body.String())
+		}
+		if named := apitest.MembersNamed(line, "member_routes"); !slices.Equal(named, []string{outer.routes}) {
+			t.Errorf("%s%s: the line names member_routes %q, want %q once: %s", outer.version, outer.page, named, outer.routes, line)
+		}
+		for _, sent := range []string{first.ID, second.ID, issue.Key, "no-such-route", "marker", "of-the-query"} {
+			if strings.Contains(line, sent) {
+				t.Errorf("%s%s: the line holds %q, text of the request: %s", outer.version, outer.page, sent, line)
+			}
+		}
+	}
+	if line, _ := lineOf(reads[0], "/api/v1/comments/{id}"); len(apitest.MembersNamed(line, "member_routes")) != 0 {
+		t.Errorf("the line of a read sent alone names member_routes: %s", line)
 	}
 }
 
@@ -320,7 +378,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: graphkit.ReferenceTargetsMaxForTest, Max: graphkit.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -467,7 +525,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		})
 		(*api.ServerReferenceReadsForTest(s)) = mux
 		row := testserver.MadeUpRow()
-		row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+		row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: graphkit.ReferenceTargetsMaxForTest, Max: graphkit.ReferenceTargetsMaxForTest}
 		route := testserver.MadeUpV2Route(row)
 		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 			decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -497,8 +555,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 		} else {
 			member, ok := recovered.(*graph.MemberPanicForTest)
-			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/panics" || graph.MemberPanicValueForTest(member) != panicked {
-				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
+			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/{id}" || graph.MemberPanicValueForTest(member) != panicked {
+				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/{id}", c.aborts, recovered)
 			}
 			message := member.Error()
 			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
@@ -564,7 +622,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: graphkit.ReferenceTargetsMaxForTest, Max: graphkit.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-of-the-reads")
@@ -599,7 +657,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	if len(members) != 1 {
 		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
 	}
-	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy", "status=503",
+	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/{id}", "status=503",
 		"member_of=/api/v2/reference-reads")
 	if _, err := strconv.ParseInt(accesslogtest.Field(members[0], "elapsed_ms"), 10, 64); err != nil {
 		t.Errorf("member line %q carries no elapsed_ms: %v", members[0], err)

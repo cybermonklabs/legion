@@ -21,7 +21,7 @@ func TestSourceRuleGrantedDestinationsReachOnlyTheirStoredReader(t *testing.T) {
 		Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}},
 	}})
 	rig := newRelayRigUnownedOn(t, sourceRuleClient(t, server.AdminURL, true), server.AdminURL, relayPauseFirst, relayPauseMax)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sid, other, follower = "ses_source_destination", "ses_source_other_holder", "ses_source_other_follower"
 	const team, followed = "notifications.team.source-destination", "notifications.team.source-other"
 	reader := startSessionStandIn(t, rig.url, sid, answerDone)
@@ -125,7 +125,7 @@ func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
 	record := func(source, topic string) contracts.Envelope {
 		item := listenerTestEnvelope(topic, "private-record-"+id.New())
 		item.Source = source
-		item.Payload = payloadJSON(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}))
+		item.Payload = payloadOf(t, dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "private"}, topic, ""))
 		return item
 	}
 	var genuine []contracts.Envelope

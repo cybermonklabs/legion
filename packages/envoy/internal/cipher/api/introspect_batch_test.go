@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -141,7 +142,7 @@ func (b *batchBroker) mint(t *testing.T, session, person string, change func(*oa
 	if change != nil {
 		change(&grant)
 	}
-	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), grant, "batch-test-key")
+	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, b.sessions, grant), "batch-test-key")
 	if err != nil {
 		t.Fatalf("mint fixture token: %v", err)
 	}
@@ -432,14 +433,20 @@ func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 		}
 	}
 	statements := b.trace.take()
-	standing := 0
+	standing, holders := 0, 0
 	for _, sql := range statements {
+		if strings.Contains(sql, "from oauth_session_bindings") {
+			holders++
+		}
 		if strings.Contains(sql, "from person_standing") {
 			standing++
 		}
 	}
 	if standing != 1 {
 		t.Fatalf("one canonical person caused %d standing reads, want one Gate.Decide", standing)
+	}
+	if holders != 1 {
+		t.Fatalf("the holders of the batch's session names took %d statements, want one for all of them", holders)
 	}
 	state := tokenStateStatements(statements)
 	if len(state) != 1 || !strings.Contains(state[0], "unnest($1::text[])") || !strings.Contains(state[0], "with ordinality") ||

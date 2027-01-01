@@ -271,7 +271,7 @@ func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testin
 	text := readMigrationText(t, name)
 	ran := make(chan error, 1)
 	go func() { ran <- runDownFile(ctx, conn, name, text) }()
-	if err, early := awaitBlockedBy(t, store, holder.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+	if err, early := awaitBlockedBy(t, store, BackendPID(holder), conn.PgConn().PID(), ran); early {
 		t.Fatalf("rollback answered before reaching its unlocked comparison: %v", err)
 	}
 	if restored := versionTriggersFunction(t, ctx, store); restored != working {
@@ -398,7 +398,7 @@ func TestTheSpecTriggersDownFileReadsAgainAfterWaitingForAnIssue(t *testing.T) {
 			}
 			ran := make(chan error, 1)
 			go func() { ran <- runDownFile(ctx, conn, name, patient) }()
-			if err, early := awaitBlockedBy(t, store, writer.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+			if err, early := awaitBlockedBy(t, store, BackendPID(writer), conn.PgConn().PID(), ran); early {
 				t.Fatalf("rollback answered before waiting for the stale issue: %v", err)
 			}
 			if edit == "title" {
@@ -640,7 +640,7 @@ func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing
 	ran := make(chan error, 1)
 	text := readMigrationText(t, downCommitsInItsDo)
 	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
-	if err, early := awaitBlockedBy(t, store, gate.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+	if err, early := awaitBlockedBy(t, store, BackendPID(gate), conn.PgConn().PID(), ran); early {
 		t.Fatalf("the down file answered before it went on past the locked issue: %v", err)
 	}
 	if err := writer.Rollback(ctx); err != nil {

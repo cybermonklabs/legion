@@ -22,9 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
+
+const openAPICacheControl = "max-age=300"
 
 var routeCacheControls = map[string]string{}
 
@@ -70,7 +73,7 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	ownValidator := routesWithTheirOwnValidator[name]
 	for index, answer := range []*httptest.ResponseRecorder{plain, gzipped} {
 		wantCacheControl := cmp.Or(routeCacheControls[name], api.TaggedAnswerCacheControlForTest)
-		if name == "GET /api/v2/openapi" && answer.Header().Get(callerheadertest.Header) != "" {
+		if wantCacheControl == openAPICacheControl && answer.Header().Get(callerheadertest.Header) != "" {
 			wantCacheControl = api.TaggedAnswerCacheControlForTest
 		}
 		tag := answer.Header().Get("ETag")
@@ -354,7 +357,7 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	for _, row := range []core.RouteRowForTest{ownTag, ownCacheControl} {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			if !core.ApiRouteTagsItsAnswersForTest(route) {
 				t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 			}
@@ -401,7 +404,7 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 		core.WriteErrorForTest(w, r, apicode.InternalError, "internal server error")
 	}
 	mux := http.NewServeMux()
-	for _, route := range api.MountRowForTest(failing) {
+	for _, route := range requestkit.MountRowForTest(failing) {
 		if !core.ApiRouteTagsItsAnswersForTest(route) {
 			t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 		}

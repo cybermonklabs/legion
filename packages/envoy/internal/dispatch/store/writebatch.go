@@ -15,6 +15,8 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 	locks  queuedLocks
+	owners []Owner
+	rows   []*pgx.QueuedQuery
 
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
@@ -74,6 +76,14 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	queued := Queued{query: b.batch.Queue(sql, args...), what: what}
 	b.builds = append(b.builds, nil)
 	queued.Exec(nil)
+	return queued
+}
+
+// QueueLockRows queues sql, a statement that ends with the clause of its row lock (for update, for
+// share). Sent while BeginInTurn opens its transaction, the statement only tries, as LockRows does.
+func (b *WriteBatch) QueueLockRows(what, sql string, args ...any) Queued {
+	queued := b.Queue(what, sql, args...)
+	b.rows = append(b.rows, queued.query)
 	return queued
 }
 
@@ -149,6 +159,25 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	owners, rows := b.owners, b.rows
+	b.owners, b.rows = nil, nil
+	turn := openingTurn(tx)
+	if turn == nil {
+		return b.send(ctx, tx)
+	}
+	if err := LockOwners(ctx, tx, owners...); err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return b.send(ctx, tx)
+	}
+	for _, row := range rows {
+		row.SQL += onlyTried
+	}
+	return turn.tryRows(func() error { return b.send(ctx, tx) })
+}
+
+func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 	b.locks.sent(tx)
 	last := b.last
 	b.last = nil

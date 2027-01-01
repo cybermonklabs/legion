@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,15 +50,19 @@ func TestTheKeyFillKnowsEachTriggerThatOnlyAServerInstalls(t *testing.T) {
 	}})
 	process.waitHealthy(t)
 	testwait.Eventually(t, "a maintenance pass of the server to end with its triggers installed", func() bool {
-		_, installed, err := store.EmbeddingsWriteCountsTriggersInstalled(context.Background(), database.Pool)
+		var triggers []string
 		var left int
-		if err == nil {
-			err = database.Pool.QueryRow(context.Background(), `select count(*) from embeddings_write_counts where at < now() - interval '35 days'`).Scan(&left)
-		}
-		if err != nil {
+		if err := database.Pool.QueryRow(context.Background(), `select
+			(select coalesce(array_agg(coalesce(obj_description(oid, 'pg_trigger'), '')), '{}') from pg_trigger
+				where tgrelid = 'public.embeddings'::regclass and starts_with(tgname::text, 'embeddings_write_counts_')),
+			(select count(*) from embeddings_write_counts where at < now() - interval '35 days')`).Scan(&triggers, &left); err != nil {
 			t.Fatalf("read what the maintenance pass did: %v", err)
 		}
-		return installed && left == 0
+		if left != 0 || len(triggers) != 3 || triggers[0] != triggers[1] || triggers[0] != triggers[2] {
+			return false
+		}
+		_, err := time.Parse(time.RFC3339Nano, triggers[0])
+		return err == nil
 	})
 
 	installed := triggersByTable(t, database)

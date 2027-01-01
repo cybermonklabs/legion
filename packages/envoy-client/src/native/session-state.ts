@@ -79,6 +79,7 @@ export type SessionEvent =
         | "no-rights"
         | "beat"
         | "presence-ended"
+        | "roles-ended"
         | "signed-in-again";
     }
   | {
@@ -108,7 +109,11 @@ export type SessionEvent =
       readonly fence: HeartbeatFence;
       readonly mail?: HeartbeatMail;
     }
-  | { readonly kind: "close" | "end"; readonly withinMs: number };
+  | {
+      readonly kind: "close" | "end";
+      readonly withinMs: number;
+      readonly awaitsRoles?: true;
+    };
 
 export type SessionAct =
   | { readonly kind: "call"; readonly call: number; readonly request: SessionRequest }
@@ -211,10 +216,15 @@ export interface Session {
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
   /**
-   * @internal The answered lists in a row that named removals in `saved`, and the newest notice of the last of them. Their
-   * pause holds back a list that goes for newer notices alone.
+   * @internal The answered lists in a row that named removals in `saved`, the newest notice of them, and the topics whose
+   * removal a `stored` has left standing. Their pause holds back a list that goes for newer notices or for such a topic alone.
    */
-  readonly confirming: { readonly tries: number; readonly newest: number; readonly pace?: Pace };
+  readonly confirming: {
+    readonly tries: number;
+    readonly newest: number;
+    readonly again?: ReadonlySet<string>;
+    readonly pace?: Pace;
+  };
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -222,6 +232,7 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
+    readonly awaitsRoles?: boolean;
     readonly listId?: string;
   };
   readonly ready: boolean;

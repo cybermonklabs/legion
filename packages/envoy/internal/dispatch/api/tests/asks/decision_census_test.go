@@ -202,7 +202,7 @@ func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
 	if graphstore.AddressFits(refKey) {
 		t.Fatalf("the document's ref_key fits the store's bound, so this proves nothing")
 	}
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
 		"question": "Keep the document's long name?",
 	}, "bob")
 	if asked.Code != http.StatusCreated {

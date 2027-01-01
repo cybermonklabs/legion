@@ -8,7 +8,8 @@ import {
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
-import { heldAfterSearchTimeout } from "./query-client";
+import { heldAfterSearchTimeout, keepingUnanswered } from "./query-client";
+import { backgroundRead, type ReadContext, readContext, readingAs } from "./read-purpose";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
  *  by events. */
@@ -109,6 +110,7 @@ interface SchedulerState {
   readonly started: Map<string, number>;
   readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
+  readonly asked: Map<string, ReadContext>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
@@ -141,6 +143,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     return existing;
   }
   const state: SchedulerState = {
+    asked: new Map(),
     deferred: new Map(),
     inboxTimer: undefined,
     owed: new Map(),
@@ -265,12 +268,14 @@ export function ownQuery(
   const owners = state.owners.get(hash) ?? new Set<() => void>();
   state.owners.set(hash, owners);
   // A listener of this hold's own, so two holds that pass one function stay two.
-  const listener = () => onRefresh();
+  const listener = () => readingAs(backgroundRead(), onRefresh);
   owners.add(listener);
   return {
     read: () => {
       const requestedAt = Date.now();
       state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
+      const context = readContext(queryClient.getQueryData(queryKey) === undefined);
+      if (context.purpose !== "background") state.asked.set(hash, context);
       drive(state, queryClient, hash);
     },
     stop: () => {
@@ -356,8 +361,15 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     driveAfter(state, queryClient, hash, wait);
     return;
   }
-  forgive(state, hash);
-  void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  fetchOwed(state, query);
+}
+
+function fetchOwed(state: SchedulerState, query: Query): void {
+  const context = state.asked.get(query.queryHash) ?? backgroundRead();
+  forgive(state, query.queryHash);
+  readingAs(context, () => {
+    void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  });
 }
 
 /** Inbox asks and threads share one HTTP read when their queries start together. Collect the
@@ -393,8 +405,7 @@ function scheduleInboxRefresh(state: SchedulerState, queryClient: QueryClient, d
     }
     for (const query of ready) {
       if (cache.get(query.queryHash) === query && canRefresh(state, query)) {
-        forgive(state, query.queryHash);
-        void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+        fetchOwed(state, query);
       }
     }
   }, delay);
@@ -423,6 +434,7 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
  *  fetch. */
 function forgive(state: SchedulerState, hash: string): void {
   state.owed.delete(hash);
+  state.asked.delete(hash);
   if (state.owed.size === 0 && state.unhold !== undefined) {
     state.unhold();
     state.unhold = undefined;
@@ -532,7 +544,18 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   for (const query of accepted) {
     if (discard.has(query)) {
       state.deferred.delete(query.queryHash);
-      query.reset();
+      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
+      void query.cancel({ silent: true });
+      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
+      keepingUnanswered(query, () =>
+        query.setState({
+          ...query.resetState,
+          data: undefined,
+          dataUpdateCount,
+          dataUpdatedAt: 0,
+          status: "pending",
+        })
+      );
     }
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);

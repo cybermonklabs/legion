@@ -101,11 +101,11 @@ func requireThroughToken(t *testing.T, what string, row doneRow, session, name s
 
 func browserAnswer(t *testing.T, handler http.Handler, askID, login, selected string, replaces *time.Time) {
 	t.Helper()
-	body := map[string]any{"selected": []string{selected}}
+	body := map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{selected}}
 	if replaces != nil {
 		body["expected_answer_at"] = replaces.UTC().Format(time.RFC3339Nano)
 	}
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", body, login); answered.Code != http.StatusOK {
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", body, login); answered.Code != http.StatusOK {
 		t.Fatalf("%s answers ask %s in the browser: status=%d body=%s", login, askID, answered.Code, answered.Body.String())
 	}
 }

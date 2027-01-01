@@ -3,12 +3,12 @@
 # must fail: TestALaterWholeListTakesNoOldTopic/reason_saved
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -281,7 +281,7 @@
- 		return ListDecision{Status: "list_too_large"}
+@@ -280,7 +280,7 @@
+ 	said := make(map[string]bool)
+ 	if f.Current != nil {
+ 		for _, v := range f.Current.TakenOff {
+-			said[v.Topic] = current != nil || saved[v.Topic]
++			said[v.Topic] = current != nil
+ 		}
  	}
- 	reasonSaid := func(topic string) bool {
--		return f.Current != nil && (current != nil || slices.Contains(r.Saved, topic)) && slices.ContainsFunc(f.Current.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
-+		return f.Current != nil && current != nil && slices.ContainsFunc(f.Current.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
- 	}
- 	if !f.FirstAfterMove && !nameOldTopics(&out, old, verdicts, reasonSaid) {
- 		return ListDecision{Status: "unavailable"}
+ 	if !f.FirstAfterMove && !nameOldTopics(&out, old, verdictOn, said) {

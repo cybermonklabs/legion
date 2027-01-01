@@ -12,6 +12,7 @@ package visible
 
 import (
 	"bytes"
+	"errors"
 	"slices"
 	"strings"
 
@@ -114,8 +115,10 @@ type ListState uint8
 const (
 	// ListUnread means that no reading is young enough to count. The session's own projects still count.
 	ListUnread ListState = iota
-	// ListPartial means that the list answers without its key synced. That is the sign of a new or a
-	// restored store, so no copy that speaks of a project goes out, not even of the session's own.
+	// ListPartial means that the list answers but does not count as whole: its key synced is missing, or
+	// the stored header of synced or of a delete does not show that Dispatch wrote it. The first is the
+	// sign of a new or a restored store and the second of an older Dispatch, so no copy that speaks of a
+	// project goes out, not even of the session's own.
 	ListPartial
 	// ListAbsent means that no list was ever written. No project counts as private then, but a message of
 	// Slack waits, since a channel of a private project cannot be told from another.
@@ -299,7 +302,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	}
 	var event *eventFacts
 	if text.Event != nil {
-		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
+		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(frameprojects.Reader{Session: reader.Session, Replaced: reader.Replaced}), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
 			shown, err := copyrules.Cut(text, by)
 			if shown == nil {
 				return text.Data, false, err
@@ -318,9 +321,11 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 //
 // Private is what Copy.PrivateName returned, and nil for a copy without a private name.
 //
-// Projects are those of the copy's subjects and text, and ProjectErr says why they could not be read. A
+// Projects are those of the copy's subjects and text, with those that protect the item of a Dispatch event
+// (frameprojects.Text.Protected), and ProjectErr says why they could not be read. A
 // refusal of copyrules.ReadStoredFrame counts there as any other error, so a full member's record is Whole
 // for it where no project is private. Judge withholds such a message always, so a caller keeps no record of one.
+// The record of a message with frameprojects.ErrProtectedProjectsUnread is Withheld from everybody, as the message is.
 // MentionedProjects are the other projects that the text speaks of. MentionErr is an error found while
 // reading mentions with every project visible, not one found only when hiding a mention.
 //
@@ -328,8 +333,9 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 // event names another session, an item or a quote whose project it does not tell, or a list that was cut
 // short. Quote is true where such a quote is among them, and then the record waits for unread rights too.
 // Results are the projects that the results of a check were recorded in, and ResultErr says why the event cannot be shown
-// without one of them. Undelivered are the projects of the event that a notice says reached no session. In
-// both lists a project that the event does not tell stands as "", and the event's own project is left out.
+// without one of them. Undelivered are the projects of the event that a notice says reached no session, and those
+// that the role's name gives in an event of what became of a delivery to a role. In both lists a project that the
+// event does not tell stands as "", and the event's own project is left out.
 //
 // OriginFamily is that of the copy. A record without it can be one of Slack's, so it waits as one. It does not
 // count beside Private: the project of the name decides, and the record does not wait as one of Slack.
@@ -351,7 +357,8 @@ type RecordedFacts struct {
 //
 // The record does not say whether a mention that has to be hidden can be cut out, so it counts as one that can.
 // A record that names projects is judged by them alone, also where the event is GitHub's.
-// An event of no project, as a person's direct message is, is judged by its mentions and by what it asks.
+// An event of no project, as a person's direct message is that no project protects, is judged by its mentions
+// and by what it asks.
 // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
 // GitHub or Slack event. Like the copy, a record of Slack waits until the list of private projects is whole.
 func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
@@ -395,6 +402,9 @@ type eventFacts struct {
 func judge(reader Reader, private PrivateList, worst sight, named []string, readErr error, event *eventFacts) Verdict {
 	if !reader.ScopeOpensMail {
 		return Verdict{Answer: Withheld}
+	}
+	if errors.Is(readErr, frameprojects.ErrProtectedProjectsUnread) {
+		return Verdict{Answer: Withheld, Err: readErr}
 	}
 	switch max(worst, reader.projectSight(private, named, readErr)) {
 	case hidden:

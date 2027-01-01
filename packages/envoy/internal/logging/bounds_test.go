@@ -65,6 +65,8 @@ func TestALineHoldsABoundedMaskedPartOfALongValue(t *testing.T) {
 		"a list of short texts":    {slices.Repeat([]string{short}, 10_000), append(slices.Repeat([]any{short}, listed), fmt.Sprintf("… and %d more", 10_000-listed))},
 		"a list of long texts":     {slices.Repeat([]string{text}, 4), []any{kept, kept, kept, "… and 1 more"}},
 		"a list of one long entry": {[]string{strings.Repeat("\x00", textBytes), "b"}, []any{"… and 2 more"}},
+		"a list of ampersands":     {[]string{strings.Repeat("&", 3000), "b"}, []any{strings.Repeat("&", 3000), "b"}},
+		"a type of ampersands":     {[]row{{strings.Repeat("&", 3000)}, {strings.Repeat("<", 3000)}}, []any{map[string]any{"Topic": strings.Repeat("&", 3000)}, map[string]any{"Topic": strings.Repeat("<", 3000)}}},
 		"a list of nothing":        {slices.Repeat([]string{""}, 1<<20), append(slices.Repeat([]any{""}, listBytes/len(`"",`)), fmt.Sprintf("… and %d more", 1<<20-listBytes/len(`"",`)))},
 		"an empty list":            {[]string{}, []any{}},
 		"no list":                  {[]string(nil), nil},

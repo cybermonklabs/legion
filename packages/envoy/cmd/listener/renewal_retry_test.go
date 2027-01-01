@@ -162,7 +162,7 @@ func TestARegistrationMadeAgainAfterAPlannedRenewalIsJudgedByTheRecordItReadsAga
 		t.Fatalf("delete the session's known-session record: %v", err)
 	}
 	entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: sessionID, Projects: []string{}, BrokerToken: true, AdmissionToken: othersToken}
-	if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
 		t.Fatalf("store the entry of %s's registration without a key: %v", other, err)
 	}
 	if !natscred.Renew(testwait.Context(t), client.Connection()) {

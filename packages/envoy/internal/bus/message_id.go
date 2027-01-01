@@ -14,6 +14,8 @@ import (
 
 const storageIDPrefix = "envoy.storage.v1."
 
+const messageStorageKind = "envelope"
+
 type physicalMessageID string
 
 func (c *Client) storageID(kind, logical string) physicalMessageID {

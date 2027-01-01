@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
@@ -39,11 +40,11 @@ func TestAnswerAskChangesTheCurrentAnswerAndRecordsHistory(t *testing.T) {
 		t.Fatalf("changed answer = %#v, want current Hold answer after the first", changed)
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+ask.ID+"?include=thread", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read changed ask: status=%d body=%s", read.Code, read.Body.String())
 	}
-	history := apitest.DecodeBody[apitest.AnswerHistoryRead](t, read)
+	history := apitest.DecodeBody[displaymodel.AskV2](t, read).Thread
 	if len(history.Answers) != 2 || history.Answers[0].At != first.Answer.At || history.Answers[0].Selected[0] != "Ship" || history.Answers[1].At != changed.Answer.At || history.Answers[1].Selected[0] != "Hold" {
 		t.Fatalf("answer history = %#v, want first Ship then changed Hold", history.Answers)
 	}
@@ -90,19 +91,19 @@ func TestAnswerAskChangeUsesTheCurrentAnswerAsCompareAndSet(t *testing.T) {
 	}
 	currentAt := apiform.Timestamp(current.Answer.At)
 
-	if staleChange := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "expected_answer_at": stale,
+	if staleChange := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}, "expected_answer_at": stale,
 	}, "alice"); staleChange.Code != http.StatusConflict || !strings.Contains(staleChange.Body.String(), `"code":"ASK_ANSWER_CHANGED"`) {
 		t.Fatalf("stale answer change: status=%d body=%s", staleChange.Code, staleChange.Body.String())
 	}
-	if otherAnswerer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "expected_answer_at": currentAt,
+	if otherAnswerer := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}, "expected_answer_at": currentAt,
 	}, "bob"); otherAnswerer.Code != http.StatusForbidden || !strings.Contains(otherAnswerer.Body.String(), `"code":"NOT_ANSWERER"`) {
 		t.Fatalf("other answerer change: status=%d body=%s", otherAnswerer.Code, otherAnswerer.Body.String())
 	}
-	if absent := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"},
-	}, "alice"); absent.Code != http.StatusConflict || !strings.Contains(absent.Body.String(), `"code":"ASK_CLOSED"`) {
+	if absent := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"},
+	}, "alice"); absent.Code != http.StatusConflict || !strings.Contains(absent.Body.String(), `"code":"ASK_ANSWERED"`) {
 		t.Fatalf("answer without replacement timestamp: status=%d body=%s", absent.Code, absent.Body.String())
 	}
 }
@@ -112,19 +113,19 @@ func TestAnswerAskChangeRefusesClosedAndApprovalAsks(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answer change refusals", "A spec")
 	open := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+open.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "expected_answer_at": time.Now().UTC().Format(time.RFC3339Nano),
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+open.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}, "expected_answer_at": time.Now().UTC().Format(time.RFC3339Nano),
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ASK_ANSWER_CHANGED"`) {
 		t.Fatalf("replace open ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 	resolved := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "No longer needed", "actor": apitest.SessionActor(),
+	if response := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+resolved.ID+"/state", map[string]any{
+		"state": "resolved", "reason": "No longer needed", "actor": apitest.SessionActor(),
 	}); response.Code != http.StatusOK {
 		t.Fatalf("resolve ask: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolved.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "expected_answer_at": time.Now().UTC().Format(time.RFC3339Nano),
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+resolved.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}, "expected_answer_at": time.Now().UTC().Format(time.RFC3339Nano),
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ASK_RESOLVED"`) {
 		t.Fatalf("replace resolved ask: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -141,8 +142,8 @@ func TestAnswerAskChangeRefusesClosedAndApprovalAsks(t *testing.T) {
 		t.Fatal("approval answer is missing")
 	}
 	approvalAt := apiform.Timestamp(answered.Answer.At)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approval.ID+"/answer", map[string]any{
-		"selected": []string{"Approve"}, "expected_answer_at": approvalAt,
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+approval.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Approve"}, "text": "Approved again.", "expected_answer_at": approvalAt,
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ASK_APPROVAL_REVIEW"`) {
 		t.Fatalf("replace approval: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -153,7 +154,8 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 	handler, database := testserver.BlockAskHandler(t)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Restored history", "decision", apitest.TransportAsk, "Which transport?")
 	before := testserver.ReadBlockAsk(t, handler, askID)
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state":              "answered",
 		"selected":           []string{"REST"},
 		"expected_edited_at": before.EditedAt,
 	}, "alice")
@@ -183,20 +185,21 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 	}
 	apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "history-after-restore")
 
-	read := apitest.DecodeBody[apitest.AnswerHistoryRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice"))
-	if len(read.Answers) != 1 || read.Answers[0].User != "alice" || read.Answers[0].Selected[0] != "REST" {
-		t.Fatalf("restored answer history = %#v, want Alice's one answer", read.Answers)
+	read := apitest.DecodeBody[displaymodel.AskV2](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil, "alice"))
+	if answers := read.Thread.Answers; len(answers) != 1 || answers[0].User != "alice" || answers[0].Selected[0] != "REST" {
+		t.Fatalf("restored answer history = %#v, want Alice's one answer", answers)
 	}
-	currentAt := apiform.Timestamp(read.Answers[0].At)
-	changed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+	currentAt := apiform.Timestamp(read.Thread.Answers[0].At)
+	changed := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state":              "answered",
 		"selected":           []string{"gRPC"},
-		"expected_edited_at": read.Ask.EditedAt,
+		"expected_edited_at": read.EditedAt,
 		"expected_answer_at": currentAt,
 	}, "alice")
 	if changed.Code != http.StatusOK {
 		t.Fatalf("change restored answer: status=%d body=%s", changed.Code, changed.Body.String())
 	}
-	history := apitest.DecodeBody[apitest.AnswerHistoryRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice"))
+	history := apitest.DecodeBody[displaymodel.AskV2](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil, "alice")).Thread
 	if len(history.Answers) != 2 || history.Answers[0].Selected[0] != "REST" || history.Answers[1].Selected[0] != "gRPC" {
 		t.Fatalf("changed restored history = %#v, want REST then gRPC", history.Answers)
 	}
@@ -207,15 +210,15 @@ func TestAnswerAskChangeStillRequiresTheReviewedQuestionRevision(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Question revision", "A spec")
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+ask.ID, map[string]any{
 		"question": "Should we ship today?", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	current := apitest.DecodeBody[model.Ask](t, edited)
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "expected_edited_at": current.EditedAt,
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "selected": []string{"Ship"}, "expected_edited_at": current.EditedAt,
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer edited ask: status=%d body=%s", answered.Code, answered.Body.String())
@@ -224,7 +227,8 @@ func TestAnswerAskChangeStillRequiresTheReviewedQuestionRevision(t *testing.T) {
 	if first.Answer == nil {
 		t.Fatal("answer is missing")
 	}
-	if stale := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+	if stale := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state":              "answered",
 		"selected":           []string{"Hold"},
 		"expected_edited_at": nil,
 		"expected_answer_at": apiform.Timestamp(first.Answer.At),

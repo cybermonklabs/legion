@@ -57,18 +57,26 @@ func inboxReplyMatchQuery(source, mark string) string {
 
 var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "replied_at")
 
+const agentVisibility = `(select arg from agent_visibility)`
+
+func agentVisibilityOf(credential string) string {
+	return `,
+	agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
+}
+
 func inboxAgentRootsQuery(roots, replies, match string) string {
-	return roots + `
-	select r.root_id::text, agent.session_id, ` + replies + `, ` + inboxAgentNewestReply +
-		inboxsql.MyAgentRootsWithFacts + `
-	where ` + match + `
-	order by r.root_id`
+	return roots + agentVisibilityOf("$5") + `,
+	matched as materialized (
+		select r.root_id, agent.session_id, ` + replies + ` as replies, ` + inboxAgentNewestReply + ` as newest` +
+		inboxsql.MyAgentRootsWithFacts(agentVisibility) + `
+		where ` + match + `
+	)
+	select root_id::text, session_id, replies, newest from matched
+	order by root_id`
 }
 
 func inboxSeenAgentRootsQuery(roots, replies, match string) string {
-	return inboxAgentRootsQuery(roots+`,
-	agent_visibility as materialized (select `+access.ResolveArgumentSQL("$5")+` as arg)`,
-		replies, match+` and `+agentRootSeen("r.root_id", "(select arg from agent_visibility)"))
+	return inboxAgentRootsQuery(roots, replies, match+` and `+agentRootSeen("r.root_id", agentVisibility))
 }
 
 func agentRootSeen(root, viewer string) string {
@@ -83,7 +91,7 @@ const (
 )
 
 var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
-	inboxsql.MyAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+	inboxsql.MyAgentUnreadRoots(""), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 const inboxReadLockThreads = `
 	select 1 from user_threads
@@ -220,7 +228,7 @@ func (s *Server) markInboxReadUnder(
 // has committed.
 //
 // This comment is where the Inbox's read-mark lock order is written down. putThreadRead
-// (api/replies.go), the dismiss route (api/inbox_dismiss.go), the lock statements above and the
+// (api/inbox/replies.go), the dismiss route (api/inbox/inbox_dismiss.go), the lock statements above and the
 // race tests point here rather than saying it again.
 //
 // The order is the person's marks lock, then owner, then the root of every Agent thread a
@@ -228,7 +236,7 @@ func (s *Server) markInboxReadUnder(
 // project its events name.
 // Mark all read takes neither step 2 nor step 4 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (createStoredMessage, own_dismiss.go).
+// writes the individual reply read marks and no dismissal (core.CreateStoredMessage, api/core/own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks
@@ -237,16 +245,16 @@ func (s *Server) markInboxReadUnder(
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
 //  2. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
-//     ascending id order (inboxDismissLockAgentRoots, api/inbox_dismiss.go), which the version
+//     ascending id order (inboxDismissLockAgentRoots, api/inbox/inbox_dismiss.go), which the version
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark;
 //  3. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
 //  4. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
-//     message_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
+//     message_id order (inboxDismissLockAgentThreads, api/inbox/inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
 //  5. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
-//     order, which the same statement deletes (pruneAgentReplies, api/state.go); the other
+//     order, which the same statement deletes (pruneAgentReplies, api/inbox/state.go); the other
 //     writer of that table, putUserAgentState, takes them in that order too;
 //  6. the project of every row that update moved, through LockOwners, in sorted key order and
 //     before the first append.
@@ -264,7 +272,7 @@ func (s *Server) markInboxReadUnder(
 // PUT /api/v1/me/threads/{id}/read is ordered against this transaction by the owner alone, as an
 // ordinary writer is (below), and not by this list: it takes its one thread's owner lock
 // exclusively and then, before its own update, the project its event names (putThreadRead,
-// api/replies.go), which is steps 3 and 6 in the opposite order. The two never cross on it,
+// api/inbox/replies.go), which is steps 3 and 6 in the opposite order. The two never cross on it,
 // because this transaction holds a caller's row only while it holds that row's owner in shared
 // mode, and that exclusive lock conflicts with the shared one: whichever of the two reaches the
 // owner second waits there holding neither the row nor the project. A shared lock there would
@@ -325,9 +333,9 @@ func (s *Server) markInboxReadUnder(
 //  5. a writer under the revision fence (R23 of this change: the version write, the
 //     block index reconciliation tick and the backfill) takes the document's owner lock, through
 //     lockArtifactOwner or events.LockOwnerRows, then the document's document_block_versions row
-//     `for no key update` (indexOwedDocument, refs' queueStand, graphcensus's
-//     lockBlockDocuments, and a document settlement's lockSettlementFence, which takes it before
-//     the asks the settlement opens are followed), before it writes a node, a tuple or a
+//     `for no key update` (refs' queueStand, graphcensus's lockBlockDocuments, and
+//     lockSettlementFence in the block index's pass and in a document settlement, which takes it
+//     before the asks the settlement opens are followed), before it writes a node, a tuple or a
 //     projection row, so two passes over one document queue at the fence and the one that loses
 //     it has written nothing.
 //
@@ -349,7 +357,7 @@ func (s *Server) markInboxReadUnder(
 // prevented_by - the pointer route's append and retarget, the risk route and the pre-mortem
 // conversion - stands under its issue and under the document of each check it points at, which
 // another issue may own. It takes all of their owner locks before it reads a node, in one
-// events.LockOwnerRows call (api's lockReasoningOwners), so two such writes naming each other's
+// events.LockOwnerRows call (api's LockReasoningOwners), so two such writes naming each other's
 // issues take the locks they share in one order, and only then reads the check and whether its
 // document is retired (graphstore's pointerCheck); its writeReasoningNodes or
 // writeReasoningPointer then takes again an issue lock it holds, which returns at once. A
@@ -358,8 +366,8 @@ func (s *Server) markInboxReadUnder(
 // so an assertion that races either runs wholly before it, and is retracted with the rest, or
 // wholly after it, and reads the document retired or the check gone, and is refused.
 //
-// A run of the command bar (api/going.go) owns no issue and no document, so none of its writes
-// takes an owner lock. Its record (recordGoingRequest) writes the run's interaction node, its
+// A run of the command bar (api/going/going.go) owns no issue and no document, so none of its writes
+// takes an owner lock. Its record (RecordGoingRequest) writes the run's interaction node, its
 // author's node and their tuples in one graphstore.Write, and only then the going_requests row
 // that projects the node. A frame of a run takes the run's interaction graph_nodes row
 // `for no key update` first, in a transaction of its own (appendGoingEvent, which the answer, a
@@ -377,12 +385,11 @@ func (s *Server) markInboxReadUnder(
 // the going_events foreign key takes, appends the frame value tuple and writes the going_events
 // row. No frame takes the revision fence. A run is readable for one hour; then the sweep states it
 // gone in a transaction of its own (goRunGone), in the frame's order: the run's interaction node
-// row `for no key update` (lockGoingRun, which writes the node of a run with no node first, as a
-// frame does), one graphstore.WriteState of that node, and then the delete of the run's
+// row `for no key update` (lockGoingRun), one graphstore.WriteState of that node, and then the delete of the run's
 // going_requests row, whose foreign key cascades to its going_events rows. It deletes no row of
 // graph_nodes or graph_tuples.
 //
-// A write made for a run (store.WithRun, which withinGoingRun puts on a request that names its
+// A write made for a run (store.WithRun, which WithinGoingRun puts on a request that names its
 // run, and which every write phase built for that request carries) adds no statement and no
 // lock: the append graphstore.QueueWrite and graphstore.QueueCaused queue reads, in its own
 // statement, which of the nodes the write marks changed already hold that run's changed_by_run
