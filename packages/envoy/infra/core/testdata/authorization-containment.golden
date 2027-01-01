@@ -121,6 +121,10 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
@@ -1081,6 +1085,10 @@ accounts {
   CATCHUP_STORE {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}}
       {"service": {"account": "PRESENCE", "subject": "$KV.envoy_presence.>"}}
       {"service": {"account": "PRESENCE", "subject": "$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_session_records.>"}}

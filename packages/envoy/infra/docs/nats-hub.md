@@ -2946,7 +2946,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-7`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -2961,9 +2961,9 @@ On each new connection it asks for the queue of each level that it offers, and k
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, 5 or 6 to a level below 4, or from any level to 0.**
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, 5, 6 or 7 to a level below 4, or from any level to 0.**
   That stream already captures subject families whose deny the lower level does not promise.
-  From level 6 to 5, from 6 or 5 to 4, from 3 to 2, and from 3 or 2 to 1, the check below decides.
+  From level 7 to 6, 5 or 4, from 6 to 5 or 4, from 5 to 4, from 3 to 2, and from 3 or 2 to 1, the check below decides.
 
 **To raise the level:**
 
@@ -2981,11 +2981,14 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5 or 6 to a level below 4 and for a step from any level to 0.
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5, 6 or 7 to a level below 4 and for a step from any level to 0.
 Never take one there.
-From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
-From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.
-Take a step down from level 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
+From level 7 to 6 it passes, since both deny the same subjects.
+Below level 7 an auth service of an earlier release can answer a sign-in again.
+It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.
+From level 7 or 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
+From level 7, 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.
+Take a step from level 7 or 6 to 5 or 4 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
 Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
@@ -3016,7 +3019,7 @@ refuses. Take the first of these ways that applies:
 2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
    service. Sign-ins fail until the second apply. On a hub that has ENVOY_NOTIFICATIONS, this
-   way can apply from level 6 to 5, from 6 or 5 to 4, from 3 to 2, and from 3 or 2 to 1: for every other step only ways 1 and 3 remain.
+   way can apply from level 7 to 6, 5 or 4, from 6 to 5 or 4, from 5 to 4, from 3 to 2, and from 3 or 2 to 1: for every other step only ways 1 and 3 remain.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose

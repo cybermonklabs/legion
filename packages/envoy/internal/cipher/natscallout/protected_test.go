@@ -171,6 +171,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSOSSVFindConsumers:
 				owner = natsgrant.OSSVFindConsumersOwner()
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder"}
+			case config.NATSCatchupStore:
+				owner = natsgrant.CatchupStoreOwner()
+				kept = []string{"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
 			}
 			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 			require.NoError(t, err)

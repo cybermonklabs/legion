@@ -17,5 +17,5 @@ diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/env
 -	case config.NATSFanout:
 +	case config.NATSFanout, config.NATSCaptureRead:
  		return natsgrant.FanoutOwner()
- 	default:
- 		return natsgrant.ConsumerOwner{}
+ 	case config.NATSCatchupStore:
+ 		return natsgrant.CatchupStoreOwner()
