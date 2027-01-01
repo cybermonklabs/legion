@@ -178,7 +178,7 @@ Before you deploy a listener that uses the store, take these steps in this order
    Give each cluster listener a user of its own: a listener that connects as its host's or Dispatch's user gets none of the grants.
    On a hub without the auth service, copy `natsgrant.Topology()` into the topology user's `permissions` again, and check that no other static user with `permissions` of its own reaches the store.
    Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
-   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub reloads them without a restart.
+   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub without accounts reloads them without a restart.
 
 2. Make room on three servers, then create the store.
    `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
