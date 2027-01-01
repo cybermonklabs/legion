@@ -144,8 +144,10 @@ func (p *sessionPeer) activeGeneration() (*child, error) {
 // admitReported admits by the generation's report. A pending report holds the first client of the
 // shim's subtree until the report decides, the client's ceiling passes (reportWindow from this
 // admission's entry, or the report's deadline once armed, whichever is earlier), or the generation
-// ends. A reported agent is checked again on every admission; a refused report admits no process; a
-// report that never committed keeps the rule of a launch without one.
+// ends. A refused report admits no process. Every other state, a report that committed, one that fell
+// back and one still pending at the client's ceiling, admits the held slot's prepared child alone,
+// checked again on every admission by its PID descriptor while it is the slot's child and runs the
+// agent's executable; a slot that prepared no child admits no process.
 func (p *sessionPeer) admitReported(peer sessionproxy.Peer, active *child) error {
 	state := active.report.state
 	clock := p.m.cfg.launchClockOr()
@@ -154,7 +156,7 @@ func (p *sessionPeer) admitReported(peer sessionproxy.Peer, active *child) error
 		return fmt.Errorf("read the monotonic clock for pid %d's admission: %v", peer.PID, err)
 	}
 	ceiling := entry + reportWindow.Nanoseconds()
-	eligible := false
+	eligible, expired := false, false
 	var ended <-chan struct{}
 	if p.lifetime != nil {
 		ended = p.lifetime.Context().Done()
@@ -168,17 +170,14 @@ func (p *sessionPeer) admitReported(peer sessionproxy.Peer, active *child) error
 		snap := state.Snapshot()
 		switch snap.decision {
 		case decisionReported:
-			if err := snap.checkReported(p.proc, peer.PID, p.agent); err != nil {
-				return fmt.Errorf("generation %d: %v", p.generation, err)
-			}
-			if p.m.cfg.MicroVM {
-				return p.requireNotDumpable(peer.PID)
-			}
-			return nil
+			return p.admitHeld(peer, snap, "")
 		case decisionRefused:
 			return fmt.Errorf("generation %d's launch report was refused, so no process is its agent: %s", p.generation, snap.reason)
 		case decisionFallback:
-			return p.admitLegacy(peer, active)
+			return p.admitHeld(peer, snap, "'s launch report fell back ("+snap.reason+")")
+		}
+		if expired {
+			return p.admitHeld(peer, snap, fmt.Sprintf("'s launch had not reported its agent when pid %d's wait for it ended", peer.PID))
 		}
 		if !eligible {
 			if err := p.inShimSubtree(peer.PID, active); err != nil {
@@ -198,7 +197,8 @@ func (p *sessionPeer) admitReported(peer sessionproxy.Peer, active *child) error
 			return fmt.Errorf("read the monotonic clock for pid %d's admission: %v", peer.PID, err)
 		}
 		if now >= limit {
-			return fmt.Errorf("generation %d's launch had not reported its agent when pid %d's wait for it ended", p.generation, peer.PID)
+			expired = true
+			continue
 		}
 		wait := time.NewTimer(time.Duration(limit - now))
 		select {
@@ -208,6 +208,20 @@ func (p *sessionPeer) admitReported(peer sessionproxy.Peer, active *child) error
 		}
 		wait.Stop()
 	}
+}
+
+// admitHeld is the rule of a reporting generation whose report was not refused: the held slot's
+// prepared child alone, checked by its PID descriptor as the slot's child that runs the agent's
+// executable. No other process is taken in its place: not a direct child of the shim that runs the
+// agent's executable, nor another child of the slot.
+func (p *sessionPeer) admitHeld(peer sessionproxy.Peer, snap launchSnapshot, context string) error {
+	if err := snap.checkReported(p.proc, peer.PID, p.agent); err != nil {
+		return fmt.Errorf("generation %d%s: %v", p.generation, context, err)
+	}
+	if p.m.cfg.MicroVM {
+		return p.requireNotDumpable(peer.PID)
+	}
+	return nil
 }
 
 // inShimSubtree requires pid to descend from the generation's shim and, for an isolated controller,

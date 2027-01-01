@@ -24,9 +24,11 @@ import (
 // child's process descriptor; the child commits under its own credentials with no descriptor. A
 // commit before the deadline reports the child. A packet whose kernel sender is the prepared child
 // but that is no valid commit refuses the report for good, and no other process is selected then.
-// A stream that ends, or a window that passes, before a commit leaves the launch to the rule a launch
-// without a report has. A packet processed after the decision is drained and noted, and changes
-// nothing.
+// A stream that ends, or a window that passes, before a commit leaves the report fallen back. Only a
+// refused report changes which process is the agent: while the report is pending, once it reports
+// and after it falls back, the agent is the held slot's prepared child while that child runs the
+// agent's executable, and no process at all where the slot prepared none. A packet processed after
+// the decision is drained and noted, and changes nothing.
 type launchState struct {
 	generation uint64
 	clock      func() (int64, error)
@@ -156,7 +158,7 @@ func (s *launchState) invalid(message launchreport.Message, cause error) {
 }
 
 // end closes pending decision-making when the stream ends or the generation is retired: a report
-// that never committed leaves the launch to the rule of a launch without one.
+// that never committed falls back.
 func (s *launchState) end(cause string) {
 	if s == nil {
 		return
@@ -228,7 +230,7 @@ func (s *launchState) Snapshot() launchSnapshot {
 	}
 	snap := launchSnapshot{decision: s.decision, reason: s.reason, armed: s.armed, deadline: s.deadline,
 		slotPID: s.slotPID, slot: s.slot, disposals: append([]string(nil), s.disposals...), changed: s.changed}
-	if s.decision == decisionReported {
+	if s.decision != decisionRefused && s.prepared != nil {
 		snap.agentPID, snap.agent = s.childPID, s.prepared
 	}
 	return snap
@@ -273,10 +275,14 @@ func (s *launchState) checkChildLocked() error {
 	return nil
 }
 
-// checkReported revalidates a reported agent on each admission: the peer must be the reported child,
-// whose descriptor and the slot's are both still live, whose parent is still the slot, and which runs
-// the agent's executable now.
+// checkReported checks a generation's agent on each admission: the peer must be the held slot's
+// prepared child, whose descriptor and the slot's are both still live, whose parent is still the
+// slot, and which runs the agent's executable now. A snapshot whose slot prepared no child, and a
+// refused one, name no agent.
 func (snap launchSnapshot) checkReported(proc string, peer int, agent string) error {
+	if snap.agent == nil || snap.slot == nil {
+		return fmt.Errorf("the launch report is %s and its slot prepared no child, so no process is the agent", snap.decision)
+	}
 	child, err := launchreport.IdentifyProcess(snap.agent)
 	if err != nil {
 		return fmt.Errorf("the reported agent %d is gone: %w", snap.agentPID, err)
@@ -304,11 +310,11 @@ func (snap launchSnapshot) checkReported(proc string, peer int, agent string) er
 	return nil
 }
 
-// liveIdentity is the reported agent and slot while both descriptors name live processes, the agent
-// is still the slot's child and it runs the agent's executable: the check of an admission, made fresh
-// for each scan of a guard.
+// liveIdentity is the held slot's prepared child and the slot while both descriptors name live
+// processes, the child is still the slot's child and it runs the agent's executable: the check of an
+// admission, made fresh for each scan of a guard.
 func (snap launchSnapshot) liveIdentity(proc, agent string) (agentPID, slotPID int, ok bool) {
-	if snap.decision != decisionReported {
+	if snap.agent == nil || snap.slot == nil {
 		return 0, 0, false
 	}
 	child, err := launchreport.IdentifyProcess(snap.agent)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -676,8 +677,8 @@ func TestLaunchIdentityController(t *testing.T) {
 		if decided.decision != decisionFallback || !strings.Contains(decided.reason, "report window ended") {
 			t.Fatalf("the expired report decided %s (%q), want fallback at its deadline", decided.decision, decided.reason)
 		}
-		if agent, _, decidedHere := g.reportedNow(); agent != 0 || decidedHere {
-			t.Errorf("a fresh scan reads agent %d (decided %t), want the rule without a report", agent, decidedHere)
+		if agent, _, decidedHere := g.reportedNow(); agent != 0 || !decidedHere {
+			t.Errorf("a fresh scan reads agent %d (decided %t), want no agent: the slot prepared no child", agent, decidedHere)
 		}
 	})
 	t.Run("no-writer-eof", func(t *testing.T) {
@@ -697,12 +698,14 @@ func TestLaunchIdentityController(t *testing.T) {
 }
 
 // TestPodClassifierTakesTheAgentFromTheReportDecision checks the classes the pod classifier gives a
-// role whose generation reports. A report that names a live agent gives that agent, the slot's child,
-// the agent's bits. A report that decided and names no live agent gives them to no process. A report
-// that has not decided, and a launch without a report, keep the rule of a launch without a report: the
-// shim's child that runs the agent's executable. The process table is a fixture and the report state is
-// built directly; its descriptors name this test process and its parent, which live for the whole test,
-// so no process starts and no other test's processes are read.
+// role whose generation reports. The agent is the held slot's prepared child while it runs the agent's
+// executable, whether the report committed, has not decided yet or fell back. A refused report, a slot
+// that prepared no child, and a prepared child that runs another program give the agent's bits to no
+// process. The shim's direct child that runs the agent's executable never has them and is not
+// protected, and the slot's other child that runs it never has them either. A launch without a report
+// keeps its rule: the shim's child that runs the agent's executable. The process table is a fixture
+// and the report state is built directly; its descriptors name this test process and its parent, which
+// live for the whole test, so no process starts and no other test's processes are read.
 func TestPodClassifierTakesTheAgentFromTheReportDecision(t *testing.T) {
 	t.Parallel()
 	const agentExe = "/opt/legion/agent/bin/omp"
@@ -711,6 +714,7 @@ func TestPodClassifierTakesTheAgentFromTheReportDecision(t *testing.T) {
 		initPID = guardSelf + 1 + iota
 		shimPID
 		lookalikePID
+		slotDecoyPID
 	)
 	slotPID, agentPID := os.Getppid(), os.Getpid()
 	slotFD, agentFD := reportPidfd(t, slotPID), reportPidfd(t, agentPID)
@@ -718,20 +722,26 @@ func TestPodClassifierTakesTheAgentFromTheReportDecision(t *testing.T) {
 	role := memoryguard.Class{Role: "tester"}
 	held := memoryguard.Class{Role: "tester", Protected: true, Session: true}
 	agent := memoryguard.Class{Role: "tester", Protected: true, Session: true, Agent: true}
+	lookalike := memoryguard.Class{Role: "tester", Session: true}
 	for _, tc := range []struct {
 		name string
-		// decision is the report's decision; noReport is a launch without a report.
-		decision launchDecision
-		noReport bool
-		// runs is the executable the table shows for the reported agent.
+		// decision is the report's decision; noReport is a launch without a report; noPrepare is a
+		// slot that prepared no child.
+		decision            launchDecision
+		noReport, noPrepare bool
+		// runs is the executable the table shows for the prepared child.
 		runs                 string
 		wantAgent, wantAlike memoryguard.Class
 	}{
-		{name: "reported-live", decision: decisionReported, runs: agentExe, wantAgent: agent, wantAlike: held},
-		{name: "refused", decision: decisionRefused, runs: agentExe, wantAgent: role, wantAlike: held},
-		{name: "reported-agent-changed", decision: decisionReported, runs: "/bin/sh", wantAgent: role, wantAlike: held},
-		{name: "pending", decision: decisionPending, runs: agentExe, wantAgent: role, wantAlike: agent},
-		{name: "fell-back", decision: decisionFallback, runs: agentExe, wantAgent: role, wantAlike: agent},
+		{name: "reported-live", decision: decisionReported, runs: agentExe, wantAgent: agent, wantAlike: lookalike},
+		{name: "refused", decision: decisionRefused, runs: agentExe, wantAgent: role, wantAlike: lookalike},
+		{name: "reported-agent-changed", decision: decisionReported, runs: "/bin/sh", wantAgent: role, wantAlike: lookalike},
+		{name: "pending", decision: decisionPending, runs: agentExe, wantAgent: agent, wantAlike: lookalike},
+		{name: "pending-agent-changed", decision: decisionPending, runs: "/bin/sh", wantAgent: role, wantAlike: lookalike},
+		{name: "pending-no-prepare", decision: decisionPending, noPrepare: true, runs: agentExe, wantAgent: role, wantAlike: lookalike},
+		{name: "fell-back", decision: decisionFallback, runs: agentExe, wantAgent: agent, wantAlike: lookalike},
+		{name: "fell-back-agent-changed", decision: decisionFallback, runs: "/bin/sh", wantAgent: role, wantAlike: lookalike},
+		{name: "fell-back-no-prepare", decision: decisionFallback, noPrepare: true, runs: agentExe, wantAgent: role, wantAlike: lookalike},
 		{name: "no-report", noReport: true, runs: agentExe, wantAgent: role, wantAlike: agent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -744,11 +754,15 @@ func TestPodClassifierTakesTheAgentFromTheReportDecision(t *testing.T) {
 				guardProcess{pid: slotPID, ppid: shimPID, exe: exe, args: []string{"legion", "launch-slot"}},
 				guardProcess{pid: agentPID, ppid: slotPID, exe: tc.runs, args: []string{tc.runs}},
 				guardProcess{pid: lookalikePID, ppid: shimPID, exe: agentExe, args: []string{agentExe}},
+				guardProcess{pid: slotDecoyPID, ppid: slotPID, exe: agentExe, args: []string{agentExe}},
 			)
 			generation := &child{pid: initPID, agent: agentExe}
 			if !tc.noReport {
 				state := newLaunchState(1, func() (int64, error) { return 0, nil })
-				state.decision, state.slot, state.slotPID, state.prepared, state.childPID = tc.decision, slotFD, slotPID, agentFD, agentPID
+				state.decision, state.slot, state.slotPID = tc.decision, slotFD, slotPID
+				if !tc.noPrepare {
+					state.prepared, state.childPID = agentFD, agentPID
+				}
 				generation.report = &launchReceiver{generation: 1, state: state}
 			}
 			m := &manager{cfg: Config{peerProc: pod.proc}, role: "tester", child: generation}
@@ -761,8 +775,9 @@ func TestPodClassifierTakesTheAgentFromTheReportDecision(t *testing.T) {
 				{"role-init", initPID, held},
 				{"shim", shimPID, held},
 				{"slot", slotPID, held},
-				{"reported agent", agentPID, tc.wantAgent},
+				{"prepared child", agentPID, tc.wantAgent},
 				{"shim's child that runs the agent's executable", lookalikePID, tc.wantAlike},
+				{"slot's other child that runs the agent's executable", slotDecoyPID, role},
 			} {
 				if got := classes[want.pid]; got != want.class {
 					t.Errorf("the %s (pid %d) is %+v, want %+v", want.what, want.pid, got, want.class)
@@ -776,6 +791,84 @@ func TestPodClassifierTakesTheAgentFromTheReportDecision(t *testing.T) {
 			}
 			if len(agents) > 1 {
 				t.Errorf("%d processes have the agent's bits: %v", len(agents), agents)
+			}
+		})
+	}
+}
+
+// TestSessionPeerAdmitsTheHeldSlotChildAlone checks the session writer's admission in a reporting
+// generation. The held slot's prepared child is admitted while it runs the agent's executable, whether
+// the report committed, is still pending when the client's wait ends, or fell back. The shim's direct
+// child that runs the agent's executable, and the slot's other child that runs it, are refused in every
+// state; a refused report, a slot that prepared no child and a prepared child that runs another program
+// admit no process. The process table is a fixture, as in
+// TestPodClassifierTakesTheAgentFromTheReportDecision, and the admission's clock moves 3 s at each
+// read, so the wait of a client under a pending report ends at once.
+func TestSessionPeerAdmitsTheHeldSlotChildAlone(t *testing.T) {
+	t.Parallel()
+	const agentExe = "/opt/legion/agent/bin/omp"
+	const (
+		initPID = guardSelf + 1 + iota
+		shimPID
+		lookalikePID
+		slotDecoyPID
+	)
+	slotPID, agentPID := os.Getppid(), os.Getpid()
+	slotFD, agentFD := reportPidfd(t, slotPID), reportPidfd(t, agentPID)
+	exe := launcherExe(t)
+	for _, tc := range []struct {
+		name      string
+		decision  launchDecision
+		noPrepare bool
+		// runs is the executable the table shows for the prepared child.
+		runs     string
+		admitted bool
+	}{
+		{name: "reported", decision: decisionReported, runs: agentExe, admitted: true},
+		{name: "pending", decision: decisionPending, runs: agentExe, admitted: true},
+		{name: "pending-agent-changed", decision: decisionPending, runs: "/bin/sh"},
+		{name: "pending-no-prepare", decision: decisionPending, noPrepare: true, runs: agentExe},
+		{name: "fell-back", decision: decisionFallback, runs: agentExe, admitted: true},
+		{name: "fell-back-agent-changed", decision: decisionFallback, runs: "/bin/sh"},
+		{name: "fell-back-no-prepare", decision: decisionFallback, noPrepare: true, runs: agentExe},
+		{name: "refused", decision: decisionRefused, runs: agentExe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newGuardPod(t)
+			pod.addLauncher(exe, 0)
+			pod.add(
+				guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init"}},
+				guardProcess{pid: shimPID, ppid: initPID, exe: exe, args: []string{"legion", shimArgument}},
+				guardProcess{pid: slotPID, ppid: shimPID, exe: exe, args: []string{"legion", "launch-slot"}},
+				guardProcess{pid: agentPID, ppid: slotPID, exe: tc.runs, args: []string{tc.runs}},
+				guardProcess{pid: lookalikePID, ppid: shimPID, exe: agentExe, args: []string{agentExe}},
+				guardProcess{pid: slotDecoyPID, ppid: slotPID, exe: agentExe, args: []string{agentExe}},
+			)
+			state := newLaunchState(1, func() (int64, error) { return 0, nil })
+			state.decision, state.reason, state.slot, state.slotPID = tc.decision, "the fixture's decision", slotFD, slotPID
+			if !tc.noPrepare {
+				state.prepared, state.childPID = agentFD, agentPID
+			}
+			var clock atomic.Int64
+			m := &manager{
+				cfg:  Config{peerProc: pod.proc, launchClock: func() (int64, error) { return clock.Add(int64(3 * time.Second)), nil }},
+				role: "tester", namespaced: true,
+				child: &child{generation: 1, pid: initPID, agent: agentExe, report: &launchReceiver{generation: 1, state: state}},
+			}
+			peer := &sessionPeer{m: m, generation: 1, launcher: guardSelf, proc: pod.proc, shim: exe, agent: agentExe}
+			for _, c := range []struct {
+				what     string
+				pid      int
+				admitted bool
+			}{
+				{"the shim's direct child that runs the agent's executable", lookalikePID, false},
+				{"the slot's other child that runs the agent's executable", slotDecoyPID, false},
+				{"the held slot's prepared child", agentPID, tc.admitted},
+			} {
+				if err := peer.admit(sessionproxy.Peer{PID: c.pid}); (err == nil) != c.admitted {
+					t.Errorf("%s (pid %d): admit = %v, want admitted %t", c.what, c.pid, err, c.admitted)
+				}
 			}
 		})
 	}
