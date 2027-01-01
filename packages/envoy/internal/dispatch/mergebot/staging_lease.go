@@ -3,6 +3,8 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -33,12 +35,38 @@ import (
 // push or Job create already sent is not undone.
 //
 // A bot without StagingLeases steps repo under the claim alone, as a process from before the
-// staging lease does, and logs that once.
+// staging lease does, and logs that once. Dispatch's start refuses such a bot where a repository is
+// in land mode (Bot.CheckStagingLeases), so in Dispatch only a repository in another mode steps so.
 const StagingLeasePrefix = "merge-bot-staging:"
 
 // ErrStagingClaimTaken is the answer of StagingStore.KeepStagingClaim where a session holds the
 // staging lease and the claim no longer holds the time that the step took or last kept.
 var ErrStagingClaimTaken = errors.New("the staging claim no longer holds the time that the step last kept")
+
+// ErrLandWithoutStagingLeases is the refusal of Bot.CheckStagingLeases: a repository is in land
+// mode, and the bot has no StagingLeases.
+var ErrLandWithoutStagingLeases = errors.New("a repository in land mode needs the staging lease of each staging step, and the merge bot has no StagingLeases")
+
+// CheckStagingLeases refuses a bot that has a repository of repos in land mode and no
+// StagingLeases, with ErrLandWithoutStagingLeases naming each such repository. Without the lease,
+// a staging step that outlasts its claim can run beside another process's step of the same
+// repository, and in land each step can merge. A start of the bot calls it before the bot's loop,
+// so land has no path that only logs the missing lease. A repository in any other mode passes.
+func (b *Bot) CheckStagingLeases(repos []string) error {
+	if b.StagingLeases != nil {
+		return nil
+	}
+	var land []string
+	for _, repo := range repos {
+		if b.Modes.Of(repo) == ModeLand {
+			land = append(land, repo)
+		}
+	}
+	if len(land) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrLandWithoutStagingLeases, strings.Join(land, ", "))
+}
 
 const (
 	stagingClaimKeeps  = 8

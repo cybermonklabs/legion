@@ -138,7 +138,13 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
+// startMergeBotLoop starts the merge bot's loop where a repository of repos has a mode other than
+// off. It refuses, and starts nothing, where a repository of repos is in land mode and the bot has
+// no StagingLeases (mergebot.Bot.CheckStagingLeases).
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) (<-chan struct{}, error) {
+	if err := bot.CheckStagingLeases(repos); err != nil {
+		return nil, err
+	}
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
 			return runner.startTrackedJob(jobMergeBot, func() {
@@ -147,8 +153,8 @@ func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot
 				}
 				go bot.RunMainFailureRecords(ctx)
 				bot.Run(ctx)
-			})
+			}), nil
 		}
 	}
-	return nil
+	return nil, nil
 }

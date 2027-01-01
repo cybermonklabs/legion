@@ -119,7 +119,8 @@ const GitHubCaller = "merge_bot"
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
 // fact. Now is the bot's time, time.Now when nil. StagingLeases holds each repository's staging
 // lease for the whole of each of its staging steps (StagingLeasePrefix); where it is nil, the bot
-// steps stagings under the staging claim alone and logs that once.
+// steps stagings under the staging claim alone and logs that once, and a start refuses it where a
+// repository is in land mode (CheckStagingLeases).
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes

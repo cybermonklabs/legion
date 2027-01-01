@@ -275,6 +275,11 @@ func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 }
 
 func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
-	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	stopped, err := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	if err != nil {
+		slog.Error("dispatch: refuse to start the merge bot", "error", err)
+		startup.exitBoot()
+		return
+	}
 	startup.waitMergeBot = func() { waitForJob(stopped) }
 }
