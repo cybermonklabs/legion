@@ -196,8 +196,15 @@ func (b jobStorage) newestNamesTarget(ctx context.Context, target string) bool {
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	indexes, err := b.store.ReadRepositoryIndexes(readCtx, b.request.Buckets, b.request.Repo, b.request.RepositoryID, b.request.Engine.Hash)
+	indexes, err := b.store.ReadRepositoryIndexes(readCtx, b.targetPair(), b.request.Repo, b.request.RepositoryID, b.request.Engine.Hash)
 	if err != nil {
+		b.job.indexReasons = append(b.job.indexReasons, "skip check: the repository's indexes could not be named")
+		return false
+	}
+	if len(indexes.Withdrawals.Unread) != 0 {
+		for _, unread := range indexes.Withdrawals.Unread {
+			b.job.indexReasons = append(b.job.indexReasons, "skip check: "+unread)
+		}
 		return false
 	}
 	for _, region := range regions {
@@ -427,7 +434,7 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		if err := j.phase(ctx, "parent", func() error {
 			parent, reasons, bytes, err := installParent(ctx, b.store, b.request, b.scratch, input.Store)
 			j.result.Parent = parent
-			j.indexReasons = reasons
+			j.indexReasons = append(j.indexReasons, reasons...)
 			j.result.Bytes += bytes
 			return err
 		}); err != nil {
