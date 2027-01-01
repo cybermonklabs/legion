@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A first read of the references of an issue that thousands of comments mention takes half the pages from disk that it took, so it stays within its time limit more often.
+
+  Two new indexes, `refs_to_source` and `comment_block_refs_to_source`, hold what these reads take of a link. The server builds them while it runs, and no write waits for them. The four indexes that they replace stay for now, so each save of a comment with links writes about 11 to 13% more to the write-ahead log until a later release drops them.
+time: 2027-01-01T14:40:00Z
+custom:
+  Issue: INFRA-7284
