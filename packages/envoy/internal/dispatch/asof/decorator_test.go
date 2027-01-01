@@ -1000,3 +1000,154 @@ func TestColdHistoricalBatchKeepsItsReadAfterAQueryIsCanceled(t *testing.T) {
 	checkInventory(0, 1)
 	t.Logf("historical read after readmission: backend=%d close=%d close_complete=%d retained=1", backend, closes, completed)
 }
+
+func TestColdHistoricalReadStaysColdAcrossInterleavedBatches(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	})
+	pool := database.Pool
+	earlier := asof.CutAt(time.Now())
+	later := asof.CutAt(earlier.Time().Add(time.Microsecond))
+	other := asof.CutAt(later.Time().Add(time.Microsecond))
+	requestAt := func(cut asof.Cut) context.Context {
+		return asof.WithLiteralReadPlans(asof.WithCut(ctx, cut))
+	}
+
+	var backend uint32
+	if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil || backend == 0 {
+		t.Fatalf("read PostgreSQL backend: id=%d, err=%v", backend, err)
+	}
+	read := func(request context.Context, cut asof.Cut) {
+		t.Helper()
+		batch := &pgx.Batch{}
+		batch.Queue(`select pg_backend_pid(), ` + store.CutArgument).QueryRow(func(row pgx.Row) error {
+			var pid uint32
+			var instant time.Time
+			if err := row.Scan(&pid, &instant); err != nil {
+				return err
+			}
+			if pid != backend || !instant.Equal(cut.Time()) {
+				return fmt.Errorf("historical batch read backend %d at %s, want backend %d at %s", pid, instant, backend, cut)
+			}
+			return nil
+		})
+		if err := pool.SendBatch(request, batch).Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inventory := func(phase string, wantEarlier, wantLater, wantOther int) {
+		t.Helper()
+		var pid uint32
+		var early, late, between int
+		if err := pool.QueryRow(ctx, `select pg_backend_pid(),
+			count(*) filter (where strpos(statement, $1) > 0),
+			count(*) filter (where strpos(statement, $2) > 0),
+			count(*) filter (where strpos(statement, $3) > 0)
+			from pg_prepared_statements where left(name, 22) = 'dispatch_literal_read_'`,
+			earlier.Literal(), later.Literal(), other.Literal()).Scan(&pid, &early, &late, &between); err != nil {
+			t.Fatal(err)
+		}
+		if pid != backend || early != wantEarlier || late != wantLater || between != wantOther {
+			t.Fatalf("%s: backend=%d plans earlier=%d later=%d other=%d, want backend=%d plans earlier=%d later=%d other=%d",
+				phase, pid, early, late, between, backend, wantEarlier, wantLater, wantOther)
+		}
+	}
+
+	read(requestAt(earlier), earlier)
+	read(requestAt(earlier), earlier)
+	inventory("warm earlier cutoff", 1, 0, 0)
+
+	firstLater := requestAt(later)
+	read(firstLater, later)
+	read(requestAt(other), other)
+	read(requestAt(later), later)
+	inventory("before the first later request's details batch", 1, 0, 0)
+	read(firstLater, later)
+	inventory("the first later request's details batch replaced the warm plans", 1, 0, 0)
+
+	read(requestAt(later), later)
+	inventory("the next eligible request can admit the later cutoff", 0, 1, 0)
+}
+
+func TestRetainedHistoricalReadTracesFailedPreparation(t *testing.T) {
+	t.Parallel()
+	const marker = "missing_retained_trace_test_column"
+	trace := &failedLiteralPrepareTrace{marker: marker}
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trace
+	})
+	cut := asof.CutAt(time.Now())
+	read := func(sql string) error {
+		batch := &pgx.Batch{}
+		batch.Queue(sql, 9).QueryRow(func(row pgx.Row) error {
+			var instant time.Time
+			var value int
+			return row.Scan(&instant, &value)
+		})
+		ctx := asof.WithLiteralReadPlans(asof.WithCut(t.Context(), cut))
+		return database.Pool.SendBatch(ctx, batch).Close()
+	}
+	if err := read(`select ` + store.CutArgument + `, $1::int`); err != nil {
+		t.Fatal(err)
+	}
+	if err := read(`select ` + store.CutArgument + `, ` + marker + ` + $1::int`); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("expected PostgreSQL undefined-column error while preparing the literal read, got %v", err)
+	}
+	if trace.prepares != 1 || !trace.prepareFailed {
+		t.Fatalf("expected exactly one failing Prepare, got %d prepare starts and prepareFailed=%t", trace.prepares, trace.prepareFailed)
+	}
+	if trace.starts != 1 || trace.ends != 1 || !trace.prepareInQuery || !trace.queryFailed {
+		t.Fatalf("failed preparation escaped its query trace: query starts=%d ends=%d prepare in query=%t query failed=%t",
+			trace.starts, trace.ends, trace.prepareInQuery, trace.queryFailed)
+	}
+	if !strings.Contains(trace.sql, cut.Literal()) || strings.Contains(trace.sql, store.CutArgument) ||
+		!slices.Equal(trace.args, []any{pgx.QueryExecModeCacheDescribe, 9}) {
+		t.Fatalf("query trace cannot replay bound SQL %q with arguments %v", trace.sql, trace.args)
+	}
+}
+
+type failedLiteralPrepareTrace struct {
+	marker                        string
+	prepares, starts, ends        int
+	prepareFailed, prepareInQuery bool
+	queryFailed                   bool
+	sql                           string
+	args                          []any
+}
+
+type retainedQueryTraceKey struct{}
+type retainedPrepareTraceKey struct{}
+
+func (p *failedLiteralPrepareTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, p.marker) {
+		return ctx
+	}
+	p.starts++
+	p.sql, p.args = data.SQL, slices.Clone(data.Args)
+	return context.WithValue(ctx, retainedQueryTraceKey{}, true)
+}
+
+func (p *failedLiteralPrepareTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(retainedQueryTraceKey{}) == true {
+		p.ends++
+		p.queryFailed = store.ReadSQLState(data.Err).Is(pgerrcode.UndefinedColumn)
+	}
+}
+
+func (p *failedLiteralPrepareTrace) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if !strings.Contains(data.SQL, p.marker) {
+		return ctx
+	}
+	p.prepares++
+	p.prepareInQuery = ctx.Value(retainedQueryTraceKey{}) == true
+	return context.WithValue(ctx, retainedPrepareTraceKey{}, true)
+}
+
+func (p *failedLiteralPrepareTrace) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if ctx.Value(retainedPrepareTraceKey{}) == true {
+		p.prepareFailed = store.ReadSQLState(data.Err).Is(pgerrcode.UndefinedColumn)
+	}
+}
