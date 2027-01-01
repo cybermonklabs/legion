@@ -433,6 +433,41 @@ test(`${HOST} · a kept thread goes at once when a key moves the focus out of it
   }
 });
 
+test(`${HOST} · a kept thread stays between the items it was drawn between, as it was last drawn`, async () => {
+  const unread = { ...comment("unread-reply"), author: { id: "bob", kind: "user" } as const };
+  spies.push(
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "getComment").mockImplementation(async (id) => ({
+      comment: comment(id),
+      replies: [{ ...unread, created_at: REPLY_AT }],
+    }))
+  );
+  const item = threadItem("comment");
+  const read = { ...item, row: { ...item.row, unread: false } };
+  const [before, after, last] = [question("q-before"), question("q-after"), question("q-last")];
+  const page = drawList([before, item, after, last]);
+  const order = () =>
+    [...document.querySelectorAll("[data-testid^='dashboard-item-']")].map((row) =>
+      row.getAttribute("data-testid")
+    );
+  const unreadDrawn = () =>
+    screen.getByTestId(itemId(item)).querySelector("[data-thread-entry='unread-reply']") !== null;
+  try {
+    await writeDraft(page.user, await replyBox(item));
+    await waitFor(() => expect(unreadDrawn()).toBe(true));
+    page.move([before, read, after, last]);
+    await waitFor(() => expect(unreadDrawn()).toBe(false));
+    page.move([before, after, last]);
+    expect(order()).toEqual([itemId(before), itemId(item), itemId(after), itemId(last)]);
+    expect(unreadDrawn()).toBe(false);
+    page.move([before, last, after]);
+    expect(order()).toEqual([itemId(before), itemId(item), itemId(last), itemId(after)]);
+    expect(document.activeElement).toBe(await replyBox(item));
+  } finally {
+    page.unmount();
+  }
+});
+
 for (const kind of KINDS) {
   test(`${HOST} · the words of a kept thread can be pressed, selected and quoted · ${kind}`, async () => {
     serveThreads();
