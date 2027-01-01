@@ -39,7 +39,10 @@ const (
 // HIDDEN; and their personal token. The member of HIDDEN and HIDDEN's agent get the planted words
 // as in the walk, so a row that shows nothing to anybody proves nothing here either. Every reader
 // is held as the walk holds its own: HIDDEN answers like a project that nobody holds, on each row
-// and in each write that touches it.
+// and in each write that touches it. Three things are let through: what testdata/limited_decided.tsv
+// and, for the kinds of sightLimitedKinds, testdata/sight_decided.tsv name; the 403 at an address in
+// which an agent of HIDDEN is all that is hidden; and the known forms of sightForms, each by its
+// value, whose lines in testdata/limited_known_rows.tsv name the issue that repairs them.
 func TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart1(t *testing.T) {
 	holdSightWalkIn(t, sightWhilePublic)
 }

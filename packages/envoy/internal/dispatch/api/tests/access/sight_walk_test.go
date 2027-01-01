@@ -119,9 +119,9 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //   - what is decided: testdata/sight_decided.tsv names a kind, a route and a field in each line,
 //     and sightDecisions what each kind lets through and where that was decided. Only a value of
 //     the kind passes, so a title, a text or an issue's key in the same field is a leak. A field
-//     that nobody has decided does not go there. The kinds open and counted are for what an answer
-//     as a whole tells, below: it holds no word and no id. Open is what a team still repairs, so each
-//     part prints it as OPEN and counts it.
+//     that nobody has decided does not go there. The kinds open, counted and source are for what an
+//     answer as a whole tells, below: it holds no word and no id. Open is what a team still repairs,
+//     so each part prints it as OPEN and counts it. Source passes in the limited world alone.
 //
 // A 429 or a 5xx is no answer, and near the time limit of the test binary the server's own checks
 // give up: the part stops there. Whatever ends a part early, it fails as NOT COMPLETE with the number
