@@ -1,0 +1,14 @@
+# service-end-reading-from-memory: a reading goes by Dispatch's kept answer, also where a loss has been told since.
+# package: ./internal/cipher/proxy/
+# must fail: TestOpenCallsAfterALossEndWithinTenSeconds
+# must fail: TestSlackPostsFollowALossWithinTenSeconds
+--- a/packages/envoy/internal/cipher/requests/airlock.go
++++ b/packages/envoy/internal/cipher/requests/airlock.go
+@@ -837,7 +837,6 @@
+ 	if err != nil {
+ 		return AirlockConnection{}, err
+ 	}
+-	ctx = m.expectCredential(ctx, enr, slices.Collect(maps.Keys(held)), set)
+ 	restricted, err := m.restrictedOperator(ctx, enr)
+ 	if err != nil {
+ 		return AirlockConnection{}, err
