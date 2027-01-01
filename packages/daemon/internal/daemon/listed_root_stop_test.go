@@ -169,6 +169,77 @@ func TestAListingReadsTheLogOnlyOfAWaitingRootAndOnceForEachChange(t *testing.T)
 	}
 }
 
+func TestAStopNoticeReadBeforeAnOlderTodoOfAClosedRootHoldsTheRoot(t *testing.T) {
+	t.Parallel()
+	haltRoot := rootStep{stopFrom: xpStopped}
+	for order := range readOrders {
+		for _, edit := range append([]rootEdit{renameOfAFreeRoot}, linkEdits...) {
+			t.Run(order+", "+edit.name, func(t *testing.T) {
+				t.Parallel()
+				for _, tc := range []struct {
+					name      string
+					steps     []rootStep
+					stoppedBy string
+				}{
+					{"a stop after the todo", []rootStep{verifiedClose, todoRoot, haltRoot, editRoot}, xpStopped},
+					{"a stop before the todo", []rootStep{verifiedClose, haltRoot, todoRoot, editRoot}, ""},
+					{"a stop between two todos", []rootStep{verifiedClose, todoRoot, haltRoot, editRoot, todoRoot}, ""},
+				} {
+					got := endOfHistory(t, edit, rootHistory{known: 1, steps: tc.steps}, order)
+					if got.StoppedBy != tc.stoppedBy || got.Slotted != (tc.stoppedBy == "") || got.Failing != "" {
+						t.Errorf("%s: the root ends at\n%+v\nwant it held by %q, and slotted only with no hold", tc.name, got, tc.stoppedBy)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAStopTheWorkerMissedBeforeADeliveredCloseHoldsTheRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		missed    []rootStep
+		stoppedBy string
+	}{
+		{"a park", []rootStep{parkRoot}, xpRoot},
+		{"the label removed and set again", []rootStep{unlabelled, relabelled}, xpRoot},
+		{"a stop from above", []rootStep{stopFromAbove}, liveParent},
+		{"a park and a person's todo", []rootStep{parkRoot, todoRoot}, ""},
+		{"a park, a person's todo and a park", []rootStep{parkRoot, todoRoot, parkRoot}, xpRoot},
+		{"an edit", []rootStep{editRoot}, ""},
+	} {
+		for _, edit := range append([]rootEdit{renameOfAFreeRoot}, linkEdits...) {
+			for _, closed := range []rootStep{otherClose, verifiedClose} {
+				t.Run(fmt.Sprintf("%s, %s, verified: %t", tc.name, edit.name, !closed.unverified), func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, edit)
+					h.deliver(h.store(editRoot))
+					h.storeAll(tc.missed)
+					h.deliver(h.store(closed))
+					h.admit()
+					if got := readIssue(t, h.pool, xpRoot); got.StoppedBy != tc.stoppedBy || got.Status != record.DoneStatus {
+						t.Fatalf("after its close the root is %q, held by %q; want it done and held by %q", got.Status, got.StoppedBy, tc.stoppedBy)
+					}
+					h.store(sessionTodo)
+					h.list(false)
+					h.admit()
+					if got := h.end(); tc.stoppedBy != "" && got.Ends != "stopped" {
+						t.Fatalf("a session's todo starts a root that a stop holds: %+v", got)
+					} else if tc.stoppedBy == "" && closed.unverified && got.Ends != "runs" {
+						t.Fatalf("a session's todo after a person's close leaves the root at %+v, want it running", got)
+					}
+					h.deliver(h.store(todoRoot))
+					h.admit()
+					if got := h.end(); got.Ends != "runs" || got.StoppedBy != "" {
+						t.Errorf("a person's todo leaves the root at %+v, want it running", got)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestListingsReadTheLogOfAQueueOnceForEachNewerRevision(t *testing.T) {
 	t.Parallel()
 	h := waitsForItsFirstStart(t, renameOfAFreeRoot)

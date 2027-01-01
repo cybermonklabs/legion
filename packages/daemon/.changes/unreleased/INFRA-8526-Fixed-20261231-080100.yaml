@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A closed root that a person set to `todo` now ends as Dispatch's log says. When an issue above it was parked after that `todo` and the daemon read the stop first, the root is stopped, and it no longer holds a slot with an architect that never starts.
+time: 2026-12-31T08:01:00Z
+custom:
+  Issue: INFRA-8526
