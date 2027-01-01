@@ -341,7 +341,7 @@ func (w *TaskWorkflow) producerTakenAgain(repo string, number int) bool {
 		if !w.resultBindsPull(a, repo, number) {
 			continue
 		}
-		if result := w.TaskResultAttempt(w.Slot(a.TaskKey)); result != nil && result.ID != a.ID && !result.PassStands {
+		if result := w.TaskResultAttempt(w.Slot(a.TaskKey)); result == nil || result.ID != a.ID && !result.PassStands {
 			return true
 		}
 	}
