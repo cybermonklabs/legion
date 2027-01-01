@@ -967,25 +967,35 @@ func TestAStaleRegistrationOfAHandedBackStartRelaunchesItOntoTheCurrentPluginAtO
 	}
 }
 
-// A start row waits for a claim whose launch a daemon restart or a rebuild of its machine dropped (launchDropped)
-// only until the boot timer's first look at the claim's ended process, whatever that look finds: a row that waited on
-// would also hold back the close of its issue's bundle. When the process is gone, the look queues the claim, and the
-// row asks for its start (the daemon test TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce).
-// Here the look leaves the claim launching over its ended process (the runtime gives no answer, or an uncertain one),
-// and the row waits no longer. The control is the same machine before the look: the row waits, with no mark. The test
-// fails while the wait lasts as long as the claim keeps that state.
-func TestAStartRowWaitsForADroppedLaunchOnlyUntilTheBootTimersFirstLook(t *testing.T) {
+// A start row waits for a claim whose launch a daemon restart or a rebuild of its machine dropped (launchDropped) until
+// the machine decides that launch: a look at the claim's ended process that gets an answer, or else the launch's
+// registration deadline. When the process is gone, the look queues the claim, and the row asks for its start (the
+// daemon test TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce). A row that stopped waiting at a
+// look that got no answer (the runtime could not probe, or its answer was uncertain) finished with the claim still
+// launching over its ended process; a later look that found the process gone queued the claim with no start asked, so
+// the start was lost (round-7 review L-C). A row that waited on while the claim keeps that state would also hold back
+// the close of its issue's bundle with no bound, so the registration deadline decides the launch: it queues the claim
+// for the task roster, as after the end. Here the first look gets no answer, and a second look finds the process gone,
+// or the looks get no answer until the deadline. The control is the same machine before the first look: the row
+// waits, with no mark. The test fails while the row stops waiting at a look that got no answer, or while it waits on
+// after the machine decided the launch.
+func TestAStartRowWaitsForADroppedLaunchUntilTheMachineDecidesIt(t *testing.T) {
 	t.Parallel()
+	noAnswer := fake.ProbeResult{Err: fmt.Errorf("the runtime is not reachable")}
+	uncertain := fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod does not answer"}
 	for _, tc := range []struct {
-		name string
-		look fake.ProbeResult
+		name     string
+		look     fake.ProbeResult
+		deadline bool
 	}{
-		{name: "the runtime gives no answer", look: fake.ProbeResult{Err: fmt.Errorf("the runtime is not reachable")}},
-		{name: "the runtime's answer is uncertain", look: fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod does not answer"}},
+		{name: "the runtime gives no answer, and the next look finds the process gone", look: noAnswer},
+		{name: "the runtime's answer is uncertain, and the next look finds the process gone", look: uncertain},
+		{name: "the runtime's answers are uncertain until the registration deadline", look: uncertain, deadline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77"}
+			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+				Tmux: &runtime.TmuxLocator{Window: "@77", Pane: "%77"}}
 			c := queuedClaim()
 			c.State, c.Session, c.Generation, c.Locator = StateLaunching, "ses_kept", 2, process
 			c.ProcessEnded = EndedProcess{At: time.Now().UTC(), Generation: 2, Incarnation: process.Incarnation}
@@ -1012,10 +1022,32 @@ func TestAStartRowWaitsForADroppedLaunchOnlyUntilTheBootTimersFirstLook(t *testi
 				t.Fatalf("the premise: the boot timer made %d probes, and the claim is %s with its process ended at %v; want one look that "+
 					"leaves the claim launching over its ended process", len(h.calls("Probe")), looked.State, looked.ProcessEndedAt())
 			}
-			if err != nil || h.m.WaitedForTaskStart(7) {
-				t.Fatalf("after the boot timer's first look, start row 7 still waits (%v) for the claim, which stays launching over its ended "+
-					"process, and the row is marked %t; want the wait ended at that look, with no mark: a wait that lasts while the claim "+
-					"keeps that state has no bound", err, h.m.WaitedForTaskStart(7))
+			if err == nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("after the boot timer's first look, which got no answer, start row 7 waits %v for the claim, which stays launching "+
+					"over its ended process, and the row is marked %t; want a wait with no mark: a row that finished now would leave the "+
+					"claim with no start when a later look finds its process gone", err, h.m.WaitedForTaskStart(7))
+			}
+
+			if tc.deadline {
+				for range 2 * intervals {
+					h.rt.ScriptProbeOf(testToken, uncertain)
+				}
+				for range intervals - 1 {
+					h.advance(testBoot)
+				}
+			} else {
+				h.rt.ScriptProbeOf(testToken, fake.ProbeResult{Kind: runtime.Gone})
+				h.advance(testBoot)
+			}
+			decided, err := h.claim(), h.m.TaskStartWaitOf(7)
+			t.Logf("after the machine decided the launch (at the registration deadline: %t): the claim %s over %+v, its process ended at %v; "+
+				"TaskStartWaitOf(7) = %v; %d probes", tc.deadline, decided.State, decided.Locator, decided.ProcessEndedAt(), err,
+				len(h.calls("Probe")))
+			if decided.State != StateQueued || decided.ProcessEndedAt().IsZero() || err != nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("after %s the claim is %s with its process ended at %v, start row 7 waits %v, and the row is marked %t; want the "+
+					"claim queued over its ended process for the task roster and the wait ended with no mark, so that the row asks for "+
+					"the start", map[bool]string{true: "the registration deadline", false: "the look that found the process gone"}[tc.deadline],
+					decided.State, decided.ProcessEndedAt(), err, h.m.WaitedForTaskStart(7))
 			}
 		})
 	}
@@ -1028,25 +1060,35 @@ func TestAStartRowWaitsForADroppedLaunchOnlyUntilTheBootTimersFirstLook(t *testi
 // a claim whose failed launches then fill the hour waits an hour for its start (the daemon test
 // TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce). Before #20339 the look charged no budget, but it
 // reported the end again as a failed start of the role. The look must charge and report nothing for that end, and
-// queue the claim for the task roster, as after the end. The control is a claim launching over a live process that
-// dies: its start failed, and the look charges one failed launch and reports one failed start, as main does. The test
-// fails while the look counts the recorded end again.
+// queue the claim for the task roster, as after the end. A claim that holds a task of its own (a start row's task)
+// goes past taskProcessDied to the machine's death relaunch (died), which charges the death and a failed launch
+// (round-7 review L-A): for such a claim the look must charge and report nothing either, and start the claim once, as
+// the machine makes the start of a claim that holds its own task. The controls are the same claims launching over a
+// live process that dies: the start failed, and the look charges it, as main does. The test fails while the look
+// counts the recorded end again.
 func TestABootLookAtTheRecordedEndOfADroppedLaunchsProcessCountsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		endRecorded bool
+		own         bool
 	}{
 		{name: "the claim launches over the process whose end it recorded", endRecorded: true},
+		{name: "the claim holds its own task and launches over the process whose end it recorded", endRecorded: true, own: true},
 		{name: "control: the claim launches over a live process, which dies"},
+		{name: "control: the claim holds its own task and launches over a live process, which dies", own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77"}
+			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+				Tmux: &runtime.TmuxLocator{Window: "@77", Pane: "%77"}}
 			c := queuedClaim()
 			c.State, c.Session, c.Generation, c.Locator = StateLaunching, "ses_kept", 2, process
 			if tc.endRecorded {
 				c.ProcessEnded = EndedProcess{At: time.Now().UTC(), Generation: 2, Incarnation: process.Incarnation}
+			}
+			if tc.own {
+				c.Pending = &Delivery{ID: "start-row-1", Task: "Check the release notes.", Reason: "a start row's task"}
 			}
 			reported := &atomic.Int32{}
 			h, _ := refusingHarness(t, c, func(h *harness) {
@@ -1056,34 +1098,129 @@ func TestABootLookAtTheRecordedEndOfADroppedLaunchsProcessCountsNothing(t *testi
 			})
 			built := h.claim()
 			if built.State != StateLaunching || built.ProcessEndedAt().IsZero() == tc.endRecorded || built.DeathCharged ||
-				built.Budgets.LaunchFailures != 0 || len(built.LaunchFailureTimes) != 0 {
-				t.Fatalf("the premise: the built machine holds the claim %s, its process ended at %v, its death charged %t, %d launch "+
-					"failures charged and %d failed launch times; want it launching, its end recorded %t, and nothing charged",
-					built.State, built.ProcessEndedAt(), built.DeathCharged, built.Budgets.LaunchFailures, len(built.LaunchFailureTimes),
-					tc.endRecorded)
+				built.Budgets != (Budgets{}) || len(built.LaunchFailureTimes) != 0 || holdsMachineTask(built.Pending) != tc.own {
+				t.Fatalf("the premise: the built machine holds the claim %s, its process ended at %v, its death charged %t, budgets %+v, %d "+
+					"failed launch times, holding %+v; want it launching, its end recorded %t, nothing charged, and its own task held %t",
+					built.State, built.ProcessEndedAt(), built.DeathCharged, built.Budgets, len(built.LaunchFailureTimes), built.Pending,
+					tc.endRecorded, tc.own)
 			}
+			before := launchesOf(h)
 
 			h.rt.ScriptProbeOf(testToken, fake.ProbeResult{Kind: runtime.Gone})
 			h.advance(testBoot)
 			looked := h.claim()
-			t.Logf("after the boot timer's first look: the claim %s over %+v, its process ended at %v, its death charged %t, %d launch "+
-				"failures charged, %d failed launch times, %d failed starts reported; %d probes", looked.State, looked.Locator,
-				looked.ProcessEndedAt(), looked.DeathCharged, looked.Budgets.LaunchFailures, len(looked.LaunchFailureTimes),
-				reported.Load(), len(h.calls("Probe")))
-			if len(h.calls("Probe")) != 1 || looked.State != StateQueued || looked.ProcessEndedAt().IsZero() {
+			t.Logf("after the boot timer's first look: the claim %s over %+v, its process ended at %v, its death charged %t, budgets %+v, "+
+				"%d failed launch times, %d failed starts reported; %d launch attempts; %d probes", looked.State, looked.Locator,
+				looked.ProcessEndedAt(), looked.DeathCharged, looked.Budgets, len(looked.LaunchFailureTimes), reported.Load(),
+				launchesOf(h)-before, len(h.calls("Probe")))
+			if len(h.calls("Probe")) != 1 || !tc.own && (looked.State != StateQueued || looked.ProcessEndedAt().IsZero()) {
 				t.Fatalf("the premise: the boot timer made %d probes, and the claim is %s with its process ended at %v; want one look "+
-					"that finds the process gone and queues the claim over its ended process", len(h.calls("Probe")), looked.State,
+					"that finds the process gone and, for a claim that holds no task, queues the claim over its ended process",
+					len(h.calls("Probe")), looked.State, looked.ProcessEndedAt())
+			}
+			if !tc.endRecorded {
+				exactly := looked.Budgets.LaunchFailures == 1 && len(looked.LaunchFailureTimes) == 1 && reported.Load() == 1
+				charged := looked.Budgets.LaunchFailures+looked.Budgets.Deaths > 0 || len(looked.LaunchFailureTimes) > 0
+				if !tc.own && !exactly || tc.own && !charged {
+					t.Fatalf("control: the boot look that found the live process gone (own task %t) left budgets %+v and %d failed launch "+
+						"times, and reported %d failed starts of the role; want the failed start charged, as main charges it: one launch "+
+						"failure, one failed launch time and one report for a claim that holds no task", tc.own, looked.Budgets,
+						len(looked.LaunchFailureTimes), reported.Load())
+				}
+				return
+			}
+			if looked.Budgets != (Budgets{}) || len(looked.LaunchFailureTimes) != 0 || reported.Load() != 0 || looked.DeathCharged {
+				t.Fatalf("the boot look that found gone the process whose end the claim recorded before the look (own task %t) left "+
+					"budgets %+v and %d failed launch times in the hour, reported %d failed starts of the role, and charged its death "+
+					"%t; want nothing charged or reported: a recorded end was counted when it was recorded", tc.own, looked.Budgets,
+					len(looked.LaunchFailureTimes), reported.Load(), looked.DeathCharged)
+			}
+			if live := looked.Locator != nil && looked.Locator.Incarnation != process.Incarnation && looked.ProcessEndedAt().IsZero(); tc.own &&
+				(launchesOf(h)-before != 1 || !live) || !tc.own && launchesOf(h) != before {
+				t.Fatalf("the boot look (own task %t) made %d launch attempts, and the claim is %s over %+v, its process ended at %v; want "+
+					"one launch and a new process for a claim that holds its own task, which the machine starts, and none for a claim "+
+					"that holds no task, which the task roster starts", tc.own, launchesOf(h)-before, looked.State, looked.Locator,
 					looked.ProcessEndedAt())
 			}
-			want := 1
+		})
+	}
+}
+
+// The registration deadline of a launch that a daemon restart or a rebuild of the claim's machine dropped
+// (launchDropped) counts nothing for the end of the process that the launch was written over (round-7 tester, F-B).
+// The exact task claim holds no task, and it is launching over the process whose end it recorded, with nothing of the
+// machine's armed to make the launch. The boot timer's looks at that process get no answer (uncertain), so the claim is
+// still in that state at the launch's registration deadline. The task roster holds the claim's process, so the
+// deadline ends that process as a failed start (finishTaskLaunchFailure), with no look, since its end is recorded: it
+// counts the one end a second time, as the boot look of TestABootLookAtTheRecordedEndOfADroppedLaunchsProcessCountsNothing
+// did. The deadline must charge and report nothing, and queue the claim for the task roster, as after the end. The
+// control is the same claim launching over a live process whose agent never registers: the deadline ends it as a
+// failed start, charged once, as main charges it. The test fails while the deadline counts the recorded end again.
+func TestTheRegistrationDeadlineOfADroppedLaunchCountsNothingForTheEndItWasWrittenOver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		endRecorded bool
+	}{
+		{name: "the claim launches over the process whose end it recorded, and the looks get no answer", endRecorded: true},
+		{name: "control: the claim launches over a live process whose agent never registers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+				Tmux: &runtime.TmuxLocator{Window: "@77", Pane: "%77"}}
+			c := queuedClaim()
+			c.State, c.Session, c.Generation, c.Locator = StateLaunching, "ses_kept", 2, process
 			if tc.endRecorded {
-				want = 0
+				c.ProcessEnded = EndedProcess{At: time.Now().UTC(), Generation: 2, Incarnation: process.Incarnation}
 			}
-			if looked.Budgets.LaunchFailures != want || len(looked.LaunchFailureTimes) != want || int(reported.Load()) != want {
-				t.Fatalf("the boot look that found the process gone (its end recorded before the look: %t) charged %d launch failures, "+
-					"left %d failed launch times in the hour and reported %d failed starts of the role; want %d of each: a recorded "+
-					"end was counted when it was recorded, and a start that fails is counted once", tc.endRecorded,
-					looked.Budgets.LaunchFailures, len(looked.LaunchFailureTimes), reported.Load(), want)
+			reported := &atomic.Int32{}
+			h, _ := refusingHarness(t, c, func(h *harness) {
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+				h.deps.TaskProcessHeld = func(context.Context, Claim) (bool, error) { return true, nil }
+				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.RoleFailed = func(RoleFailure) { reported.Add(1) }
+			})
+			built := h.claim()
+			if built.State != StateLaunching || built.ProcessEndedAt().IsZero() == tc.endRecorded || built.DeathCharged ||
+				built.Budgets != (Budgets{}) || len(built.LaunchFailureTimes) != 0 {
+				t.Fatalf("the premise: the built machine holds the claim %s, its process ended at %v, its death charged %t, budgets %+v and %d "+
+					"failed launch times; want it launching, its end recorded %t, and nothing charged", built.State, built.ProcessEndedAt(),
+					built.DeathCharged, built.Budgets, len(built.LaunchFailureTimes), tc.endRecorded)
+			}
+			before := launchesOf(h)
+			if tc.endRecorded {
+				for range 2 * intervals {
+					h.rt.ScriptProbeOf(testToken, fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod does not answer"})
+				}
+			}
+
+			for range intervals {
+				h.advance(testBoot)
+			}
+			after := h.claim()
+			t.Logf("after the registration deadline: the claim %s over %+v, its process ended at %v, its death charged %t, budgets %+v, %d "+
+				"failed launch times, %d failed starts reported, %d launch attempts, %d probes", after.State, after.Locator, after.ProcessEndedAt(),
+				after.DeathCharged, after.Budgets, len(after.LaunchFailureTimes), reported.Load(), launchesOf(h)-before, len(h.calls("Probe")))
+			if len(h.calls("Probe")) == 0 || after.State != StateQueued || after.ProcessEndedAt().IsZero() {
+				t.Fatalf("the premise: the claim's machine made %d probes, and the claim is %s with its process ended at %v; want the boot "+
+					"timer's looks, and the claim queued over its ended process by the deadline", len(h.calls("Probe")), after.State,
+					after.ProcessEndedAt())
+			}
+			if !tc.endRecorded {
+				if after.Budgets.LaunchFailures != 1 || len(after.LaunchFailureTimes) != 1 {
+					t.Fatalf("control: the deadline of the live process that never registered left budgets %+v and %d failed launch times; "+
+						"want one launch failure and one failed launch time, as main charges a start that fails", after.Budgets,
+						len(after.LaunchFailureTimes))
+				}
+				return
+			}
+			if after.Budgets != (Budgets{}) || len(after.LaunchFailureTimes) != 0 || reported.Load() != 0 || after.DeathCharged ||
+				launchesOf(h) != before {
+				t.Fatalf("the registration deadline of the launch that made no process left budgets %+v, %d failed launch times, %d failed "+
+					"starts reported and its death charged %t, and made %d launch attempts; want nothing charged, reported or launched: the "+
+					"end was counted when it was recorded, and the task roster starts the claim", after.Budgets, len(after.LaunchFailureTimes),
+					reported.Load(), after.DeathCharged, launchesOf(h)-before)
 			}
 		})
 	}
