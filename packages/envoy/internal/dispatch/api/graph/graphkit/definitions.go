@@ -126,7 +126,7 @@ func ScanDefinition(row pgx.Row, after ...any) (DefinitionRead, error) {
 const DefineBound = 150 * time.Second
 
 func (s *Server) DefineBound() time.Duration {
-	return cmp.Or(s.Deps.DefineBound, DefineBound)
+	return cmp.Or(s.Deps.DefineBound, DefineBound) + 10*time.Second
 }
 
 type DefineInput struct {
