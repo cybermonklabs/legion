@@ -47,6 +47,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { everyRow } from "@legion/contracts/whole-list";
 
 import {
@@ -346,6 +347,13 @@ export function isKeyCommitted(error: unknown): error is ApiError {
 
 export function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
+}
+
+// A write the server refused before it ran, so the next press may take a new send key. Any other
+// failure (no answer, a status that may have reached the server, or the key still in flight) may
+// have run it: the next press sends the same key, and the server answers it from that key.
+export function refusedOutright(error: unknown): boolean {
+  return error instanceof ApiError && !mayHaveReachedServer(error.status) && !isKeyInFlight(error);
 }
 
 export function isRefusal(error: unknown): boolean {

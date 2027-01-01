@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import {
   surfaceMutedBg,
-  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 
@@ -29,7 +29,7 @@ export function QueuedWords({
           <p className={`whitespace-pre-line break-words text-sm ${textSecondaryOnSurface}`}>
             {queued.words}
           </p>
-          <p className={`text-xs ${textMutedOnSurface}`}>{QUEUED_WORDS}</p>
+          <p className={`text-xs ${textMutedOnSurfaceMuted}`}>{QUEUED_WORDS}</p>
         </div>
         <IconButton icon="close" label="Do not send these words" onClick={queued.cancel} />
       </div>

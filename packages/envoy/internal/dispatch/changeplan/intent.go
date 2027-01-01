@@ -36,7 +36,7 @@ type intent struct {
 	relies, beyond, selected  bool
 	perhapsDescribed, mixed   bool
 	titled                    bool
-	strongly                  map[string]bool
+	odds                      map[string]float64
 }
 
 func (i intent) changes() bool { return i.create || len(i.fields) != 0 }
@@ -106,7 +106,7 @@ func (p *planner) readIntent(found answers) (intent, error) {
 		create: found.yes("op:create") || fileSaid.MatchString(p.said), fields: map[string]bool{}, this: found.yes("this"),
 		children: found.yes("children"), described: found.yes("described"),
 		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure && !found.yes(question.Drafts),
-		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), strongly: map[string]bool{},
+		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), odds: map[string]float64{},
 	}
 	asked.selected = found.yes("selected") && (len(p.named) == 0 || found["selected"].Noul > clearly)
 	if p.request.Page.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {
@@ -116,7 +116,7 @@ func (p *planner) readIntent(found answers) (intent, error) {
 		if found.yes("op:"+operation.id) || p.routes(operation) {
 			asked.fields[operation.id] = true
 		}
-		asked.strongly[operation.id] = found["op:"+operation.id].Noul > firmly
+		asked.odds[operation.id] = found["op:"+operation.id].Noul
 	}
 	for _, said := range []string{"block", "unblock", "release"} {
 		if nearWord(p.said, said) && found["op:"+said].Noul > perhaps && (said != "release" || !found.yes("op:label_add")) {

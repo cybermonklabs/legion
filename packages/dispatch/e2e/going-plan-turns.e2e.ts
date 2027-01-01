@@ -60,7 +60,7 @@ test("a correction that leaves out one of three new issues keeps another one unt
 }) => {
   needsStandIns();
   await createProject({ key: "TOOL", name: "Tooling" });
-  await setDecisions({ picks: { "project:*": "TOOL" }, yes: ["op:create"] });
+  await setDecisions({ picks: { "project:*": "TOOL" }, yes: ["op:create", "several"] });
   await setModelRules([
     {
       contains: TITLES_ASKED,

@@ -260,7 +260,7 @@ func (p *planner) labelsAdded(asked intent, found answers, written []string, nam
 }
 
 func (p *planner) askLabel(asked intent, unlabelled []string) error {
-	if len(unlabelled) == 0 || (len(p.changes) != 0 || p.beside) && !asked.strongly["label_add"] {
+	if len(unlabelled) == 0 || (len(p.changes) != 0 || p.beside) && asked.odds["label_add"] <= clearly {
 		return nil
 	}
 	if p.grouped {

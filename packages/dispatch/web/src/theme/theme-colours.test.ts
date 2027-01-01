@@ -323,12 +323,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "text=slate-700/slate-300",
   ],
   "shell-classes.ts › secondaryButtonBorder": ["border=slate-300/slate-700"],
-  "shell-classes.ts › secondaryButtonCompact": [
-    "border=slate-300/slate-700",
-    "not-refused:hover:border=sky-500/sky-400",
-    "refused:text=slate-400/slate-600",
-    "text=slate-700/slate-300",
-  ],
   "shell-classes.ts › secondaryButtonDisabledText": ["refused:text=slate-400/slate-600"],
   "shell-classes.ts › secondaryButtonHoverBorder": ["not-refused:hover:border=sky-500/sky-400"],
   "shell-classes.ts › secondaryButtonText": ["text=slate-700/slate-300"],

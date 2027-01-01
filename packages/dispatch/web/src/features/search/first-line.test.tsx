@@ -124,6 +124,41 @@ test("Enter while the answer is on its way runs the Ask on screen, undecided, an
   }
 });
 
+const COMMENT_WORDS = "Comment on DEMO-7: contrast looks fine now.";
+
+test("words that name an issue, whose hit shows before the line, go as the Ask on Enter and open no issue", async () => {
+  const bar = openBar({ asks: true, hits: [hull] });
+  const gate = held("do");
+  bar.lineAnswer.current = gate.answer;
+  try {
+    await typeWords(bar, COMMENT_WORDS);
+    await flush();
+    const hit = document.getElementById("search-option-issue-DEMO-7");
+    expect(hit, "the hit of the issue the words name, drawn before the line").not.toBeNull();
+    expect(hit, "the hit, not chosen while the line is not named").toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
+    expect(leadId(), "the row on top while the server names the line").toBe("search-option-ask");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const taken = () => {
+      const taking = panelState().taking;
+      return taking?.kind === "ask" ? { line: taking.line, words: taking.words } : undefined;
+    };
+    expect(taken(), "what Enter did: the Ask, not the hit").toEqual({
+      line: "ask",
+      words: COMMENT_WORDS,
+    });
+    gate.give();
+    await flush();
+    expect(bar.onClose).toHaveBeenCalledTimes(1);
+    expect(taken()).toEqual({ line: "ask", words: COMMENT_WORDS });
+  } finally {
+    bar.restore();
+  }
+});
+
 test("an answer for earlier words never names the line of newer words", async () => {
   const bar = openBar({ asks: true, hits: [hull] });
   bar.lineAnswer.current = answers("ask");

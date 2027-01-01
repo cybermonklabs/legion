@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -118,6 +119,69 @@ func TestBlockEditsWriteTheBlocksAndAnswerTheBodyThatPutsThemBack(t *testing.T) 
 	d.require(t, "after the undo", blockEditsBefore, 3)
 	requireRefusalCode(t, "the undo sent again", d.Edit(t, answer.Undo), http.StatusConflict, "DOCUMENT_VERSION_MOVED", "stands at version 3")
 	d.require(t, "after the refused undo", blockEditsBefore, 3)
+}
+
+// TestAWriteKeepsTheIDsOfHeadingsThatTheEditorNamed writes over a document whose headings the
+// browser's editor named, as it does once a page shows the document: it sets each heading's own id
+// to the heading's words. Markdown cannot hold that name, so a write of the text must not take it
+// for a change of the heading.
+func TestAWriteKeepsTheIDsOfHeadingsThatTheEditorNamed(t *testing.T) {
+	t.Parallel()
+	const (
+		name   = "tide-tables.md"
+		before = "# Tide tables\n\nThe tables list high water for each day.\n\n## Copies\n\nAsk the harbour office for paper copies.\n"
+		both   = "The tables list high and low water for each day."
+	)
+	for writer, test := range map[string]struct {
+		write func(t *testing.T, handler http.Handler, issue, artifact string, blocks []apitest.DocumentPreconditionBlock)
+		kept  []int
+	}{
+		"a block edit": {func(t *testing.T, handler http.Handler, _, artifact string, blocks []apitest.DocumentPreconditionBlock) {
+			res := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/block-edits",
+				map[string]any{"version": 1, "edits": []map[string]string{{"block": blocks[1].ID, "markdown": both}}}, "alice")
+			apitest.RequireCommandStatus(t, "the block edit", res, http.StatusOK)
+		}, []int{0, 1, 2, 3}},
+		"an upload of the whole text": {func(t *testing.T, handler http.Handler, issue, _ string, _ []apitest.DocumentPreconditionBlock) {
+			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, name, strings.Replace(before, "The tables list high water for each day.", both, 1))
+		}, []int{0, 2, 3}},
+	} {
+		t.Run(writer, func(t *testing.T) {
+			t.Parallel()
+			documentService, handler, _ := testserver.BrowserDocumentService(t)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Tide tables", "Tide tables.\n")
+			artifact := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, name, before).Artifact.ID
+			peer := apitest.ConnectBrowserPeer(t, documentService, artifact)
+			testcleanup.Add(t, peer.Close)
+			peer.Edit(t, func(tree *pmdoc.Node) error {
+				for _, block := range tree.Children {
+					if attrs, heading := block.Attrs.Core.(pmdoc.HeadingAttrs); heading {
+						var words strings.Builder
+						for _, child := range block.Children {
+							words.WriteString(child.Text)
+						}
+						attrs.ID = pmdoc.Some(strings.ReplaceAll(strings.ToLower(words.String()), " ", "-"))
+						block.Attrs.Core = attrs
+					}
+				}
+				return nil
+			})
+			peer.Barrier(t)
+			blocks := apitest.ReadDocumentPreconditionBlocks(t, handler, artifact)
+			if len(blocks) != 4 {
+				t.Fatalf("the document has %d blocks, want 4: %+v", len(blocks), blocks)
+			}
+			test.write(t, handler, issue.Key, artifact, blocks)
+			after := apitest.ReadDocumentPreconditionBlocks(t, handler, artifact)
+			if len(after) != len(blocks) {
+				t.Fatalf("%s left %d blocks, want %d: %+v", writer, len(after), len(blocks), after)
+			}
+			for _, index := range test.kept {
+				if after[index].ID != blocks[index].ID {
+					t.Errorf("%s gave block %d the id %s, want it to keep %s", writer, index, after[index].ID, blocks[index].ID)
+				}
+			}
+		})
+	}
 }
 
 type settlementGate struct {

@@ -607,8 +607,9 @@ func TestAWeakLabelYesBesideAnotherChangeIsDroppedAndAPlainOneAsks(t *testing.T)
 	}{
 		{"Set DEMO-10 to P2.", 0.56, true, []string{`PATCH DEMO-10 {"priority":2}`}},
 		{"Set DEMO-10 to P2.", 0.66, true, []string{`PATCH DEMO-10 {"priority":2}`}},
+		{"Set DEMO-10 to P2 and label it", 0.87, true, which},
 		{"Set DEMO-10 to P2 and label it", 0.95, true, which},
-		{"Label DEMO-10.", 0.95, false, which},
+		{"Label DEMO-10.", 0.80, false, which},
 	} {
 		source := scripted{
 			issues:  map[string]Issue{"DEMO-10": {Key: "DEMO-10", Project: "DEMO", Title: "Export: PDF layout", Priority: new(3)}},
