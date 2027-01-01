@@ -12,7 +12,6 @@ import { Link } from "../forms/Link";
 import { Person } from "../forms/Person";
 import { PersonAvatar } from "../forms/PersonAvatar";
 import { PriorityBars, Urgency } from "../forms/Priority";
-import { Sign } from "../forms/Sign";
 import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type {
@@ -38,6 +37,7 @@ import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { pressOnce } from "../ui/press-once";
+import { Sign } from "../ui/Sign";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 import {
