@@ -43,6 +43,10 @@ func TestACodeOfTheInternalCallsAloneIsNotInThePublicDocument(t *testing.T) {
 			}
 		}
 	}
+	forwardedAtV2 := api.RUMForward.Refusals
+	for _, code := range forwardedAtV2 {
+		answered[code.Name()] = true
+	}
 	for code := range internal.Components.Codes {
 		if _, listed := public.Components.Codes[code]; listed && !answered[code] {
 			t.Errorf("the public document lists %s, which only a call under %s answers", code, core.InternalPrefix)

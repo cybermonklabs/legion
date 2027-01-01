@@ -99,8 +99,9 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 // the one that is recorded for the public address, and its body to the body that the public one gives.
 // A results-only token and a read-only token with a cut are sent to every row, recorded there or not,
 // since what these two may call is decided by the route and not by its caller rule. A write is also
-// sent without an Idempotency-Key, as the first caller that it admits; over public projects some rows
-// are sent only as callers that they refuse, and their keyless write is compared over private ones.
+// sent without an Idempotency-Key, as the first caller that it admits. A server of other settings
+// is sent only the callers that these settings concern, and where it admits none of them, the keyless
+// write is compared at the server of the first settings alone.
 func TestASecondAddressAnswersEachCallerAsThePublicOnePart1(t *testing.T) {
 	t.Parallel()
 	compareSecondAddresses(t)
@@ -201,7 +202,7 @@ func compareSecondAddresses(t *testing.T) {
 					answer, sent := answers[kind.id]
 					return sent && answer.status < http.StatusBadRequest
 				})
-				if admitted < 0 && address.server.public {
+				if admitted < 0 && address.server != (callerServer{}) {
 					return
 				}
 				if admitted < 0 {

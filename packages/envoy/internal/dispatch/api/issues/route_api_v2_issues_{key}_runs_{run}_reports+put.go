@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	replay := core.ReplayRecovered(s, (&Server{Server: s}).replayRunReport)
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
-		Internal: core.InternalAddress{Programs: []core.Program{core.LegionTool, core.DispatchCommand, core.Launcher, core.LegionDaemon}, Method: http.MethodPost},
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionTool, core.LegionWorker, core.Launcher, core.LegionDaemon}, Method: http.MethodPost},
 		Sight:    routing.SightPath,
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +

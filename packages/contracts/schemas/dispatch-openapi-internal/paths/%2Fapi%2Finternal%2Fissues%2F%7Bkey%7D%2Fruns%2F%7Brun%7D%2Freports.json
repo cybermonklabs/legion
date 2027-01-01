@@ -146,7 +146,7 @@
     },
     "x-programs": [
       "the plugins' legion tool",
-      "the worker's dispatch command",
+      "the dispatch command of a Legion worker",
       "the worker's launcher",
       "the Legion daemon"
     ],
