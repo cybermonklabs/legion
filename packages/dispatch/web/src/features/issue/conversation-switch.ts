@@ -1,6 +1,7 @@
 import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
+  type ConversationAsked,
   conversationTreeAnswered,
   conversationViewsDrawn,
   holdsNodes,
@@ -28,6 +29,7 @@ export function keptThreadsSwitch(search: string): string {
 }
 
 export interface ConversationPage {
+  readonly asked: ConversationAsked;
   readonly threads: boolean | undefined;
   readonly tree: boolean | undefined;
   readonly views: TreeViewsDrawn;
@@ -68,6 +70,7 @@ export function useConversationPage(
   });
   const failed = read.isError && read.data === undefined;
   return {
+    asked,
     threads: threadsShown(search, answered),
     tree: answered,
     views: conversationViewsDrawn(asked, answered, works, written, read.data, failed),

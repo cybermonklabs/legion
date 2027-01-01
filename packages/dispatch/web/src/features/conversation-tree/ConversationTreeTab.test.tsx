@@ -1092,6 +1092,60 @@ test("an open question's Answer button stands in the place its row keeps for it,
   }
 });
 
+test("Define in an open question's menu takes words selected in the question its row draws, and from there into an option, and sends what the card sends: those words and the ask", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
+  );
+  const question = given.page.nodes.find((node) => node.id === IDS.q2)?.text ?? "";
+  const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const q2 = row(`ask/${IDS.q2}`);
+      await user.click(await within(q2).findByRole("radio", { name: "One way" }));
+      const place = q2.querySelector<HTMLElement>("[data-tree-answer-actions]");
+      if (place === null) throw new Error("the row keeps no place for the Answer button");
+      const chevron = within(place).getByRole("button", { name: "More actions" });
+      const defineItem = () =>
+        within(document.body).getByRole("menuitem", { name: "Define selected words" });
+      const words = within(q2).getByText(question);
+      const option = q2.querySelector("[data-ask-option-label]");
+      if (option === null) throw new Error("the answer draws no option");
+      const selectAndOpen = async (to: Node, offset: number) => {
+        act(() => chevron.focus());
+        const range = document.createRange();
+        range.setStart(words, 0);
+        range.setEnd(to, offset);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        await user.click(chevron);
+      };
+
+      await selectAndOpen(words, words.childNodes.length);
+      expect(defineItem(), "words of the question the row draws").toHaveAttribute(
+        "aria-disabled",
+        "false"
+      );
+      await user.click(defineItem());
+      expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
+        { ask_id: IDS.q2, words: [question] },
+      ]);
+      expect(document.querySelector("[data-define-popover]")).not.toBeNull();
+      await user.keyboard("{Escape}");
+
+      await selectAndOpen(option, option.childNodes.length);
+      expect(defineItem(), "from the question's words into an option").toHaveAttribute(
+        "aria-disabled",
+        "false"
+      );
+      await user.keyboard("{Escape}");
+    });
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    defineWords.mockRestore();
+  }
+});
+
 test("an editor the reader opens right after a line closes keeps the focus, however late the next frame comes", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
