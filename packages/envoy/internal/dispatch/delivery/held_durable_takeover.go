@@ -174,8 +174,22 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	d.recordBound(finish, kept, resumeAt, "kept", true, "ack_floor", floor, "delivered_stream", deployed.Delivered.Stream)
 }
 
+// updateDurable sends config as the update of the durable the take-over keeps. The bus does not send
+// an update twice, so one whose refusal another send could have drawn comes back uncertain
+// (bus.ErrPublishUncertain). The grant's answer for the durable's create subject, the subject of the
+// update, asked on a connection of its own (bus.Client.ConsumerWriteRefusal), then settles it: a
+// refusal there, bus.ErrPublishDenied, is the update's answer, so the take-over falls back and gives
+// the step up at once, as it does for a create the grant refuses. Where the ask gives no refusal, the
+// uncertain outcome stands and the step is tried again.
 func (d *heldDurable) updateDurable(call context.Context, config natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
-	return d.nats.UpdateExistingConsumer(call, bus.Stream, config)
+	info, err := d.nats.UpdateExistingConsumer(call, bus.Stream, config)
+	if !errors.Is(err, bus.ErrPublishUncertain) {
+		return info, err
+	}
+	if refusal := d.nats.ConsumerWriteRefusal(call, bus.Stream, config); errors.Is(refusal, bus.ErrPublishDenied) {
+		return nil, refusal
+	}
+	return info, err
 }
 
 func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
@@ -225,7 +239,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 
 func (d *heldDurable) createOn(call context.Context, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 	return onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
-		return d.tuning.createDurable(d.nats.JS(), config, natsgo.Context(request))
+		return d.tuning.createDurable(request, d.nats, config)
 	})
 }
 

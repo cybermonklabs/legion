@@ -205,9 +205,9 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			if row.failed == boundUnrecorded {
 				tuning := tuningFor(t)
 				create := tuning.createDurable
-				tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+				tuning.createDurable = func(ctx context.Context, client *envoybustest.Client, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 					lose()
-					return create(js, config, opts...)
+					return create(ctx, client, config)
 				}
 			} else {
 				lose()
