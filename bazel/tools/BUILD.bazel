@@ -81,6 +81,7 @@ filegroup(
     srcs = [":go_cgo_stdlib_cache"],
     output_group = "zig_cache",
     visibility = [
+        "//bazel:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//tools/models:__subpackages__",

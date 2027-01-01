@@ -80,7 +80,7 @@ func storeBatch(t *testing.T, s *mergebotstore.Store, batch mergebot.Staging, ru
 		{"run", func() (bool, error) { return s.RecordStagingRun(ctx, batch.Repo, batch.ID, 1, run) }},
 		{"end", func() (bool, error) {
 			if verdict == mergebot.StagingUnknown {
-				return s.EndUnknownStaging(ctx, batch.Repo, batch.ID, 1, run, "unexplained", true, mergebot.ModeStage)
+				return s.EndUnknownStaging(ctx, batch.Repo, batch.ID, 1, run, "unexplained", true, mergebot.ModeStage, nil)
 			}
 			return s.EndStaging(ctx, batch.Repo, batch.ID, 1, run, verdict, nil, nil, mergebot.ModeStage)
 		}},
@@ -122,11 +122,11 @@ func TestABatchOfTheLargestGroupIsStoredFromItsStartToItsEnd(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					cooldown, err := s.StagingCooldown(t.Context(), batch.Repo, members)
+					cooldowns, err := s.StagingMemberCooldowns(t.Context(), batch.Repo, members)
 					if err != nil {
 						t.Fatal(err)
 					}
-					return hold.Count == 1 || cooldown.Active
+					return hold.Count == 1 || cooldowns[members[len(members)-1].Number].Active
 				}
 				changed := slices.Clone(batch.Members)
 				changed[size-1].Head = changed[0].Head

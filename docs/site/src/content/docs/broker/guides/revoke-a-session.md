@@ -219,7 +219,7 @@ its Google identity traded for, is the exception above: it renews only while tha
 A login
 can be ended, with every session it enrolled,
 at any time: for a machine that is lost, compromised or no longer used, or a Legion daemon whose pods
-must lose their secrets now. Dispatch's machine-login page (`/credentials/machine`) lists **Machine
+must lose their secrets now. Dispatch's machine-login page (`/credentials/machine`) lists **Live
 logins**: every machine logged in as you, the login of each pod that acts for you (one whose account
 the broker's `BROKER_POD_OPERATORS` maps to you, or a person's pod of a role namespace whose owner
 label named you when it logged in), and every service's login, such as the Legion daemon's,
