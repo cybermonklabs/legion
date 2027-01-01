@@ -54,6 +54,7 @@ type taskwayRuns struct {
 	recorder      taskwayRunRecorder
 	now           func() time.Time
 	launches      claimLaunchReader
+	registered    func(claim.Token)
 	reread        func(issue string)
 	readIssues    func(claim.Token)
 	waiting       map[claim.Token]agentStateOfPod
@@ -382,6 +383,22 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 		return ""
 	}
 	return state.Turn
+}
+
+// registers sets what hears of each registration of an agent's session.
+func (t *taskwayRuns) registers(heard func(claim.Token)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.registered = heard
+}
+
+func (t *taskwayRuns) sessionRegistered(token claim.Token) {
+	t.mu.RLock()
+	heard := t.registered
+	t.mu.RUnlock()
+	if heard != nil {
+		heard(token)
+	}
 }
 
 func (t *taskwayRuns) rereads(reread func(issue string)) {
@@ -762,6 +779,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
+	p.agentRuns.registers(notices.registered)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}
