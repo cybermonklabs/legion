@@ -11,8 +11,6 @@ import (
 
 var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRoute) (http.ResponseWriter, func())
 
-// withHeldAnswers holds what the route answers to its document. A case has no address of its own, so
-// the route with cases holds what the case answers to the document of the address called.
 func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
 	hold := heldV2Answers
 	if hold == nil || !route.RefusalFormForAPI().Problem() || route.Called != (core.RowAddress{}) {

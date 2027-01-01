@@ -124,13 +124,13 @@ func TestABodyIsRefusedInTheCodeOfTheAddressCalled(t *testing.T) {
 	const noSession = "session must be a non-empty session ID or null"
 	const unstorable = "session holds a NUL character (U+0000) at character 1, which Dispatch cannot store"
 	for _, refused := range []struct {
-		session       any
-		public, final addressedRefusal
+		session          any
+		public, internal addressedRefusal
 	}{
 		{"\x00", badRequestOf("NUL_CHARACTER", unstorable, ""), badRequestOf("INVALID_INPUT", unstorable, "session")},
 		{7, badRequestOf("INVALID_PROJECT", noSession, ""), badRequestOf("INVALID_PROJECT", noSession, "")},
 	} {
-		for path, want := range map[string]addressedRefusal{public + "/controller": refused.public, internal + "/controller": refused.final} {
+		for path, want := range map[string]addressedRefusal{public + "/controller": refused.public, internal + "/controller": refused.internal} {
 			body := map[string]any{"session": refused.session, "revision": 1}
 			answer := rig.Serve(rig.caller.Presenting(t, http.MethodPut, path, fenceDaemonTokenOf(fenceTestProject), body))
 			if got := addressedRefusalOf(t, path, answer); got != want {

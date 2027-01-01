@@ -21,18 +21,19 @@ const (
 	// V2Problem answers /api/v2's names in an RFC 9457 problem of application/problem+json: the
 	// body's members behind type, title, status and detail (apirefusal.ProblemOf).
 	V2Problem Form = 3
-	// V2Final answers as V2Problem does, at an address that stands in its final form: a code that has a
-	// partner (apicode.Code.Partner) goes out with the partner's name and status.
-	V2Final Form = 4
+	// V2Cases answers as V2Problem does, at a route that follows the cases
+	// (core.ApiRoute.FollowsTheCases): a code that has a partner (apicode.Code.Partner) goes out with the
+	// partner's name and status.
+	V2Cases Form = 4
 )
 
 // Problem reports whether a refusal in form f is an RFC 9457 problem.
-func (f Form) Problem() bool { return f == V2Problem || f == V2Final }
+func (f Form) Problem() bool { return f == V2Problem || f == V2Cases }
 
 // Kept is the form in which an address of form f sends a refusal that was kept for a repeat: f
-// without the partners of V2Final, since a repeat gets the code that was given first.
+// without the partners of V2Cases, since a repeat gets the code that was given first.
 func (f Form) Kept() Form {
-	if f == V2Final {
+	if f == V2Cases {
 		return V2Problem
 	}
 	return f
@@ -56,8 +57,8 @@ func (f Form) String() string {
 		return "v2"
 	case V2Problem:
 		return "v2-problem"
-	case V2Final:
-		return "v2-final"
+	case V2Cases:
+		return "v2-cases"
 	}
 	return "form " + strconv.Itoa(int(f))
 }

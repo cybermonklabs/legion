@@ -70,7 +70,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 			`{"code":"ACCEPT_FAILED","error":"m","status":409}`},
 		{"a problem's detail member", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "detail": canary} }, "header",
 			`{"code":"ACCEPT_FAILED","detail":"` + canary + `","error":"m"}`},
-		{"a type member at a final address", refusalform.V2Final, func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
+		{"a type member where the cases are followed", refusalform.V2Cases, func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
 			`{"code":"ACCEPT_FAILED","error":"m","type":"` + canary + `"}`},
 		{"a problem body with no error", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "message": canary} }, "error member",
 			`{"code":"ACCEPT_FAILED","message":"` + canary + `"}`},
@@ -267,10 +267,10 @@ func TestRelayWritesTheBytesItIsGiven(t *testing.T) {
 	requireAnswer(t, got, http.StatusBadGateway, body)
 }
 
-// An address in its final form answers the partner of a code, and every other form the code itself. What
+// A route that follows the cases answers the partner of a code, and every other form the code itself. What
 // went out is also what the writer records and what the route's policy is asked for, so a route that
 // declares the partner alone is not reported.
-func TestAFinalAddressAnswersThePartnerOfACode(t *testing.T) {
+func TestARouteThatFollowsTheCasesAnswersThePartnerOfACode(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		code, partner apicode.Code
@@ -280,7 +280,7 @@ func TestAFinalAddressAnswersThePartnerOfACode(t *testing.T) {
 		{apicode.ThreadForbidden, apicode.CommentNotFound},
 	} {
 		for form, want := range map[refusalform.Form]apicode.Code{
-			refusalform.V1: row.code, refusalform.V2: row.code, refusalform.V2Problem: row.code, refusalform.V2Final: row.partner,
+			refusalform.V1: row.code, refusalform.V2: row.code, refusalform.V2Problem: row.code, refusalform.V2Cases: row.partner,
 		} {
 			t.Run(fmt.Sprintf("%s under %s", row.code.Name(), form), func(t *testing.T) {
 				t.Parallel()

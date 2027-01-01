@@ -92,7 +92,7 @@ func codeRenderingMismatches(t *testing.T, dir string, rendered map[string]map[s
 
 // TestEachCodeKeepsItsRenderedBytes holds each code to the bytes apirefusal writes it in, in each
 // form its versions answer: /api/v1's, the plain /api/v2 form, the /api/v2 RFC 9457 problem and, for a
-// code that has a partner, the problem that an address in its final form answers.
+// code that has a partner, the problem that a route that follows the cases answers.
 // The form is given to the writer, so no route's declaration decides which form a row holds.
 func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 	t.Parallel()
@@ -112,7 +112,7 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 			{fmt.Sprintf("v1 %s", code), code.InV1(), apirefusal.V1},
 			{fmt.Sprintf("v2 %s", code), code.InV2(), apirefusal.V2},
 			{fmt.Sprintf("v2 problem %s", code), code.InV2(), apirefusal.V2Problem},
-			{fmt.Sprintf("v2 final %s", code), paired, refusalform.V2Final},
+			{fmt.Sprintf("v2 cases %s", code), paired, refusalform.V2Cases},
 		} {
 			if !row.answered {
 				continue

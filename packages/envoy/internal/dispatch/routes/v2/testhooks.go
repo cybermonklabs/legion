@@ -10,8 +10,8 @@ import (
 )
 
 // SharedLayers is the one line of a file of refusalfaults/ whose route has no refusal to list there:
-// an old form that stands at a final address, and whose shared layers keep the codes of
-// SharedLayerRefusals. Every other old route keeps them too, without this line.
+// an old form at an address that stays, whose shared layers keep the codes of SharedLayerRefusals.
+// Every other old route keeps them too, without this line.
 const SharedLayers = "shared layers"
 
 // SharedLayerRefusals is each code of before that the layers every route shares answer in front of the
@@ -19,10 +19,9 @@ const SharedLayers = "shared layers"
 // of condition and code. A layer's answer is held to the code alone, since a layer knows no condition;
 // a code without a condition is one that no row declares for these layers.
 //
-// The change that gives a route its final form deletes the route's file of refusalfaults/, also where
-// that form replaces the old one at the same address, and the route's line of
-// testdata/v2-old-at-final-addresses.txt. No test can see that change where the file holds the line
-// SharedLayers alone.
+// The change that replaces an old form at an address that stays deletes the route's file of
+// refusalfaults/ and its line of testdata/v2-old-forms-that-stay.txt, and the route then follows the
+// cases. No test can see that change where the file holds the line SharedLayers alone.
 var SharedLayerRefusals = []apicode.Refusal{
 	{Condition: apicode.JSONBodyHoldsNUL, Code: apicode.NULCharacter},
 	{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},

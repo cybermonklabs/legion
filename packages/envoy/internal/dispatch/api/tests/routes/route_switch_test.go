@@ -104,9 +104,9 @@ func requireRefused(t *testing.T, what string, answer *httptest.ResponseRecorder
 	}
 }
 
-func atAFinalAddress(code string) string {
+func whereCasesAreFollowed(code string) string {
 	if declared, found := apicode.ByName(code); found {
-		return apirefusal.CodeIn(refusalform.V2Final, declared).Name()
+		return apirefusal.CodeIn(refusalform.V2Cases, declared).Name()
 	}
 	return code
 }
@@ -148,7 +148,7 @@ func TestASwitchRefusesARequestWhoseCaseOrTargetIsInDoubt(t *testing.T) {
 			"INVALID_QUERY", []string{"dry_run", "spec_check"}},
 		{"a body that is no object", "", `["check"]`, "INVALID_JSON", nil},
 	} {
-		requireRefused(t, doubt.name, rig.post(t, "/api/v2/results"+doubt.target, doubt.body, ""), http.StatusBadRequest, atAFinalAddress(doubt.code), doubt.words...)
+		requireRefused(t, doubt.name, rig.post(t, "/api/v2/results"+doubt.target, doubt.body, ""), http.StatusBadRequest, whereCasesAreFollowed(doubt.code), doubt.words...)
 	}
 	both := faultList()
 	both.By, both.Cases = core.CaseChoice{Sent: []string{"issue", "agent"}}, core.Cases{"issue": both.Cases["issue"], "agent": both.Cases["all"]}
@@ -165,7 +165,7 @@ func TestASwitchRefusesARequestWhoseCaseOrTargetIsInDoubt(t *testing.T) {
 		}
 	}
 	for _, target := range []string{"issue=" + rig.issue + "&agent=ses-1", "agent=ses-1&issue=" + rig.issue} {
-		requireRefused(t, "?"+target, list(target), http.StatusBadRequest, "INVALID_QUERY", "names one of issue, agent", "issue and agent")
+		requireRefused(t, "?"+target, list(target), http.StatusBadRequest, "INVALID_INPUT", "names one of issue, agent", "issue and agent")
 	}
 	if written := rig.written(t); written != "0 results, 0 events" {
 		t.Errorf("after the refusals the store holds %s", written)
@@ -399,7 +399,7 @@ func TestAServerServesARouteWithCasesFromItsTable(t *testing.T) {
 	refusals := served.Paths["/api/v2/results"]["post"].Refusals
 	for _, result := range switchedResults {
 		for code := range served.Paths["/api/v2"+result.entry]["post"].Refusals {
-			if _, named := refusals[atAFinalAddress(code)]; !named {
+			if _, named := refusals[whereCasesAreFollowed(code)]; !named {
 				t.Errorf("the document of the API names %s at %s, and not at the address with that case", code, result.entry)
 			}
 		}

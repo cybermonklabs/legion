@@ -8,13 +8,13 @@ import (
 	"testing/fstest"
 )
 
-func TestARouteFollowsTheCasesAtAFinalAddressWithNoFaultListed(t *testing.T) {
+func TestARouteFollowsTheCasesUnlessAFolderHasAFileForIt(t *testing.T) {
 	t.Parallel()
 	for route, want := range map[string]bool{
 		"GET /api/v2/asks/{id}":                        true,
 		"GET /api/v2/priorities":                       false,
 		"GET /api/v2/artifacts/{id}/versions/{number}": false,
-		"GET /api/v2/widgets":                          false,
+		"GET /api/v2/widgets":                          true,
 	} {
 		if FollowsTheCases(route) != want {
 			t.Errorf("%s follows the cases: %t, want %t", route, !want, want)
@@ -33,6 +33,6 @@ func TestARouteFollowsTheCasesAtAFinalAddressWithNoFaultListed(t *testing.T) {
 				t.Errorf("read the file with %q, want a panic that names it", words)
 			}
 		}()
-		filesByRoute(fstest.MapFS{"final/GET%20%2fapi%2fv2%2Fwidgets": {}}, "final")
+		filesByRoute(fstest.MapFS{"going/GET%20%2fapi%2fv2%2Fwidgets": {}}, "going")
 	})
 }

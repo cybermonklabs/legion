@@ -1,8 +1,9 @@
-// Package v2routes tells which routes of /api/v2 stand in their final form, where each refusal goes out
-// in the code of the case that it meets (apicode.Condition, refusalform.V2Final). It reads two folders
-// with one file for each route, which the file's escaped name gives. final/ has the routes that the
-// API is meant to have. refusalfaults/ has the old ones that answer a case in a way of their own, with
-// a line for each such refusal: its code, and the condition that the route declares.
+// Package v2routes tells which routes of /api/v2 follow the cases, so that each refusal goes out in the
+// code of the case that it meets (apicode.Condition, refusalform.V2Cases), and which are old. It reads
+// two folders with one file for each old route, which the file's escaped name gives. going/ has the
+// routes that go, each with what takes its place. refusalfaults/ has the ones that answer a case in a
+// way of their own, with a line for each such refusal: its code, and the condition that the route
+// declares.
 package v2routes
 
 import (
@@ -13,11 +14,11 @@ import (
 	"path"
 )
 
-//go:embed final/*%2F* refusalfaults/*%2F*
+//go:embed going/*%2F* refusalfaults/*%2F*
 var files embed.FS
 
 var (
-	final         = filesByRoute(files, "final")
+	going         = filesByRoute(files, "going")
 	refusalFaults = filesByRoute(files, "refusalfaults")
 )
 
@@ -37,10 +38,10 @@ func filesByRoute(listed fs.FS, folder string) map[string]string {
 	return byRoute
 }
 
-// FollowsTheCases reports whether route, as "METHOD /api/v2/...", stands in its final form: its
-// address is final, and no file of refusalfaults/ says that an old form is still served there.
+// FollowsTheCases reports whether route, as "METHOD /api/v2/...", follows the cases: neither going/ nor
+// refusalfaults/ has a file for it, so a new route follows by itself.
 func FollowsTheCases(route string) bool {
-	_, atFinal := final[route]
-	_, old := refusalFaults[route]
-	return atFinal && !old
+	_, goes := going[route]
+	_, faulty := refusalFaults[route]
+	return !goes && !faulty
 }

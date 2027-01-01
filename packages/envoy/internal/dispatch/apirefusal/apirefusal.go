@@ -432,10 +432,10 @@ func NoteBodyCode(w http.ResponseWriter, body []byte) {
 	}
 }
 
-// CodeIn is the code that a refusal of code goes out with in form: its partner in the form V2Final,
+// CodeIn is the code that a refusal of code goes out with in form: its partner in the form V2Cases,
 // where it has one (apicode.Code.Partner), and code itself everywhere else.
 func CodeIn(form refusalform.Form, code apicode.Code) apicode.Code {
-	if partner, paired := code.Partner(); paired && form == refusalform.V2Final {
+	if partner, paired := code.Partner(); paired && form == refusalform.V2Cases {
 		return partner
 	}
 	return code

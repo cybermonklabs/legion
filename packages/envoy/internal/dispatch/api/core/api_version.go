@@ -50,7 +50,7 @@ func (version ApiVersion) refusalForm() refusalform.Form {
 func (route ApiRoute) RefusalFormForAPI() refusalform.Form {
 	switch {
 	case route.FollowsTheCases():
-		return refusalform.V2Final
+		return refusalform.V2Cases
 	case route.V2Bound():
 		return refusalform.V2Problem
 	}

@@ -71,7 +71,7 @@ func followedRows(pattern string) []core.RouteRowForTest {
 func TestACaseIsRefusedInTheCodesOfTheAddressCalled(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
-	const follows, old = "/handoffs", "/made-up-broadcasts"
+	const follows, old = "/handoffs", "/broadcasts"
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, slices.Concat(followedRows(follows), followedRows(old))...)
 	ofIssue := `,"issue":"` + rig.issue + `"`
 	for _, refusal := range []struct {

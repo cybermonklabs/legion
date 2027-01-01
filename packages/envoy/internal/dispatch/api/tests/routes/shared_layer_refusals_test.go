@@ -74,14 +74,14 @@ func valueGivenTwice(t *testing.T, route core.ApiRouteForTest) (key, message str
 	return "", ""
 }
 
-func atAFinalForm(route core.ApiRouteForTest) bool {
+func followsTheCases(route core.ApiRouteForTest) bool {
 	return route.AtInternal() || v2routes.FollowsTheCases(apptest.RouteName(route))
 }
 
 // TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps sends every /api/v2 route that the
-// decoder reads a value that does not fit and a query key that no route has. A route in its final
-// form, and each address under /api/internal, answers the code of the case and the name of the key. An
-// old one, which v2routes names as such, answers each byte of before.
+// decoder reads a value that does not fit and a query key that no route has. A route that follows the
+// cases, as each address under /api/internal does, answers the code of the case and the name of the
+// key. An old one, which v2routes names as such, answers each byte of before.
 func TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps(t *testing.T) {
 	t.Parallel()
 	served := &api.ServerForTest{Server: &core.Server{}}
@@ -110,7 +110,7 @@ func TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps(t *testing.T) {
 			`this route does not declare the query key "zz_undeclared"; it declares `+strings.Join(declared, ", "), "key", "zz_undeclared", "declared", declared))
 		key, message := valueGivenTwice(t, route)
 		want := problemText(t, apicode.InvalidInput, message, "input", key)
-		if !atAFinalForm(route) {
+		if !followsTheCases(route) {
 			old++
 			want = problemText(t, apicode.InvalidQuery, message)
 		} else {
@@ -175,16 +175,17 @@ func badValues(t *testing.T, route core.ApiRouteForTest) []badValue {
 	return values
 }
 
-// TestEachFinalRouteNamesTheValueThatDoesNotFit sends each route in its final form, and each address
-// under /api/internal, one bad value of each kind that its query and its path can hold. The code is the
-// partner of several (apicode.Code.Partner), so the member input alone tells a program which value did
-// not fit. The caller is one that the route admits, so no other layer refuses first.
-func TestEachFinalRouteNamesTheValueThatDoesNotFit(t *testing.T) {
+// TestEachRouteThatFollowsTheCasesNamesTheValueThatDoesNotFit sends each route that follows the cases,
+// so each address under /api/internal too, one bad value of each kind that its query and its path can
+// hold. The code is the partner of several (apicode.Code.Partner), so the member input alone tells a
+// program which value did not fit. The caller is one that the route admits, so no other layer refuses
+// first.
+func TestEachRouteThatFollowsTheCasesNamesTheValueThatDoesNotFit(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	walked, sent := 0, map[string]int{}
 	for _, route := range apptest.Table(false) {
-		if route.Version != core.ApiV2ForTest || !route.Decoded() || !atAFinalForm(route) {
+		if route.Version != core.ApiV2ForTest || !route.Decoded() || !followsTheCases(route) {
 			continue
 		}
 		walked++
@@ -225,7 +226,7 @@ type refusedQuery struct {
 }
 
 // TestEachSharedLayerRefusesInTheCodesOfTheAddressCalled sends one wrong request to two made-up
-// routes that differ in their address alone: one at a final address that no route has yet, and one at
+// routes that differ in their address alone: one at an address that no folder of old routes has, and one at
 // the address of an old route.
 func TestEachSharedLayerRefusesInTheCodesOfTheAddressCalled(t *testing.T) {
 	t.Parallel()
@@ -463,9 +464,9 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 }
 
 // TestTheDocumentNamesTheCodesThatTheSharedLayersAnswer reads what the documents say of each
-// /api/v2 route that the decoder reads: INVALID_INPUT for a route in its final form and for each address
-// under /api/internal, and the codes of before for an old one, beside INVALID_INPUT where its row
-// declares it.
+// /api/v2 route that the decoder reads: INVALID_INPUT for one that follows the cases, as each
+// address under /api/internal does, and the codes of before for an old one, beside INVALID_INPUT where
+// its row declares it.
 func TestTheDocumentNamesTheCodesThatTheSharedLayersAnswer(t *testing.T) {
 	t.Parallel()
 	_, public := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
@@ -487,7 +488,7 @@ func TestTheDocumentNamesTheCodesThatTheSharedLayersAnswer(t *testing.T) {
 			t.Errorf("the document has no operation %s", name)
 			continue
 		}
-		old := !atAFinalForm(route)
+		old := !followsTheCases(route)
 		_, before := operation.RefusalCodes[apicode.NULCharacter.Name()]
 		_, now := operation.RefusalCodes[apicode.InvalidInput.Name()]
 		declared := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == apicode.InvalidInput.Name() })

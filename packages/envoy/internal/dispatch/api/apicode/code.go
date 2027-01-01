@@ -75,8 +75,8 @@ func (c Code) Title() string {
 // not answer.
 func (c Code) Meaning() string { return c.meaning }
 
-// Partner is the code of a case that many routes meet (Condition) which an address in its final form
-// answers in place of c (refusalform.V2Final), and false where c has none and goes out as it is.
+// Partner is the code of a case that many routes meet (Condition) which a route that follows the cases
+// answers in place of c (refusalform.V2Cases), and false where c has none and goes out as it is.
 func (c Code) Partner() (Code, bool) {
 	if c.partner == nil {
 		return Code{}, false

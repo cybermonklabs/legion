@@ -24,9 +24,9 @@ func partnerFaults(codes []Code) []string {
 	return faults
 }
 
-// A final address of /api/v2 answers the partner in place of the code, once: so /api/v2 answers each
-// partner, and no partner has one of its own.
-func TestAPartnerIsACodeThatAFinalAddressAnswersAsItIs(t *testing.T) {
+// A route of /api/v2 that follows the cases answers the partner in place of the code, once: so /api/v2
+// answers each partner, and no partner has one of its own.
+func TestAPartnerIsACodeThatGoesOutAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, fault := range partnerFaults(All()) {
 		t.Error(fault)

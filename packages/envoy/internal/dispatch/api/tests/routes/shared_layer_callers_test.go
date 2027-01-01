@@ -64,13 +64,13 @@ func TestACallerForAnotherSessionIsRefusedInTheCodeOfTheAddressCalled(t *testing
 	}{
 		{"the gate of a route in one session", "/agents/{session_id}", "/agents/{session_id}/artifacts",
 			core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: refusedWrite{}}, func(row *core.RouteRowForTest) {
-				row.Method, row.Scope, row.SessionPath, row.Caller = http.MethodPatch, core.ScopeSessionForTest, "session_id", core.CallerRuleForTest{Kind: core.CallerOwnSessionForTest}
+				row.Scope, row.SessionPath, row.Caller = core.ScopeSessionForTest, "session_id", core.CallerRuleForTest{Kind: core.CallerOwnSessionForTest}
 			}, writesInto},
 		{"the gate of the sessions that a body names", "/nodes", "/priorities",
 			core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: noteForASession{}}, func(row *core.RouteRowForTest) { row.Scope = core.ScopeSessionForTest }, writesInto},
 		{"the gate of a route for the named session alone", "/agents/{session_id}", "/agents/{session_id}/interrupts",
 			core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: refusedWrite{}}, func(row *core.RouteRowForTest) {
-				row.Method, row.Caller = http.MethodPatch, core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest}
+				row.Caller = core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest}
 				row.Refusals = []apicode.Refusal{core.ActingSessionMismatchRefusal, {Condition: apicode.UnsubscribeRequestNotTheSession, Code: apicode.SessionScope}}
 			}, onlyItself},
 	} {
@@ -123,7 +123,7 @@ func TestACommentThatNoRouteAnswersIsRefusedInTheCodeOfTheAddressCalled(t *testi
 			t.Errorf("%s answered %d %s, want %d %s", name, response.Code, response.Body, code.Status(), want)
 		}
 	}
-	ofAComment := func(row *core.RouteRowForTest) { row.Method, row.IDs = http.MethodPatch, conversations.V2CommentIDs() }
+	ofAComment := func(row *core.RouteRowForTest) { row.IDs = conversations.V2CommentIDs() }
 	read := func(row *core.RouteRowForTest) {
 		ofAComment(row)
 		row.Method, row.Kind, row.List = http.MethodGet, core.KindCollectionForTest, core.ListBoundsForTest{Default: 50, Max: 200}

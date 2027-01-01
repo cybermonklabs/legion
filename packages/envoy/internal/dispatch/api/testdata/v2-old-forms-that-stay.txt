@@ -1,9 +1,9 @@
-# The old routes of /api/v2 that stand at an address of routes/v2/final/, one to a line. The address
-# stays, so routes/v2/going/ does not name them, but the route there does not refuse in the codes of
-# the cases yet and has a file in routes/v2/refusalfaults/. The change that gives a route its final
-# form, also one that replaces the old form at the same address, deletes its file, with the line
-# "shared layers" in it, and its line here. No test can see that change where the old row's own
-# refusals all follow the cases already, so whoever makes it does this. A new route gets neither.
+# The old routes of /api/v2 whose address stays, one to a line. routes/v2/going/ has no file for them,
+# but the route there does not refuse in the codes of the cases yet and has a file in
+# routes/v2/refusalfaults/. The change that replaces the old form at the same address deletes that
+# file, with the line "shared layers" in it, and the line here. No test can see that change where the
+# old row's own refusals all follow the cases already, so whoever makes it does this. A new route gets
+# neither.
 DELETE /api/v2/artifacts/{id}
 DELETE /api/v2/comments/{id}
 DELETE /api/v2/issues/{key}/check-in

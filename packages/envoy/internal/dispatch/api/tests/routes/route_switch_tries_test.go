@@ -109,7 +109,7 @@ func TestATryAtASwitchNeverBecomesAWrite(t *testing.T) {
 	}{
 		{name: "a note", kind: "note", by: person, status: http.StatusOK, writes: 1},
 		{name: "a try of a note", kind: "note", query: "?dry_run=true", by: person, status: http.StatusOK},
-		{name: "a note whose body asks for a try, which it has not", kind: "note", members: map[string]any{"dry_run": true}, by: person, status: http.StatusBadRequest, code: "INVALID_BODY", words: []string{"dry_run"}},
+		{name: "a note whose body asks for a try, which it has not", kind: "note", members: map[string]any{"dry_run": true}, by: person, status: http.StatusBadRequest, code: "INVALID_INPUT", words: []string{"dry_run"}},
 		{name: "a paint", kind: "paint", by: person, status: http.StatusOK, writes: 1},
 		{name: "a paint whose body asks for a try", kind: "paint", members: map[string]any{"dry_run": true}, by: person, status: http.StatusOK},
 		{name: "a try of a count", kind: "count", query: "?dry_run=true", by: person, status: http.StatusOK},

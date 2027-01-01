@@ -23,7 +23,7 @@ go_library(
         "v2routes.go",
     ],
     embedsrcs = glob([
-        "final/*%2F*",
+        "going/*%2F*",
         "refusalfaults/*%2F*",
     ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes/v2",

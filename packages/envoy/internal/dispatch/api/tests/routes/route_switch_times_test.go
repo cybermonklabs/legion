@@ -131,7 +131,7 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 				}
 				return target + "?" + pair
 			}
-			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_AS_OF")
+			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_INPUT")
 			refusedAlike(t, pair+" of a person", read(with(old)), read(with(here)), code, input)
 			if theirs, ours := byToken(with(old)), byToken(with(here)); theirs.Code != http.StatusOK || answerOf(ours) != answerOf(theirs) {
 				t.Errorf("%s of a token with a cut: the switch answered %s\nthe address of the case %s", pair, answerOf(ours), answerOf(theirs))
@@ -145,7 +145,7 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 			requireRefused(t, "the removed document today", read(here(gone)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 			same(t, "the removed document at the cut", read(testserver.WithAsOf(t, old+gone, cut)), read(testserver.WithAsOf(t, here(gone), cut)))
 			requireRefused(t, "a document written after the cut", read(testserver.WithAsOf(t, here(later), cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
-			requireRefused(t, "a time that is none", read(testserver.WithAsOfValue(t, here(later), "yesterday")), http.StatusBadRequest, "INVALID_AS_OF")
+			requireRefused(t, "a time that is none", read(testserver.WithAsOfValue(t, here(later), "yesterday")), http.StatusBadRequest, "INVALID_INPUT")
 			yesterday := func(target string) *httptest.ResponseRecorder {
 				t.Helper()
 				return apitest.TokenRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOfValue(t, target, "yesterday"), nil, ending, "")
@@ -171,8 +171,8 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 		same(t, "the list today", read(list), read(here))
 		undecodable(t, list, here, "INVALID_AS_OF", "")
 		same(t, "the list at the cut", read(testserver.WithAsOf(t, list, cut)), read(testserver.WithAsOf(t, here, cut)))
-		requireRefused(t, "two issues for the list", read(here+"&issue="+rig.other), http.StatusBadRequest, "INVALID_QUERY", "issue is given 2 times")
-		requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-artifacts?as_of="+cut.String()), http.StatusBadRequest, "INVALID_QUERY", "as_of is taken with issue, and not with none")
+		requireRefused(t, "two issues for the list", read(here+"&issue="+rig.other), http.StatusBadRequest, "INVALID_INPUT", "issue is given 2 times")
+		requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-artifacts?as_of="+cut.String()), http.StatusBadRequest, "INVALID_INPUT", "as_of is taken with issue, and not with none")
 	})
 }
 
@@ -219,7 +219,7 @@ func TestALookUpByThePathTellsNothingThatIsHidden(t *testing.T) {
 		t.Helper()
 		return rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, address+id, nil), stranger))
 	}
-	requireRefused(t, "a name that holds a zero byte", read("note%00"), http.StatusBadRequest, "NUL_CHARACTER")
+	requireRefused(t, "a name that holds a zero byte", read("note%00"), http.StatusBadRequest, "INVALID_INPUT")
 	if looked.Load() != 0 {
 		t.Errorf("a name that holds a zero byte was looked up")
 	}

@@ -27,7 +27,7 @@ const (
 		"A code that old addresses answer too names the code of the case as its partner, where it is declared (apicode.Code.Partner), and the row's IDs name the code of their kind"
 	orNameItInTheFile = ". Or, as this is an old route that does not follow yet, give its file a line with the code and the condition: internal/dispatch/routes/v2/refusalfaults/"
 	noSuchRefusal     = " has no such refusal any longer: delete internal/dispatch/routes/v2/refusalfaults/"
-	withTheFinalForm  = ", and the route's line of testdata/v2-old-at-final-addresses.txt, in the change that gives the route its final form. Until then, as an old form still stands there, " +
+	withTheOldForm    = ", and the route's line of testdata/v2-old-forms-that-stay.txt, in the change that replaces the old form there. Until then " +
 		"its file holds the one line \"shared layers\""
 )
 
@@ -86,7 +86,7 @@ func routesAndCases(routes []core.ApiRouteForTest) []core.ApiRouteForTest {
 	return judged
 }
 
-func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, listed map[string][]string, routes []core.ApiRouteForTest, answersOf func(core.ApiRouteForTest) routeAnswers) []string {
+func refusalFaults(cases, pairs []apicode.Refusal, beside, going []string, listed map[string][]string, routes []core.ApiRouteForTest, answersOf func(core.ApiRouteForTest) routeAnswers) []string {
 	codeOf, conditionOf := map[apicode.Condition]string{}, map[string]apicode.Condition{}
 	for _, held := range cases {
 		code := held.Code.Name()
@@ -144,8 +144,8 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 		}
 		name, answers := method+" "+pattern, answersOf(route)
 		lines, hasFile := listed[name]
-		atFinal, underAPair := slices.Contains(final, name), false
-		old := hasFile || !atFinal
+		goes, underAPair := slices.Contains(going, name), false
+		old := hasFile || goes
 		var unlisted, met []string
 		heldByAPair := func(ofThePair func(apicode.Refusal) bool) bool {
 			at := slices.IndexFunc(pairs, ofThePair)
@@ -187,7 +187,7 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 				unlisted = append(unlisted, code.Name()+" "+v2routes.SharedLayers+" ("+reason+")")
 			}
 		}
-		if atFinal && underAPair && len(met) == 0 && slices.Contains(lines, v2routes.SharedLayers) {
+		if !goes && underAPair && len(met) == 0 && slices.Contains(lines, v2routes.SharedLayers) {
 			met = append(met, v2routes.SharedLayers)
 		}
 		if len(unlisted) > 0 {
@@ -200,8 +200,8 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 		}
 		if hasFile && len(met) == 0 {
 			fault := name + noSuchRefusal + url.PathEscape(name)
-			if atFinal && underAPair {
-				fault += withTheFinalForm
+			if !goes && underAPair {
+				fault += withTheOldForm
 			}
 			faults = append(faults, fault)
 			continue
@@ -245,21 +245,22 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 // TestEachRefusalOfAV2RouteFollowsTheCases holds every /api/v2 route to one condition and one code
 // for each case that many routes meet (apicode.SharedRefusals), and every other condition to one
 // code. It judges what the route's row declares and what the layers that every route shares answer
-// before the handler, each code as it goes out at the route's address (apirefusal.CodeIn): at a final
-// one a code that has a partner is judged as the partner, and one without fails where it is no case's.
+// before the handler, each code as it goes out at the route's address (apirefusal.CodeIn): where the
+// route follows the cases, a code that has a partner is judged as the partner, and one without fails
+// where it is no case's.
 // The entry of a case (RouteRow.Cases) is judged so at the address that is called, and a file under the
 // entry's own address says nothing of it.
 // testdata/v2-refusal-codes-beside.txt names the codes that stand beside the
 // cases, each of which some route answers; a code of 401, 415, 429 or a 5xx status, which says who
 // calls, in which form, how often or what failed on the server's side, needs no line there.
 //
-// An old route is one with no file in routes/v2/final/, or with one in routes/v2/refusalfaults/. Its
-// layers answer the codes of v2routes.SharedLayerRefusals, and its row can declare them. For each other
-// refusal that does not follow yet, its file in routes/v2/refusalfaults/, named as the files of
-// routes/v2/going/ are, has a line with the code and the condition. A new route gets none. Once every
-// refusal of the row follows, delete the file; at a final address each code then goes out as its
-// partner (core.ApiRoute.FollowsTheCases). A file whose route is no longer served is no fault, so a pull
-// request that takes a route away leaves the list alone.
+// An old route is one with a file in routes/v2/going/ or in routes/v2/refusalfaults/. Its layers answer the
+// codes of v2routes.SharedLayerRefusals, and its row can declare them. For each other refusal that does not
+// follow yet, its file in routes/v2/refusalfaults/, named as the files of routes/v2/going/ are, has a line
+// with the code and the condition. A new route gets none. Once every refusal of the row follows, delete the
+// file; where the address stays, each code then goes out as its partner (core.ApiRoute.FollowsTheCases). A
+// file whose route is no longer served is no fault, so a pull request that takes a route away leaves the
+// list alone.
 //
 // The test says nothing of two kinds of route. An address under /api/internal is left out: a code there
 // goes out as its partner too, and one that has none goes out as it is, since a call for our own
@@ -268,7 +269,7 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 // layers keep their codes.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
-	for _, fault := range refusalFaults(apicode.SharedRefusals(), v2routes.SharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRoutes(t, v2Final), listedRefusalFaults(t), routesAndCases(apptest.Table(false)), decodedAnswers) {
+	for _, fault := range refusalFaults(apicode.SharedRefusals(), v2routes.SharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRoutes(t, v2Going), listedRefusalFaults(t), routesAndCases(apptest.Table(false)), decodedAnswers) {
 		t.Error(fault)
 	}
 
@@ -381,7 +382,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 				"delete it from internal/dispatch/routes/v2/refusalfaults/" + scratch},
 		},
 		{
-			name:     "a code goes out as its partner at a final address, and passes there, declared or answered by a layer",
+			name:     "a code goes out as its partner where the route follows the cases, and passes there, declared or answered by a layer",
 			refusals: []apicode.Refusal{core.LimitRefusal},
 			layers:   []apicode.Code{apicode.InvalidLimit, apicode.InvalidQuery, apicode.SessionScope},
 		},
@@ -394,20 +395,20 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 				"COMMENT_NOT_FOUND shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" + followTheCases},
 		},
 		{
-			name:   "a code of no case and without a partner fails at a final address, from a layer too",
+			name:   "a code of no case and without a partner fails where the route follows the cases, from a layer too",
 			layers: []apicode.Code{apicode.OwnerInvalid, apicode.AskNotFound, apicode.Unauthorized},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
 				"OWNER_INVALID shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" + followTheCases},
 		},
 		{
-			name:     "an old form at a final address passes with each pair of the shared layers, declared or answered by a layer",
+			name:     "an old form at an address that stays passes with each pair of the shared layers, declared or answered by a layer",
 			refusals: []apicode.Refusal{core.LimitRefusal},
 			layers:   []apicode.Code{apicode.InvalidLimit, apicode.InvalidQuery},
 			pairs:    []apicode.Refusal{core.LimitRefusal, {Code: apicode.InvalidQuery}},
 			listed:   map[string][]string{"GET /api/v2/scratch": {"shared layers"}},
 		},
 		{
-			name:     "a pair of the shared layers fails at a final address whose answers have the plain form",
+			name:     "a pair of the shared layers fails at a route of no folder whose answers have the plain form",
 			plain:    true,
 			refusals: []apicode.Refusal{core.LimitRefusal},
 			layers:   []apicode.Code{apicode.InvalidLimit},
@@ -484,14 +485,14 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 				" (CHECK_RUN_NOT_SHOWN is a code that /api/v2 never answers)" + followTheCases},
 		},
 		{
-			name:     "an old route at no final address passes with each pair, and needs no file",
+			name:     "a route that goes passes with each pair, and needs no file of its refusals",
 			refusals: []apicode.Refusal{core.LimitRefusal},
 			layers:   []apicode.Code{apicode.InvalidLimit, apicode.InvalidQuery},
 			pairs:    []apicode.Refusal{core.LimitRefusal, {Code: apicode.InvalidQuery}},
 			going:    true,
 		},
 		{
-			name:   "the line of a route at no final address fails",
+			name:   "the line of a route that goes fails",
 			layers: []apicode.Code{apicode.InvalidQuery},
 			pairs:  []apicode.Refusal{{Code: apicode.InvalidQuery}},
 			going:  true,
@@ -507,12 +508,12 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 				"delete it from internal/dispatch/routes/v2/refusalfaults/" + scratch},
 		},
 		{
-			name:     "a file at a final address whose refusals all follow now fails, and is told when the file goes",
+			name:     "a file at an address that stays fails once its refusals all follow, and is told when it goes",
 			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}},
 			layers:   []apicode.Code{apicode.InvalidQuery},
 			pairs:    []apicode.Refusal{{Code: apicode.InvalidQuery}},
 			listed:   map[string][]string{"GET /api/v2/scratch": {"NOT_FOUND ask missing"}},
-			want:     []string{"GET /api/v2/scratch" + noSuchRefusal + scratch + withTheFinalForm},
+			want:     []string{"GET /api/v2/scratch" + noSuchRefusal + scratch + withTheOldForm},
 		},
 		{
 			name:     "the line of a route whose layers answer no old code fails",
@@ -568,17 +569,18 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
 			route := core.ApiRouteForTest{Method: http.MethodGet, Pattern: cmp.Or(control.pattern, "/api/v2/scratch"), Version: core.ApiV2ForTest, Refusals: control.refusals, Called: control.called}
-			final, answers := []string{"GET /api/v2/scratch"}, routeAnswers{refusalform.V2Final, control.layers}
+			var going []string
 			if control.going {
-				final = nil
+				going = []string{"GET /api/v2/scratch"}
 			}
+			answers := routeAnswers{refusalform.V2Cases, control.layers}
 			switch {
 			case control.plain:
 				answers.form = refusalform.V2
 			case control.going || control.listed["GET /api/v2/scratch"] != nil:
 				answers.form = refusalform.V2Problem
 			}
-			faults := refusalFaults(cases, control.pairs, control.beside, final, control.listed, []core.ApiRouteForTest{route}, func(core.ApiRouteForTest) routeAnswers { return answers })
+			faults := refusalFaults(cases, control.pairs, control.beside, going, control.listed, []core.ApiRouteForTest{route}, func(core.ApiRouteForTest) routeAnswers { return answers })
 			if !slices.Equal(faults, control.want) {
 				t.Errorf("faults %q, want %q", faults, control.want)
 			}

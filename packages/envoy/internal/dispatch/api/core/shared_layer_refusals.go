@@ -11,10 +11,10 @@ import (
 	v2routes "github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
-// FollowsTheCases reports whether the address that the request called stands in its final form, where
-// a refusal goes out in the codes of the cases that many routes meet (apicode.Condition,
-// refusalform.V2Final). Of the addresses that the decoder reads, each one under InternalPrefix does,
-// and each public one that v2routes.FollowsTheCases names.
+// FollowsTheCases reports whether the address that the request called follows the cases that many routes
+// meet: a refusal goes out there in the code of its case (apicode.Condition, refusalform.V2Cases). Of
+// the addresses that the decoder reads, each one under InternalPrefix does, and each public one that
+// has no file in a folder of old routes (v2routes.FollowsTheCases).
 func (route ApiRoute) FollowsTheCases() bool {
 	method, pattern := route.CalledAddress()
 	return route.V2Bound() && (atInternal(pattern) || v2routes.FollowsTheCases(method+" "+pattern))
