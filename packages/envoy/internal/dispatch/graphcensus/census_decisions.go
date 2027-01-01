@@ -52,7 +52,7 @@ func placedLinks(kinds string) string {
 		askBlockID(`n.id`, `held.to_id`) + `, held.kind || '>' || held.to_kind || ':' || held.to_id)
 		            else held.kind || '>' || held.to_kind || ':' || held.to_id end),
 		(held.kind = '` + graphstore.TuplePartOf + `' and not held.states_document
-			and public.dispatch_block_live_placement(n.id) is not null,
+			and public.dispatch_visible_block_live_placement(n.id) is not null,
 		 '` + refs.TupleInDocument + `>artifact:' || split_part(n.id, '#', 1))
 	 ) as placed (stands, link)
 	 where held.asserted and placed.stands)`
