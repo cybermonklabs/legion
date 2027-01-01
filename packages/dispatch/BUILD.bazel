@@ -561,11 +561,9 @@ bun_test(
 bun_test(
     name = "two_builds_answers_test",
     size = "small",
-    srcs = [
-        "e2e/two-builds-answers.test.ts",
-        "e2e/two-builds-answers.ts",
-    ],
+    srcs = ["e2e/two-builds-answers.test.ts"],
     bun_args = ["e2e/two-builds-answers.test.ts"],
+    data = _LANE_DATA,
     script = None,
 )
 
