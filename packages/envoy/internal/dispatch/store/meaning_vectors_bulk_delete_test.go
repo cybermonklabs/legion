@@ -65,20 +65,20 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 func TestMeaningVectorBulkDeleteIsSetBased(t *testing.T) {
 	t.Parallel()
 	const removal = `delete from embeddings where kind = 'document_block'`
+	const control = `create or replace function public.meaning_vectors_embedding_delete_per_row_control() returns trigger
+		language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$;
+		drop trigger meaning_vectors_delete on embeddings;
+		create trigger meaning_vectors_delete after delete on embeddings
+		for each row when (old.embedding is not null and old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+		execute function meaning_vectors_embedding_delete_per_row_control()`
 	t.Run("statement level", func(t *testing.T) {
 		t.Parallel()
-		if calls := bulkRemovalSyncCalls(t, removal, ""); calls != 0 {
+		if calls := bulkRemovalSyncCalls(t, removal, control); calls != 0 {
 			t.Fatalf("statement trigger: per-row sync called %d times, want 0", calls)
 		}
 	})
 	t.Run("per-row control", func(t *testing.T) {
 		t.Parallel()
-		control := `create or replace function public.meaning_vectors_embedding_delete_per_row_control() returns trigger
-			language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$;
-			drop trigger meaning_vectors_delete on embeddings;
-			create trigger meaning_vectors_delete after delete on embeddings
-			for each row when (old.embedding is not null and old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
-			execute function meaning_vectors_embedding_delete_per_row_control()`
 		if calls := bulkRemovalSyncCalls(t, removal, control); calls != 2000 {
 			t.Fatalf("control: per-row sync called %d times, want 2000", calls)
 		}
