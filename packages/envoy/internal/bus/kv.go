@@ -82,6 +82,10 @@ func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
 	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
 }
 
+// ErrBucketAnswered is wrapped by the error of an open that failed after the bucket's stream had answered its first
+// question, so the bucket is there, whatever became of the second one.
+var ErrBucketAnswered = errors.New("the bucket's stream has answered")
+
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	return openExisting(ctx, conn, js, bucket)
 }
@@ -104,7 +108,10 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	}
 	handle, err := wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 	eventline.APIError("openExisting", "STREAM.INFO", err)
-	return handle, err
+	if err != nil {
+		return KeyValue{}, fmt.Errorf("%w, and then: %w", ErrBucketAnswered, err)
+	}
+	return handle, nil
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {

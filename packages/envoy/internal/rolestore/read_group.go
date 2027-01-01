@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,6 +27,26 @@ var (
 	// missing or is not written yet. The text names the subject that was refused.
 	ErrGroupsDenied = errors.New("the hub refuses the right to read the records of the groups of roles")
 )
+
+var errAnswered = errors.New("the hub has answered")
+
+// Silent says whether err, the Why of one store or the error of HasOtherStores, holds no answer at all: the time ran
+// out, JetStream has no meta leader (error 10008), or the asker's own connection is down. Every other error is an answer,
+// also one that this package does not know. So is a silence that came after an answer: no responders, a refusal, a server
+// that is not the stream's leader, the answer to another question, or a store that exists and did not give its record.
+func Silent(err error) bool {
+	is := func(known error) bool { return errors.Is(err, known) }
+	if slices.ContainsFunc([]error{errAnswered, bus.ErrBucketAnswered, bus.ErrPublishDenied, bus.ErrNotFromLeader, bus.ErrOtherAnswer, nats.ErrNoResponders}, is) {
+		return false
+	}
+	if code, answered := bus.APIErrorCode(err); answered {
+		return code == int(nats.JSErrCodeJetStreamNotAvailable)
+	}
+	return slices.ContainsFunc([]error{
+		context.DeadlineExceeded, nats.ErrTimeout, bus.ErrWindowElapsed,
+		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, nats.ErrConnectionClosed, nats.ErrDisconnected, bus.ErrNoServerVersion,
+	}, is)
+}
 
 // GroupRead is what both stores say of a group. AskedAt is a moment before the first of them was asked.
 //
