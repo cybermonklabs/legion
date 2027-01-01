@@ -183,21 +183,26 @@ type closeStamp struct {
 	schema        pmdoc.Schema
 	read, stamped *pmdoc.Node
 	renamed       []stampedAsk
+	places        settledPlaces
 }
 
-func (s *Service) stampClose(op *liveOperation, mint func() string) (closeStamp, error) {
+func (s *Service) stampClose(ctx context.Context, op *liveOperation, mint func() string) (closeStamp, error) {
 	schema := pmdoc.ServedSchema()
 	valid, err := s.readForkTree(op.fork)
 	if err != nil {
 		return closeStamp{}, err
 	}
 	made := closeStamp{schema: schema, read: valid.Node()}
+	marks, err := s.marksToPlace(ctx, op.tx, op.write.artifactID, made.read)
+	if err != nil {
+		return closeStamp{}, err
+	}
 	_, err = op.change(func() error {
-		var stampErr error
-		made.stamped, _, made.renamed, stampErr = stampBlockIDsWith(op.fork, nil, mint, func(rewrite liveRewrite) error {
+		stamped, err := stampDocumentWith(op.fork, marks, nil, mint, func(rewrite liveRewrite) error {
 			return op.fork.TransactE(rewrite.uncounted, nil)
 		})
-		return stampErr
+		made.stamped, made.renamed, made.places = stamped.tree, stamped.renamed, stamped.places
+		return err
 	})
 	return made, err
 }
@@ -255,7 +260,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if owner.IssueKey == nil {
 		return fmt.Errorf("prepare document %s before issue close: the document has no issue owner", room)
 	}
-	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, settles: true, logger: s.logger}
+	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}
 	defer op.abandon()
 	restamp := false
 	stamp, err := underDocumentSchema(ctx, room, func() (closeStamp, error) {
@@ -269,12 +274,13 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 			snapshot.takeContent(op.fork)
 		}
 		restamp = true
-		return s.stampClose(&op, snapshot.blockIDs())
+		return s.stampClose(ctx, &op, snapshot.blockIDs())
 	})
 	write.forkRendering = nil
 	if err != nil {
 		return err
 	}
+	op.settled = &stamp.places
 	latest, err := latestVersion(ctx, tx, room)
 	if err != nil {
 		return err
@@ -298,7 +304,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	}
 	generation := write.state.roomGeneration
 	write.state.mu.Unlock()
-	st := &settlement{service: s, room: room, state: write.state, tx: tx, ledger: ledger, owner: owner, latest: latest, credit: credit, read: stamp.read, reconciled: stamp.stamped}
+	st := &settlement{service: s, room: room, state: write.state, tx: tx, ledger: ledger, owner: owner, latest: latest, credit: credit, read: stamp.read, reconciled: stamp.stamped, places: stamp.places}
 	st.readHead = latest.docUpdateVersion
 	carried := make(map[string]model.Actor, len(stamp.renamed))
 	for _, rename := range stamp.renamed {
