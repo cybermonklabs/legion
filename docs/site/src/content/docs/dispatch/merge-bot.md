@@ -595,7 +595,7 @@ When a second run follows, the bot journals only the comparison with the base un
 If the bot finds that journal entry again when no second run is due, for example after a restart and a member that is no longer ready, it judges the first run against the same base runs, so a failure that the base already has stays out.
 It reads those base runs again from the journal, not from `main`'s list of full runs.
 If they stay unreadable, are gone, or no longer give the failures that the entry left out, for 30 minutes after the result, the staging ends as stalled, and no member is judged.
-The bot reads those base runs before the members' changes, so a base run that is gone or unreadable stalls the staging also while the members' changes cannot be read.
+The bot checks those base runs, and the failures that they give, before it reads the members' changes, so such a staging stalls also while the members' changes cannot be read.
 The result journals each test with missing output.
 If any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead, also when no failed target is left to run again.
 A failed result that an earlier version recorded with only one missing output also runs again in full, because it does not list the other tests with missing output.

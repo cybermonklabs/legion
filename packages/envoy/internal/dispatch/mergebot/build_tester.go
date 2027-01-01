@@ -881,6 +881,9 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 				"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
 		}
 	}
+	if placeholder && !sameOmissions(read.Failures.StagingCause(nil, base).Omitted, read.Cause.Omitted) {
+		return Cause{}, pinnedBaseError(errors.New("the base builds that the first run's cause names no longer give the failures that it left out"), age)
+	}
 	var changes []MemberChange
 	changesRead := false
 	readChanges := func() error {
@@ -907,9 +910,6 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 		}
 	}
 	r.Cause = causeOf()
-	if placeholder && !sameOmissions(r.Cause.Omitted, read.Cause.Omitted) {
-		return Cause{}, pinnedBaseError(errors.New("the base builds that the first run's cause names no longer give the failures that it left out"), age)
-	}
 	cause := r.Cause
 	switch {
 	case secondRunDue(s, r):
