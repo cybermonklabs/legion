@@ -262,9 +262,21 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.mu.Lock()
-	status, answer := h.githubAnswer(w, r, body)
-	h.mu.Unlock()
+	next := func() (int, []byte) {
+		if h.live != nil {
+			return h.live.answer(h, w, r, body)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.githubAnswer(w, r, body)
+	}
+	var status int
+	var answer []byte
+	if h.scenario.GitHub != nil {
+		status, answer = h.scenario.GitHub(h, r, body, next)
+	} else {
+		status, answer = next()
+	}
 	record := runtimeHTTP{At: time.Now().UTC(), Method: r.Method, URL: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Body: string(body), Status: status}
 	if utf8.Valid(answer) {
 		record.Answer = string(answer)
@@ -276,7 +288,7 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(h.t, w, r)
 		return
 	}
-	if strings.HasSuffix(r.URL.Path, "/zip") {
+	if h.live == nil && strings.HasSuffix(r.URL.Path, "/zip") {
 		w.Header().Set("Location", h.githubURL+"/download/"+strings.Split(r.URL.Path, "/")[len(strings.Split(r.URL.Path, "/"))-2])
 	}
 	w.WriteHeader(status)
@@ -372,7 +384,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		h.nextCheck++
 		check.ID = h.nextCheck
 		check.App.ID = 1
-		if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer && h.broker != nil && h.broker.TokenProfile(token) != "" {
+		if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer && (h.broker != nil && h.broker.TokenProfile(token) != "" || h.live.dryWriter(token)) {
 			check.App.ID = brokertokens.WriterAppID
 		}
 		h.checks = append(h.checks, check)
@@ -520,7 +532,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 						return http.StatusBadRequest, []byte("invalid page: " + r.URL.RequestURI())
 					}
 				}
-				command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "log", "--reverse", "--format=%H%x00%B%x00", h.base+".."+p.Head)
+				command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.storage(), "log", "--reverse", "--format=%H%x00%B%x00", h.base+".."+p.Head)
 				command.Env = h.origin.Environment()
 				output, err := command.Output()
 				if err != nil {
@@ -683,11 +695,20 @@ func (h *mergeBotRuntime) pullBaseSHA(p runtimePull) string {
 	return ""
 }
 
+// storage is the repository the stand-in's answers read: served in the live mode's dry run, where
+// the stand-in is GitHub and bare is the harness's mirror; bare otherwise.
+func (h *mergeBotRuntime) storage() string {
+	if h.served != "" {
+		return h.served
+	}
+	return h.bare
+}
+
 func (h *mergeBotRuntime) bareGit(args ...string) (string, error) {
-	if h.bare == "" {
+	if h.storage() == "" {
 		return "", errors.New("the stand-in has no origin")
 	}
-	command := exec.Command("git", append([]string{"--git-dir=" + h.bare, "-c", "user.name=Runtime", "-c", "user.email=runtime@example.com"}, args...)...)
+	command := exec.Command("git", append([]string{"--git-dir=" + h.storage(), "-c", "user.name=Runtime", "-c", "user.email=runtime@example.com"}, args...)...)
 	command.Env = h.origin.Environment()
 	out, err := command.Output()
 	return strings.TrimSpace(string(out)), err
@@ -767,6 +788,11 @@ func (h *mergeBotRuntime) squash(i int, message string) (string, int, string) {
 	if err != nil {
 		return "", http.StatusMethodNotAllowed, "Pull Request is not mergeable"
 	}
+	if h.scenario.SquashTree != nil {
+		if tree, err = h.scenario.SquashTree(h, p, tree); err != nil {
+			return "", http.StatusInternalServerError, "write the squash tree: " + err.Error()
+		}
+	}
 	args := []string{"commit-tree", tree, "-p", main, "-m", fmt.Sprintf("ACME-%d: Runtime member (#%d)", p.Number, p.Number)}
 	if message != "" {
 		args = append(args, "-m", "GitHub adds this explanation.\n"+message+"\nSigned-off-by: Fixture Person <person@example.invalid>")
@@ -779,18 +805,28 @@ func (h *mergeBotRuntime) squash(i int, message string) (string, int, string) {
 		return "", http.StatusInternalServerError, "move main: " + err.Error()
 	}
 	h.pulls[i].Merged, h.pulls[i].MergeCommit, h.pulls[i].MergedAt = true, commit, time.Now().UTC().Truncate(time.Second)
+	if h.live == nil {
+		// In the live mode the harness publishes GitHub's events for the merge GitHub answered
+		// (runtimeLive.merged).
+		h.publishMerged(h.pulls[i], main)
+	}
+	return commit, 0, ""
+}
+
+// publishMerged publishes GitHub's pull_request closed event for p, merged, and the push of main
+// from main to p's merge commit.
+func (h *mergeBotRuntime) publishMerged(p runtimePull, main string) {
 	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
 	h.publish("pull_request", map[string]any{"action": "closed", "number": p.Number, "repository": repo,
 		"pull_request": map[string]any{"number": p.Number, "state": "closed", "merged": true,
-			"merge_commit_sha": commit, "merged_at": h.pulls[i].MergedAt, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", runtimeRepo, p.Number),
+			"merge_commit_sha": p.MergeCommit, "merged_at": p.MergedAt, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", runtimeRepo, p.Number),
 			"head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo},
 			"base": map[string]any{"sha": h.pullBaseSHA(p), "ref": p.BaseRef, "repo": repo},
 		}})
 	h.publish("push", map[string]any{
-		"ref": "refs/heads/main", "before": main, "after": commit,
+		"ref": "refs/heads/main", "before": main, "after": p.MergeCommit,
 		"repository": repo,
 	})
-	return commit, 0, ""
 }
 
 func (h *mergeBotRuntime) stackLayers(top int) []int {

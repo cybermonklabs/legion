@@ -449,7 +449,8 @@ type runtimeLanded struct {
 
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.t.Context(), time.Minute)
+	limit := h.bound(time.Minute)
+	ctx, cancel := context.WithTimeout(h.t.Context(), limit)
 	defer cancel()
 	var landed []runtimeLanded
 	testwait.Until(h.t, "every tested head to merge and the landing to end landed", func() (withOutput[string], bool) {
@@ -472,7 +473,7 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 		complete := err == nil && ended && len(landed) == len(staging.Members)
 		status := fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
 		if !complete && ctx.Err() != nil {
-			h.t.Fatalf("landing deadline expired for %s: %s", staging.ID, status)
+			h.t.Fatalf("landing deadline of %s expired for %s: %s", limit, staging.ID, status)
 		}
 		return readWith(status, h.process.Output), complete
 	})
