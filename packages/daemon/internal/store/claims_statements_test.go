@@ -480,11 +480,33 @@ where i.project = $1 and i.key <> i.tree and i.phase = 'done' and i.status = any
 	and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 	and not exists (select 1 from outbox o where o.issue = i.key and o.kind = 'issue_suspend')`
 
-// A statement that writes and reads claims, planned again in its measured run, is measured again, and that run must
-// find the rows that the first run found, not the rows that the first run wrote: here, the first run's suspensions
-// would leave the next run no issue to read the claims of. The test compares the counts of a measurement whose plan
-// the connection dropped with those of one whose plan nothing dropped, each on its own copy of one template.
-// Autovacuum is off on the template's claims, issues and outbox, so that the two copies hold the same pages.
+// insertedRows is the number of rows that a measured run of an insert passed to its ModifyTable node.
+func insertedRows(t *testing.T, measured pgplan.Measurement) float64 {
+	t.Helper()
+	nodes := pgplan.Nodes(t, measured.Plan)
+	for i, node := range nodes {
+		if node.Type != "ModifyTable" || node.Operation != "Insert" {
+			continue
+		}
+		var rows float64
+		for _, child := range nodes {
+			if child.Parent == i && child.SubplanName == "" {
+				rows += child.Rows * max(1, child.Loops)
+			}
+		}
+		return rows
+	}
+	t.Fatal("the measured plan holds no insert")
+	return 0
+}
+
+// A statement that reads claims and writes outbox, planned again in its measured run, is measured again after a
+// rollback, and that run must find the rows that the first run found, not the rows that the first run wrote: without
+// the rollback, the first run's suspensions would leave the next run no issue to suspend. The test compares the rows
+// that the measured run inserted, and its counts of claims, after a drop of its plan with those of a run whose plan
+// nothing dropped, each on its own copy of one template. The inserted rows show a missing rollback whatever the plan;
+// the counts of claims show it only when the plan reads outbox before it reads claims. Autovacuum is off on the
+// template's claims, issues and outbox, so that the two copies hold the same pages.
 func TestTheClaimsIndexCheckMeasuresAgainAWriteThatPlannedAgainOnTheRowsItFirstFound(t *testing.T) {
 	t.Parallel()
 	template := migratedStoreTemplate.Clone(t, "legion_store_plan_writes")
@@ -505,6 +527,14 @@ alter table outbox set (autovacuum_enabled = false)`)
 	}
 	if reused.RowsRead == 0 {
 		t.Fatal("the measured run read no rows of claims, so its counts cannot show which rows it found")
+	}
+	reusedRows, againRows := insertedRows(t, reused), insertedRows(t, again)
+	if reusedRows == 0 {
+		t.Fatal("the measured run inserted no row, so it cannot show whether the next run found the rows that the first run found")
+	}
+	if againRows != reusedRows {
+		t.Errorf("after a drop of its plan, the meter's measured run inserted %v rows; want the %v of the run whose plan it cached",
+			againRows, reusedRows)
 	}
 	if again.RowsRead != reused.RowsRead || again.HeapRowsFetched != reused.HeapRowsFetched {
 		t.Errorf("after a drop of its plan, the meter measured %d rows read and %d heap rows fetched of claims; want the %d and %d of the run whose plan it cached",
