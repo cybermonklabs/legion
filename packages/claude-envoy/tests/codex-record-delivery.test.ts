@@ -1179,7 +1179,7 @@ test("a person's message whose accept is under way when an outage begins is queu
   expect(run.queuedRuns()).toBe(1)
 })
 
-test("a person's message that waits for the records after its accept is reported to Dispatch as held after 10 s, and as held no more once they answer", async () => {
+test("the count of held messages that Dispatch reads names an accepted message after it waited 10 s for the records, and is 0 once they answer", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
