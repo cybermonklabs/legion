@@ -111,11 +111,12 @@ function isTakenByAnothersHeartbeat({ invariant, takings }: Kept): boolean {
     invariant === "followed-survives" &&
     takings.length > 0 &&
     takings.every(
-      ({ process, follower, ranAtFollow, runsAtEnd, standing, calls }) =>
+      ({ process, follower, ranAtFollow, runsAtEnd, standing, followerNamesIt, calls }) =>
         process !== follower &&
         ranAtFollow &&
         runsAtEnd &&
         (standing === undefined || standing === "removed") &&
+        followerNamesIt !== false &&
         Bun.deepEquals(calls, HEARTBEAT_THAT_TAKES),
     )
   )
@@ -645,6 +646,8 @@ describe("the explorer over Claude sessions in simulated processes", () => {
       endedSince: isKnownWith({ runsAtEnd: false }),
       followsIt: isKnownWith({ standing: "followed" }),
       mayFollowIt: isKnownWith({ standing: "pending" }),
+      followerEnded: isKnownWith({ followerNamesIt: undefined }),
+      followerForgot: isKnownWith({ followerNamesIt: false }),
       withoutTheRead: isKnownWith({ calls: first.calls.filter(({ op }) => op !== "read") }),
       noCall: isTakenByAnothersHeartbeat({ ...lost, takings: [] }),
       anotherFinding: isTakenByAnothersHeartbeat({ ...lost, invariant: "restart-follows-user" }),
@@ -656,10 +659,34 @@ describe("the explorer over Claude sessions in simulated processes", () => {
       endedSince: false,
       followsIt: false,
       mayFollowIt: false,
+      followerEnded: true,
+      followerForgot: false,
       withoutTheRead: false,
       noCall: false,
       anotherFinding: false,
     })
+  })
+
+  test("a followed topic that the last registration of its own process leaves out is not the known loss", async () => {
+    const run = await opening(1)
+    const topics = expandSubscriptionTopics([TOPICS.github])
+    const forgetful: ExploreRun = {
+      ...run,
+      observe: async (drained) => {
+        const seen = await run.observe(drained)
+        const last = seen.log.findLast(({ process, op }) => process === "p1" && op === "subscribe")
+        const log = seen.log.map((each) =>
+          each === last
+            ? { ...each, topics: each.topics.filter((name) => !topics.includes(name)) }
+            : each,
+        )
+        return { ...seen, log }
+      },
+    }
+    const kept = await playSteps(forgetful, ["start", "p1:follow:github"])
+    expect(
+      kept.map((each) => [each.invariant, each.topic, isTakenByAnothersHeartbeat(each)]),
+    ).toEqual(topics.map((each) => ["followed-survives", each, false]))
   })
 
   test.each<{

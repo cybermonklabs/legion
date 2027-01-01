@@ -1341,6 +1341,22 @@ describe("what a lost follow says of each call that took its topic off", () => {
     ]);
   });
 
+  test.each([
+    ["still runs and names the topic", [call(5, "p1", "subscribe", [T])], [], true],
+    ["still runs and leaves the topic out", [call(5, "p1", "subscribe", [AGENT])], [], false],
+    [
+      "still runs and registered another session last",
+      [call(5, "p1", "subscribe", [T], { session: "ses_other" })],
+      [],
+      false,
+    ],
+    ["has ended", [], [crash("p1")], undefined],
+  ])("the process that followed %s", async (_case, calls, ends, followerNamesIt) => {
+    const schedule = [...first, start("p2", "done", EMPTY), last, ...ends];
+    const [lost] = await takings(schedule, [...before, taken, ...calls]);
+    expect(lost?.takings.map((each) => each.followerNamesIt)).toEqual([followerNamesIt]);
+  });
+
   test("its last three calls say whether each had the topic, and a call of another session says nothing", async () => {
     const read = (index: number, topics: readonly string[], end: Arrival["end"]): Arrival => ({
       ...call(index, "p2", "subscribe", []),

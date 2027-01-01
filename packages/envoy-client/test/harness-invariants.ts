@@ -138,6 +138,7 @@ export interface Taking {
   readonly ranAtFollow: boolean;
   readonly runsAtEnd: boolean;
   readonly standing: Settled;
+  readonly followerNamesIt: boolean | undefined;
   readonly calls: readonly TakingCall[];
 }
 
@@ -818,9 +819,15 @@ function hasTopic({ op, topics, body, end }: Arrival, topic: string): boolean {
 function takingsOf(observation: Observation, { invariant, topic }: Finding): readonly Taking[] {
   if (invariant !== "followed-survives" || topic === undefined) return [];
   const own = ofItsSession(observation);
-  const { acts, lives, settledAs } = reading(own);
+  const { acts, lives, alive, settledAs } = reading(own);
   const follow = intentOf(acts, topic, settledAs)?.by;
   if (follow === undefined) return [];
+  const registered = observation.log
+    .filter(({ process, op }) => process === follow.process && op === "subscribe")
+    .at(-1);
+  const followerNamesIt = alive(follow.process)
+    ? registered?.session === own.session && names(registered, topic)
+    : undefined;
   return takenOff(own.log, topic)
     .filter((removal) => tookAfter(own.log, follow, topic, removal))
     .map(({ process, index }) => {
@@ -831,6 +838,7 @@ function takingsOf(observation: Observation, { invariant, topic }: Finding): rea
         ranAtFollow: from < follow.position && follow.position < until,
         runsAtEnd: until === Number.POSITIVE_INFINITY,
         standing: standingOf(own, process, topic, index),
+        followerNamesIt,
         calls: observation.log
           .filter((arrival) => arrival.process === process && arrival.index <= index)
           .slice(-TAKING_CALLS)
