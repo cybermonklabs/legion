@@ -326,6 +326,9 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 func (w goingWorld) keyed(t *testing.T, caller goingCaller, method, path, key string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := caller.request(t, method, path, body)
+	if body == nil {
+		request.Body = http.NoBody
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	response := httptest.NewRecorder()
 	w.rig.Handler.ServeHTTP(response, request)
