@@ -520,7 +520,7 @@ A named unsubscribe removes both forms of a single-role lane only when they name
 Named release and hand-back judge each full claim key once and use that result for every duplicate or accepted alias.
 During a private-project-list outage, fallback deregistration gives the same answer and makes the same earlier authorized releases whether a stated hidden role is absent or held by another session.
 
-The publish route refuses `dedupe_key` values beginning with `relay.`, and those beginning with `agent.takeover.` except in a message that the role service hands over from Dispatch, with `400` naming `dedupe_key`: a take-over gives such a key to an event of Dispatch's, and Dispatch sends that event again under it.
+The publish route refuses, with `400` naming `dedupe_key`, `dedupe_key` values beginning with `relay.`, and those beginning with `agent.takeover.` except in a message that the role service hands over from Dispatch: a take-over gives an `agent.takeover.` key to an event of Dispatch's, and Dispatch sends that event again under it.
 The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
 `agent.takeover.` and `takeover` belong to the listener's takeover copies, and `relay.` to its delivery-ledger records of a session's answers (`contracts.RelayAnswerKeyPrefix`).
 The send route also refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`, whitespace or a control character, since a role send that is kept names that session's own subject as its origin.
