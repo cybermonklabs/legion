@@ -151,6 +151,9 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 			behind = f.returned[spec.behind]
 		}
 		f.mu.Unlock()
+		if endsIndexPass(spec.fails) {
+			f.sleep(15 * time.Second)
+		}
 		f.sleep(spec.wait)
 		if behind != nil {
 			<-behind
