@@ -239,7 +239,8 @@ test("In short stands above the outline on a phone and over Contents at 800 and 
       await inShort(page).locator('[data-brief-row="plan"]').click();
       await expect(page).toHaveURL(`/issues/${key}/plan?conversation=tree`);
 
-      if (!phone) {
+      // The other page shows In short at 1440 px; at 800 px it is not in sight there.
+      if (size.width === 1440) {
         await page.goto(`/issues/${key}/conversation?issue_page=new`);
         await expect(inShort(page)).toHaveCount(1);
         await expect.poll(() => sentences(inShort(page))).toEqual([...SUMMARY_SENTENCES]);
