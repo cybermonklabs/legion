@@ -39,15 +39,14 @@ func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, 
 // SessionUse is one use of an agent session: a credential proved the session, or named it as the writer of a request.
 // Person is the canonical login of the person whom the credential acts for, and empty for a credential of no person.
 // Project is the one project that the credential itself is held to, whoever it acts for. Projects are the projects that
-// its list names, and none where it has no list. Lost says that it has a list and may reach no project of it any more, so
-// that Projects is empty and it still sees less than its person. Broker says that the secrets broker issued it, and not
-// Dispatch.
+// its list names and it still reaches, and Lost those that its list names and it may not reach any more. It has no list
+// where both are empty. Broker says that the secrets broker issued it, and not Dispatch.
 type SessionUse struct {
 	Session  string
 	Person   string
 	Project  string
 	Projects []string
-	Lost     bool
+	Lost     []string
 	Broker   bool
 }
 
@@ -57,13 +56,15 @@ type SessionUse struct {
 // one. A limited member's personal token gives it only while that member is the session's only user,
 // and after the first use only where dispatch_session_reader_person says so: the row can miss a use
 // from before it was made.
+// The row lists each project that a credential's list named (target_project_keys), a lost one too: whoever may not see
+// one of them does not find the agent. A lost project never becomes the session's own: of a limited member's list, only
+// the projects that it still reaches count.
 // The row also keeps each person whose credential without a list used the session, and an empty text for a credential of
 // no person (used_without_list_by). Such a use sees the public projects, and a limited member's only those that the member
 // sees. A row that the key fill or an older build made keeps null, for no recorded use, until such a use. A credential
 // that lost its whole list is a use by its person and never one without a list.
-// Each use leaves a person, a project or a list in the row, except one whose list is lost and that is by no person, or by
-// another person than the row names. That is how dispatch_session_recorded tells it from the row that a migration made for
-// a session of the listener's list. Such a row takes the person of the first use after it, as a row that the use makes does.
+// Each use leaves a person, a project or a list in the row. That is how dispatch_session_recorded tells it from the row that
+// a migration made for a session of the listener's list. Such a row takes the person of the first use after it, as a row that the use makes does.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
@@ -114,12 +115,9 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 			return false, fmt.Errorf("wait for what names the session %s: %w", use.Session, err)
 		}
 	}
-	projects := use.Projects
-	if projects == nil {
-		projects = []string{}
-	}
+	projects, lost := append([]string{}, use.Projects...), append([]string{}, use.Lost...)
 	var settled bool
-	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, use.Lost).Scan(&settled); err != nil {
+	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, lost).Scan(&settled); err != nil {
 		return false, fmt.Errorf("record a use of the session %s: %w", use.Session, err)
 	}
 	return settled, nil
@@ -135,8 +133,8 @@ const listedAlone = `held.person is null and held.project_key is null and held.t
 
 const recordSessionUse = `
 	with credential as (
-		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects,
-			cardinality($4::text[]) = 0 and not $6::boolean as without_list, held.project as named,
+		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects, $4::text[] || $6::text[] as listing,
+			cardinality($4::text[] || $6::text[]) = 0 as without_list, held.project as named,
 			(select p.key from public.projects p where p.key = held.project) as project
 		from (select case when $3::text <> '' then $3::text
 			when cardinality($4::text[]) = 1 and exists (
@@ -151,7 +149,7 @@ const recordSessionUse = `
 	), written as (
 		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, target_project_keys, used_without_list_by)
 		select $1::text, case when first_use.is_first then c.person end, placed.project, case when placed.project is not null then c.broker end,
-			array(select distinct listed from unnest(c.projects) listed order by listed),
+			array(select distinct listed from unnest(c.listing) listed order by listed),
 			case when c.without_list then array[coalesce(c.person, '')] else '{}' end
 		from credential c left join first_use on true
 		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
@@ -160,14 +158,14 @@ const recordSessionUse = `
 				when ` + listedAlone + ` then nullif($2::text, '') end,
 			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
 			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
-			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
-			used_without_list_by = case when cardinality($4::text[]) = 0 and not $6::boolean
-				then array(select distinct used from unnest(held.used_without_list_by || $2::text) used order by used)
+			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed),
+			used_without_list_by = case when excluded.used_without_list_by <> '{}'
+				then array(select distinct used from unnest(held.used_without_list_by || excluded.used_without_list_by) used order by used)
 				else held.used_without_list_by end
 		where held.person <> $2::text
 			or $2::text <> '' and ` + listedAlone + `
-			or not held.target_project_keys @> $4::text[]
-			or cardinality($4::text[]) = 0 and not $6::boolean and not coalesce(held.used_without_list_by @> array[$2::text], false)
+			or not held.target_project_keys @> excluded.target_project_keys
+			or excluded.used_without_list_by <> '{}' and not coalesce(held.used_without_list_by @> excluded.used_without_list_by, false)
 			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
 		returning project_key, person
 	)

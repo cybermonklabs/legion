@@ -22,7 +22,7 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 	for _, stage := range []string{"stored frame", "takeover copy", "withdrawal mark"} {
 		t.Run(stage, func(t *testing.T) {
 			rig := newUnsentWriteRig(t, "late-check-loss", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-				return startRoleForward(client, clk)
+				return startRoleForward(client, clk, servesEachRole)
 			})
 			ctx := testwait.Context(t)
 			subject := contracts.LegacyAgentSubject(rig.holder)

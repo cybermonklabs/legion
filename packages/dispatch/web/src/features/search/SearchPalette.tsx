@@ -52,7 +52,7 @@ import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, issueKeyPattern } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -100,6 +100,7 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const TYPED_ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "iu");
 
 interface ActionRow {
   action: KeymapAction;
@@ -503,7 +504,7 @@ function PaletteDialog({
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
   const keyOrTitle =
-    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
+    TYPED_ISSUE_KEY.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
   const [answerCard] = useAnswerCardPreview();
   const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer

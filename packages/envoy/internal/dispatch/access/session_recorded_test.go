@@ -146,7 +146,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 		{Session: byPerson, Person: "alice@example.com"},
 		{Session: inPublic, Projects: []string{"PUB"}},
 		{Session: inPrivate, Projects: []string{"PRIV", "PUB"}},
-		{Session: withLostList, Person: "carol@example.com", Lost: true},
+		{Session: withLostList, Person: "carol@example.com", Lost: []string{"PRIV"}},
 		{Session: byOutsider, Person: "carol@example.com"},
 		{Session: byTwo, Person: "carol@example.com"},
 		{Session: byTwo, Person: "alice@example.com"},
@@ -156,7 +156,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 			t.Fatalf("record the use %+v: %v", use, err)
 		}
 	}
-	want("after a use", outside, with(byNobody, byPerson, inPublic, withLostList, byOutsider, byTwo)...)
+	want("after a use", outside, with(byNobody, byPerson, inPublic, byOutsider, byTwo)...)
 	want("after a use", inside, with(byNobody, byPerson, inPublic, inPrivate, withLostList, byOutsider, byTwo)...)
 
 	outOfSight, err := CopiesOutOfSight(ctx, database.Pool, []SessionCopy{
