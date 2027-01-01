@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { connect } from "node:net";
 import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts/dispatch-api-constants";
 
 import { ruleOf } from "./answer-rules";
@@ -228,6 +229,7 @@ test("a long-held request keeps its refusal while later requests use changed rul
 
   const began = performance.now();
   const held = fetch(url);
+  const stillHeld = pending(held);
   await Promise.race([
     entered.promise,
     held.then(() => {
@@ -236,7 +238,9 @@ test("a long-held request keeps its refusal while later requests use changed rul
   ]);
   try {
     await rule(running, { method: "GET", path, refuse: { ...refuse, status: 422 } });
+    expect(stillHeld()).toBe(true);
     expect((await fetch(url)).status).toBe(422);
+    expect(stillHeld()).toBe(true);
     await fetch(`${running.url}/__fake/answer`, { method: "DELETE" });
     expect((await fetch(url)).status).toBe(200);
   } finally {
@@ -1021,4 +1025,144 @@ test("a fast reader clock cannot mark a future reply as read", async () => {
   expect(marked.status).toBe(204);
   const inbox = await read(running, "/api/v1/me/replies?state=inbox");
   expect(inbox).toMatchObject({ rows: [{ thread_id: LEASE_ASK, unread_count: 1 }] });
+});
+
+function put(running: Fake, path: string, body: string, headers: Record<string, string> = {}) {
+  return fetch(`${running.url}${path}`, {
+    body,
+    headers: { "content-type": "application/json", origin: running.url, ...headers },
+    method: "PUT",
+  });
+}
+
+test("a refusal takes the form of its operation: an undecoded v2 route refuses in plain JSON", async () => {
+  const running = fake();
+  const refuse = { code: "FORBIDDEN", error: "not yours", status: 403 };
+  await rule(running, { method: "PUT", path: "/api/v2/settings/delivery", refuse });
+  await rule(running, { method: "PUT", path: "/api/v2/settings/new-issue", refuse });
+
+  const plain = await put(running, "/api/v2/settings/delivery", "{}");
+  const problem = await put(running, "/api/v2/settings/new-issue", "{}");
+
+  expect(plain.status).toBe(403);
+  expect(plain.headers.get("content-type")).toStartWith("application/json");
+  expect(await plain.json()).toEqual({ code: "FORBIDDEN", error: "not yours" });
+  expect(problem.headers.get("content-type")).toBe("application/problem+json");
+  expect(await report(running)).toMatchObject({ offContract: [] });
+});
+
+test("an endpoint that refuses without writing releases its key, so a repeat runs again", async () => {
+  let calls = 0;
+  const running = fake(
+    scenarioWith({
+      answer: () => {
+        calls += 1;
+        return answers({ code: "UNAVAILABLE", error: "try again" }, 503);
+      },
+      method: "POST",
+      path: "/api/v1/issues/{key}/comments",
+    })
+  );
+  const body = JSON.stringify({ ask_id: LEASE_ASK, body: "Busy." });
+
+  const first = await post(running, REPLY_PATH, body, { "idempotency-key": "busy-1" });
+  const again = await post(running, REPLY_PATH, body, { "idempotency-key": "busy-1" });
+
+  expect([first.status, again.status]).toEqual([503, 503]);
+  expect(await again.json()).toEqual({ code: "UNAVAILABLE", error: "try again" });
+  expect(calls).toBe(2);
+});
+
+test("malformed JSON on a decoded route is refused before its key, and a required key before the rule", async () => {
+  const running = fake();
+  const refuse = { code: "CONFLICT", error: "the rule", status: 409 };
+  await rule(running, { method: "POST", path: "/api/v2/issues", refuse });
+  const reports = "/api/v2/issues/CORE-12/runs/run-1/reports";
+  await rule(running, { method: "PUT", path: reports, refuse });
+
+  const broken = await post(running, "/api/v2/issues", "{not json", {
+    "idempotency-key": "json-1",
+  });
+  const mended = await post(running, "/api/v2/issues", "{}", { "idempotency-key": "json-1" });
+  const unkeyed = await put(running, reports, "{}");
+
+  expect(broken.status).toBe(400);
+  expect(broken.headers.get("idempotency-key")).toBeNull();
+  expect(await broken.json()).toMatchObject({ code: "INVALID_JSON" });
+  expect(mended.status).toBe(409);
+  expect(await mended.json()).toMatchObject({ code: "CONFLICT" });
+  expect(unkeyed.status).toBe(400);
+  expect(await unkeyed.json()).toMatchObject({ error: "Idempotency-Key is required" });
+});
+
+function withheld(running: Fake, headers: Record<string, string>): Promise<string> {
+  const { host, hostname, port } = new URL(running.url);
+  const lines = Object.entries({
+    "content-type": "application/json",
+    expect: "100-continue",
+    host,
+    origin: running.url,
+    ...headers,
+  }).map(([name, value]) => `${name}: ${value}\r\n`);
+  const { promise, resolve } = Promise.withResolvers<string>();
+  let got = "";
+  const socket = connect(Number(port), hostname, () => {
+    socket.write(`POST ${REPLY_PATH} HTTP/1.1\r\n${lines.join("")}\r\n`);
+  });
+  socket.on("data", (chunk) => {
+    got += chunk.toString("latin1");
+    if (!/^HTTP\/1\.1 [2-5]\d\d /mu.test(got)) return;
+    socket.destroy();
+    resolve(got);
+  });
+  return promise;
+}
+
+test("a write that can be refused from its head is refused before the body is asked for", async () => {
+  const running = fake();
+
+  const login = await withheld(running, { "content-length": "40", "dispatch-login": "mallory" });
+  const large = await withheld(running, { "content-length": String(JSON_REQUEST_MAX_BYTES + 1) });
+
+  expect(login).toMatch(/^HTTP\/1\.1 409 /mu);
+  expect(login).toContain("LOGIN_CHANGED");
+  expect(large).toMatch(/^HTTP\/1\.1 413 /mu);
+});
+
+test("a media type whose parameter repeats with the same value, in any case, is the same media type", () => {
+  const plain = mediaTypeKey("application/json; charset=utf-8");
+
+  expect(mediaTypeKey("application/json; charset=utf-8; CHARSET=utf-8")).toBe(plain);
+  expect(mediaTypeKey("application/json; charset=utf-8; charset=latin1")).toBe(
+    "application/json; charset=utf-8; charset=latin1"
+  );
+});
+
+test("comment reads refuse a malformed id and page query as Dispatch does, and read an upper-case id", async () => {
+  const running = fake();
+  const seeded = await read<{ replies: { id: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const id = seeded.replies[0]?.id ?? "";
+
+  const malformed = await fetch(`${running.url}/api/v1/comments/not-an-id`);
+  const upper = await read<{ comment: { id: string } }>(
+    running,
+    `/api/v1/comments/${id.toUpperCase()}`
+  );
+  const wide = await fetch(`${running.url}${REPLY_PATH}?order=activity&limit=101&person=in`);
+  const unordered = await fetch(`${running.url}${REPLY_PATH}?limit=20`);
+
+  expect(malformed.status).toBe(400);
+  expect(await malformed.json()).toEqual({
+    code: "COMMENT_ID_INPUT",
+    error: "comment id must be a whole uuid or a unique prefix of 8 characters or more",
+  });
+  expect(upper.comment.id).toBe(id);
+  expect(wide.status).toBe(400);
+  expect(await wide.json()).toEqual({
+    code: "INVALID_QUERY",
+    error: "limit must be one integer from 1 to 100",
+  });
+  expect(unordered.status).toBe(400);
+  expect(await unordered.json()).toMatchObject({ code: "INVALID_QUERY" });
+  expect(await report(running)).toMatchObject({ offContract: [], unanswered: [] });
 });

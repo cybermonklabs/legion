@@ -307,12 +307,19 @@ const askDetail: Endpoint = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
+const ID_PREFIX = /^[0-9a-f-]{8,}$/iu;
+
 const commentDetail: Endpoint = {
   answer: (world, ask) => {
     const { id } = named(commentDetail, ask);
-    if (!UUID.test(id)) throw new UnmodelledRequest("comment id is not a whole UUID");
+    if (!UUID.test(id)) {
+      if (ID_PREFIX.test(id)) throw new UnmodelledRequest("comment id prefixes are not modelled");
+      const error = "comment id must be a whole uuid or a unique prefix of 8 characters or more";
+      return answers({ code: "COMMENT_ID_INPUT", error }, 400);
+    }
+    const canonical = id.toLowerCase();
     for (const thread of world.threads) {
-      const given = repliesOf(world, thread).find((held) => held.id === id);
+      const given = repliesOf(world, thread).find((held) => held.id === canonical);
       if (given === undefined) continue;
       const read: Result<"/api/v1/comments/{id}", "get"> = {
         comment: reply(thread, given),
@@ -334,38 +341,72 @@ const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers
   return [];
 });
 
-const issueComments: Endpoint = getEndpoint(
-  "/api/v1/issues/{key}/comments",
-  (world, ask) => {
+const THREAD_PAGE_KEYS = ["order", "limit", "before", "author", "person"];
+
+const THREAD_PAGE_VALUES: Record<string, string> = {
+  author: "one non-empty login or session ID",
+  before:
+    "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
+  limit: "one integer from 1 to 100",
+  order: "activity",
+  person: "one value: in",
+};
+
+const POSITION =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+function threadPageProblem(query: URLSearchParams): string | undefined {
+  const invalid = (key: string) => `${key} must be ${THREAD_PAGE_VALUES[key]}`;
+  const repeated = THREAD_PAGE_KEYS.find((key) => query.getAll(key).length > 1);
+  if (repeated !== undefined) return invalid(repeated);
+  if (!query.has("order")) {
+    const early = THREAD_PAGE_KEYS.slice(1).find((key) => query.has(key));
+    if (early === undefined) return undefined;
+    return `${early} must be absent without order=activity; with it, ${THREAD_PAGE_VALUES[early]}`;
+  }
+  if (query.get("order") !== "activity") return invalid("order");
+  const limit = query.get("limit");
+  if (
+    limit !== null &&
+    !(/^[+-]?\d+$/u.test(limit) && Number(limit) >= 1 && Number(limit) <= 100)
+  ) {
+    return invalid("limit");
+  }
+  const before = query.get("before");
+  if (before !== null && !POSITION.test(before)) return invalid("before");
+  if (query.get("author") === "") return invalid("author");
+  const person = query.get("person");
+  if (person !== null && person !== "in") return invalid("person");
+  return undefined;
+}
+
+type IssueComments = Result<"/api/v1/issues/{key}/comments", "get">;
+
+const issueComments: Endpoint = {
+  answer: (world, ask) => {
     const { key } = named(issueComments, ask);
     const threads = world.threads.filter((held) => held.issue.key === key);
     if (threads.length === 0) throw new UnmodelledRequest("issue absent from the fixture");
-    const order = singleQuery(ask, "order");
-    if (order === undefined) {
-      const paged = ["author", "limit", "person"].filter((name) => ask.query.has(name));
-      if (paged.length > 0) throw new UnmodelledQuery(`${paged.join(", ")} without order=activity`);
-      if ((singleQuery(ask, "artifact") ?? "").trim() !== "") return [];
-      return threads
-        .flatMap((thread) => repliesOf(world, thread).map((given) => reply(thread, given)))
-        .sort(
-          (left, right) =>
-            compareTimestamps(left.created_at, right.created_at) ||
-            (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
-        );
+    const problem = threadPageProblem(ask.query);
+    if (problem !== undefined) return answers({ code: "INVALID_QUERY", error: problem }, 400);
+    if (ask.query.has("order")) {
+      const page: IssueComments = { before: null, remaining: 0, threads: [] };
+      return answers(page);
     }
-    if (order !== "activity") throw new UnmodelledQuery(`unknown comment order: ${order}`);
-    const limit = singleQuery(ask, "limit");
-    if (limit !== undefined && !/^(?:[1-9]\d?|100)$/u.test(limit)) {
-      throw new UnmodelledQuery(`invalid thread limit: ${limit}`);
-    }
-    const person = singleQuery(ask, "person");
-    if (singleQuery(ask, "author") === "" || (person !== undefined && person !== "in")) {
-      throw new UnmodelledQuery("expected a nonempty author and person=in");
-    }
-    return { before: null, remaining: 0, threads: [] };
+    if ((singleQuery(ask, "artifact") ?? "").trim() !== "") return answers([]);
+    const listed: IssueComments = threads
+      .flatMap((thread) => repliesOf(world, thread).map((given) => reply(thread, given)))
+      .sort(
+        (left, right) =>
+          compareTimestamps(left.created_at, right.created_at) ||
+          (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+      );
+    return answers(listed);
   },
-  ["artifact", "author", "limit", "order", "person"]
-);
+  method: "GET",
+  path: "/api/v1/issues/{key}/comments",
+  queries: ["artifact", "author", "before", "limit", "order", "person"],
+};
 
 const issueDetail: Endpoint = getEndpoint(
   "/api/v1/issues/{key}",

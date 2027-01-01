@@ -38,7 +38,14 @@ import {
 import { hiddenEndpoints } from "./hidden";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo } from "./live";
-import { fingerprint, keyOf, mountedRoute, RequestKeys, storedAnswer } from "./request-keys";
+import {
+  fingerprint,
+  keyOf,
+  type MountedRoute,
+  mountedRoute,
+  RequestKeys,
+  storedAnswer,
+} from "./request-keys";
 import { missingHeader } from "./required-headers";
 import { canonicalLogin, person, type World } from "./world";
 
@@ -111,11 +118,18 @@ function contractPathOf(path: string): string {
   return ["", "api", decoded, ...tail].join("/");
 }
 
-function refusalFor(path: string, code: string, error: string, status: number): Sending {
+function refusalFor(
+  method: string,
+  path: string,
+  code: string,
+  error: string,
+  status: number
+): Sending {
   const contractPath = contractPathOf(path);
-  if (!PROBLEM_ROOTS.some((root) => contractPath === root || contractPath.startsWith(`${root}/`))) {
-    return { body: { code, error }, status };
-  }
+  const problem =
+    mountedRoute(method, contractPath)?.problem ??
+    PROBLEM_ROOTS.some((root) => contractPath === root || contractPath.startsWith(`${root}/`));
+  if (!problem) return { body: { code, error }, status };
   return {
     body: {
       type: `${PROBLEM_TYPE_BASE}#${code.toLowerCase()}`,
@@ -131,6 +145,15 @@ function refusalFor(path: string, code: string, error: string, status: number): 
     headers: { "content-type": "application/problem+json" },
     status,
   };
+}
+
+function parsesAsJson(body: Buffer): boolean {
+  try {
+    JSON.parse(body.toString("utf8"));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function withHeaders(sending: Sending, extra: Readonly<Record<string, string>>): Sending {
@@ -471,6 +494,32 @@ export function startFake(options: FakeOptions): Fake {
     return `this write was pressed by ${JSON.stringify(login)} and its request is not signed in as them: nothing ran; it goes only as the person who pressed it`;
   }
 
+  function oversized(
+    request: Request,
+    path: string,
+    route: MountedRoute,
+    size: number
+  ): Response | undefined {
+    if (route.bodyLimit === undefined || !(size > route.bodyLimit)) return undefined;
+    const error = `request body exceeds ${route.bodyLimit} bytes`;
+    return send(request, path, refusalFor(request.method, path, "REQUEST_TOO_LARGE", error, 413));
+  }
+
+  function beforeBody(request: Request, path: string): Response | undefined {
+    if (Object.hasOwn(SAFE_METHODS, request.method)) return undefined;
+    const route = mountedRoute(request.method, contractPathOf(path));
+    if (route === undefined) return undefined;
+    const changed = loginChange(request);
+    if (changed !== undefined) {
+      return send(
+        request,
+        path,
+        refusalFor(request.method, path, DISPATCH_LOGIN_CHANGED, changed, 409)
+      );
+    }
+    return oversized(request, path, route, Number(request.headers.get("content-length") ?? 0));
+  }
+
   function checkedWrite(
     request: Request,
     path: string,
@@ -486,19 +535,29 @@ export function startFake(options: FakeOptions): Fake {
     if (Object.hasOwn(SAFE_METHODS, request.method)) return undefined;
     const route = mountedRoute(request.method, contractPathOf(path));
     if (route === undefined) return undefined;
-    const changed = loginChange(request);
-    if (changed !== undefined) {
-      return send(request, path, refusalFor(path, DISPATCH_LOGIN_CHANGED, changed, 409));
+    const large = oversized(request, path, route, body?.length ?? 0);
+    if (large !== undefined) return large;
+    if (route.decodesJson && body !== null && body.length > 0 && !parsesAsJson(body)) {
+      const error = "request body is not one valid JSON value";
+      return send(request, path, refusalFor(request.method, path, "INVALID_JSON", error, 400));
     }
     const sent = route.keyed ? request.headers.get(IDEMPOTENCY_KEY_HEADER) : null;
+    if (sent === null && route.keyRequired) {
+      const error = `${IDEMPOTENCY_KEY_HEADER} is required`;
+      return send(
+        request,
+        path,
+        refusalFor(request.method, path, IDEMPOTENCY_KEY_INVALID, error, 400)
+      );
+    }
     const key = sent === null ? undefined : keyOf(sent, route.keyAsSent);
     if (sent !== null && key === undefined) {
       const error = `${IDEMPOTENCY_KEY_HEADER} must be sent once, as 1 to ${IDEMPOTENCY_KEY_MAX} letters, digits, '.', '_', ':' or '-', bare or in double quotes`;
-      return send(request, path, refusalFor(path, IDEMPOTENCY_KEY_INVALID, error, 400));
-    }
-    if (route.bodyLimit !== undefined && (body?.length ?? 0) > route.bodyLimit) {
-      const error = `request body exceeds ${route.bodyLimit} bytes`;
-      return send(request, path, refusalFor(path, "REQUEST_TOO_LARGE", error, 413));
+      return send(
+        request,
+        path,
+        refusalFor(request.method, path, IDEMPOTENCY_KEY_INVALID, error, 400)
+      );
     }
     if (sent === null || key === undefined) return undefined;
     const echo = { [IDEMPOTENCY_KEY_HEADER]: key.echo };
@@ -518,7 +577,7 @@ export function startFake(options: FakeOptions): Fake {
         return send(
           request,
           path,
-          withHeaders(refusalFor(path, IDEMPOTENCY_KEY_REUSED, error, 422), echo)
+          withHeaders(refusalFor(request.method, path, IDEMPOTENCY_KEY_REUSED, error, 422), echo)
         );
       }
       case "in flight": {
@@ -526,7 +585,7 @@ export function startFake(options: FakeOptions): Fake {
         return send(
           request,
           path,
-          withHeaders(refusalFor(path, IDEMPOTENCY_KEY_IN_FLIGHT, error, 409), {
+          withHeaders(refusalFor(request.method, path, IDEMPOTENCY_KEY_IN_FLIGHT, error, 409), {
             ...echo,
             "retry-after": "1",
           })
@@ -537,7 +596,7 @@ export function startFake(options: FakeOptions): Fake {
         return send(
           request,
           path,
-          withHeaders(refusalFor(path, IDEMPOTENCY_KEY_COMMITTED, error, 409), echo)
+          withHeaders(refusalFor(request.method, path, IDEMPOTENCY_KEY_COMMITTED, error, 409), echo)
         );
       }
       case "replay":
@@ -560,7 +619,7 @@ export function startFake(options: FakeOptions): Fake {
       const path = url.pathname;
       if (given.toLowerCase() !== host.toLowerCase()) {
         const error = `request Host ${given} is not ${host}`;
-        return send(request, path, refusalFor(path, "HOST_MISMATCH", error, 421));
+        return send(request, path, refusalFor(request.method, path, "HOST_MISMATCH", error, 421));
       }
       if (path === ANSWER_RULES_PATH) return await ruleControl(request);
       if (url.pathname === "/ws/live") {
@@ -579,7 +638,7 @@ export function startFake(options: FakeOptions): Fake {
         return send(
           request,
           path,
-          refusalFor(path, "ORIGIN_REFUSED", "invalid request origin", 403)
+          refusalFor(request.method, path, "ORIGIN_REFUSED", "invalid request origin", 403)
         );
       }
       if (request.method === "GET" && url.pathname === "/__fake/report") {
@@ -591,6 +650,8 @@ export function startFake(options: FakeOptions): Fake {
         );
       }
       const method = endpointMethod(request, path);
+      const early = beforeBody(request, path);
+      if (early !== undefined) return early;
       const body = Object.hasOwn(SAFE_METHODS, request.method)
         ? null
         : Buffer.from(await request.arrayBuffer());
@@ -614,7 +675,7 @@ export function startFake(options: FakeOptions): Fake {
           }
           if (rule.refuse !== null) {
             const { code, error, status } = rule.refuse;
-            return keep(refusalFor(path, code, error, status));
+            return keep(refusalFor(request.method, path, code, error, status));
           }
         }
         if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
@@ -635,10 +696,13 @@ export function startFake(options: FakeOptions): Fake {
         if ("unanswered" in answer) {
           const name = `${requestName(request.method, url)}: ${answer.unanswered}`;
           note(unanswered, "unanswered", name);
-          const own = withHeaders(refusalFor(path, "FAKE_UNANSWERED", name, 501), echo);
+          const own = withHeaders(
+            refusalFor(request.method, path, "FAKE_UNANSWERED", name, 501),
+            echo
+          );
           return written(own, request.method === "HEAD").response;
         }
-        landed = !Object.hasOwn(SAFE_METHODS, request.method);
+        landed = !Object.hasOwn(SAFE_METHODS, request.method) && answer.status < 300;
         return keep(answer);
       } finally {
         write?.settle(kept, landed);

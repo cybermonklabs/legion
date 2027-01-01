@@ -8,6 +8,7 @@ import { IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts/dispatch-api-limits";
 
 import {
   type OpenApiDocument,
+  type OpenApiOperation,
   type RouteTable,
   readDocument,
   routeOf,
@@ -64,6 +65,9 @@ export interface MountedRoute {
   readonly keyed: boolean;
   readonly keyAsSent: boolean;
   readonly bodyLimit: number | undefined;
+  readonly problem: boolean;
+  readonly keyRequired: boolean;
+  readonly decodesJson: boolean;
 }
 
 function byteString(raw: string): string | undefined {
@@ -71,6 +75,12 @@ function byteString(raw: string): string | undefined {
   return raw.replace(/%([0-9A-Fa-f]{2})/gu, (_, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16))
   );
+}
+
+function requestContent(operation: OpenApiOperation | undefined): object {
+  const body = operation?.requestBody;
+  if (typeof body !== "object" || body === null || !("content" in body)) return {};
+  return typeof body.content === "object" && body.content !== null ? body.content : {};
 }
 
 export function mountedRoute(method: string, path: string): MountedRoute | undefined {
@@ -84,19 +94,27 @@ export function mountedRoute(method: string, path: string): MountedRoute | undef
   const pattern = routeOf(mount, path, lower);
   if (pattern === undefined) return undefined;
   const name = `${method} ${pattern}`;
-  const declaresKey = (mount.document.paths[pattern]?.[lower]?.parameters ?? []).some(
+  const operation = mount.document.paths[pattern]?.[lower];
+  const keyParameter = (operation?.parameters ?? []).find(
     (parameter) => parameter.in === "header" && parameter.name === IDEMPOTENCY_KEY_HEADER
+  );
+  const problem = Object.hasOwn(
+    operation?.responses?.default?.content ?? {},
+    "application/problem+json"
   );
   const keyAsSent = mount.root !== "/api/v1";
   const given = path.split("/");
   return {
     bodyLimit: Object.hasOwn(OWN_BODY_LIMITS, name) ? undefined : JSON_REQUEST_MAX_BYTES,
+    decodesJson: problem && Object.hasOwn(requestContent(operation), "application/json"),
+    keyRequired: keyParameter?.required === true,
     keyAsSent,
     keyed: keyAsSent
-      ? declaresKey
+      ? keyParameter !== undefined
       : (method === "POST" || method === "PATCH") && !Object.hasOwn(V1_UNKEYED_WRITES, name),
     name,
     pattern,
+    problem,
     values: pattern.split("/").flatMap((segment, index) => {
       if (!segment.startsWith("{")) return [];
       const raw = given[index] ?? "";
@@ -151,11 +169,12 @@ export function mediaTypeKey(contentType: string): string {
   while (rest.trim() !== "" && rest.trim() !== ";") {
     const found = PARAMETER.exec(rest);
     const [whole = "", name = "", value = ""] = found ?? [];
-    if (found === null || parameters.has(name.toLowerCase())) return raw;
-    parameters.set(
-      name.toLowerCase(),
-      value.startsWith('"') ? value.slice(1, -1).replace(/\\([()<>@,;:\\"/[\]?=])/gu, "$1") : value
-    );
+    const decoded = value.startsWith('"')
+      ? value.slice(1, -1).replace(/\\([()<>@,;:\\"/[\]?=])/gu, "$1")
+      : value;
+    const held = parameters.get(name.toLowerCase());
+    if (found === null || (held !== undefined && held !== decoded)) return raw;
+    parameters.set(name.toLowerCase(), decoded);
     rest = rest.slice(whole.length);
   }
   parameters.delete("boundary");
