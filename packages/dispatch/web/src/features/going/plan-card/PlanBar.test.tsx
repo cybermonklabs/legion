@@ -338,7 +338,7 @@ test("a new issue's title box stays inside the card", async () => {
     const fields = planRowElement(0).querySelector("[data-plan-fields]");
     const measure = fields?.querySelector("[data-plan-title-width]");
     expect(measure?.className).toContain("max-w-full");
-    expect(fields?.firstElementChild?.className).toContain("max-w-full");
+    expect(measure?.parentElement?.className).toContain("max-w-full");
   } finally {
     bar.restore();
   }
@@ -588,7 +588,7 @@ test("a new issue's spec is under its title and project, closed, and a reader wh
     if (part === null) throw new Error("the new issue's row shows no spec");
     expect(part.tagName).toBe("DETAILS");
     expect(part.hasAttribute("open")).toBe(false);
-    expect(part.querySelector("summary")?.textContent).toBe("Spec");
+    expect(part.querySelector("summary")?.textContent).toBe("The whole spec");
     expect(part.querySelector("textarea")?.value).toBe(spec);
     const fields = planRowElement(0).querySelector("[data-plan-fields]");
     expect(
@@ -624,7 +624,7 @@ test("a new issue's edited spec goes with the approval, and a spec no review may
     );
     const part = planRowElement(0).querySelector<HTMLDetailsElement>("[data-plan-spec]");
     if (part === null) throw new Error("the new issue's row shows no spec");
-    await bar.user.click(within(part).getByText("Spec"));
+    await bar.user.click(within(part).getByText("The whole spec"));
     const box = within(part).getByRole("textbox", { name: "Spec of the new issue in row 1" });
     await bar.user.clear(box);
     await bar.user.type(box, "The parser reads CSV rows and skips blank ones.");
@@ -1117,8 +1117,7 @@ test("a new issue's row is one line of fields, its title to edit beside its proj
         name: "Title of the new issue in row 1",
       }).value
     ).toBe("Parse footnotes");
-    expect(fields.textContent).toContain("ProjectDEMO");
-    expect(fields.textContent).toContain("ParentDEMO-1Footnotes in documents");
+    expect(fields.textContent).toContain("DEMO · under DEMO-1 Footnotes in documents");
     expect(fields.textContent).toContain("P1");
     expect(fields.textContent).toContain("ana@example.com");
     expect(screen.getByRole("button", { name: "Approve 1 change" })).toBeTruthy();
@@ -1476,7 +1475,7 @@ test("the search Filters leave the box while a run is open", async () => {
   }
 });
 
-test("a new issue's assignee has its label over it like Project and Parent, and says (default) when the words named nobody", async () => {
+test("a new issue's assignee is on its line of fields, and says (default) when the words named nobody", async () => {
   const bar = openBar();
   const filed = (row: number, body: Record<string, unknown>) =>
     planRow(row, {
@@ -1510,17 +1509,15 @@ test("a new issue's assignee has its label over it like Project and Parent, and 
       ])
     );
     expect(line(0)).toBe(
-      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.com(default)Priority: P1"
+      "DEMO · under DEMO-1 Footnotes in documents · P1 · ana@example.com (default)"
     );
-    expect(line(1)).toBe(
-      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.comPriority: P1"
-    );
+    expect(line(1)).toBe("DEMO · under DEMO-1 Footnotes in documents · P1 · ana@example.com");
   } finally {
     bar.restore();
   }
 });
 
-test("a new issue's title box is as wide as its words, and a crowded line shortens the parent to its key", async () => {
+test("a new issue's title box is as wide as its words, and its parent shows by its key with its title for a reader", async () => {
   const bar = openBar();
   const filed = (row: number, title: string, more: Record<string, unknown> = {}) =>
     planRow(row, {
@@ -1546,7 +1543,7 @@ test("a new issue's title box is as wide as its words, and a crowded line shorte
       ])
     );
     expect(planRowElement(1).querySelector("[data-plan-title-width]")?.textContent).toBe(long);
-    expect(parentTitle(0)?.className).toContain("md:not-sr-only");
+    expect(parentTitle(0)?.className).toBe("sr-only");
     expect(parentTitle(1)?.className).toBe("sr-only");
     expect(parentTitle(2)?.className).toBe("sr-only");
   } finally {
@@ -1623,7 +1620,7 @@ test("an issue key inside a row's sentence keeps the sentence's line height on a
   }
 });
 
-test("a new issue's title stands on the baseline of its project and parent, and on a phone takes its own line above them", async () => {
+test("a new issue's title box keeps its measure, and its line of fields stands under it", async () => {
   const bar = openBar();
   const filed = planRow(0, {
     after: { assignee: "bo@example.com", parent: "DEMO-1", priority: 1, title: "Parse footnotes" },
@@ -1638,10 +1635,9 @@ test("a new issue's title stands on the baseline of its project and parent, and 
     const measure = planRowElement(0).querySelector<HTMLElement>("[data-plan-title-width]");
     expect(measure?.className.split(" ")).toContain("border-x");
     expect(measure?.className.split(" ")).not.toContain("border");
-    expect(measure?.parentElement?.className.split(" ")).toContain("basis-full");
     const line = planRowElement(0).querySelector<HTMLElement>("[data-plan-field-line]");
     expect(line?.textContent).toBe(
-      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneebo@example.comPriority: P1"
+      "DEMO · under DEMO-1 Footnotes in documents · P1 · bo@example.com"
     );
     expect(
       line?.contains(

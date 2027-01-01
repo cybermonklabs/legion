@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The schema of a new comment says what its ask_id does: the comment replies in the thread of that ask of the issue, and the ask stays open. The command bar now sends a reply to an ask in that ask's thread.
-time: 2026-12-31T23:11:38.000000000Z
-custom:
-  Issue: INFRA-1588

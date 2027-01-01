@@ -275,6 +275,15 @@ func TestAQuestionAboutOneIssueSearchesItsSubjectWhereTheWordsDoNotNameIt(t *tes
 		if searched != c.searched {
 			t.Errorf("%s: the subject of FERRY-7 is searched %t, want %t: %v", c.name, searched, c.searched, readPaths(run))
 		}
+		if made := len(slices.DeleteFunc(readPaths(run), func(path string) bool { return path != searchFor(subject) })); searched && made != 1 {
+			t.Errorf("%s: the subject of FERRY-7 is searched %d times, want once: %v", c.name, made, readPaths(run))
+		}
+		beside := slices.ContainsFunc(run.eachReads, func(paths []string) bool {
+			return slices.Contains(paths, searchFor(subject)) && slices.Contains(paths, "/api/v2/issues/FERRY-7/comments?limit=100")
+		})
+		if beside != c.searched {
+			t.Errorf("%s: the subject of FERRY-7 is searched beside the first read of its comments %t, want %t: %v", c.name, beside, c.searched, run.eachReads)
+		}
 		if got := strings.Contains(factsOf(run), "Step 5, the cutover"); got != c.searched {
 			t.Errorf("%s: the newest comment of FERRY-20 is given %t, want %t:\n%.3000s", c.name, got, c.searched, factsOf(run))
 		}
