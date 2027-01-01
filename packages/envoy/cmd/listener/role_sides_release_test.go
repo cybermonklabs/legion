@@ -293,16 +293,20 @@ func TestAReleaseThatTheServiceDoesNotSettleMayHaveBeenCarriedOut(t *testing.T) 
 
 func TestTheRemovalOfASessionsInterestsDropsTheKeptListOfItsRoles(t *testing.T) {
 	t.Parallel()
-	rig := newSidesRig(t, onListener(sidesSmall), onService())
-	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	rig.takes(t, token, sidesHolder, sidesSmall)
-	rig.takes(t, token, sidesHolder, sidesRole)
-	if named := rig.listedRoles(t, token, sidesHolder); !slices.Equal(named, []string{sidesRole, sidesSmall}) {
-		t.Fatalf("UNKNOWN: before the removal the list names %v, want both roles", named)
-	}
-	requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "the removal")
-	if named := rig.listedRoles(t, token, sidesHolder); len(named) != 0 {
-		t.Errorf("right after the removal the list names %v, want no role", named)
+	for _, role := range []string{sidesSmall, sidesRole} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			rig := newSidesRig(t, onListener(sidesSmall), onService())
+			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+			rig.takes(t, token, sidesHolder, role)
+			if named := rig.listedRoles(t, token, sidesHolder); !slices.Equal(named, []string{role}) {
+				t.Fatalf("UNKNOWN: before the removal the list names %v, want %s", named, role)
+			}
+			requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "the removal")
+			if named := rig.listedRoles(t, token, sidesHolder); len(named) != 0 {
+				t.Errorf("right after the removal the list names %v, want no role", named)
+			}
+		})
 	}
 }
 

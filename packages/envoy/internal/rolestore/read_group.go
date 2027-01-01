@@ -115,7 +115,7 @@ func (s *Seen) noRoleService(first, second storedGroup) bool {
 	case s.found.Load():
 		return false
 	case errors.Is(first.why, ErrGroupsUnwritten):
-		return missing || second.Said == roles.GroupAbsent
+		return !unjudged && (missing || second.Said == roles.GroupAbsent)
 	default:
 		return !unjudged && missing && bus.BucketMissing(first.why)
 	}

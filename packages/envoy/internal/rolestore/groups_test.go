@@ -268,7 +268,7 @@ func noRecordWasWritten(t *testing.T, r *rig) {
 		t.Errorf("a service that runs reads %+v (%v), want that the first store is not written yet", got, err)
 	}
 	s.alarms("while somebody installs the first store", false)
-	s.put(t, copyBucket, bus.RoleGroupRest, []byte(`{"v":2,"side":"listener"}`))
+	s.put(t, copyBucket, bus.RoleGroupRest, []byte(laterRelease))
 	if got, err := s.stores.Groups.Read(testwait.Context(t)); !errors.Is(err, rolestore.ErrGroupsUnwritten) {
 		t.Errorf("with a record of a later release in the copy it reads %+v (%v), want that the first store is not written yet", got, err)
 	}
@@ -294,7 +294,7 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 			s.deletes(bucket, key)
 			s.opens()
 			s.reads("over the next connection", roleservice.SideListener, roleservice.SideMissing, true)
-			s.logged(bucket, key, "stop=older", "remembered=2")
+			s.logged(bucket, key, "stop=older", "remembered=2", "it has no record")
 			s.logged(bothBuckets[1-i], key, "number=1", "remembered=2")
 			if text := string(s.registry.Text(unreadableRecords)); strings.Contains(text, unreadableRecords+" 0\n") {
 				t.Errorf("the signal says %q, want that it counted the older records", text)
@@ -307,23 +307,34 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 	}
 }
 
+const (
+	noNumber     = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
+	unknownField = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":9,"note":"x"}`
+	laterRelease = `{"v":2,"side":"listener"}`
+)
+
 func newestRecordIsCovered(t *testing.T, r *rig) {
 	const key = bus.RoleGroupRest
-	for i, bucket := range bothBuckets {
-		t.Run("in "+bucket, func(t *testing.T) {
-			s := newGroupScene(t, r)
-			s.writesBoth(onListener(6))
-			s.writes(bothBuckets[1-i], key, onService(7))
-			s.writes(bucket, key, onListener(8))
-			s.spoil(t, "KV_"+bucket, key, "an error")
-			s.opens()
-			s.reads("then", roleservice.SideListener, roleservice.SideListener, true)
-			s.logged(bucket, key, "a spoiled value lies over its record")
-			reader := rolestore.NewGroupReader(func() *nats.Conn { return r.conn })
-			if got, err := reader.ReadGroup(testwait.Context(t), key); err != nil || !got.Equal(onListener(8)) {
-				t.Errorf("a program that only reads finds %+v (%v), want what the service follows, %+v", got, err, onListener(8))
-			}
-		})
+	for over, covers := range map[string]func(s *groupScene, bucket string){
+		"an answer of the server":        func(s *groupScene, bucket string) { s.spoil(s.T, "KV_"+bucket, key, "an error") },
+		"a record without a number":      func(s *groupScene, bucket string) { s.put(s.T, bucket, key, []byte(noNumber)) },
+		"a record with an unknown field": func(s *groupScene, bucket string) { s.put(s.T, bucket, key, []byte(unknownField)) },
+	} {
+		for where, buckets := range map[string][]string{firstBucket: {firstBucket}, copyBucket: {copyBucket}, "both stores": bothBuckets} {
+			t.Run(over+", in "+where, func(t *testing.T) {
+				s := newGroupScene(t, r)
+				s.writesBoth(onListener(7))
+				for _, bucket := range buckets {
+					s.writes(bucket, key, onService(8))
+					covers(s, bucket)
+				}
+				s.opens()
+				s.reads("in a process that starts then", roleservice.SideListener, roleservice.SideService, true)
+				for _, bucket := range buckets {
+					s.logged(bucket, key, "number=8", "a spoiled value lies over its record")
+				}
+			})
+		}
 	}
 }
 
@@ -356,17 +367,21 @@ func nobodyMayServe(t *testing.T, r *rig) {
 	const key = bus.RoleGroupRest
 	started := onService(3)
 	started.StartedAt = time.Now().Truncate(time.Millisecond)
-	for name, c := range map[string]struct{ first, second string }{
-		"two sides under one number":            {text(t, key, onService(3)), text(t, key, onListener(3))},
-		"a move began under one number":         {text(t, key, started), text(t, key, onService(3))},
-		"a later release wrote the first store": {`{"v":2,"side":"service"}`, text(t, key, onService(3))},
-		"a later release wrote the copy":        {text(t, key, onService(3)), `{"v":2,"side":"listener","what":"else"}`},
+	for name, c := range map[string]struct{ first, second []string }{
+		"two sides under one number":            {[]string{text(t, key, onService(3))}, []string{text(t, key, onListener(3))}},
+		"a move began under one number":         {[]string{text(t, key, started)}, []string{text(t, key, onService(3))}},
+		"a later release wrote the first store": {[]string{laterRelease}, []string{text(t, key, onService(3))}},
+		"a later release wrote the copy":        {[]string{text(t, key, onService(3))}, []string{laterRelease}},
+		"a later release wrote the first store, and a record without a number lies over that": {[]string{laterRelease, noNumber}, []string{text(t, key, onService(3))}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newGroupScene(t, r)
 			s.writesBoth(onService(1))
-			s.put(t, firstBucket, key, []byte(c.first))
-			s.put(t, copyBucket, key, []byte(c.second))
+			for i, values := range [][]string{c.first, c.second} {
+				for _, value := range values {
+					s.put(t, bothBuckets[i], key, []byte(value))
+				}
+			}
 			s.opens()
 			s.reads("then", roleservice.SideService, roleservice.SideMissing, true)
 			s.logged(firstBucket, key)
@@ -408,7 +423,11 @@ func oneStoreIsAway(t *testing.T, r *rig) {
 			}
 			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
 			s.reads("once it is there again and empty", roleservice.SideService, roleservice.SideService, true)
+			if text := string(s.registry.Text(unreadableRecords)); !strings.Contains(text, unreadableRecords+" 0\n") {
+				t.Errorf("the signal says %q, want that an empty store adds nothing", text)
+			}
 			for _, key := range bothGroups {
+				s.logged(bucket, key, "it has no record")
 				s.writes(bucket, key, onService(1))
 			}
 			s.reads("once it has the records", roleservice.SideService, roleservice.SideService, false)

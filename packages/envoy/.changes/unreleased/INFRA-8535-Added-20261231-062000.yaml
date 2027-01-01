@@ -13,7 +13,7 @@ body: |-
 
   Each record of a group has a `number` now, the present time in seconds since 1970, or one more than the last
   number if that is higher. It alone says which of two records is the newer one. A record without a number
-  counts as a spoiled one, so the roles of its group hear `unavailable`. An earlier release does not read a
+  counts as a spoiled one, so the roles of its group hear `unavailable` unless a good one lies under it. An earlier release does not read a
   record with a number, and answers `unavailable` too. So stop the service, write both records in
   `envoy_role_groups` again with a number, and then start this release. To go back, stop it and write them
   again without the number.

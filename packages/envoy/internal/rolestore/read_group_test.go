@@ -2,8 +2,10 @@ package rolestore_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"strings"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -229,7 +231,7 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		}
 		s.finds("with a move that only the first store knows", started)
 		for _, key := range bothGroups {
-			s.put(t, copyBucket, key, []byte(`{"v":2,"side":"listener"}`))
+			s.put(t, copyBucket, key, []byte(laterRelease))
 		}
 		s.stops("with a record of a later release", roles.StopNewer, 2)
 	})
@@ -253,15 +255,46 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		s.finds("with a higher number", onService(8))
 	})
 
-	t.Run("with records without a number", func(t *testing.T) {
-		s := newReaderScene(t, r, onService(8))
-		s.finds("at first", onService(8))
-		for _, bucket := range bothBuckets {
-			s.put(t, bucket, bus.RoleGroupRest, []byte(`{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`))
-		}
-		got, err := s.reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest)
-		if err == nil || !strings.Contains(err.Error(), "no number") || got.Stop != roles.StopUnread || got.Stores[0].Said != roles.GroupSpoiled || got.Stores[1].Said != roles.GroupSpoiled {
-			t.Errorf("the reader finds %+v (%v), want two spoiled records, since they have no number", got, err)
+	for where, buckets := range map[string][]string{firstBucket: {firstBucket}, copyBucket: {copyBucket}, "both stores": bothBuckets} {
+		t.Run("with a record without a number over the newest one in "+where, func(t *testing.T) {
+			s := newReaderScene(t, r, onListener(7))
+			older := told{said: roles.GroupOlder, why: roles.ErrOlderGroup}
+			stores := []told{older, older}
+			for _, bucket := range buckets {
+				for _, key := range bothGroups {
+					s.writes(bucket, key, onService(8))
+					s.put(t, bucket, key, []byte(noNumber))
+				}
+				stores[slices.Index(bothBuckets, bucket)] = told{said: roles.GroupGood, number: 8, why: rolestore.ErrGroupCovered}
+			}
+			s.finds("in a process that starts then", onService(8))
+			s.tells("at its next read", len(buckets) == len(bothBuckets), stores...)
+		})
+	}
+
+	t.Run("with two records under one number, one over the other in one store", func(t *testing.T) {
+		for name, had := range map[string]bool{"a process that starts then": false, "a process that had read the lower one": true} {
+			for over, covers := range map[string]bool{"": false, ", with a spoiled value over both": true} {
+				t.Run(name+over, func(t *testing.T) {
+					s := newReaderScene(t, r, onListener(8))
+					if had {
+						s.finds("at first", onListener(8))
+					}
+					for _, key := range bothGroups {
+						for _, bucket := range bothBuckets {
+							s.writes(bucket, key, onService(8))
+							if covers {
+								s.spoil(s.T, "KV_"+bucket, key, "an error")
+							}
+						}
+					}
+					if had {
+						s.stops("then", roles.StopContradicted, 8)
+					} else {
+						s.finds("then", onService(8))
+					}
+				})
+			}
 		}
 	})
 
@@ -372,44 +405,142 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		}
 	}
 
-	t.Run("while another call has read a record and its store has not said that it counts", func(t *testing.T) {
-		s := newReaderScene(t, r)
-		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+groupsStream)
-		s.connectsAs(r.reader, relay.URL())
-		relayed := s.conn
-		s.connects()
-		conns := make(chan *nats.Conn, 3)
-		reader := rolestore.NewGroupReader(func() *nats.Conn { return <-conns })
-		conns <- relayed
-		if got, err := reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest); err != nil || got.Stop != roles.StopMissing {
-			t.Fatalf("with the stores open the reader finds %+v (%v)", got, err)
+	for i, bucket := range bothBuckets {
+		const key = bus.RoleGroupRest
+		stream, reads := "KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket
+		silentAfterTheNewest := func(t *testing.T, requests int) *testnats.UnansweredRelay {
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), reads)
+			relay.PassThenDrop(3, requests)
+			return relay
 		}
-		s.writes(firstBucket, bus.RoleGroupRest, onService(8))
-		relay.Arm(1000)
-		ctx, cancel := context.WithCancel(testwait.Context(t))
-		defer cancel()
-		first := make(chan error, 1)
-		conns <- relayed
-		go func() {
-			_, err := reader.ReadGroup(ctx, bus.RoleGroupRest)
-			first <- err
-		}()
-		testwait.Until(t, "the first call to ask whether the record counts", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
-		for _, stream := range []string{groupsStream, copyStream} {
-			rolestoretest.Delete(t, r.conn, stream)
+		withoutTheSpoiledValue := func(t *testing.T, _ *readerScene) (string, func()) {
+			newest := r.last(t, stream) - 1
+			return testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), reads, func(request []byte) ([]byte, error) {
+				var ask struct {
+					Seq uint64 `json:"seq"`
+				}
+				if err := json.Unmarshal(request, &ask); err != nil || ask.Seq <= newest {
+					return request, err
+				}
+				return fmt.Appendf(nil, `{"seq":%d,"next_by_subj":"$KV.%s.nobody"}`, ask.Seq, bucket), nil
+			}).URL(), func() {}
 		}
-		conns <- s.conn
-		if got, err := reader.ReadGroup(testwait.Context(t), bus.RoleGroupSmall); err == nil || errors.Is(err, rolestore.ErrNoRoleService) {
-			t.Errorf("the second call finds %+v (%v), want an error that does not say that there is no role service", got, err)
+		for name, c := range map[string]struct {
+			newest     string
+			relays     func(t *testing.T, s *readerScene) (url string, meanwhile func())
+			stop       roles.GroupStop
+			remembered uint64
+		}{
+			"is silent after its newest record": {text(t, key, onService(8)), func(t *testing.T, s *readerScene) (string, func()) {
+				return silentAfterTheNewest(t, 1000).URL(), func() {}
+			}, roles.StopUnread, 8},
+			"is silent after its newest record, and has lost it then": {text(t, key, onService(8)), func(t *testing.T, s *readerScene) (string, func()) {
+				relay := silentAfterTheNewest(t, 1)
+				return relay.URL(), func() {
+					testwait.Until(t, "the read to be cut off", func() (int, bool) { return relay.Sent(), relay.Sent() > 3 })
+					s.removesNewest(bucket, key)
+					s.removesNewest(bucket, key)
+				}
+			}, roles.StopUnread, 8},
+			"does not return a value that it lists":                                  {text(t, key, onService(8)), withoutTheSpoiledValue, roles.StopUnread, 8},
+			"does not return a value that it lists over a record of a later release": {laterRelease, withoutTheSpoiledValue, roles.StopNewer, 7},
+			"is silent after a record of a later release": {laterRelease, func(t *testing.T, s *readerScene) (string, func()) {
+				return silentAfterTheNewest(t, 1000).URL(), func() {}
+			}, roles.StopNewer, 7},
+		} {
+			t.Run(bucket+" "+name+", under a spoiled value", func(t *testing.T) {
+				s := newReaderScene(t, r, onListener(7))
+				s.put(t, bucket, key, []byte(c.newest))
+				s.spoil(t, stream, key, "an error")
+				url, meanwhile := c.relays(t, s)
+				s.connectsAs(r.reader, url)
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 4*time.Second)
+				defer cancel()
+				type found struct {
+					rolestore.GroupRead
+					err error
+				}
+				reads := make(chan found, 1)
+				go func() {
+					got, err := s.reader.ReadGroup(ctx, key)
+					reads <- found{got, err}
+				}()
+				meanwhile()
+				got := testwait.Receive(t, "the end of the read", reads)
+				if got.Side != "" || got.Stop != c.stop || got.Remembered != c.remembered || (got.err != nil) != (c.stop == roles.StopUnread) || got.Stores[1-i].Number != 7 {
+					t.Errorf("the reader finds %+v (%v), want nobody, because of %q after number %d", got.GroupRead, got.err, c.stop, c.remembered)
+				}
+			})
 		}
-		cancel()
-		if err := testwait.Receive(t, "the end of the first call", first); err == nil || errors.Is(err, rolestore.ErrNoRoleService) {
-			t.Errorf("the first call ends with %v, want an error that does not say that there is no role service", err)
-		}
-		for _, stream := range []string{groupsStream, copyStream} {
-			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
-		}
-	})
+	}
+
+	for over, c := range map[string]struct {
+		value string
+		stop  roles.GroupStop
+	}{
+		"a lower number":              {text(t, bus.RoleGroupRest, onListener(7)), roles.StopUnread},
+		"a record of a later release": {laterRelease, roles.StopNewer},
+	} {
+		t.Run("with "+over+" and a spoiled value over number 8, and an empty second store", func(t *testing.T) {
+			const key = bus.RoleGroupRest
+			s := newReaderScene(t, r)
+			s.writes(firstBucket, key, onService(8))
+			s.put(t, firstBucket, key, []byte(c.value))
+			s.spoil(t, groupsStream, key, "an error")
+			if got, err := s.reader.ReadGroup(testwait.Context(t), key); (err != nil) != (c.stop == roles.StopUnread) || got.Side != "" || got.Stop != c.stop || got.Remembered != 8 {
+				t.Errorf("the reader finds %+v (%v), want nobody because of %q, and that number 8 was read", got, err, c.stop)
+			}
+		})
+	}
+
+	for name, in := range map[string]string{"": firstBucket, ", and somebody still installs the first store": copyBucket} {
+		t.Run("while another call has read a record and its store has not said that it counts"+name, func(t *testing.T) {
+			s := newReaderScene(t, r)
+			if in == copyBucket {
+				rolestoretest.Delete(t, r.conn, groupsStream)
+				rolestoretest.Make(t, r.cluster, r.conn, unwritten())
+			}
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO.KV_"+in)
+			s.connectsAs(r.reader, relay.URL())
+			relayed := s.conn
+			s.connects()
+			conns := make(chan *nats.Conn, 3)
+			reader := rolestore.NewGroupReader(func() *nats.Conn { return <-conns })
+			conns <- relayed
+			if got, err := reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest); got.Remembered != 0 || errors.Is(err, rolestore.ErrNoRoleService) != (in == copyBucket) {
+				t.Fatalf("with the stores open the reader finds %+v (%v)", got, err)
+			}
+			s.writes(in, bus.RoleGroupRest, onService(8))
+			relay.Arm(1000)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			first := make(chan error, 1)
+			conns <- relayed
+			go func() {
+				_, err := reader.ReadGroup(ctx, bus.RoleGroupRest)
+				first <- err
+			}()
+			testwait.Until(t, "the first call to ask whether the record counts", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
+			rolestoretest.Delete(t, r.conn, copyStream)
+			if in == firstBucket {
+				rolestoretest.Delete(t, r.conn, groupsStream)
+			}
+			conns <- s.conn
+			if got, err := reader.ReadGroup(testwait.Context(t), bus.RoleGroupSmall); err == nil || errors.Is(err, rolestore.ErrNoRoleService) {
+				t.Errorf("the second call finds %+v (%v), want an error that does not say that there is no role service", got, err)
+			}
+			cancel()
+			if err := testwait.Receive(t, "the end of the first call", first); err == nil || errors.Is(err, rolestore.ErrNoRoleService) {
+				t.Errorf("the first call ends with %v, want an error that does not say that there is no role service", err)
+			}
+			if in == copyBucket {
+				rolestoretest.Delete(t, r.conn, groupsStream)
+			}
+			for _, stream := range []string{groupsStream, copyStream} {
+				rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
+			}
+		})
+	}
 
 	t.Run("with an answer that is late, since another call has read a newer record", func(t *testing.T) {
 		s := newReaderScene(t, r, onListener(7))
