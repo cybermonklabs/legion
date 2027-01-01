@@ -62,6 +62,7 @@ import {
   getIssueCoverage,
   getIssueEvents,
   getMyState,
+  handAskOn,
   listComments,
   patchIssue,
   putArchitectureSource,
@@ -75,6 +76,7 @@ import {
   reviewArtifact,
   setGatedSteps,
   syncArchitectureSource,
+  unfollowAsk,
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
@@ -598,6 +600,67 @@ test("the history lists the events and the agents' threads the outline does not 
   }
 });
 
+test("the history lists a child added, a follower removed and a question handed on, each with its person and time @phone", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Every event in the history" });
+  const child = await createIssue({
+    parent: issue.key,
+    project: "CORE",
+    title: "A child of the issue",
+  });
+  const question = await createAsk(issue.key, { question: "Who reviews the plan?" }, activityAgent);
+  await followAsk(question.id, activityAgent.actor.id, activityAgent.actor);
+  await unfollowAsk(question.id, activityAgent.actor.id);
+  await handAskOn(question.id, "bob");
+  const events = await getIssueEvents(issue.key, { limit: 100 });
+  const seeded = (
+    [
+      ["child.added", `added child ${child.key}`],
+      ["ask.follower_removed", "from an ask's followers"],
+      ["ask.asked_of", "Who reviews the plan?” to bob"],
+    ] as const
+  ).map(([type, words]) => {
+    const event = events.find((one) => one.type === type);
+    if (event === undefined) throw new Error(`the seed recorded no ${type}`);
+    return { event, words };
+  });
+
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const desktopProject = testInfo.project.name !== "iphone";
+    for (const width of desktopProject ? [1440, 390] : [390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${issue.key}/activity`);
+      await expect(historyPanel(page)).toBeVisible();
+      for (const { event, words } of seeded) {
+        const entry = await seededHistoryEntry(
+          page,
+          historyPanel(page).locator(`[data-event-seq="${event.seq}"]`),
+          event.created_at
+        );
+        await expect(entry, `the ${event.type} line at ${width} px`).toContainText(words);
+        await expect(
+          entry.locator(`time[datetime="${event.created_at}"]`),
+          `the ${event.type} line has no time at ${width} px`
+        ).toHaveCount(1);
+        await expect(
+          entry.locator("time + span"),
+          `the ${event.type} line names no person at ${width} px`
+        ).toHaveText(event.actor.id);
+      }
+      await page.screenshot({
+        fullPage: true,
+        path: testInfo.outputPath(`history-every-event-${testInfo.project.name}-${width}.png`),
+      });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): four status moves, three of them back-dated a day and the read watermark set,
 test("the history draws every day open and marks where the reader stopped", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -776,7 +839,9 @@ test("a mention that could not be delivered reads as not delivered in the focuse
       created.created_at
     );
     await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
-    await expect(historyEntries(page).filter({ hasText: "mention" })).toHaveCount(0);
+    const mention = historyEntries(page).filter({ hasText: "a comment mention to" });
+    await expect(mention, "the history does not list the mention as Activity does").toHaveCount(1);
+    await expect(mention).toContainText("could not deliver a comment mention to");
   } finally {
     await alice.close();
   }
