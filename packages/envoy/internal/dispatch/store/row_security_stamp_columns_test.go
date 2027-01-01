@@ -467,6 +467,7 @@ var stampPartTests = [stampParts]func(*testing.T){
 }
 
 var stampAloneTests = map[string]func(*testing.T){
+	"comments":     TestEveryWriteThatChangesARowsKeysStampsItInComments,
 	"events":       TestEveryWriteThatChangesARowsKeysStampsItInEvents,
 	"messages":     TestEveryWriteThatChangesARowsKeysStampsItInMessages,
 	"request_keys": TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys,
@@ -511,6 +512,12 @@ func TestEveryWriteThatChangesARowsKeysStampsItInPartSix(t *testing.T) {
 func TestEveryWriteThatChangesARowsKeysStampsItInEvents(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, []string{"events"})
+}
+
+// TestEveryWriteThatChangesARowsKeysStampsItInComments is the parts' check of comments alone.
+func TestEveryWriteThatChangesARowsKeysStampsItInComments(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"comments"})
 }
 
 // TestEveryWriteThatChangesARowsKeysStampsItInMessages is the parts' check of messages alone.
