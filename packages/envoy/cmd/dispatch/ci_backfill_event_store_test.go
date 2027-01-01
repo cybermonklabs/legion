@@ -198,9 +198,9 @@ func TestTheLimitsOfThePauseComeFromTheFlags(t *testing.T) {
 		{"", 0, "pauses at 300 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 150 and 15s\n"},
 		{"--pause-at=40 --resume-below=10", 0, "pauses at 40 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 10 and 15s\n"},
 		{"--needed=all --pause-at=600", 0, "pauses at 600 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 150 and 15s\n"},
-		{"--statuses-only --resume-below=1", 0, "and goes on below 1 and 15s\n"},
+		{"--statuses-only --resume-below=10", 0, "and goes on below 10 and 15s\n"},
 		{"--pause-at=0", 2, "--resume-below is 150 and --pause-at is 0"},
-		{"--resume-below=0", 2, "--resume-below is 0 and --pause-at is 300"},
+		{"--resume-below=9", 2, "--resume-below is 9 and --pause-at is 300"},
 		{"--pause-at=-1", 2, "-pause-at"},
 		{"--pause-at=150", 2, "--resume-below is 150 and --pause-at is 150"},
 		{"--resume-below=301", 2, "--resume-below is 301 and --pause-at is 300"},
@@ -456,6 +456,10 @@ func TestTheExactBoundsOfThePause(t *testing.T) {
 			t.Errorf("a run that runs %t, finds %q and has %d more messages runs %t, want %t", test.running, lag.at(backfillStart), test.more, got, test.want)
 		}
 	}
+	least := eventStoreLimits{pausedAt: eventStoreGoesOnUnderAtLeast + 1, goesOnUnder: eventStoreGoesOnUnderAtLeast}
+	if given := (eventStoreLag{messages: 8, since: backfillStart}); !given.allows(least, false, 1, backfillStart) {
+		t.Error("with the least limits and eight messages given up, a paused run never publishes its next message")
+	}
 }
 
 func TestAStateThatCannotBeReadPausesTheRunAndEndsItAfterTenMinutes(t *testing.T) {
@@ -691,7 +695,7 @@ func TestNoAnswerFollowsTheDecisionToPause(t *testing.T) {
 	}{
 		"five installations that ask for the last places at once": {map[string]int{"acme": 100, "beta": 100, "gamma": 100, "delta": 100, "omega": 100}, usualLimits},
 		"a list of 3,000 that is read whole":                      {map[string]int{"acme": 3000}, usualLimits},
-		"a list of 200 at limits of its own":                      {map[string]int{"acme": 200}, eventStoreLimits{pausedAt: 40, goesOnUnder: 10}},
+		"a list of 200 with the smallest --resume-below":          {map[string]int{"acme": 200}, eventStoreLimits{pausedAt: 40, goesOnUnder: eventStoreGoesOnUnderAtLeast}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hub := startPausedHub(t)

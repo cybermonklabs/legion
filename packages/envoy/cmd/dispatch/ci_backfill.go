@@ -80,7 +80,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	compare := flags.Bool("compare", false, "write nothing, compare the record of every open pull request's head with GitHub, and exit 1 where they differ; takes no other flag")
 	var limits eventStoreLimits
 	flags.Uint64Var(&limits.pausedAt, "pause-at", eventStorePausedAt, "pause when the event store has not acknowledged `N` messages")
-	flags.Uint64Var(&limits.goesOnUnder, "resume-below", eventStoreGoesOnUnder, "go on once the event store has fewer than `N` messages to acknowledge")
+	flags.Uint64Var(&limits.goesOnUnder, "resume-below", eventStoreGoesOnUnder, fmt.Sprintf("go on once the event store has fewer than `N` messages to acknowledge, %d or more", eventStoreGoesOnUnderAtLeast))
 	noEventStore := flags.Bool("no-event-store", false, "do not pause for the event store: only for an installation where nothing reads the consumer "+bus.ClickHouseDurable)
 	if err := flags.Parse(args); err != nil {
 		return 2

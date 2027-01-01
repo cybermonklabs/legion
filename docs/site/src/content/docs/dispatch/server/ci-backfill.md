@@ -219,11 +219,12 @@ The run knows only the highest age that the oldest message can have: it is the t
 So a run that finds unacknowledged messages when it starts pauses for a moment.
 
 A paused run starts no request to GitHub and publishes nothing, in any installation, and reads the state about once a second.
-A request that had its turn just before the pause still goes out, at most one in each installation, and its answer waits.
+A page that had its turn just before the pause is still asked for, at most one in each installation, with the requests for its token, and its answer waits.
 It keeps what it has read from GitHub and publishes it when it goes on.
 The hub delivers a message to the event store again and again until the event store acknowledges it, so one message that it can never store keeps a run paused until somebody stops the run.
 Only a message that the stream has not acknowledged can still come in during a pause, and the run has counted it.
 The flags `--pause-at N` and `--resume-below N` set the two numbers of messages, 300 and 150 where they are not given, and no flag sets the two ages.
+`--resume-below` takes 10 or more, because a paused run also counts its own next message and each message that an installation gave up, and `--pause-at` must be greater than it.
 The run names its limits in its first line, and then writes one line when it pauses and one when it goes on:
 
 ```

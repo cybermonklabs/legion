@@ -14,8 +14,9 @@ import (
 )
 
 // The event store reads the stream that the answers go to. A long run pauses at the first two bounds
-// and goes on below the last two. Both counts are what --pause-at and --resume-below set, and leave room
-// for the two batches of 100 messages that the event store can hold unacknowledged while nothing waits.
+// and goes on below the last two. --pause-at and --resume-below replace the two counts. These defaults
+// leave room for the two batches of 100 messages that the event store can hold unacknowledged while
+// nothing waits.
 const (
 	eventStorePausedAt     = 300
 	eventStorePausedAtAge  = 30 * time.Second
@@ -23,11 +24,17 @@ const (
 	eventStoreGoesOnBefore = 15 * time.Second
 )
 
+// A paused run counts the message that it wants to publish next, and until its end the one that each
+// stopped installation gave up. Ten leaves room for the first and for eight of the others, more than the
+// App has installations: with less, these alone could keep the run paused for good.
+const eventStoreGoesOnUnderAtLeast = 10
+
 type eventStoreLimits struct{ pausedAt, goesOnUnder uint64 }
 
 func (l eventStoreLimits) refusal() error {
-	if l.goesOnUnder < 1 || l.goesOnUnder >= l.pausedAt {
-		return fmt.Errorf("--resume-below is %d and --pause-at is %d, but --resume-below must be 1 or more, and --pause-at greater than it", l.goesOnUnder, l.pausedAt)
+	if l.goesOnUnder < eventStoreGoesOnUnderAtLeast || l.goesOnUnder >= l.pausedAt {
+		return fmt.Errorf("--resume-below is %d and --pause-at is %d, but --resume-below must be %d or more, because a paused run also counts its own next message and those that stopped installations gave up, and --pause-at must be greater than it",
+			l.goesOnUnder, l.pausedAt, eventStoreGoesOnUnderAtLeast)
 	}
 	return nil
 }
