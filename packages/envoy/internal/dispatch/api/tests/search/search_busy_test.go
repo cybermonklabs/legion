@@ -164,8 +164,10 @@ func requireEmbedded(t *testing.T, e *heldSearchEmbedder, what, words string) {
 
 func requireKeywordBusyRecord(t *testing.T, srv *api.ServerForTest, database *store.Store, what, id, wantStatus string) {
 	t.Helper()
-	api.ServerDetachedForTest(srv).Wait()
-	record := oneSearchRecord(t, database, "id = $1::uuid", id)
+	record := testwait.Until(t, what+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
+		records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", id)
+		return records, len(records) == 1
+	})[0]
 	if record.Shape != core.SearchShapeKeywordBusyForTest || record.Status != wantStatus || record.FallbackReason != nil ||
 		record.Embedder != nil || record.EmbedUS != nil {
 		t.Errorf("%s: record shape=%q status=%q fallback=%q embedder=%v embed_us=%v, want shape %q, status %q, no fallback reason and no embedding",
