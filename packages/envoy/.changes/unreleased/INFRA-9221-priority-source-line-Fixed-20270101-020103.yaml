@@ -1,5 +1,0 @@
-kind: Fixed
-body: In a card's head, the words that name the issue a priority comes from, such as "· from CORE-1", stand on the line of the priority and the urgency. They stood 4 px higher with a mouse and 4 px lower on a touch screen, where the priority also stood above the urgency.
-time: 2027-01-01T02:01:03Z
-custom:
-  Issue: INFRA-9221
