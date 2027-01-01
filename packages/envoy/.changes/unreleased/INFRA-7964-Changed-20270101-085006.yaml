@@ -9,8 +9,12 @@ body: |-
   `stack_not_proven`, and `GET /api/v2/merge-bot/groups` no longer answers a left-out
   pull request's `own_readiness`. `stack_not_proven` is now a retired reason: the
   read still answers it for a group that an earlier build recorded, and
-  `merge-bot-check` judges the readiness of a pull request left out for it as
-  unknown.
+  `merge-bot-check goal` reads such a row as a past left-out, which neither makes
+  the pull request ready nor makes its readiness or its first ready record
+  unknown. `merge-bot-check goal` also reads the head branch of each pull request,
+  and counts an open layer of a chain made by hand, based on the head branch of
+  the pull request below it, toward the branch that chain reaches, not as a pull
+  request with another merge target.
 time: 2027-01-01T08:50:06Z
 custom:
   Issue: INFRA-7964

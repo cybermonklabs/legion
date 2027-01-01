@@ -25,6 +25,9 @@ const (
 	goalNotReady goalState = iota
 	goalIsReady
 	goalReadyUnknown
+	// goalPastLeftOut is a row left out for a retired reason. It neither proves nor denies
+	// readiness: it makes no candidate, no first ready record and no unknown readiness.
+	goalPastLeftOut
 )
 
 type goalMark struct {
@@ -40,15 +43,18 @@ type goalSighting struct {
 
 // leftOutRetiredStackNotProven is a retired left-out reason. Builds recorded it before the merge bot
 // made each chain of pull requests a GitHub stack, and no current build records it. Such a row says
-// only that the layer's stack route was not proven, nothing of the layer's own readiness.
+// only that the layer's stack route was not proven, nothing of the layer's own readiness, so it is a
+// past left-out (goalPastLeftOut).
 const leftOutRetiredStackNotProven mergebot.LeftOutReason = "stack_not_proven"
 
 func goalLeftOutState(left goalLeftOut) goalState {
 	switch mergebot.LeftOutReason(left.Reason) {
 	case mergebot.LeftOutBeyondSize, mergebot.LeftOutCoolingDown:
 		return goalIsReady
-	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged, leftOutRetiredStackNotProven:
+	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged:
 		return goalReadyUnknown
+	case leftOutRetiredStackNotProven:
+		return goalPastLeftOut
 	}
 	return goalNotReady
 }
@@ -151,7 +157,7 @@ func (g goalReadiness) candidates(from, end time.Time) []int {
 	set := map[int]bool{}
 	add := func(i int) {
 		for number, mark := range g.marks[i] {
-			if mark.state != goalNotReady {
+			if mark.state == goalIsReady || mark.state == goalReadyUnknown {
 				set[number] = true
 			}
 		}
@@ -210,7 +216,13 @@ func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool
 	return goalMerged(pr, from, end) && goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain)
 }
 
-func goalTarget(pr pullRequest, onMain map[string]int) (target, unknown string) {
+// goalTarget is the branch pr merges into as GitHub shows it: main where main's first-parent
+// history gives pr its merge commit, the trunk of the GitHub stack pr is in, or pr's base. An open
+// pull request in no GitHub stack, based on the head branch of another pull request read, is a layer
+// of a chain made by hand, which the merge bot makes a GitHub stack right before it merges it: its
+// target is the target of that layer below it. byHeadRef gives the pull requests read by head branch;
+// seen holds the layers above pr, so a loop ends at the base, as the merge window's own walk does.
+func goalTarget(pr pullRequest, onMain map[string]int, facts map[int]pullRequest, byHeadRef map[string][]int, seen map[int]bool) (target, unknown string) {
 	switch {
 	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain):
 		return goalMainBranch, ""
@@ -223,7 +235,22 @@ func goalTarget(pr pullRequest, onMain map[string]int) (target, unknown string) 
 	case pr.Stack != nil:
 		return pr.Stack.Trunk, ""
 	}
-	return pr.Base, ""
+	below := byHeadRef[pr.Base]
+	switch {
+	case pr.MergedAt != nil || len(below) == 0 || slices.ContainsFunc(below, func(n int) bool { return seen[n] }):
+		return pr.Base, ""
+	case len(below) > 1:
+		names := make([]string, len(below))
+		for i, n := range slices.Sorted(slices.Values(below)) {
+			names[i] = fmt.Sprintf("#%d", n)
+		}
+		return "", fmt.Sprintf("its base %s is the head branch of more than one pull request: %s", pr.Base, strings.Join(names, ", "))
+	}
+	seen[pr.Number] = true
+	if target, unknown = goalTarget(facts[below[0]], onMain, facts, byHeadRef, seen); unknown != "" {
+		return "", fmt.Sprintf("its base %s is the head branch of #%d, whose merge target is unknown: %s", pr.Base, below[0], unknown)
+	}
+	return target, ""
 }
 
 type goalReady struct {
@@ -236,8 +263,12 @@ type goalReady struct {
 func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]int, out *result) (population []goalReady, borrowed, ready int) {
 	from, end := r.From, r.end()
 	facts := make(map[int]pullRequest, len(r.PullRequests))
+	byHeadRef := map[string][]int{}
 	for _, pr := range r.PullRequests {
 		facts[pr.Number] = pr
+		if pr.HeadRef != "" {
+			byHeadRef[pr.HeadRef] = append(byHeadRef[pr.HeadRef], pr.Number)
+		}
 	}
 	var elsewhere []string
 	times := readiness.times(from, end)
@@ -251,7 +282,7 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 		if !in && unknownAt.IsZero() {
 			continue
 		}
-		target, unknown := goalTarget(pr, onMain)
+		target, unknown := goalTarget(pr, onMain, facts, byHeadRef, map[int]bool{})
 		switch {
 		case unknown == "" && target != goalMainBranch:
 			if in {

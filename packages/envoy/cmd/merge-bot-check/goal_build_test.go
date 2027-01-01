@@ -85,6 +85,15 @@ func (b *goalBuild) stacked(number int, base string, stack int, trunk string) *g
 	return b
 }
 
+func (b *goalBuild) headed(number int, ref string) *goalBuild {
+	for i := range b.r.PullRequests {
+		if pr := &b.r.PullRequests[i]; pr.Number == number {
+			pr.HeadRef = ref
+		}
+	}
+	return b
+}
+
 func (b *goalBuild) ranked(number int, rank goalRank) *goalBuild {
 	b.ranks[number] = &rank
 	return b

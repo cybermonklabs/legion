@@ -114,6 +114,12 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 		{"an unread record before the first ready record makes the first ready record unknown", func() *goalRecord {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(3*h)).group("unread", goalAt(h), goalOut(1, "fact_not_read")).group("ready", goalAt(2*h), goalIn(1)).record()
 		}, []string{"UNKNOWN: #1's first ready record is unknown: the group of 2026-12-09T06:00:00Z left it out fact_not_read, before its first ready record at 2026-12-09T07:00:00Z"}, nil},
+		{"a row left out for the retired reason stack_not_proven before the first ready record leaves the first ready record known", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(3*h)).group("retired", goalAt(h), goalOut(1, "stack_not_proven")).group("ready", goalAt(2*h), goalIn(1)).record()
+		}, []string{"top-ranked 10%: 1 of 1 ready pull requests; median wait 1h0m0s"}, []string{"first ready record is unknown", "stack_not_proven"}},
+		{"a row left out for the retired reason stack_not_proven asks for no GitHub facts", func() *goalRecord {
+			return newGoalBuild().group("retired", goalAt(h), goalOut(9, "stack_not_proven")).record()
+		}, []string{"0 ready pull requests"}, []string{"UNKNOWN: #9", "stack_not_proven"}},
 		{"a top-ranked pull request unread at an hourly reading after 4 hours makes the reading UNKNOWN", func() *goalRecord {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).group("ready", goalWeekStart, goalIn(1)).group("unread", goalAt(30*m), goalOut(1, "not_judged")).record()
 		}, []string{"UNKNOWN: at the hourly reading of 2026-12-09T10:00:00Z the readiness of #1, which has waited 5h0m0s, over 4h, is unknown: the latest group left it out not_judged (164 of 169 readings unknown)"}, []string{"FAIL: at the hourly reading"}},
@@ -184,6 +190,19 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 				group("ready", goalAt(h), goalIn(1), goalIn(6)).record()
 		}, []string{"merges a day: 0.29", "2 ready pull requests", "0 in the week before, 2 in the window", "#6 merged into main at 2026-12-09T08:00:00Z as commit merged-6"},
 			[]string{"UNKNOWN: #6 is", "outside the count", "not counted"}},
+		{"open layers of a chain made by hand, each based on the head branch of the one below", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).pr(6, 6, goalAt(-h), goalNotMerged).pr(7, 7, goalAt(-h), goalNotMerged).
+				headed(1, "legion/ACME-1").headed(6, "legion/ACME-6").based(6, "legion/ACME-1").based(7, "legion/ACME-6").
+				group("ready", goalAt(h), goalIn(1), goalIn(6), goalIn(7)).record()
+		}, []string{"top-ranked 10%: 1 of 3 ready pull requests", "ready and not merged: 0 at the start, 3 at the end"}, []string{"not counted", "UNKNOWN: #6", "UNKNOWN: #7"}},
+		{"a layer merged by hand into the head branch of the layer below", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).headed(1, "legion/ACME-1").based(6, "legion/ACME-1").
+				group("ready", goalAt(h), goalIn(1), goalIn(6)).record()
+		}, []string{"ready with a merge target other than main, not counted: #6 into legion/ACME-1", "1 ready pull requests"}, []string{"UNKNOWN: #6"}},
+		{"a layer based on a branch that two pull requests head", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(2, 2, goalAt(-h), goalNotMerged).pr(6, 6, goalAt(-h), goalNotMerged).
+				headed(1, "legion/ACME-1").headed(2, "legion/ACME-1").based(6, "legion/ACME-1").group("ready", goalAt(h), goalIn(1), goalIn(2), goalIn(6)).record()
+		}, []string{"UNKNOWN: #6 is ready in the window and its merge target is unknown: its base legion/ACME-1 is the head branch of more than one pull request: #1, #2"}, []string{"not counted: #6"}},
 		{"a merge in the window with no merge commit in its facts", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
 			r.PullRequests[0].MergeCommitSHA = ""
