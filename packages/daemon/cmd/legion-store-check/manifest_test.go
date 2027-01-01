@@ -192,18 +192,29 @@ func TestSandboxWorktreeWayBackWaitsForAttemptSettlement(t *testing.T) {
 		}
 	}
 	setSettled(true, "running", "waiting")
+	alter(t, db, `update task_agent_launches set ended_at = now() where task_key = 'running'`)
 	list("paused/paused-copy")
 	refuse("only the paused attempt")
 	alter(t, db, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, settled)
 		select issue, task_key, attempt, launch + 1, claim_token, team_run, true from task_agent_launches
 		where task_key = 'paused'`)
 	list()
-	for _, task := range []string{"running", "waiting"} {
-		setSettled(false, task)
-		list(task + "/" + task + "-copy")
-		refuse("only the " + task + " attempt")
-		setSettled(true, task)
-	}
+	setSettled(false, "waiting")
+	list("waiting/waiting-copy")
+	refuse("only the waiting attempt")
+	setSettled(true, "waiting")
+
+	alter(t, db, `insert into task_agent_launches
+		(issue, task_key, attempt, launch, claim_token, team_run, process_generation, sandbox_worktree)
+		select issue, 'closing', gen_random_uuid(), 1, claim_token, team_run, 1, 'closing-copy'
+		from task_agent_launches where task_key = 'running'`)
+	list("closing/closing-copy")
+	refuse("only the running attempt")
+	setSettled(true, "closing")
+	refuse("only the settled attempt whose worker still runs")
+	list("closing/closing-copy")
+	alter(t, db, `update task_agent_launches set ended_at = now() where task_key = 'closing'`)
+	list()
 	alter(t, db, `insert into task_agent_launches
 		(issue, task_key, attempt, launch, claim_token, team_run, process_generation, ended_at, sandbox_worktree)
 		select issue, 'released', gen_random_uuid(), 1, claim_token, team_run, 1, now(), 'released-copy'
