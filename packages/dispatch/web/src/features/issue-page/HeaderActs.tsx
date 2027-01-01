@@ -33,7 +33,6 @@ export function HeaderActs({
       <span className="flex shrink-0 items-center gap-1" data-issue-acts="">
         {phone ? (
           <IconButton
-            aria-pressed={pinned}
             data-issue-action="pin"
             icon="pin"
             label={pinName}
@@ -44,7 +43,6 @@ export function HeaderActs({
         ) : (
           <Button
             aria-label={pinName}
-            aria-pressed={pinned}
             data-issue-action="pin"
             onClick={onPin}
             pending={pinning}
