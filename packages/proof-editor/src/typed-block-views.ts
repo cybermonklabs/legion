@@ -77,71 +77,39 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   return slot;
 }
 
-class SpecBlockView extends SlottedBlockView {
+export class AnchoredBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[] = [];
-
-  constructor(node: ProseMirrorNode, document: Document) {
-    super(node);
-    const drawn = renderBlockSpec(node, document);
-    this.dom = drawn.dom;
-    this.contentDOM = drawn.contentDOM;
-  }
-}
-
-export class AnchoredBlockView implements NodeView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | undefined;
+  protected readonly slots: readonly HTMLElement[];
   private readonly key = nextHostKey++;
-  private readonly slot: HTMLElement | undefined;
 
   constructor(
     node: ProseMirrorNode,
     document: Document,
-    private readonly blockId: string,
+    blockId: string,
     private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void,
-    private readonly block: NodeView = new SpecBlockView(node, document)
+    private readonly publish: () => void
   ) {
-    this.contentDOM = block.contentDOM ?? undefined;
+    super(node);
+    const drawn = renderBlockSpec(node, document);
+    this.contentDOM = drawn.contentDOM;
     if (blockIdOf(node) !== blockId) {
-      this.dom = block.dom as HTMLElement;
+      this.dom = drawn.dom;
+      this.slots = [];
       return;
     }
     const slot = portalSlot(document, "dispatchThreadSlot", blockId);
     const frame = document.createElement("div");
     frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(block.dom, slot);
+    frame.append(drawn.dom, slot);
     this.dom = frame;
-    this.slot = slot;
+    this.slots = [slot];
     this.registry.set(this.key, { blockId, slot });
     this.publish();
   }
 
-  update(...drawing: Parameters<NonNullable<NodeView["update"]>>): boolean {
-    const anchored = blockIdOf(drawing[0]) === this.blockId;
-    return anchored === (this.slot !== undefined) && this.block.update?.(...drawing) === true;
-  }
-
-  ignoreMutation(mutation: ViewMutationRecord): boolean {
-    return (
-      this.slot?.contains(mutation.target) === true ||
-      this.block.ignoreMutation?.(mutation) === true
-    );
-  }
-
-  stopEvent(event: Event): boolean {
-    const { target } = event;
-    return (
-      (target instanceof Node && this.slot?.contains(target) === true) ||
-      this.block.stopEvent?.(event) === true
-    );
-  }
-
   destroy(): void {
-    this.block.destroy?.();
-    if (this.slot === undefined) {
+    if (this.slots.length === 0) {
       return;
     }
     this.registry.delete(this.key);
