@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Under a queue cap, the merge window's replay of unread facts now tries the state of a draft whose state is unread at a head that takes a place first also where the draft's reviews as read refuse it, since that head takes a place for it once its state reads as no draft, whatever its verdict.
+  A hold by a pull request that the merge queue holds no longer keeps the replay from trying the queue places of a head where a pull request at that head has an unread queue place at it, since in the queue that head takes its place first and the entry holds none of its pull requests.
+  The replay now tries the unread queue place of a pull request that the recorded queue names at a head that another pull request shares, unless that head keeps its run as recorded, since in the queue the head takes a place for each pull request at it before any rank.
+  The replay now also tries the facts of the run of another pull request at the head of a lower layer, its conflicts included, since that head lands only with it.
+  Before, each of these could judge a lower pull request free where a reading of the unread fact makes it wait for the cap or for a layer.
