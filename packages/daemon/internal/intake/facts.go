@@ -1060,6 +1060,10 @@ type ClaimFailed struct {
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 
 	StartRow int64 `json:",omitzero"`
+
+	// TaskCustody says that the claim holds a task launch. The daemon leaves the failure of such a claim to its task
+	// observation, and sends it to the workflow only to end the open retro the claim works (failsAnOpenRetro).
+	TaskCustody bool `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
