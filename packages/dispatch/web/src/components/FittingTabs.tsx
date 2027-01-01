@@ -36,7 +36,6 @@ export function FittingTabs<Id extends string>({
   idPrefix,
   inMenu,
   onBeforeTabChange,
-  onOpenTabPress,
   onSelect,
   subject,
   tabs,
@@ -51,7 +50,6 @@ export function FittingTabs<Id extends string>({
   /** The tabs the menu holds at every width. They stand last in `tabs`. */
   readonly inMenu: ReadonlySet<Id>;
   readonly onBeforeTabChange?: (current: Id) => void;
-  readonly onOpenTabPress?: (tab: Id) => void;
   readonly onSelect: (tab: Id) => void;
   readonly subject?: string;
   readonly tabs: readonly TabDefinition<Id>[];
@@ -70,7 +68,6 @@ export function FittingTabs<Id extends string>({
       idPrefix={idPrefix}
       offRow={offRow}
       onBeforeTabChange={onBeforeTabChange}
-      onOpenTabPress={onOpenTabPress}
       onSelect={onSelect}
       rowRef={row}
       subject={subject}

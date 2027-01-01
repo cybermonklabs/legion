@@ -381,15 +381,6 @@ function IssueDetail({
       pathname: buildIssuePath({ key: issue.data?.key ?? route.key, kind: tab }),
       search: keptConversationSwitch(search),
     });
-  // A press on the open tab changes nothing while the tab shows its own view. While it shows
-  // one item opened from its list, a document of Artifacts or a thread of Threads, the press
-  // goes back to that list.
-  const leaveOpenedItem = (tab: IssueTab) => {
-    const opened =
-      (tab === "artifacts" && route.kind === "artifact" && !isPrimaryArtifactRoute) ||
-      (tab === "threads" && route.kind === "threads" && route.record !== undefined);
-    if (opened) showTab(tab);
-  };
   const [specShowDiff, setSpecShowDiff] = useState(false);
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
@@ -587,7 +578,6 @@ function IssueDetail({
         activeTab={activeTab}
         issue={issue.data}
         onBeforeTabChange={keepScroll}
-        onOpenTabPress={leaveOpenedItem}
         onSelect={showTab}
         page={conversationPage}
       />

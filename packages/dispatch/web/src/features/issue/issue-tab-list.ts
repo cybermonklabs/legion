@@ -10,7 +10,6 @@ export interface IssueTabRowProps {
   readonly activeTab: IssueTab;
   readonly issue: IssueDetails;
   readonly onBeforeTabChange: () => void;
-  readonly onOpenTabPress?: (tab: IssueTab) => void;
   readonly onSelect: (tab: IssueTab) => void;
   readonly page: ConversationPage;
 }

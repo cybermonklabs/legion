@@ -25,7 +25,6 @@ export function Tabs<Id extends string>({
   idPrefix,
   onBeforeTabChange,
   offRow,
-  onOpenTabPress,
   onSelect,
   oneLine = false,
   rowRef,
@@ -40,7 +39,6 @@ export function Tabs<Id extends string>({
   /** The tabs that `children` offer in the row's place. A row that gets them never wraps. */
   offRow?: ReadonlySet<Id>;
   onBeforeTabChange?: (current: Id) => void;
-  onOpenTabPress?: (tab: Id) => void;
   onSelect: (tab: Id) => void;
   oneLine?: boolean;
   rowRef?: RefObject<HTMLDivElement | null>;
@@ -79,13 +77,12 @@ export function Tabs<Id extends string>({
             id={tabButtonId(idPrefix, tab.id)}
             inert={offRow?.has(tab.id)}
             key={tab.id}
-            // A press on the selected tab selects nothing, so the design's Tab tells onSelect
-            // nothing; the page hears it through onOpenTabPress and decides what it means.
+            // A press on the selected tab changes nothing: the design's Tab selects nothing then,
+            // and the page is told nothing either. The row is a row of tabs.
             onClick={(event) => {
               const told = pointerCapturedScroll.current && event.detail !== 0;
               pointerCapturedScroll.current = false;
-              if (tab.id === activeTab) onOpenTabPress?.(tab.id);
-              else if (!told) onBeforeTabChange?.(activeTab);
+              if (tab.id !== activeTab && !told) onBeforeTabChange?.(activeTab);
             }}
             onPointerDown={() => {
               if (tab.id === activeTab) return;
