@@ -277,9 +277,10 @@ func TestDeliveryRankReaderAsksAgainWhenAHiddenAnswerExpires(t *testing.T) {
 
 // TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer answers a rank ask with a decision that has hidden
 // inputs, as an older Dispatch does, so the decision expires record.HiddenRankTTL after its request. Dispatch's first
-// workflow read takes that whole time on the rank clock and answers NO_ROUTE; later reads take none, so only the
-// order of the first pass decides. The pass must read the workflows before it asks for the rank, so it takes the
-// answer. A pass that reads them after the answer finds the answer expired and keeps the rank unread.
+// workflow read takes that whole time on the rank clock and answers NO_ROUTE; later reads take none. Dispatch answers
+// only the first rank read and holds any later one until the test ends, so the stored rank shows what the first pass
+// did with its answer. The pass must read the workflows before it asks for the rank, so it takes the answer. A pass
+// that reads them after the answer finds the answer expired and keeps the rank unread.
 func TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer(t *testing.T) {
 	t.Parallel()
 	const project = "RANK"
@@ -295,8 +296,11 @@ func TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer(t *testing.T) {
 		}
 		return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/v2/issues/" + key + "/workflow"}
 	}, func(string) {})
-	w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-		rankReads.Add(1)
+	w.dispatch = rankReaderDispatch{read: func(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+		if rankReads.Add(1) > 1 {
+			<-ctx.Done()
+			return dispatch.DeliveryRankAnswer{}, ctx.Err()
+		}
 		decision := fixtureRank(project, returned, starting, holding, waiting, nil)
 		decision.HiddenInputs = true
 		return dispatch.DeliveryRankAnswer{Decision: decision}, nil
