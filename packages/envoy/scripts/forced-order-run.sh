@@ -57,7 +57,8 @@ run_case() {
   if ! jq -es --arg name "$name" --arg subtests "$subtests" --argjson count "$count" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
     ([.[] | select(.Test == $name and
       (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))] | length >= $count) and
-    ($subtests == "" or ([.[] | select(.Action == "pass" and ((.Test // "") | startswith($name + "/")))] | length >= $count))
+    ($subtests == "" or ([.[] | select(.Action == "pass" and ((.Test // "") | startswith($name + "/"))
+      and ((.Test | split("/") | length) == ($subtests | split("/") | length) + 1))] | length >= $count))
   ' "$events" >/dev/null; then
     echo "FAIL $import_prefix/$path ($name did not pass $count time(s)${subtests:+ with a subtest that matches $subtests})" >&2
     return 1

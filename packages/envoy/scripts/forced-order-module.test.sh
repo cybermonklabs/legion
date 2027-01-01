@@ -202,6 +202,8 @@ EOF
     '^=== RUN' -C "$envoy" -norace -run '^TestForcedOrderMetadata|TestOther' ./fixture
   refused count-zero "forced-order.sh: -count '0' is no whole number of 1 or more" \
     '^=== RUN' -C "$envoy" -norace -count 0 ./fixture
+  refused run-and-tests 'forced-order.sh: -run and -tests both select tests' \
+    '^=== RUN' -C "$envoy" -norace -run '^TestForcedOrderMetadata$' -tests TestForcedOrderMetadata ./fixture
   refused run-subtest-none "forced-order.sh: no TestForcedOrder test ran in: $expected_import" \
     '^ok[[:space:]]' -C "$envoy" -norace -run '^TestForcedOrderMetadata$/^none$' ./fixture
 

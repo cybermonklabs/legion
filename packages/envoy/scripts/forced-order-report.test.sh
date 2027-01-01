@@ -30,8 +30,15 @@ for ((run = 0; run < count; run++)); do
     result=pass
     [ "$name:${STUB:-}" != TestForcedOrderTwo:case-fails ] || { result=fail status=1; }
     printf '{"Action":"run","Package":"%s","Test":"%s"}\n' "$package" "$name"
-    if [[ -n $sub && ${STUB:-} != no-subtest && sub =~ $sub ]] && { [[ ${STUB:-} != subtest-once ]] || ((run == 0)); }; then
+    if [[ -n $sub && ${STUB:-} != no-subtest && sub =~ $sub ]] &&
+      { [[ ${STUB:-} != subtest-once && ${STUB:-} != nested-once ]] || ((run == 0)); }; then
       printf '{"Action":"run","Package":"%s","Test":"%s/sub"}\n' "$package" "$name"
+      if [ "${STUB:-}" = nested-once ]; then
+        for child in a b; do
+          printf '{"Action":"run","Package":"%s","Test":"%s/sub/%s"}\n' "$package" "$name" "$child"
+          printf '{"Action":"pass","Package":"%s","Test":"%s/sub/%s","Elapsed":0.1}\n' "$package" "$name" "$child"
+        done
+      fi
       printf '{"Action":"pass","Package":"%s","Test":"%s/sub","Elapsed":0.2}\n' "$package" "$name"
     fi
     printf '{"Action":"%s","Package":"%s","Test":"%s","Elapsed":0.5}\n' "$result" "$package" "$name"
@@ -90,6 +97,7 @@ done
 CASE='TestForcedOrderTwo/^sub$' COUNT=3 check forced-order-run.sh a-subtest-case-passing-fewer-times-than-its-count one-run-short 1 ''
 CASE='TestForcedOrderTwo/^sub$' COUNT=3 check forced-order-run.sh a-subtest-case-whose-subtest-ran-nowhere no-subtest 1 ''
 CASE='TestForcedOrderTwo/^sub$' COUNT=3 check forced-order-run.sh a-subtest-case-whose-subtest-passed-fewer-times-than-its-test subtest-once 1 ''
+CASE='TestForcedOrderTwo/^sub$' COUNT=3 check forced-order-run.sh a-subtest-case-whose-subtest-ran-once-with-two-children nested-once 1 ''
 CASE='TestForcedOrderThree/^sub$' COUNT=3 check forced-order-run.sh a-case-that-names-no-listed-test '' 1 ''
 grep -qF '(FORCED_ORDER_CASE names TestForcedOrderThree, which no package of the run lists' "$work/forced-order-run.sh-a-case-that-names-no-listed-test.out" || {
   failed=1
