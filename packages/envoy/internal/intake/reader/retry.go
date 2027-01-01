@@ -160,13 +160,13 @@ func (s *retryState) answered(id string, status int, now, enqueuedAt time.Time) 
 	f.peerPassed = f.passes != s.passes
 	warn := failedFor >= warningAge && !f.warned
 	if warn {
-		f.warned = true
 		if !f.peerPassed {
 			warn = !s.outageWarned
 			s.outageWarned = true
 		}
+		f.warned = warn
 	}
-	expired := !aged && elapsed >= s.failAfter || oldAndFailing || !enqueuedAt.IsZero() && age > oldCI
+	expired := !aged && elapsed >= s.failAfter || oldAndFailing || !enqueuedAt.IsZero() && age > maxDeliveryAge
 	return retryDecision{pause: f.pause, warn: warn, expired: expired}
 }
 

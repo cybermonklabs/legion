@@ -177,6 +177,34 @@ func TestFailedDeliveryThresholdsAndSingleWarning(t *testing.T) {
 	}
 }
 
+func TestSuppressedOutageWarningReportsDeliveryAfterRecovery(t *testing.T) {
+	state := newRetryState(4, 0)
+	start := time.Unix(1_000_000, 0)
+	enqueued := start.Add(-4 * 24 * time.Hour)
+	state.answered("first", http.StatusServiceUnavailable, start, enqueued)
+	state.answered("second", http.StatusServiceUnavailable, start, enqueued)
+
+	hour := start.Add(time.Hour)
+	if got := state.answered("first", http.StatusServiceUnavailable, hour, enqueued); !got.warn || got.expired {
+		t.Fatalf("first failure after an hour: %+v, want the lane outage warning", got)
+	}
+	if got := state.answered("second", http.StatusServiceUnavailable, hour, enqueued); got.warn || got.expired {
+		t.Fatalf("second failure during the outage: %+v, want no duplicate warning", got)
+	}
+
+	recovery := start.Add(2 * time.Hour)
+	state.answered("healthy", http.StatusOK, recovery, recovery)
+	if got := state.answered("first", http.StatusServiceUnavailable, recovery, enqueued); got.warn || got.expired {
+		t.Fatalf("already warned before recovery: %+v, want another try without a warning", got)
+	}
+	if got := state.answered("second", http.StatusServiceUnavailable, recovery, enqueued); !got.warn || got.expired {
+		t.Fatalf("warning suppressed before recovery: %+v, want another try and its first warning", got)
+	}
+	if got := state.answered("second", http.StatusServiceUnavailable, recovery.Add(time.Minute), enqueued); got.warn || !got.expired {
+		t.Fatalf("still failing after the recovery retry: %+v, want set-aside without another warning", got)
+	}
+}
+
 func TestRestartAndResendGetNewTimeToPass(t *testing.T) {
 	state := newRetryState(2, 0)
 	start := time.Unix(1_000_000, 0)

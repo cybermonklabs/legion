@@ -22,7 +22,7 @@ const (
 	operationTimeout = 5 * time.Second
 	pollPause        = 250 * time.Millisecond
 	maxTakeBatch     = 10
-	oldCI            = 7 * 24 * time.Hour
+	maxDeliveryAge   = 7 * 24 * time.Hour
 )
 
 // Lane configures a queue, its in-hand limit and an optional smaller handler limit.
@@ -313,7 +313,7 @@ func (r *Reader) preflight(stored delivery.Stored, exactID, loggedID string) str
 	if listedRaw || listedLogged {
 		return delivery.FailureSetAside
 	}
-	if stored.Route == delivery.GitHub && delivery.LaneOf(stored.Route, stored.Event()) == delivery.LaneCI && r.config.Clock.Now().Sub(stored.Received) > oldCI {
+	if stored.Route == delivery.GitHub && delivery.LaneOf(stored.Route, stored.Event()) == delivery.LaneCI && r.config.Clock.Now().Sub(stored.Received) > maxDeliveryAge {
 		return delivery.FailureCITooOld
 	}
 	return ""
