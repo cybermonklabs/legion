@@ -446,12 +446,18 @@ func (r *rig) context() context.Context {
 	return ctx
 }
 
-func (r *rig) takesEachRead(of stores.Kind) {
-	r.t.Helper()
-	for range stores.ReadShares()[of] {
-		held, err := r.calls.settings.Places.Take(r.context(), of)
-		require.NoError(r.t, err)
-		r.t.Cleanup(held.Release)
+func (p *replica) takesEachRead(of stores.Kind) {
+	p.rig.t.Helper()
+	p.takes(stores.ReadShares()[of], of, p.calls.settings.Places.Take)
+}
+
+func (p *replica) takes(places int, of stores.Kind, take func(context.Context, stores.Kind) (stores.Place, error)) {
+	p.rig.t.Helper()
+	ctx := p.rig.context()
+	for range places {
+		held, err := take(ctx, of)
+		require.NoError(p.rig.t, err)
+		p.rig.t.Cleanup(held.Release)
 	}
 }
 

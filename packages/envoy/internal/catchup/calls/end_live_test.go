@@ -69,6 +69,70 @@ func TestAnEndReadsBesideTheSignIns(t *testing.T) {
 	require.False(t, r.refuses(session, ending(list)).Crowded, "an end waits as a change does")
 }
 
+func TestNoOtherCallWaitsBehindTheSignIns(t *testing.T) {
+	const signsIn, signIns = "ses_in", 5
+	for _, row := range []struct {
+		name  string
+		relay func(t *testing.T, url string) *testnats.UnansweredRelay
+	}{
+		{"that look at the store of the records", func(t *testing.T, url string) *testnats.UnansweredRelay {
+			return testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+recordsStream)
+		}},
+		{"that ask for the index of the moves", func(t *testing.T, url string) *testnats.UnansweredRelay {
+			return testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+native.TransfersBucket, moveOfSession(t, signsIn))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRig(t)
+			changes, ends := r.signIn("ses_changes", ownTopic), r.signIn("ses_ends", ownTopic)
+			r.signIn("ses_beats", ownTopic)
+			relay := row.relay(t, r.cluster.URLs()[1])
+			p := r.startReplica(relay.URL())
+			p.takes(stores.ReadShares()[stores.SignIn]-1, stores.SignIn, p.calls.settings.Places.Take)
+			release := make(chan struct{})
+			relay.HoldNext(release)
+			signedIn := make(chan error, signIns)
+			for range signIns {
+				go func() { _, err := p.try(signsIn, startOn(nil)); signedIn <- err }()
+			}
+			defer func() {
+				close(release)
+				for range signIns {
+					testwait.Receive(t, "a sign-in to end", signedIn)
+				}
+			}()
+			testnats.AwaitSent(t, relay, 1, "a sign-in", signedIn)
+
+			type answer struct {
+				call string
+				took time.Duration
+				err  error
+			}
+			answers := make(chan answer, 3)
+			for call, ask := range map[string]func() error{
+				"a change": func() error {
+					_, err := p.try("ses_changes", native.SessionListRequest{Base: &changes.SessionListBase, Add: []string{otherTopic}})
+					return err
+				},
+				"an end":      func() error { _, err := p.try("ses_ends", ending(ends)); return err },
+				"a heartbeat": func() error { _, err := p.calls.MailStands(r.context(), p.conn, "ses_beats"); return err },
+			} {
+				go func() {
+					began := time.Now()
+					err := ask()
+					answers <- answer{call, time.Since(began), err}
+				}()
+			}
+			for range cap(answers) {
+				got := testwait.Receive(t, "an answer beside the sign-ins", answers)
+				t.Logf("%s took %s", got.call, got.took)
+				require.NoError(t, got.err, got.call)
+				require.Less(t, got.took, time.Second, got.call)
+			}
+		})
+	}
+}
+
 func TestARenewalThatComesBetweenDoesNotStopAnEnd(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"

@@ -211,7 +211,7 @@ func TestAQuestionLeavesItsStreamsPlaceFreeWhileItPauses(t *testing.T) {
 	}()
 	testwait.Receive(t, "the second asking of the state", member.second)
 	places.snapshotMu.Lock()
-	place := places.snapshotsFor(recordsStream).requests
+	place := places.snapshotsFor(recordsStream).kinds[SignIn].requests
 	places.snapshotMu.Unlock()
 	began := time.Now()
 	place <- struct{}{}

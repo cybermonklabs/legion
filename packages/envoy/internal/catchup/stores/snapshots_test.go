@@ -16,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -250,28 +252,29 @@ func TestACancelledWaiterStartsNoExtraSnapshot(t *testing.T) {
 	})
 }
 
-func TestAFullKindCannotFailAnotherKindsSnapshot(t *testing.T) {
+func TestALookThatFailsOnOneConnectionIsTakenAgainOnAnother(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		api := newSnapshotAPI()
 		places := NewPlaces()
-		mail, receipt := snapshotStore(api, places), snapshotStore(api, places)
-		mail.kind, receipt.kind = Mail, Receipt
-		full := make(chan error, 1)
+		lost, stands := snapshotStore(api, places), snapshotStore(api, places)
+		lost.conn, stands.conn = new(nats.Conn), new(nats.Conn)
+		failed := make(chan error, 1)
 		go func() {
-			_, err := mail.afterInfo(t.Context(), "ENVOY_MAILBOXES")
-			full <- err
+			_, err := lost.afterInfo(t.Context(), "ENVOY_MAILBOXES")
+			failed <- err
 		}()
 		synctest.Wait()
 		joined := make(chan error, 1)
 		go func() {
-			_, err := receipt.beforeInfo(t.Context(), "ENVOY_MAILBOXES")
+			_, err := stands.beforeInfo(t.Context(), "ENVOY_MAILBOXES")
 			joined <- err
 		}()
 		synctest.Wait()
 		require.Len(t, api.infos, 1)
-		(<-api.infos).answer <- snapshotAnswer{err: ErrNoPlace}
+		(<-api.infos).answer <- snapshotAnswer{err: nats.ErrConnectionClosed}
 		synctest.Wait()
-		require.ErrorIs(t, <-full, ErrNoPlace)
+		require.ErrorIs(t, <-failed, nats.ErrConnectionClosed)
 		require.Len(t, api.infos, 1)
 		(<-api.infos).answer <- snapshotAnswer{body: snapshotInfo(native.MailboxStream, "mail-a", 9)}
 		synctest.Wait()
@@ -505,4 +508,94 @@ func TestTheQuestionThatTheCallersLimitCutsIsTheLast(t *testing.T) {
 		}
 		require.NotZero(t, beforeItsContext, "no question ended before the caller's context had an error")
 	})
+}
+
+func TestALookWaitsForNoOtherKind(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const each = 5
+		api, places := newSnapshotAPI(), NewPlaces()
+		ended := make(chan error, 4*each)
+		ctx, stop := context.WithCancel(t.Context())
+		defer func() {
+			stop()
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}()
+		look := func(kind Kind) {
+			store := snapshotStore(api, places)
+			store.kind = kind
+			for range each {
+				go func() { _, err := store.afterInfo(ctx, recordsStream); ended <- err }()
+			}
+			synctest.Wait()
+		}
+		answer := func(request snapshotRequest) {
+			request.answer <- snapshotAnswer{body: snapshotInfo(recordsStream, "records-a", 9)}
+			synctest.Wait()
+		}
+		finish := func(kind Kind) {
+			for range each {
+				for len(ended) == 0 {
+					require.Len(t, api.infos, 1, "the questions of kind %d that are open at one time", kind)
+					answer(<-api.infos)
+				}
+				require.NoError(t, <-ended)
+			}
+			require.Empty(t, api.infos)
+		}
+		look(SignIn)
+		require.Len(t, api.infos, 1)
+		signIns := <-api.infos
+		for _, kind := range []Kind{Change, HeartbeatMail, Receipt} {
+			look(kind)
+			finish(kind)
+		}
+		answer(signIns)
+		finish(SignIn)
+	})
+}
+
+func TestAnIndexIsAskedForBesideTheQuestionsOfAnotherKind(t *testing.T) {
+	t.Parallel()
+	const (
+		signIns   = 5
+		moves     = "KV_" + native.TransfersBucket
+		ofSignIns = "$KV." + native.TransfersBucket + ".ses_in"
+		ofAChange = "$KV." + native.TransfersBucket + ".ses_a"
+	)
+	member := playStream(t)
+	asked := make(chan string, 64)
+	answers := dial(t, member)
+	_, err := answers.Subscribe("$JS.API.STREAM.INFO."+moves, func(msg *nats.Msg) {
+		if !strings.Contains(string(msg.Data), ofAChange) {
+			asked <- ofSignIns
+			return
+		}
+		asked <- ofAChange
+		_ = msg.Respond(bustest.NamedInfo(msg.Subject, snapshotInfo(moves, "moves-a", 9)))
+	})
+	require.NoError(t, err)
+	require.NoError(t, answers.FlushTimeout(5*time.Second))
+
+	conn, places := dial(t, member), NewPlaces()
+	index := func(ctx context.Context, store *Store, subject string) error {
+		_, _, err := bus.ListSubjectsInfo(ctx, store.api, moves, subject)
+		return err
+	}
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	var waiting sync.WaitGroup
+	defer waiting.Wait()
+	defer cancel()
+	for range signIns {
+		store := newCall(t, conn, places, SignIn)
+		waiting.Go(func() { _ = index(ctx, store, ofSignIns) })
+	}
+	testwait.Until(t, "each sign-in to hold its read", func() (int, bool) {
+		held := len(places.kinds[SignIn])
+		return held, held == signIns
+	})
+	require.Equal(t, ofSignIns, testwait.Receive(t, "the first question of the sign-ins", asked))
+	require.NoError(t, index(testnats.Context(t), newCall(t, conn, places, Change), ofAChange))
+	require.Equal(t, ofAChange, testwait.Receive(t, "the next question", asked), "a change waited until the sign-ins had asked")
 }
