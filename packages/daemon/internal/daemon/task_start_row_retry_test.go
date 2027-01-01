@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,6 +179,79 @@ func TestAStartRowStartsItsWorkerOnceAlsoWhenTheStartedProcessDies(t *testing.T)
 				t.Fatalf("start row %d made %d process starts of the tester in all (the process died before the row ran again: %t), and the row is %q; "+
 					"want exactly one start and the row finished: the open row retried a worker whose start it had already made\n%s",
 					row.ID, rig.starts()-before, tc.dies, left, asks.log())
+			}
+		})
+	}
+}
+
+// A start row whose retry of a failed reported task worker started nothing, and asked nothing of the task roster,
+// retries the worker again at its next run (INFRA-10393). Here the task gate's read of the task claim fails at the
+// row's first run (Deps.TaskClaim): the retry clears the claim's failure, but the claim stays failed, no start is made,
+// and none is asked, so the row stays open. A row that took such a retry as its one retry finished at its next run
+// without another retry, and the worker never started. The row must retry again once the read works, start the worker
+// once and finish. The row carries its task, or gives the worker none, as a by-command start row does. The test fails
+// while a retry that started nothing counts as the row's retry. The tester of round 4 found this with a probe, which
+// this test reuses.
+func TestAStartRowWhoseRetryStartedNothingRetriesAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		byCommand bool
+	}{
+		{name: "the start row carries its task"},
+		{name: "a by-command start row gives the worker no task", byCommand: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, asks := newRosterAsksRig(t, false)
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			var failing atomic.Bool
+			token := rig.token
+			asks.restored = func(deps *supervise.Deps) {
+				read := deps.TaskClaim
+				deps.TaskClaim = func(ctx context.Context, asked claim.Token) (bool, error) {
+					if failing.Load() {
+						return false, errors.New("the store did not answer the read of the task claim")
+					}
+					return read(ctx, asked)
+				}
+				if tc.byCommand {
+					deps.TaskByCommand = func(c supervise.Claim) bool { return c.Token == token }
+				}
+			}
+			restoreFailedTester(t, rig, asks, supervise.StateFailed)
+			rig.rosterPass("a roster pass over the failed tester")
+			if c := rig.claim(); c.State != supervise.StateFailed || c.Locator != nil || rig.machine.TakesTasksByCommand() != tc.byCommand {
+				t.Fatalf("the premise: the restored tester is %s with process %+v and takes its tasks by command: %t; want it failed with no process, by command: %t",
+					c.State, c.Locator, rig.machine.TakesTasksByCommand(), tc.byCommand)
+			}
+			before, asked := rig.starts(), asks.count()
+			row := enqueueStartRow(t, rig, "Check the release notes of LEGION-208.")
+			failing.Store(true)
+			runStartRow(t, rig, row)
+			failing.Store(false)
+			first := rig.claim()
+			if first.State != supervise.StateFailed || first.Failure != "" || asks.count() != asked || rig.starts() != before || startRowState(t, rig, row.ID) == "" {
+				t.Fatalf("the premise: after the row's first run, whose read of the task claim failed, the tester is %s with failure %q, its machine asked the roster %d times, "+
+					"%d starts were made, and the row is %q; want the tester revived (its failure cleared) but still failed, no ask, no start and the row open\n%s",
+					first.State, first.Failure, asks.count()-asked, rig.starts()-before, startRowState(t, rig, row.ID), asks.log())
+			}
+			runs := 1
+			for ; runs < 4 && startRowState(t, rig, row.ID) != ""; runs++ {
+				runStartRow(t, rig, row)
+				ran, errs := asks.answerFailing(rig, fmt.Sprintf("after run %d of the start row", runs+1))
+				c := rig.claim()
+				t.Logf("after run %d of start row %d: the row %q; %d asks of the roster, %d passes with errors %v; starts %d -> %d; claim %s, failure %q",
+					runs+1, row.ID, startRowState(t, rig, row.ID), asks.count()-asked, ran, errs, before, rig.starts(), c.State, c.Failure)
+			}
+			c, left := rig.claim(), startRowState(t, rig, row.ID)
+			if rig.starts() != before+1 || left != "" || supervise.IsGone(c.State) {
+				t.Fatalf("after %d runs of start row %d the tester made %d launch attempts, the row is %q, and the tester is %s; want exactly one start, "+
+					"the row finished and the tester no longer failed: the row took its own retry, which started nothing, as made\n%s",
+					runs, row.ID, rig.starts()-before, left, c.State, asks.log())
 			}
 		})
 	}

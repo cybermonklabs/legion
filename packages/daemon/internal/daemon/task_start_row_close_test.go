@@ -1,9 +1,15 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A start row whose task start is no longer asked finishes at its next run and waits no more (INFRA-10393). The
@@ -67,6 +73,77 @@ func TestAStartRowFinishesOnceItsTaskStartIsNoLongerAsked(t *testing.T) {
 			if rig.starts() != want || rig.machine.TaskStartWait() != nil {
 				t.Fatalf("after a later roster pass the tester made %d process starts and its claim waits %v; want %d starts and no wait\n%s",
 					rig.starts()-before, rig.machine.TaskStartWait(), want-before, asks.log())
+			}
+		})
+	}
+}
+
+// A start row whose start the task roster's pass handed back to the worker's machine finishes once an end of the
+// worker's session drops that start while its launch waits (INFRA-10393). The launch waits for its pod's update round,
+// and the daemon ends the session during that wait (an end row, say): the end queues the tester and drops the launch's
+// retry, so nothing makes the start any more, and it no longer stands (TaskStartWait). The end is newer than the
+// start, so the row's next run finishes it with no other start, and the roster's passes start nothing either. The row
+// carries its task, or gives the worker none, as a by-command start row does. The test fails while the handed-back
+// start stands with nothing left to make it, and the row stays open at each of its runs. The tester of round 4 wrote
+// this as a probe, which this test reuses.
+func TestAStartRowFinishesAfterAnEndWhileItsHandedBackStartWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		byCommand bool
+	}{
+		{name: "the start row carries its task"},
+		{name: "a by-command start row gives the worker no task", byCommand: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var byCommand atomic.Bool
+			rig, asks := newRosterAsksRig(t, false, func(deps *supervise.Deps) {
+				deps.TaskByCommand = func(supervise.Claim) bool { return byCommand.Load() }
+			})
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			rig.rosterPass("a roster pass after the end")
+			byCommand.Store(tc.byCommand)
+			before, asked := rig.starts(), asks.count()
+			row := enqueueStartRow(t, rig, "Check the release notes of LEGION-208.")
+			runStartRow(t, rig, row)
+			if asks.count() == asked || rig.starts() != before || startRowState(t, rig, row.ID) == "" || rig.machine.TakesTasksByCommand() != tc.byCommand {
+				t.Fatalf("the premise: after start row %d ran, the machine asked the roster %d times, %d starts were made, the row is %q and the tester takes its tasks "+
+					"by command: %t; want an ask, no start, the row open, by command: %t\n%s", row.ID, asks.count()-asked, rig.starts()-before,
+					startRowState(t, rig, row.ID), rig.machine.TakesTasksByCommand(), tc.byCommand, asks.log())
+			}
+			waits := fmt.Errorf("launch %s: %w", rig.token, runtime.ErrAwaitingPodRound)
+			rig.rt.ScriptSpawn(fake.SpawnResult{Err: waits})
+			rig.rt.ScriptResume(fake.SpawnResult{Err: waits})
+			asks.answerFailing(rig, "the roster pass that answers the row's ask")
+			waiting, waited := rig.claim(), rig.starts()-before
+			if waited < 1 || waiting.Locator != nil || waiting.State != supervise.StateLaunching || rig.machine.TaskStartWait() == nil {
+				t.Fatalf("the premise: after the pass that answered the row's ask the tester made %d launch attempts and is %s over %+v, and TaskStartWait = %v; "+
+					"want the handed-back launch made and waiting for its pod's round, launching with no process, and the start standing\n%s",
+					waited, waiting.State, waiting.Locator, rig.machine.TaskStartWait(), asks.log())
+			}
+			endErr := rig.machine.Handle(context.Background(), supervise.RequestEnd{Claim: rig.token, Reason: "the workflow ends the session"})
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+			ended := rig.claim()
+			t.Logf("after the end during the wait (%v): the tester is %s over %+v, pending %+v; TaskStartWait = %v; the row %q",
+				endErr, ended.State, ended.Locator, ended.Pending, rig.machine.TaskStartWait(), startRowState(t, rig, row.ID))
+			for runs := 0; runs < 3 && startRowState(t, rig, row.ID) != ""; runs++ {
+				runStartRow(t, rig, row)
+				ran, errs := asks.answerFailing(rig, fmt.Sprintf("after run %d of the start row after the end", runs+1))
+				rig.rosterPass(fmt.Sprintf("a roster pass after run %d of the start row after the end", runs+1))
+				c := rig.claim()
+				t.Logf("after run %d of the start row after the end: the row %q; %d passes with errors %v; starts %d; claim %s over %+v; TaskStartWait = %v",
+					runs+1, startRowState(t, rig, row.ID), ran, errs, rig.starts()-before, c.State, c.Locator, rig.machine.TaskStartWait())
+			}
+			c, left := rig.claim(), startRowState(t, rig, row.ID)
+			if left != "" || rig.starts() != before+waited || rig.machine.TaskStartWait() != nil {
+				t.Fatalf("after the end during the handed-back start's launch wait, the runs of start row %d and the roster's passes, the row is %q, the tester made %d "+
+					"launch attempts in all (%d before the end) and is %s over %+v, and TaskStartWait = %v; want the row finished, no attempt after the end and no "+
+					"wait: the end dropped the start, and the handed-back start must not stand with nothing left to make it\n%s",
+					row.ID, left, rig.starts()-before, waited, c.State, c.Locator, rig.machine.TaskStartWait(), asks.log())
 			}
 		})
 	}
