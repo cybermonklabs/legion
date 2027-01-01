@@ -300,7 +300,7 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
 		// (ReadSeq).
-		if report.ReadSeq, err = highestSeq(ctx, tx); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
 		if report.Kinds, err = censusOfKinds(ctx, tx); err != nil {
@@ -325,7 +325,7 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
 // census reads the store only over a database that records every migration this binary
-// embeds (store.UnappliedMigrations): an earlier build may hold a store of
+// embeds or its baseline covers (store.UnappliedMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.

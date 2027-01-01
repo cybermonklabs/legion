@@ -237,7 +237,7 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(picture).toBeVisible();
     await picture.click();
     await expect(
-      page.locator("dialog[open] img"),
+      page.getByRole("dialog").getByRole("img"),
       "a press does not open the picture whole"
     ).toBeVisible();
     await page.keyboard.press("Escape");

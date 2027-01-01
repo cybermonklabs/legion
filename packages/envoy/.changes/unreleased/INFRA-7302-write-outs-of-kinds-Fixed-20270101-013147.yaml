@@ -9,7 +9,8 @@ body: |-
   `search_items_unwritten` then holds the items of the last moments alone. To turn it off, set the role
   `worker` last. While another role has `one` and the worker has `kinds`, a search can miss an item
   that a key fill moved or that was saved before the migration `20261230080000_search_items_unwritten`,
-  and it scores up to 5,000 items one by one.
+  and it scores about 5,000 items one by one, or many more while one transaction on the database
+  stays open.
 time: 2027-01-01T01:31:47Z
 custom:
   Issue: INFRA-7302

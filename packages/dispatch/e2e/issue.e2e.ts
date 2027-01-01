@@ -73,7 +73,7 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   try {
     const page = await context.newPage();
     const subscribers = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/subscribers`
+      (response) => new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/subscribers`
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
