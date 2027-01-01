@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -707,5 +709,40 @@ func TestAStopFromAboveHoldsARootWhoseOlderTodoIsReadAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type provenCloseBoard struct {
+	*historyBoard
+	close intake.IssueHint
+}
+
+func (b provenCloseBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := b.historyBoard.WorkflowSnapshot(ctx, key)
+	if err == nil && key == xpRoot {
+		lifecycle := *snapshot.Lifecycle
+		lifecycle.Readmission = &report.TaskReadmission{CloseWasRoot: true, RootStartFenceSeq: snapshot.Revision,
+			Close: &report.TaskLifecycleEventRef{ID: b.close.Event, Seq: b.close.Revision}}
+		snapshot.Lifecycle = &lifecycle
+	}
+	return snapshot, err
+}
+
+func TestALabelRemovedWhileTheDaemonWasAwayStopsARootClosedOnItsChecks(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	h.served.omitLifecycle = false
+	board := provenCloseBoard{historyBoard: h.served, close: h.store(provenClose)}
+	h.w.dispatch, h.queue.client = board, board
+	h.deliver(board.close)
+	h.admit()
+	if root := h.issue(); !root.VerifiedClosedRoot() || root.StoppedBy != "" {
+		t.Fatalf("premise: the root is %+v, want it closed on its checks with no stop", root)
+	}
+	removed := h.store(unlabelled)
+	h.deliver(intake.IssueHint{Issue: xpRoot, Revision: removed.Revision, Reload: true})
+	h.admit()
+	if root := h.issue(); root.StoppedBy != xpRoot || root.StopSeq != removed.Revision || root.HandedOver || len(h.failing) > 0 {
+		t.Errorf("after a read that shows the removed label the root is %+v and fails %v, want it stopped at %d without its label", root, h.failing, removed.Revision)
 	}
 }

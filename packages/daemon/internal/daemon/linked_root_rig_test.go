@@ -391,8 +391,14 @@ func (f *lifecycleFold) fold(issue, kind string, event *report.TaskLifecycleEven
 		}
 		return
 	}
+	if kind == "issue.updated" && (slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != "") {
+		f.UnattributedTodo = nil
+	}
 	if kind != "issue.updated" || event.Status != "todo" || f.Holding == nil {
 		return
+	}
+	if moved {
+		f.UnattributedTodo = nil
 	}
 	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
 	child := payload.Parent != ""
