@@ -51,7 +51,7 @@ export function AskAnswerNotes({ held, mark, reasons, upload }: AskAnswerNotesPr
           {words}
         </p>
       ))}
-      <p
+      <div
         aria-atomic="true"
         aria-live="polite"
         className={shown ? `text-xs ${tone}` : "sr-only"}
@@ -60,7 +60,7 @@ export function AskAnswerNotes({ held, mark, reasons, upload }: AskAnswerNotesPr
         {...mark}
       >
         {held.words}
-      </p>
+      </div>
     </>
   );
 }
