@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -137,7 +138,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
@@ -196,5 +197,5 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.OpenQuestions = &questions
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
