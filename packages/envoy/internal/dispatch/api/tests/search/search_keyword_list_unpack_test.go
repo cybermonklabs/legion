@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -28,7 +27,7 @@ func TestTheStoredWordsOfARowAreUnpackedOnceForEveryWordOfASearch(t *testing.T) 
 	read := func(asked []string) (blocks float64) {
 		t.Helper()
 		var raw []byte
-		if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json) with `+searchkit.SearchBM25ProbeForTest()+`, `+core.SearchKeywordListLengthStepsForTest()+`
+		if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json) with `+searchkit.SearchBM25ProbeForTest()+`, `+searchkit.SearchKeywordListLengthStepsForTest()+`
 			select c.id, `+searchkit.SearchKeywordListScoreForTest()+`
 			  from (select s.kind, s.id, s.ctid as item from search_items s where s.search @@ 'aurora'::tsquery) c`,
 			strings.Join(asked, " ")).Scan(&raw); err != nil {

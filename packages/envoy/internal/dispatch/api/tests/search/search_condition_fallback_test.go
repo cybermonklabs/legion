@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -117,7 +116,7 @@ func (d *firstReadAhead) limitsBetweenReads() []int64 {
 	return slices.Clone(d.limits)
 }
 
-var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, core.SearchKeywordListRowsKeptForTest, core.SearchKeywordListRowsReachedForTest}
+var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, searchkit.SearchKeywordListRowsKeptForTest, searchkit.SearchKeywordListRowsReachedForTest}
 
 type shareLookupAhead struct {
 	*storetest.StatementRecorder

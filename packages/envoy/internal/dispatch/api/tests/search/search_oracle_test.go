@@ -652,7 +652,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *test
 						}
 						want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
 						if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
-							want.Reachable = min(want.Total, core.SearchKeywordListRows)
+							want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
 						}
 						got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)

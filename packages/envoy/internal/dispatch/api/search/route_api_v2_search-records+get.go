@@ -48,7 +48,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (one-wide, " +
 			"the one keyword list read from the index over every kind, one-narrow, made of each kind's best " +
 			strconv.Itoa(contracts.SearchKindDepth) + " in the kind's own index, or one-author, as one-narrow but from the items of the author the search " +
-			"names for each kind of which at most " + strconv.Itoa(core.SearchKeywordListMatches) + " match, each row of the list by its exact score; where the " +
+			"names for each kind of which at most " + strconv.Itoa(searchkit.SearchKeywordListMatches) + " match, each row of the list by its exact score; where the " +
 			"server keeps a list for each kind, wide, each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
 			strconv.Itoa(searchkit.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
