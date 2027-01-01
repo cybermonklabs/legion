@@ -24,6 +24,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 		{"GitHub review without an approval check rule", false, func(*PullRequest) {}, approved},
 		{"GitHub still approves after a push", false, func(p *PullRequest) {
 			p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "new-head", "new-head", "new-head"
+			p.GitConflict.Head = p.Head
 		}, approved},
 		{"required check passes without a general review", true, func(p *PullRequest) {
 			o := p.GitHubReadiness
@@ -45,6 +46,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 		}, Readiness{Ready: true, Basis: "queued"}},
 		{"the new head after conflict resolution has no approval check", true, func(p *PullRequest) {
 			p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "resolved", "resolved", "resolved"
+			p.GitConflict.Head = p.Head
 		}, noRun},
 	} {
 		t.Run(row.name, func(t *testing.T) {

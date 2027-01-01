@@ -372,6 +372,7 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 				r.readiness.Snapshot.BaseSHA = g.main
 				for i := range r.readiness.Snapshot.PullRequests {
 					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
+					mergewindowtest.SetGitClean(&r.readiness.Snapshot.PullRequests[i], g.main)
 				}
 				r.step(t)
 			}

@@ -319,6 +319,7 @@ func (r *stagingRig) nextGroup(t *testing.T) mergebot.Group {
 			if pr.Head == m.Head {
 				if o := pr.GitHubReadiness; baseMoved && o != nil && pr.BaseRef == s.DefaultBranch {
 					o.Base = s.BaseSHA
+					mergewindowtest.SetGitClean(pr, s.BaseSHA)
 				}
 				continue
 			}
