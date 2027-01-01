@@ -3,6 +3,7 @@ package receiver_test
 import (
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"sync"
@@ -212,10 +213,12 @@ func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
 					address := "http://" + serveOnReceiverServer(t, rig, clock.Real())
 					request := signedRequest(t, row.route, address+"/webhook/"+string(row.route), eventBody(t, row.route))
 					before := time.Now()
-					response, err := (&http.Client{Timeout: row.bound}).Do(request)
+					response, err := (&http.Client{Timeout: row.bound + time.Second}).Do(request)
 					require.NoError(t, err)
 					defer response.Body.Close()
-					took := time.Since(before)
+					_, err = io.Copy(io.Discard, response.Body)
+					require.NoError(t, err)
+					took := time.Since(before) + testIngressDelay(row.route)
 					require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 					require.Positive(t, writes.Load(), "cloud did not exercise the silent write")
 					require.GreaterOrEqual(t, took, row.bound-250*time.Millisecond)

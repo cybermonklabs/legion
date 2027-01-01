@@ -190,7 +190,11 @@ func TestReceiverRetriesAfterASlowDefinitePubSubRefusal(t *testing.T) {
 		if operation != "Publish" || publishes.Add(1) != 1 {
 			return nil
 		}
-		timer := time.NewTimer(1200 * time.Millisecond)
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			return status.Error(codes.FailedPrecondition, "test needs the provider deadline")
+		}
+		timer := time.NewTimer(time.Until(deadline) - 245*time.Millisecond)
 		defer timer.Stop()
 		select {
 		case <-timer.C:

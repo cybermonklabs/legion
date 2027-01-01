@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/receiverconfig",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serviceboot",
@@ -48,6 +49,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/intaketest",
