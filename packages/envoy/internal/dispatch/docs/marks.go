@@ -184,7 +184,7 @@ func (s *Service) PreviewAskAnchor(ctx context.Context, artifactID string, input
 	fragment := doc.GetXmlFragment(fragmentName)
 	var markErr error
 	doc.Transact(func(txn *crdt.Transaction) {
-		_, markErr = markQuoteInTxn(txn, fragment, before.Node(), *input.Quote, input.Occurrence, nil, mark)
+		_, markErr = markQuoteInTxn(txn, fragment, before.Node(), *input.Quote, input.Occurrence, mark)
 	})
 	if markErr != nil {
 		return markErr
