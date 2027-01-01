@@ -775,6 +775,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					send.refused(err)
 					return
 				}
+				var another *bus.StoredAnotherEffectError
+				if errors.As(err, &another) {
+					ack, err = bus.StoredAck{Sequence: another.Sequence, Duplicate: true}, nil
+				}
 			} else {
 				ack, err = d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			}

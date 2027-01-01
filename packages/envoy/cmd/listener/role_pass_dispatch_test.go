@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func passPost(role string) contracts.Envelope {
@@ -833,7 +834,7 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 		},
 		"every forward of the first event fails until its hour is over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			js := rig.harness.client.JS()
-			provisionMarkedExpiryTestQueue(t, js)
+			marked := provisionDeclaredMarkedExpiries(t, js)
 			delivery := *rig.deps.delivery
 			publish, now := delivery.publishAutomaticEnvelope, delivery.now
 			tried := make(chan struct{})
@@ -880,16 +881,16 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			testwait.Eventually(t, "the first event to end with its marked expiry", func() bool {
 				drains.Advance(roleKeepDrainRetryPause)
 				sweepKeptRoleLanes(testwait.Context(t), delivery, sweep)
-				info, err := js.StreamInfo(markedExpiryTestStream)
-				return err == nil && info.State.Msgs == 1
+				info, err := js.StreamInfo(marked.Name(), &natsgo.StreamInfoRequest{SubjectsFilter: topology.MarkedExpirySubject})
+				return err == nil && info.State.Subjects[topology.MarkedExpirySubject] == 1
 			})
-			marked, err := js.GetLastMsg(markedExpiryTestStream, markedExpiryTestSubject)
+			last, err := js.GetLastMsg(marked.Name(), topology.MarkedExpirySubject)
 			if err != nil {
 				t.Fatalf("read the first event's marked expiry: %v", err)
 			}
 			var notice bus.KeptCopyExpiry
-			if err := json.Unmarshal(marked.Data, &notice); err != nil || notice.Role != passRole || notice.EventID != first.EventID || !notice.DeferredForOrdinaryHolder {
-				t.Fatalf("Dispatch was told %s (%v), want the marked expiry of role %s's parked copy of %s", marked.Data, err, passRole, first.EventID)
+			if err := json.Unmarshal(last.Data, &notice); err != nil || notice.Role != passRole || notice.EventID != first.EventID || !notice.DeferredForOrdinaryHolder {
+				t.Fatalf("Dispatch was told %s (%v), want the marked expiry of role %s's parked copy of %s", last.Data, err, passRole, first.EventID)
 			}
 			rig.send(t, request).require(t, "the second event again", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), second)
@@ -1302,4 +1303,31 @@ func TestAPostHandedOverAgainGoesPastItsWithdrawnForward(t *testing.T) {
 	}
 	read.require(t, "the post handed over again", http.StatusOK).requireOwnRepeat(t, "the post handed over again", withdrawn.eventID)
 	heardOnce(t, back, a+", after the hand-over", message, withdrawn.eventID)
+}
+
+func declaredMarkedExpiries(t *testing.T) topology.Store {
+	t.Helper()
+	for _, store := range topology.Declared() {
+		if slices.Contains(store.Config().Subjects, topology.MarkedExpirySubject) {
+			return store
+		}
+	}
+	t.Fatalf("the topology declares no store for %s", topology.MarkedExpirySubject)
+	return topology.Store{}
+}
+
+func provisionDeclaredMarkedExpiries(t *testing.T, js natsgo.JetStreamContext) topology.Store {
+	t.Helper()
+	store := declaredMarkedExpiries(t)
+	config := store.Config()
+	config.Replicas = 1
+	if _, err := js.AddStream(&config); err != nil {
+		t.Fatalf("provision the declared store %s: %v", store.Name(), err)
+	}
+	for _, consumer := range store.Consumers {
+		if _, err := js.AddConsumer(store.Name(), &consumer.Config); err != nil {
+			t.Fatalf("provision the declared consumer %s on %s: %v", consumer.Config.Durable, store.Name(), err)
+		}
+	}
+	return store
 }

@@ -181,8 +181,12 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			}
 		}
 		var elsewhere *bus.StoredOnAnotherSubjectError
-		if errors.As(err, &elsewhere) {
+		var another *bus.StoredAnotherEffectError
+		switch {
+		case errors.As(err, &elsewhere):
 			ack, err = bus.StoredAck{Sequence: elsewhere.Sequence, Duplicate: true}, nil
+		case errors.As(err, &another):
+			ack, err = bus.StoredAck{Sequence: another.Sequence, Duplicate: true}, nil
 		}
 		if err != nil || !ack.Duplicate {
 			return sent, ack.Sequence, duplicate, err
