@@ -912,7 +912,7 @@ test("the answer to a question, a plan discarded after it and the next question 
     const now = [...runView().querySelectorAll<HTMLElement>("[data-plan-turn]")].filter(
       (turn) => turn.closest("[data-plan-earlier]") === null
     );
-    expect(now.map((turn) => turn.textContent?.replace(/^You/u, ""))).toEqual([
+    expect(now.map((turn) => turn.querySelector("h2")?.textContent)).toEqual([
       "Who works on OPS-4?",
     ]);
   } finally {
