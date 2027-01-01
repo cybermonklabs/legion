@@ -130,8 +130,8 @@ func refuseOwnKeyIdentity(getenv func(string) string, program string) error {
 	default:
 		return nil
 	}
-	return fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s, %s or %s",
-		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	return fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s or %s",
+		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
 func machineIdentity(getenv func(string) string, client *http.Client) (Source, error) {
