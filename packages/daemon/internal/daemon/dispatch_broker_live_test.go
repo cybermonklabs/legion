@@ -740,11 +740,11 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	transport, err := settledDispatch(r.t.Context(), cfg, getenv, quietLogger())
+	settled, err := settleCredentials(r.t.Context(), cfg, "", "", 0, getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, ""), transport
+	return daemonDispatchClient(cfg, settled.dispatch, ""), settled.dispatch
 }
 
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
@@ -1848,7 +1848,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
-	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
+	endedAt := time.Now().UTC().Truncate(time.Microsecond)
+	stepID, step := uuid.NewString(), daemonStep(issueKey, endedAt.Add(-time.Second))
+	step.EndedAt = &endedAt
+	step.Result = new("passed")
 	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, stepWritten(step)) })
 	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, daemonRating(step)) })
 	call("PutStepExperiment", false, func() error {
@@ -1858,6 +1861,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutStepCommits", false, func() error {
 		commits, _ := stepCommitsOf(step)
 		return client.PutStepCommits(ctx, issueKey, stepID, commits)
+	})
+	call("IssueStepEnds", true, func() error {
+		ends, err := client.IssueStepEnds(ctx, issueKey)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(ends, func(got dispatch.StepEnd) bool {
+			return got.ID == stepID && got.Agent == step.Agent && got.Generation == step.Generation &&
+				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
+		}) {
+			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
+		}
+		return nil
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("PutAttestation", false, func() error {

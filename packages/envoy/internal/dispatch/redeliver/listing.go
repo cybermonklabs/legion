@@ -53,6 +53,7 @@ type deliveryCandidate struct {
 	first   time.Time
 	asked   bool
 	due     bool
+	closed  bool
 }
 
 func ciResult(event string) bool {
@@ -130,6 +131,7 @@ type sweepRun struct {
 	olderFirst, takeTurn   bool
 	headLast               string
 	budgetUnknown          bool
+	budgetHeldUntil        time.Time
 	progressKey            string
 	headBound              time.Time
 	headAdvanced           bool
@@ -195,6 +197,7 @@ func (r *sweepRun) stopAtBudgetFloor() bool {
 		if rate.HasReset {
 			until = time.Unix(rate.Reset, 0)
 		}
+		r.budgetHeldUntil = until
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
 			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining,
 				"floor", rate.Limit/appBudgetReserve, "until", until.UTC().Format(time.RFC3339))...)
@@ -430,6 +433,7 @@ func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bo
 	first := firstDeliveredAt(current, time.Time{})
 	delivery.first = firstDeliveredAt(current, delivery.first)
 	delivery.asked = current.asked()
+	delivery.closed = current.closed()
 	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
 	rescheduled := current.open() && delivery.attempt.DeliveredAt.After(current.Delivery.DeliveredAt) &&
 		unprocessable(delivery.attempt) != unprocessable(current.Delivery)
