@@ -661,6 +661,7 @@ type Machine struct {
 	launchCheckWaiting    bool
 	taskStartAsked        *askedTaskStart
 	taskStartRows         map[int64]bool
+	bootLookOwed          bool
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -833,6 +834,7 @@ func (m *Machine) build(c Claim, event string) {
 			m.doubtConfirmation(p.ID, event)
 		}
 	}
+	m.bootLookOwed = c.State == StateLaunching && !c.ProcessEndedAt().IsZero()
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -2587,7 +2589,8 @@ func (m *Machine) ForgetStartRow(row int64) {
 
 // TaskStartWaitOf is TaskStartWait for start row row: when it answers a wait for the claim's task start, it marks the
 // row as one that waited for that start (WaitedForTaskStart). It also answers a wait, with no mark, for a claim whose
-// launch the machine lost (launchDropped): the row runs again once the claim moves on, and asks for the start again.
+// launch a restart or a rebuild of the machine dropped (launchDropped), until the boot timer's first look at the
+// claim's ended process: the row runs again then, and asks for the start again if that look queued the claim.
 func (m *Machine) TaskStartWaitOf(row int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2607,19 +2610,23 @@ func (m *Machine) TaskStartWaitOf(row int64) error {
 }
 
 var errLaunchDropped = wait.Errorf("the claim is launching over its ended process, and a restart or a rebuild of its machine dropped that launch; " +
-	"the start waits for the machine's look at the ended process")
+	"the start waits for the boot timer's first look at the ended process")
 
 // launchDropped reports whether the claim is launching over its ended process, with no death charged and nothing in
-// the machine's memory to make the launch: no wake waits and no relaunch is armed. waitOnMachine writes a claim queued
-// over its ended process launching while its wake waits (the wake pacing holds a start that the task roster's pass
-// handed back, say), and a daemon restart or a rebuild of the machine drops the wake and the handed-back start. Boot
-// relaunch takes such a claim neither as an unfinished launch (it records a process) nor as a recorded death. The
-// rebuilt machine's boot timer looks at the process (build, bootInterval), and the process's end queues an exact task
-// claim for the task roster again (taskProcessDied) or relaunches another claim. A start row that finished first would
-// leave the claim with no start, so the row waits, with no mark, and asks for the start again at its next run.
+// the machine's memory to make the launch (no wake waits and no relaunch is armed), and the boot timer of the machine,
+// built over that claim, has not looked at the process yet (bootLookOwed). waitOnMachine writes a claim queued over its
+// ended process launching while its wake waits (the wake pacing holds a start that the task roster's pass handed back,
+// say), and a daemon restart or a rebuild of the machine drops the wake and the handed-back start. Boot relaunch takes
+// such a claim neither as an unfinished launch (it records a process) nor as a recorded death. The rebuilt machine's
+// boot timer looks at the process one boot timeout after the build (build, bootInterval), and the process's end queues
+// an exact task claim for the task roster again (taskProcessDied) or relaunches another claim. A start row that
+// finished before that look would leave the claim with no start, so the row waits, with no mark, and asks for the
+// start again at its next run. The wait is bounded: it ends at the boot timer's first look, whatever that look finds
+// (a process gone, a process alive, or no answer, which the timer asks again while the row no longer waits), and
+// earlier when the claim leaves that state (an end, a stop, a registration).
 func (m *Machine) launchDropped() bool {
 	c := m.claim
-	return c.State == StateLaunching && !c.ProcessEndedAt().IsZero() && !c.DeathCharged && m.wake == nil && m.relaunch == nil
+	return m.bootLookOwed && c.State == StateLaunching && !c.ProcessEndedAt().IsZero() && !c.DeathCharged && m.wake == nil && m.relaunch == nil
 }
 
 // TaskStartWait tells a durable start caller (the outbox's start row) whether this exact task claim still asks the

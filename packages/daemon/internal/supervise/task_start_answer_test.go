@@ -706,10 +706,10 @@ func TestAStaleRegistrationOfAHandedBackStartRelaunchesItOntoTheCurrentPluginAtO
 
 // A start row waits for a claim whose launch a daemon restart or a rebuild of its machine dropped (launchDropped)
 // only until the boot timer's first look at the claim's ended process, whatever that look finds: a row that waited on
-// would also hold back the later rows of its issue. When the process is gone, the look queues the claim, and the row
-// asks for its start (the daemon test TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce). Here
-// the look leaves the claim launching over its ended process (the runtime gives no answer, or an uncertain one), and
-// the row waits no longer. The control is the same machine before the look: the row waits, with no mark. The test
+// would also hold back the close of its issue's bundle. When the process is gone, the look queues the claim, and the
+// row asks for its start (the daemon test TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce).
+// Here the look leaves the claim launching over its ended process (the runtime gives no answer, or an uncertain one),
+// and the row waits no longer. The control is the same machine before the look: the row waits, with no mark. The test
 // fails while the wait lasts as long as the claim keeps that state.
 func TestAStartRowWaitsForADroppedLaunchOnlyUntilTheBootTimersFirstLook(t *testing.T) {
 	t.Parallel()

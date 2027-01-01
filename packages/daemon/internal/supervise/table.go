@@ -1876,6 +1876,7 @@ func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func bootInterval(m *Machine, ctx context.Context, _ Event) error {
+	m.bootLookOwed = false
 	return m.probe(ctx, func(context.Context) error {
 		m.arm(TimerBoot, m.deps.Timeouts.Boot, "")
 		return nil
