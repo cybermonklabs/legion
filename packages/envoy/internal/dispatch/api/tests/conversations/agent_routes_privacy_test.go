@@ -173,17 +173,20 @@ func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFix
 		), said as (
 			insert into comments (issue_key, artifact_id, author, body)
 			values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $4::text || ' comment') returning *
+		), written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+			select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
+				'{"kind":"user","id":"alice"}', payload, true
+			from (
+				select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
+				union all
+				select 1001, 'ask.resolved', to_jsonb(declined) from declined
+				union all
+				select 1002, 'comment.created', to_jsonb(said) from said
+			) written
+			returning id
 		)
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
-			'{"kind":"user","id":"alice"}', payload, true, now(), array[$5::text]
-		from (
-			select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
-			union all
-			select 1001, 'ask.resolved', to_jsonb(declined) from declined
-			union all
-			select 1002, 'comment.created', to_jsonb(said) from said
-		) written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
 }
 
 func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.ResponseRecorder {

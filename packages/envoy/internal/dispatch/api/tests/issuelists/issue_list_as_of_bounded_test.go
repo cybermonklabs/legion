@@ -378,11 +378,14 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 				insert into asks (id, issue_key, author, question, created_at, state)
 				select gen_random_uuid(), key, '{"kind":"session","id":"another-agent"}', 'A question?', $3::timestamptz, 'open'
 				from issues where project_key = $1 and number >= $2 returning id, issue_key, author, question, created_at
+			), written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
+					'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at
+				from asked
+				returning id, created_at
 			)
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-			select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
-				'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at, created_at
-			from asked`, project, first, cut.Time().Add(-2*time.Hour))
+			insert into event_delivery_state (id, published_at) select id, created_at from written`, project, first, cut.Time().Add(-2*time.Hour))
 	}
 	seed(project, `'A listed issue ' || n`, 1001, 300)
 	next := 1001
