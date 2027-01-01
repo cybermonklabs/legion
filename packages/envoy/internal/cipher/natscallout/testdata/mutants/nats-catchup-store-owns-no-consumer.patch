@@ -1,0 +1,15 @@
+# nats-catchup-store-owns-no-consumer: the auth service names no owner for the storage login, so the deny of the consumer's name would reach it.
+# package: ./internal/cipher/natscallout/
+# must fail: TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn/catchup-store
+# must fail: TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -285,8 +285,6 @@
+ 		return natsgrant.OSSVFindConsumersOwner()
+ 	case config.NATSTopology:
+ 		return natsgrant.TopologyOwner()
+-	case config.NATSCatchupStore:
+-		return natsgrant.CatchupStoreOwner()
+ 	default:
+ 		return natsgrant.ConsumerOwner{}
+ 	}

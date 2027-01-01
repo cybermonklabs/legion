@@ -1,0 +1,14 @@
+# nats-catchup-old-mail-made-by-its-reader: the storage login is let through where it makes the consumer that only the topology step makes.
+# package: ./natsgrant/
+# must fail: TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -367,7 +367,7 @@
+ 		case consumerCatchupTopic:
+ 			return consumerCreate | consumerPull | consumerDelete
+ 		case consumerCatchupOldMail:
+-			return consumerReset | consumerPull
++			return consumerCreate | consumerReset | consumerPull
+ 		}
+ 	}
+ 	return 0

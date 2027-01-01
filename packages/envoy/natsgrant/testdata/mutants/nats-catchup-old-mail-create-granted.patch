@@ -1,0 +1,15 @@
+# nats-catchup-old-mail-create-granted: the storage login may also make the consumer that the topology step makes.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+# package: ./natslayout/
+# must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -34,6 +34,7 @@
+ 		jsAPI + "CONSUMER.RESET." + oldMail,
+ 		jsAPI + "CONSUMER.MSG.NEXT." + oldMail,
+ 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + oldMail,
++		jsAPI + "CONSUMER.CREATE." + oldMail,
+ 		kvSubjects + native.PresenceBucket + ".>",
+ 		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
+ 		kvSubjects + topology.SessionRecordsBucket + ".>",

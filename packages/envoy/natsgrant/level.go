@@ -107,6 +107,8 @@ func builderOwner(name, key string) ConsumerOwner {
 		return OSSVFindConsumersOwner()
 	case "Topology":
 		return TopologyOwner()
+	case writerCatchupStore:
+		return CatchupStoreOwner()
 	}
 	return ConsumerOwner{}
 }
