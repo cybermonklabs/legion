@@ -448,7 +448,6 @@ export function IssueTree({
 
   useEffect(() => {
     if (wanted === undefined) return;
-    setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
     if (row === null || row === undefined) return;
@@ -611,20 +610,7 @@ export function IssueTree({
       row,
       signal: landOnRow(row, onScreenHold, landed, addressActs?.current?.signal).signal,
     };
-  }, [
-    addressActs,
-    focusReveal,
-    following,
-    landingKey,
-    landingReport,
-    marginRow,
-    namedPost,
-    reportHere,
-    rootId,
-    rows,
-    tabStop,
-    targetId,
-  ]);
+  });
 
   const arrivedFor = useRef(following);
   const pageShown = useRef(false);
@@ -686,16 +672,28 @@ export function IssueTree({
     );
     return () => listening.abort();
   }, [addressActs, arrive]);
-  // `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
+  const settling = useRef<
+    { readonly arrival: number; readonly watch: AbortController } | undefined
+  >(undefined);
+  useEffect(
+    () => () => {
+      settling.current?.watch.abort();
+      settling.current = undefined;
+    },
+    []
+  );
   useEffect(() => {
-    const settle = abortOnReaderAct(() => {
-      opening.current.done = true;
-      holdOnFocus.current = undefined;
-      setUnplaced(undefined);
-    });
-    return () => settle.abort();
-  }, [arrival]);
-  // `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
+    if (settling.current?.arrival === arrival) return;
+    settling.current?.watch.abort();
+    settling.current = {
+      arrival,
+      watch: abortOnReaderAct(() => {
+        opening.current.done = true;
+        holdOnFocus.current = undefined;
+        setUnplaced(undefined);
+      }),
+    };
+  });
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -835,18 +833,7 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [
-    addressActs,
-    arrival,
-    goToNode,
-    readsSettled,
-    retryLine,
-    root,
-    rootRow,
-    rows,
-    targetId,
-    unfoldTo,
-  ]);
+  });
 
   const presses = useRef(0);
   useEffect(() => {
@@ -900,7 +887,7 @@ export function IssueTree({
     ownAct.current = noteAfterDraw(ownAct.current, root, editingRow);
     const focused = focusedRowNote(tree, order);
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
-  }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
+  });
 
   const landing = writer?.landing?.in === "outline" ? writer.landing : undefined;
   const heldAtMount = useRef(landing);

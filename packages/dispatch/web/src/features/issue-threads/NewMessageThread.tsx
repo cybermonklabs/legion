@@ -28,25 +28,25 @@ export function NewMessageThread({
   readonly onSent: (message: Message) => void;
 }): ReactNode {
   const text = useCachedAgentText();
-  const live = useAgentRows();
+  const { agents, current: listed, isPending } = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();
   const [filter, setFilter] = useState("");
   const listId = useId();
-  const settled = !live.isPending && !collaborators.isPending;
+  const settled = !isPending && !collaborators.isPending;
   const parties = useMemo((): readonly Party[] => {
     if (!settled) return [];
-    const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+    const stopped = listed
+      ? stoppedRoleOptions(agents, collaborators.data?.agents ?? [], text)
       : [];
     return [
-      ...mentionOptions(live.agents, text).map((option) => ({
+      ...mentionOptions(agents, text).map((option) => ({
         delivery: plainDelivery([option.capabilities]),
         option,
       })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
-  }, [collaborators.data, live.agents, live.current, settled, text]);
+  }, [agents, collaborators.data, listed, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
   const needle = filter.trim().toLocaleLowerCase();
 
