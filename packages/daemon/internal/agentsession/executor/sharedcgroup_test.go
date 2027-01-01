@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 )
 
 // An executor with no delegated cgroup subtree records the cgroup it is itself in. That cgroup
@@ -47,6 +48,16 @@ func TestASharedCgroupIsNeverASessionsKillTarget(t *testing.T) {
 	}
 	if one.cgroupID != two.cgroupID {
 		t.Fatalf("two sessions of one undelegated executor recorded cgroups %d and %d; this case cannot prove sharing", one.cgroupID, two.cgroupID)
+	}
+	own, err := reaper.ReadOwnCgroup()
+	if err != nil {
+		t.Fatalf("read this process's own cgroup: %v", err)
+	}
+	if one.cgroupID != own.ID {
+		t.Fatalf("the sessions recorded cgroup %d; this executor is in cgroup %d (read via %s)", one.cgroupID, own.ID, own.Via)
+	}
+	if one.instance != nil || two.instance != nil {
+		t.Fatal("a shared scope holds a descriptor of a cgroup it may never act on")
 	}
 
 	for name, gen := range map[string]*generation{"first": one, "second": two} {

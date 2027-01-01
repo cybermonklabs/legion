@@ -9,6 +9,7 @@ go_library(
         "exits_linux.go",
         "generation_linux.go",
         "own_linux.go",
+        "owncgroup_linux.go",
         "reaper_linux.go",
         "reports_linux.go",
         "rights_linux.go",
