@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import type { LegionRole, LegionStepRole } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
@@ -220,6 +221,34 @@ test("a collaborator's row a refetch takes away from under the focus hands it to
   } finally {
     tab.restore();
     scrolls.mockRestore();
+  }
+});
+
+test("a first read of the collaborators that fails says so, and Retry draws the list", async () => {
+  const tab = renderTab({
+    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  });
+  try {
+    await screen.findByRole("region", { name: "Other agents" });
+    tab.read.mockRejectedValueOnce(new Error("the collaborators' read failed"));
+    await act(async () => {
+      await tab.client.resetQueries({ queryKey: issueCollaboratorsQuery("CORE-1").queryKey });
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't load who worked this issue."
+    );
+    expect(screen.queryByRole("region", { name: "Other agents" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(sessionsIn(await screen.findByRole("region", { name: "Other agents" }))).toEqual([
+      "writer",
+    ]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    tab.restore();
   }
 });
 

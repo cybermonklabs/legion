@@ -4,7 +4,7 @@ import { holdingSurely, isReadingHeld } from "./dropped";
 import type { Facts } from "./facts";
 import { gapName, type Host } from "./host";
 import type { Seen } from "./judge";
-import { duePlace } from "./receipts";
+import { duePlace, ownPlace } from "./receipts";
 import { startOwed } from "./restoration";
 import { callKey, type SessionAnswer } from "./types";
 import { isPageOpen } from "./waits";
@@ -62,9 +62,8 @@ function brings(
   const isFromStart = asked?.verb === "mail" && from === undefined;
   const isRisen = from !== undefined && (own?.through.get(SESSION)?.seq ?? 0n) > from;
   if (isFurther && !isBack && !isFromStart) return "yes";
-  return isFurther || isRisen || hasNewGap || known.some((one) => one?.confirmed === "over")
-    ? "perhaps"
-    : "no";
+  const mayBeNew = known.some((one) => one?.confirmed === "over" || one?.mayBeNew);
+  return isFurther || isRisen || hasNewGap || mayBeNew ? "perhaps" : "no";
 }
 
 /** @internal Any answer but "try again" moves the calls of its own kind, and those alone, but for one to a list that a
@@ -95,11 +94,15 @@ export function movedBy(
     "result" in answer &&
     "status" in answer.result &&
     answer.result.status === "stored";
+  const isNoList =
+    "result" in answer && "status" in answer.result && answer.result.status === "no_list";
+  const listSince = isNoList ? (after.mayListSince ?? after.stands.get("list")) : undefined;
   return {
     ...after,
     stands: moves(after.stands, key, isOut, now),
     mayStandSince:
       key === "mail" ? (mail === "perhaps" ? mailSince(after) : undefined) : after.mayStandSince,
+    mayListSince: key === "list" ? listSince : after.mayListSince,
     signedAt: isSignIn ? now : after.signedAt,
   };
 }
@@ -114,7 +117,7 @@ const refusedStand = (facts: Facts, now: number): Facts => {
   const { bad, confirmedPlace } = facts;
   const owed = [
     ...(bad.has("list") && startOwed(facts) ? ["list"] : []),
-    ...(bad.has("receipt") && duePlace(facts) > confirmedPlace ? ["receipt"] : []),
+    ...(bad.has("receipt") && ownPlace(facts) > confirmedPlace ? ["receipt"] : []),
   ];
   return owed.length === 0
     ? facts
@@ -155,14 +158,15 @@ export function toldFaults(
   isListWithHost: boolean
 ): readonly string[] {
   const facts = owesFrom(before, now);
-  if (isListWithHost && now - (facts.owedAt ?? now) >= STILL_MS) return [];
-  const { mayStandSince, putOff, stands } = facts;
+  const { mayListSince, mayStandSince, owedAt = now, putOff, stands } = facts;
+  if (isListWithHost && now - owedAt >= STILL_MS) return [];
   const names = new Set([...host.open.map(({ name }) => name), ...putOff.keys()].map(hostCall));
   if (mayStandSince !== undefined && now - mayStandSince >= STILL_MS) return [];
+  if (mayListSince !== undefined && now - Math.max(mayListSince, owedAt) >= STILL_MS) return [];
   const isStill = [...stands].some(
     ([key, since]) =>
       !isConfirming(key) &&
-      now - (key === "list" ? Math.max(since, facts.owedAt ?? now) : since) >= STILL_MS &&
+      now - (key === "list" ? Math.max(since, owedAt) : since) >= STILL_MS &&
       (!key.startsWith("host ") || names.has(key))
   );
   return isStill

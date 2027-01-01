@@ -272,9 +272,9 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	if len(labels) == 0 {
 		return markdown
 	}
-	size := len(markdown)
-	for _, label := range labels {
-		size += len("\n\n[^]: ") + len(standInDefinitionText) + len(label)
+	size, fits := standInDefinitionsSize(markdown, labels)
+	if !fits {
+		panic("pmdoc: footnote definitions exceed addressable memory")
 	}
 	var full strings.Builder
 	full.Grow(size)
@@ -286,11 +286,30 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	return full.String()
 }
 
+func standInDefinitionsSize(markdown string, labels []string) (int, bool) {
+	const maxSize = int(^uint(0) >> 1)
+	left := maxSize - len(markdown)
+	for _, label := range labels {
+		overhead := len("\n\n[^]: ") + len(standInDefinitionText)
+		if overhead > left {
+			return 0, false
+		}
+		left -= overhead
+		if !writeEscapedFootnoteLabel(nil, label, &left) {
+			return 0, false
+		}
+	}
+	return maxSize - left, true
+}
+
 const standInDefinitionText = "x"
 
 func writeStandInDefinition(out *strings.Builder, label string) {
 	out.WriteString("[^")
-	out.WriteString(escapeFootnoteLabel(label))
+	left := int(^uint(0) >> 1)
+	if !writeEscapedFootnoteLabel(out, label, &left) {
+		panic("pmdoc: escaped footnote label exceeds addressable memory")
+	}
 	out.WriteString("]: " + standInDefinitionText)
 }
 

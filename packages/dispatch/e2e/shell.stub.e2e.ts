@@ -27,6 +27,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { openView } from "./issue-views";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
 import { expectNothingLater, watchLoad } from "./traffic";
@@ -382,7 +383,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
   await test.step("the margin draws on an issue opened after the Inbox", async () => {
     await page.goto("/");
     await page.locator(`a[href^="/issues/${scene.markdown}"]`).first().click();
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expect.soft(page.getByTestId("desktop-margin-shell")).toBeVisible();
   });
 

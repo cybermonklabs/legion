@@ -80,6 +80,9 @@ func (e *ResponseReadError) Error() string {
 
 func (e *ResponseReadError) Unwrap() error { return e.err }
 
+// FailureKind is what sort of failure of a GitHub read the error is, by the status.
+func (e *ResponseReadError) FailureKind() githubreads.Kind { return kindOfStatus(e.Status) }
+
 var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
 
 type restPermitRefusal struct{ error }
@@ -336,9 +339,19 @@ type restReadError struct{ error }
 
 func (e *restReadError) Unwrap() error { return e.error }
 
-type noAnswerError struct{ error }
+type noAnswerError struct {
+	error
+	callerEnded bool
+}
 
 func (e *noAnswerError) Unwrap() error { return e.error }
+
+func (e *noAnswerError) FailureKind() githubreads.Kind {
+	if e.callerEnded {
+		return ""
+	}
+	return githubreads.NoAnswer
+}
 
 // NoAnswer reports whether a REST request failed before receiving a response or while reading
 // a successful response body. It does not report status errors, body size limits or decode errors.
@@ -591,11 +604,11 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 			noAnswer = true
 		default:
 			_, transportError := err.(*url.Error)
-			noAnswer = response == nil && transportError
+			noAnswer = response == nil && (transportError || call.oneTrip)
 			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
 		}
 		if noAnswer {
-			err = &noAnswerError{err}
+			err = &noAnswerError{error: err, callerEnded: call.caller.Err() != nil}
 		}
 		noteFailure(call.caller, err)
 		return nil, 0, nil, err
