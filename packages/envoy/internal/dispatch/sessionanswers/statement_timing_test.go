@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // TestStatementTimings measures the agents' answers read (query) against the three statements it
@@ -58,7 +57,7 @@ func TestStatementTimings(t *testing.T) {
 		mains := []benchtime.Statement{
 			{SQL: mainProjectKeysQuery},
 			{SQL: mainQuery, Args: mainsArguments(session.Session, subjects.AnswersSince)},
-			{SQL: mainFormsProbeQuery, Args: []any{subjectnames.OtherAgentForms(session.Session, projects), subjects.AnswersSince}},
+			{SQL: mainFormsProbeQuery, Args: []any{mainFormsProbed(session.Session, projects), subjects.AnswersSince}},
 		}
 		reads := []benchtime.Statement{{SQL: query, Args: []any{session.Session, subjects.AnswersSince, serverVisibility}}}
 		t.Run(name+", its rows", func(t *testing.T) {

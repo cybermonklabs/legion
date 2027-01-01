@@ -1,5 +1,11 @@
 package sessionanswers
 
+import (
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
 const mainProjectKeysQuery = `select key from public.projects order by key`
 
 const mainFormsProbeQuery = `select distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
@@ -12,6 +18,22 @@ const mainFormsProbeQuery = `select distinct case f.type when 'ask.answered' the
 			  and e.created_at >= (select $2::timestamptz)
 		) f
 		where f.id is not null and (f.type <> 'ask.resolved' or resolution->>'kind' = 'declined')`
+
+func mainFormsProbed(session string, projects []string) []string {
+	var forms []string
+	add := func(form string) {
+		if named, ok := subjectnames.AgentSession(form); ok && named == session {
+			forms = append(forms, form)
+		}
+	}
+	for _, project := range append([]string{contracts.NoProject}, projects...) {
+		add(contracts.AgentSubject(project, session))
+		if form, err := native.DispatchAgentSubject(project, session); err == nil {
+			add(form)
+		}
+	}
+	return forms
+}
 
 const mainQuery = `
 	with reached_by_destination as (
