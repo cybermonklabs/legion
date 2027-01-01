@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -99,6 +100,41 @@ func TestTheBusPathHoldsTheEventsThisRecordMarkedPublished(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestABatchThatTheDatabaseRefusesTogetherTimesEachEventThatItsOwnRecordPublishes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := clocktest.New(time.Now().Truncate(time.Microsecond))
+	group := newOwnerGroup(t, 3, newAcknowledgingPublisher(fake))
+	registry, counter := publishedCounter()
+	delivery := events.NewLiveDelivery(registry, fake)
+	group.deps.EventsPublished, group.deps.clock = counter, fake.Now
+	group.deps.Broker.TimeDeliveries(delivery)
+	written := group.messages(t, 1, 2, 3)
+	group.deps.Broker.Committed(written...)
+	delivery.SendLast(ctx, commitTimesTo{delivery})
+	group.refuseRecords(t, 2, pgerrcode.RaiseException)
+	requireTimed := func(what string, want float64) {
+		t.Helper()
+		timed := metricValue(t, registry, events.LiveDeliveryMetric+`_bucket{path="bus",le="+Inf"}`)
+		untimed := metricValue(t, registry, events.LiveDeliveryUntimedMetric+`{path="bus",reason="no_bus_answer"}`)
+		if counted := publishedTotal(t, registry); timed != want || untimed != 0 || counted != want {
+			t.Fatalf("%s: %v events are timed, %v are untimed and %v are counted as published, want %v, 0 and %v", what, timed, untimed, counted, want, want)
+		}
+	}
+
+	if end := group.scan(t); end.err == nil || end.result.published != 2 {
+		t.Fatalf("the batch came to %+v and %v, want the refusal and the two other owners' events published", end.result, end.err)
+	}
+	requireTimed("after the refusal", 2)
+	if _, err := group.database.Pool.Exec(ctx, `drop trigger refuse_records on events`); err != nil {
+		t.Fatalf("let the database take the refused owner's record: %v", err)
+	}
+	if end := group.scan(t); end.err != nil || end.result.published != 1 {
+		t.Fatalf("the next batch came to %+v and %v, want the refused owner's event published", end.result, end.err)
+	}
+	requireTimed("after the next batch", 3)
 }
 
 func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
