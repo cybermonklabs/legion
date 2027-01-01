@@ -85,8 +85,9 @@ LEAN_TEST_PARTS = {
     "leanreader_fixtures_22_test": ["TestLeanReaderMatchesLean22"],
     "leanreader_fixtures_23_test": ["TestLeanReaderMatchesLean23"],
     "leanreader_fixtures_24_test": ["TestLeanReaderMatchesLean24"],
-    "leanreader_toolchain_import_different_test": ["TestLeanReaderToolchainImportDifferent"],
     "leanreader_toolchain_import_matching_test": ["TestLeanReaderToolchainImportMatching"],
+    # The r24 half of the old two-toolchain test keeps its label.
+    "leanreader_toolchain_import_test": ["TestLeanReaderToolchainImportDifferent"],
     "mergeproofs_cli_changes_test": [
         "TestRenameAndReplacementGiveSameTuple",
         "TestRocqSideNotRead",
@@ -241,7 +242,7 @@ LEAN_PART_TOOLCHAIN = {
             anchored(cases),
         ] + (["-test.parallel=2"] if is_reader else []),
         data = (["leanreader/Reader.lean"] if is_reader else []) +
-               ([":leanreader_r26_helpers_olean"] if name.startswith("leanreader_toolchain_import_") else []),
+               ([":leanreader_r26_helpers_olean"] if name.startswith("leanreader_toolchain_import") else []),
         shared = True,
         tools = [LEAN_PART_TOOLCHAIN.get(name, "lean_machcsl_r24")] +
                 (["git"] if not is_reader else []),
