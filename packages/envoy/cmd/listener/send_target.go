@@ -45,7 +45,7 @@ func taskSubagentRefusal(sourceSession, targetSession string, plain bool) error 
 
 // sendRefusal is why item, which goes out on subject under msgID, is refused before anything acts on it or reads
 // its target. The send route and the endpoint sends_resolve both ask it, and each asks sendProjectRefusal,
-// taskSubagentRefusal and blankSenderRefusal by itself, in this order. A refusal that only one of the two asks lets
+// taskSubagentRefusal and blankSenderRefusal by itself, in this order. A refusal that the route alone asks lets
 // Dispatch hand off a send that the route would refuse.
 //
 // ofCaller is the route's refusal of its caller, or nil. For the source dispatch it says only that the caller may
