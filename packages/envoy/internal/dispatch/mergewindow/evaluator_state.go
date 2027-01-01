@@ -326,8 +326,8 @@ func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) 
 	defer cancel()
 	statement := `update check_run_post_attempts set received_run_id=$2, observe_after=null
 		where id=$1 and unresolved`
-	if j.wakes != "" {
-		statement += ` returning pg_notify('` + j.wakes + `', '')`
+	if j.wakes {
+		statement += ` returning pg_notify('` + MergeWindowChannel + `', '')`
 	}
 	_, err := e.Pool.Exec(ctx, statement, attempt, id)
 	if err != nil {

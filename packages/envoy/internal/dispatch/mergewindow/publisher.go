@@ -16,11 +16,11 @@ type publicationJournal struct {
 	createsTakeHalf  bool
 	everyWriteHolds  bool
 	createsUnconfirm bool
-	wakes            string
+	wakes            bool
 }
 
 var windowJournal = publicationJournal{checkName: checknames.MergeWindowCheck, logPrefix: "dispatch: merge window:",
-	createsUnconfirm: true, wakes: MergeWindowChannel}
+	createsUnconfirm: true, wakes: true}
 
 func (j publicationJournal) window() bool { return j.checkName == checknames.MergeWindowCheck }
 
