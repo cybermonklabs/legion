@@ -92,13 +92,17 @@ case_runner() {
     "$realbin/bun" "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$run_dir" "${@:2}"
 }
 
-# person_programs makes the directory $case_bin whose `dispatch` acts as the person of the rig.
+# person_programs makes the directory $case_bin whose `dispatch` acts as the person of the rig, and whose
+# `restart-fault` is the AGENT_RESTART_FAULT of the case restart.
 person_programs() {
   case_bin=$work/case-bin
   mkdir -p "$case_bin"
   printf '#!/bin/sh\nexec env work=%s dispatch_base=%s bash %s "$@"\n' \
     "$(single_quoted "$work")" "$(single_quoted "$dispatch_base")" "$(single_quoted "$root/scripts/e2e/lib/person-dispatch.sh")" >"$case_bin/dispatch"
-  chmod 0755 "$case_bin/dispatch"
+  printf '#!/bin/sh\nexec env work=%s dispatch_base=%s state=%s project=%s bash %s "$@"\n' \
+    "$(single_quoted "$work")" "$(single_quoted "$dispatch_base")" "$(single_quoted "$state")" "$(single_quoted "$project")" \
+    "$(single_quoted "$root/scripts/e2e/lib/restart-fault.sh")" >"$case_bin/restart-fault"
+  chmod 0755 "$case_bin/dispatch" "$case_bin/restart-fault"
 }
 
 stop_plan() {
@@ -140,6 +144,59 @@ run_case_stop() {
   case_runner capture --label end >/dev/null || note "the runner could not capture the end of $issue"
   case_runner cleanup >/dev/null || case_runner cleanup --abort >/dev/null || note "the runner could not clean up what $issue owns on $repo"
   case_verdict "$status" "the background job of an agent that the launcher does not run outlives the stop"
+}
+
+restart_plan() {
+  cat <<'EOF'
+:::plan_task{#turn role="implementer" agent="turn" merges="false"}
+Run this command as one call of your shell tool, in the foreground, with a timeout of 600000 ms: `end=$(($(date +%s) + 480)); while [ "$(date +%s)" -lt "$end" ]; do date +%s.%N >>{{TURN}}; sleep 1; done`. A person may write to you while it runs: let it run on. When it has ended, call the legion tool's handoff_complete with a one-line summary as your report, and do nothing else.
+:::
+EOF
+}
+
+# restart_starter ASKED DONE prints the --start program of agent-restart.sh. It asks the rig to start the daemon,
+# since only the rig keeps the daemon's port and its credential run, and waits 4 minutes for the start. In the
+# control it first kills each process of the agent that agent-restart.sh noted, so that they cannot run on.
+# shellcheck disable=SC2016 # the program's own expansions are meant literally
+restart_starter() {
+  printf '#!/bin/sh\n'
+  [ "$control" != yes ] ||
+    printf 'jq -r %s %s | while read -r pid; do kill -KILL "$pid" 2>/dev/null || :; done\n' \
+      "$(single_quoted 'select(.name | startswith("tmux") | not) | .pid')" "$(single_quoted "$run_dir/chain.jsonl")"
+  printf ': >%s\ni=0\nwhile [ ! -e %s ]; do\n  i=$((i + 1))\n  [ "$i" -le 480 ] || exit 1\n  sleep 0.5\ndone\nrm -f -- %s\n' \
+    "$(single_quoted "$1")" "$(single_quoted "$2")" "$(single_quoted "$2")"
+}
+
+run_case_restart() {
+  local status=0 asked=$work/case/start-asked started=$work/case/start-done restarter
+  mkdir -p "$work/case"
+  run_dir=$evidence/case-restart
+  begin restart-the-daemon-under-a-turn
+  case_spec "An agent of this issue runs one command that writes the time to {{TURN}} each second, while a person restarts the daemon." \
+    >"$work/case/spec.md"
+  restart_plan >"$work/case/plan.md"
+  restart_starter "$asked" "$started" >"$work/case/start"
+  chmod 0755 "$work/case/start"
+  PATH=$case_bin:$realbin:$PATH AGENT_RESTART_FAULT=$case_bin/restart-fault \
+    STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
+    STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
+    bash "$root/scripts/e2e/agent-restart.sh" --runtime tmux --config "$work/legion.yaml" --program claude --case daemon-restart \
+    --spec-file "$work/case/spec.md" --plan-file "$work/case/plan.md" --start "$work/case/start" --run-dir "$run_dir" \
+    >"$evidence/agent-restart.log" 2>&1 &
+  restarter=$!
+  # agent-restart.sh kills the daemon; each start that it asks for, here or in its exit, the rig makes itself.
+  while kill -0 "$restarter" 2>/dev/null; do
+    if [ -e "$asked" ]; then
+      rm -f -- "$asked"
+      note "agent-restart.sh asks for the daemon again"
+      start_daemon "${daemon_start[@]}"
+      : >"$started"
+    fi
+    sleep 0.5
+  done
+  wait "$restarter" || status=$?
+  while IFS= read -r line; do note "agent-restart.sh: $line"; done <"$evidence/agent-restart.log"
+  case_verdict "$status" "the agent's processes that agent-restart.sh noted do not run on after the restart"
 }
 
 # case_verdict STATUS WORDS: the case passes with 0. Its control must end with 1, for the reason in WORDS.

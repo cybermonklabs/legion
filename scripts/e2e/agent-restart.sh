@@ -2,7 +2,8 @@
 # One case of "Legion notices that an agent is stuck" on staging, with a real agent.
 #
 #   agent-restart.sh --program NAME --case CASE --spec-file FILE --run-dir DIR
-#   agent-restart.sh --runtime tmux --config LEGION_YAML --program NAME --case daemon-restart --spec-file FILE --run-dir DIR
+#   agent-restart.sh --runtime tmux --config LEGION_YAML --program NAME --case daemon-restart --spec-file FILE
+#                    [--plan-file PLAN] [--start START] --run-dir DIR
 #   agent-restart.sh --self-test
 #
 # CASE is:
@@ -11,7 +12,10 @@
 #                 implementer, and a minute after the kill the daemon starts again with `legion start`. FILE asks the
 #                 implementer to run, as one tool call with a time limit of at least 480 seconds, `end=$(($(date +%s) +
 #                 480)); while [ "$(date +%s)" -lt "$end" ]; do date +%s.%N >>{{TURN}}; sleep 1; done`, and then to
-#                 report. The script puts a file of its own for {{TURN}}
+#                 report. The script puts a file of its own for {{TURN}}, in FILE and in PLAN. PLAN, when given, is
+#                 the plan of the issue, and its task asks for the command instead of FILE. START, when given, is an
+#                 absolute executable that starts the daemon again, in place of `legion start`, and returns within 5
+#                 minutes; with it the daemon may take its socket from another process (LEGION_LISTEN_FD)
 #   save-failure  the store that keeps the agent's conversation outside its pod refuses each write, first for
 #                 30 seconds and then for 3 minutes, while the agent works. FILE asks for work of 15 minutes or more
 #
@@ -39,7 +43,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
-runtime=pods config='' down='' turn_dir='' port='' before=''
+runtime=pods config='' down='' turn_dir='' port='' before='' start_file='' plan=''
 
 # start_of PID prints the start time of a process that runs, field 22 of /proc/PID/stat, and nothing for one that ended.
 # It and parent_of read with the shell's own read, since a scan calls them for many processes each second.
@@ -192,9 +196,14 @@ writer_chain() {
 }
 
 # again starts the killed daemon as it was started: the legion beside its legiond, with the same arguments,
-# directory and environment, in a session of its own, and writing where it wrote. It is the one place that starts a
-# daemon. Its success says only that the start began: ready says whether a new daemon of the config answers.
+# directory and environment, in a session of its own, and writing where it wrote. With --start it runs that program
+# instead, for 5 minutes at most. It is the one place that starts a daemon. Its success says only that the start
+# began: ready says whether a new daemon of the config answers.
 again() {
+  if [ -n "$start_file" ]; then
+    timeout -k 5 300 "$start_file" >>"$daemon_log" 2>&1 </dev/null
+    return
+  fi
   (cd "$daemon_dir" && exec env -i "${daemon_environ[@]}" setsid -f "$daemon_legion" "${daemon_argv[@]:1}" \
     >>"$daemon_log" 2>&1 </dev/null)
 }
@@ -389,12 +398,19 @@ restart_on_tmux() {
   [[ $port =~ ^[0-9]+$ ]] || unknown "$config names no port, so nobody can ask the daemon whether it answers"
   daemon_of "$config" >/dev/null || unknown "not one legiond of this machine runs with --config $config"
   text=$(cat "$spec")
-  [[ $text == *'{{TURN}}'* ]] || unknown "$spec names no {{TURN}}, so the implementer's command writes nowhere that the script reads"
+  [ -z "$plan" ] || text+=$(cat "$plan")
+  [[ $text == *'{{TURN}}'* ]] || unknown "$spec${plan:+ and $plan} name no {{TURN}}, so the implementer's command writes nowhere that the script reads"
   turn_dir=$(mktemp -d /tmp/agent-restart.XXXXXXXX)
   chmod 1777 "$turn_dir"
   scratch=$(mktemp -d)
+  text=$(cat "$spec")
   printf '%s\n' "${text//'{{TURN}}'/$turn_dir/turn}" >"$scratch/spec.md"
-  runner create --case "agent-restart-$program-$case" --spec-file "$scratch/spec.md" || unknown "the issue was not made"
+  if [ -n "$plan" ]; then
+    text=$(cat "$plan")
+    printf '%s\n' "${text//'{{TURN}}'/$turn_dir/turn}" >"$scratch/plan.md"
+  fi
+  runner create --case "agent-restart-$program-$case" --spec-file "$scratch/spec.md" ${plan:+--plan-file "$scratch/plan.md"} ||
+    unknown "the issue was not made"
   rm -rf -- "$scratch"
   issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
   runner start || unknown "the issue was not started"
@@ -420,11 +436,13 @@ restart_on_tmux() {
     unknown "the arguments, the environment or the directory of the daemon $pid cannot be read"
   fi
   daemon_legion=$(dirname "${daemon_exe% (deleted)}")/legion
-  [ -x "$daemon_legion" ] || unknown "there is no legion beside $daemon_exe to start the daemon again"
-  for each in "${daemon_environ[@]}"; do
-    [[ $each != LEGION_LISTEN_FD=* ]] ||
-      unknown "the daemon took its socket from another process (LEGION_LISTEN_FD), which this script cannot give a new daemon"
-  done
+  if [ -z "$start_file" ]; then
+    [ -x "$daemon_legion" ] || unknown "there is no legion beside $daemon_exe to start the daemon again"
+    for each in "${daemon_environ[@]}"; do
+      [[ $each != LEGION_LISTEN_FD=* ]] ||
+        unknown "the daemon took its socket from another process (LEGION_LISTEN_FD), which this script cannot give a new daemon; name a --start program that can"
+    done
+  fi
   listens "$pid" "$port" ||
     unknown "the daemon $pid holds no socket that listens on port $port, so the script cannot tell a new daemon by its port"
   curl -fsS --max-time 5 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 ||
@@ -606,6 +624,8 @@ while [ $# -gt 0 ]; do
     --program) program=$2; shift 2 ;;
     --case) case=$2; shift 2 ;;
     --spec-file) spec=$2; shift 2 ;;
+    --plan-file) plan=$2; shift 2 ;;
+    --start) start_file=$2; shift 2 ;;
     --run-dir) dir=$2; shift 2 ;;
     *) unknown "argument $1" ;;
   esac
@@ -614,6 +634,9 @@ case $runtime:$case in pods:save-failure | tmux:daemon-restart) ;; *) unknown "c
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
 [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
 [ "$runtime" != tmux ] || [ -r "$config" ] || unknown "--runtime tmux needs --config, the legion.yaml of the daemon of this machine"
+[ -z "$start_file$plan" ] || [ "$runtime:$case" = tmux:daemon-restart ] || unknown "--start and --plan-file belong to the case daemon-restart"
+[ -z "$start_file" ] || [[ $start_file == /* && -x $start_file ]] || unknown "--start names no absolute executable"
+[ -z "$plan" ] || [ -r "$plan" ] || unknown "--plan-file names no file that can be read"
 
 self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT

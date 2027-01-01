@@ -844,7 +844,8 @@ if [ -n "$launcher_case" ]; then
   launcher_programs
 fi
 
-start_daemon LEGION_CLAUDE_PATH="$claude_bin" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" "${launcher_env[@]}"
+daemon_start=(LEGION_CLAUDE_PATH="$claude_bin" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" "${launcher_env[@]}")
+start_daemon "${daemon_start[@]}"
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
 
 
