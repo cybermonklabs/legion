@@ -13,14 +13,22 @@ func editionParts(pairs ...string) []editionPart {
 		id, text, told := strings.Cut(pair, "=")
 		part := editionPart{id: id, nodeType: "stored"}
 		if told {
-			part.text = &text
+			part.text = newPartText(text)
 		}
 		parts = append(parts, part)
 	}
 	return parts
 }
 
-func matchLines(match textEditionsMatch) []string {
+func wholeCut(words string) *wordingCut {
+	return newWordingCut(words, func() (string, error) { return words, nil })
+}
+
+func matchLines(match textEditionsMatch, wordings ...string) []string {
+	bySum := map[string]string{}
+	for _, words := range wordings {
+		bySum[wholeCut(words).sum] = words
+	}
 	lines := make([]string, len(match.rows))
 	for index, row := range match.rows {
 		line := "- "
@@ -33,8 +41,8 @@ func matchLines(match textEditionsMatch) []string {
 		}
 		for _, part := range row.parts {
 			cut := "?"
-			if part.from >= 0 && row.words != nil {
-				cut = string([]rune(*row.words)[part.from:part.to])
+			if words, kept := bySum[row.sum]; part.from >= 0 && kept {
+				cut = string([]rune(words)[part.from:part.to])
 			}
 			line += fmt.Sprintf(" %s:%s=%q", part.id, part.nodeType, cut)
 		}
@@ -322,8 +330,20 @@ func TestTextEditionsMatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			match := matchTextEditions(tc.wordings, tc.editions, tc.created, tc.deleted)
-			if got := matchLines(match); !slices.Equal(got, tc.want) {
+			var cuts []*wordingCut
+			for _, words := range tc.wordings {
+				cuts = append(cuts, wholeCut(words))
+			}
+			kept := tc.wordings
+			var created *wordingCut
+			if tc.created != nil {
+				created, kept = wholeCut(*tc.created), append(slices.Clone(kept), *tc.created)
+			}
+			match, err := matchTextEditions(cuts, tc.editions, created, tc.deleted, func() error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := matchLines(match, kept...); !slices.Equal(got, tc.want) {
 				t.Errorf("the rows are\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(tc.want, "\n\t"))
 			}
 			if got, want := [3]int{match.lost, match.unplaced, match.gaveUp}, [3]int{tc.lost, tc.unplaced, tc.gaveUp}; got != want {

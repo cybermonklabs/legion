@@ -153,6 +153,16 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {literal: seedCommitSHA},
+	"text_editions": {
+		rows: []map[string]string{
+			{"ask_id": "null", "place": "101", "words_in": "'here'", "words": "'seed'", "part_words": "null",
+				"next_part": "null", "words_event": "null", "answered_by": "null", "correction_id": "null", "replaced_by": "null", "replaced_at": "null",
+				"number": "null", "part_ids": "null", "part_types": "null", "part_made": "null", "part_changed": "null", "part_from": "null", "part_to": "null"},
+			{"comment_id": "null", "place": "102", "words_in": "'here'", "words": "null", "part_words": "'{seed}'",
+				"next_part": "null", "words_event": "null", "answered_by": "null", "correction_id": "null", "replaced_by": "null", "replaced_at": "null",
+				"number": "null", "part_ids": "null", "part_types": "null", "part_made": "null", "part_changed": "null", "part_from": "null", "part_to": "null"},
+		},
+	},
 	"workflow_run_reports": {
 		rows: []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
 	},

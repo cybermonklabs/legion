@@ -237,6 +237,50 @@ Where a search items worker of the release before takes that version's queue row
 The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
 
+### Copying the editions of comments and questions
+
+The table `text_editions` holds each wording of a comment or a question in one row, and no answer reads it in this release.
+Triggers on `comment_block_state`, `ask_block_state`, `post_body_history` and `comment_block_texts` copy each new write at its commit.
+The job `text editions copy` of a process with the `worker` role brings over the texts from before the triggers, and then compares both places, once a day again.
+It fills under the lock that a save of the same text takes, so a save waits for at most one batch.
+`DISPATCH_TABLE_COPIES=off` starts neither this job nor another copy of a table, and the triggers go on.
+
+To read where it stands:
+
+- `select copied_at, compared_at, counts from table_copies where copy = 'text_editions'`: when the fill ended, when the last comparison ended that found both places equal, and what that one counted.
+  `compared_at` is empty while the last comparison found a difference or left a text out.
+
+- `select place -> 'fill' -> 'counts' from table_copies where copy = 'text_editions'`: what the fill could not find in the old tables.
+  `gave_up` counts wordings whose parts it could not place within its limit of steps, and `inexact` comments made from a message of which the old tables do not say which wording was the first edition.
+
+- `select why, detail, count(*) from table_copy_open where copy = 'text_editions' group by why, detail`: the texts that the table does not have right yet.
+  `failed` is a text whose trigger met an error, with its code in `detail`, and `to_build` one that the triggers left to the job.
+  The fill also leaves a comment with more than 1 MiB of replaced wordings as `to_build`, because it would hold up the saves of its issue.
+  The job does both again each 30 seconds.
+  It holds the saves of an issue for less than 3 seconds to write one text.
+  One that takes longer stays `to_build`, and the job logs `dispatch: a table copy could not do texts again` with a count per cause and the id of the last one.
+  The cause then reads `57014`, or that the rows took longer than a save may wait.
+  `differs` is a text that the comparison found different, with the columns in `detail`, and the job repairs none of these, because a repair would hide the cause.
+  Correct the cause first, in a migration that sets those rows to `to_build` and empties `compared_at`.
+
+The counts of the comparison name what is no difference and still worth a look:
+
+- `lost`: editions of a comment whose words nobody kept.
+
+- `here`: editions of a question whose words no event has, so that the row keeps them.
+
+- `earlier_event`: editions of a question whose words only an event from before the edition has.
+
+- `parts_without_places`: parts with a text that does not stand in the words of its edition.
+
+- `times_unknown`: earlier editions of whose time the old tables have nothing left.
+
+- `times_of_an_earlier_save`: present wordings whose time is that of an earlier save with the same words.
+
+- `moved_comments`: comments made from a message, whose first edition has no single time.
+
+- `behind` and `open`: texts left out because their index is not up to date, or because they stand in `table_copy_open`.
+
 ### The version pass
 
 Each process with the `worker` role runs the version pass (`versions.Pass`, the job `version pass`, started by `startVersionPass` in `cmd/dispatch/startup_version_pass.go`), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.

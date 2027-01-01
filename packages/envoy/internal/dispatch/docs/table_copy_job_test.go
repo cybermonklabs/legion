@@ -17,28 +17,37 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type probeCopy struct {
 	calls   []string
+	onCall  func()
 	fill    func(ctx context.Context, tx pgx.Tx, place string) (next string, texts int, done bool, err error)
 	again   func(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error
 	compare func(place string) (store.TableCopyCompared, error)
 }
 
+func (c *probeCopy) called(call string) {
+	c.calls = append(c.calls, call)
+	if c.onCall != nil {
+		c.onCall()
+	}
+}
+
 func (c *probeCopy) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (json.RawMessage, int, bool, error) {
-	c.calls = append(c.calls, "fill "+string(place))
+	c.called("fill " + string(place))
 	next, texts, done, err := c.fill(ctx, tx, string(place))
 	return json.RawMessage(next), texts, done, err
 }
 
 func (c *probeCopy) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
-	c.calls = append(c.calls, "again "+item.ID)
+	c.called("again " + item.ID)
 	return c.again(ctx, tx, item)
 }
 
 func (c *probeCopy) Compare(_ context.Context, _ pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
-	c.calls = append(c.calls, "compare "+string(place))
+	c.called("compare " + string(place))
 	return c.compare(string(place))
 }
 
@@ -260,6 +269,72 @@ func TestATableCopyThatCannotRunWaits(t *testing.T) {
 			t.Errorf("the two jobs called %q, want %q", probe.calls, want)
 		}
 		probe.row(`(select string_agg(id::text, ',' order by id) from probe), place ->> 'texts', counts, `+isCompared, `0,1,2 30 {"texts": 30} t`)
+	})
+	t.Run("a save has the lock of the text", func(t *testing.T) {
+		t.Parallel()
+		probe := newTableCopyProbe(t)
+		owner := store.IssueOwner("PROBE-1")
+		holdOwner := func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.HoldOwner(ctx, tx, owner)
+			return err
+		}
+		probe.fill = func(ctx context.Context, tx pgx.Tx, _ string) (string, int, bool, error) {
+			return `"end"`, 1, true, holdOwner(ctx, tx)
+		}
+		probe.again = func(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
+			if err := holdOwner(ctx, tx); err != nil {
+				return err
+			}
+			return store.ClearTableCopyOpen(ctx, tx, "probe", item.Why)
+		}
+		for _, step := range []struct{ name, open, call string }{
+			{"again", `insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', 'c1', 'failed', '23514')`, "again c1"},
+			{"fill", ``, "fill "},
+		} {
+			if step.open != "" {
+				probe.exec(step.open)
+			}
+			probe.calls = nil
+			save, err := probe.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer save.Rollback(context.Background())
+			if err := errors.Join(storetest.LetSitIdle(t.Context(), save), holdOwner(t.Context(), save)); err != nil {
+				t.Fatal(err)
+			}
+			tried := make(chan struct{}, 1)
+			probe.onCall = func() {
+				select {
+				case tried <- struct{}{}:
+				default:
+				}
+			}
+			ended := make(chan error, 1)
+			go func() {
+				_, err := probe.job.step(t.Context())
+				ended <- err
+			}()
+			testwait.Receive(t, "the first try of "+step.name, tried)
+			testwait.Eventually(t, "the row of the copy to be free while "+step.name+" waits", func() bool {
+				return pgx.BeginFunc(t.Context(), probe.database.Pool, func(tx pgx.Tx) error {
+					_, err := store.HoldTableCopy(t.Context(), tx, "probe")
+					return err
+				}) == nil
+			})
+			if err := save.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, step.name+" after the save", ended); err != nil {
+				t.Errorf("%s after the save: %v", step.name, err)
+			}
+			for _, call := range probe.calls {
+				if call != step.call {
+					t.Errorf("a repeat of %s called %q", step.name, call)
+				}
+			}
+		}
+		probe.row(`place ->> 'texts', copied_at is not null, (select count(*) from table_copy_open)`, "1 t 0")
 	})
 	t.Run("the copy has no row", func(t *testing.T) {
 		t.Parallel()

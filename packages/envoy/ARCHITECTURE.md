@@ -711,6 +711,15 @@ The four share one module, which pins their dependency versions, and one image; 
   A row that does not load fails the answers that hold it, and every other answer still counts it.
   All statements of one answer read one snapshot, what the reader may read among them, so a count and its rows agree, and neither the issue nor a row stands under a grant the reader lost before.
 
+- `text_editions` holds each wording of a comment or a question once, with the edition that it was and the parts of that edition, beside the seven tables that hold them today (`comment_blocks`, `comment_block_state`, `comment_block_texts`, the same three of `ask_`, and `post_body_history`), and no answer reads it.
+  It is to replace all seven.
+  The nearest of them, `post_body_history`, cannot take the other wordings, because it has no column for a question, and a build before this one shows each of its rows as a correction of a comment.
+  A part is a pair of places in the words, or a field of a question, so no text of a part is stored twice.
+  Triggers on the old tables make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.
+  The function never guesses: where it cannot tell which words an edition had, it changes no row and leaves the text to the copy's job (`table_copy_open`), and a fault in it refuses no save either.
+  The job finds the edition of each earlier wording of a comment by its parts (`matchTextEditions`), since no old table says it.
+  The comparison (`refs.TextEditions.Compare`) reads the words of each part through its places, as a later reader will, and shares nothing with the function or the job, because it has to find their mistakes.
+
 - Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.
   PostgreSQL applies options before named startup settings; `ISO` preserves the DateOrder then in effect, not a database or role DateOrder applied later or a named DSN DateStyle that setup replaces.
@@ -2143,7 +2152,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  Five steps have no such limit: `check-states`, `delivery-sweep`, `issue-ask-repair`, `edit-notices` and `tester-wait-notices`.
+  Six steps have no such limit: `check-states`, `delivery-sweep`, `issue-ask-repair`, `edit-notices`, `table-copies` and `tester-wait-notices`.
   A stopped step saves nothing and its next try does the same work again, so with a limit an issue with much to write would never be done.
   Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.

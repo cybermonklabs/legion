@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -152,6 +153,9 @@ func (startup *startupState) startStoreLoops() {
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+	})
+	startup.startTableCopy(jobTextEditionsCopy, func() {
+		documentService.RunTableCopy(ctx, refs.TextEditionsCopy, &refs.TextEditions{}, boot.LeaseInterval)
 	})
 	// kept for one release: decisions-step
 	if !boot.MigrateStep && !boot.DecisionsStepHeld() {

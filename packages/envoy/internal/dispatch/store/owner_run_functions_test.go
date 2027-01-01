@@ -66,6 +66,13 @@ var ownerRunFunctions = []string{
 	"search_upkeep_queue_truncate_refused",
 	"search_upkeep_touch_slots",
 	"search_upkeep_truncated",
+	"text_editions_ask_parts",
+	"text_editions_comment_parts",
+	"text_editions_follow",
+	"text_editions_follow_ask",
+	"text_editions_follow_ask_row",
+	"text_editions_follow_comment",
+	"text_editions_follow_comment_row",
 }
 
 var (

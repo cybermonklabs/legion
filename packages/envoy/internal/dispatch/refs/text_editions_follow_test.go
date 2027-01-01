@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestTextEditionsFollowAComment has each state of a comment that text_editions_follow_comment tells
@@ -182,4 +183,44 @@ func TestTextEditionsFollowAQuestion(t *testing.T) {
 		`4 e4 item b1:1/4 b2:1/1 @`+strconv.Itoa(first+5))
 	w.exec(`delete from asks where id = $1`, ask.ID)
 	w.expect("a question that is gone", "ask", ask.ID)
+}
+
+// TestAnErrorOfTextEditionsRefusesNoSave makes the table refuse the second edition of a text.
+func TestAnErrorOfTextEditionsRefusesNoSave(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	var comment string
+	var ask *model.Ask
+	w.save(func(s *editionsSave) { comment = s.post("secret words"); s.index(comment) })
+	w.save(func(s *editionsSave) { ask = s.open("secret question", "a") })
+	w.exec(`alter table text_editions add constraint refuses_two check (number is distinct from 2)`)
+	w.save(func(s *editionsSave) { s.reword(comment, "other secret words"); s.index(comment) })
+	w.save(func(s *editionsSave) { s.rewordAsk(ask, "other secret question", "a") })
+	w.expect("an edit that the table refuses", "comment", comment, `1 e1 item b1:1/1="other secret" @1`, "failed 23514 refuses_two")
+	w.expect("an edit that the table refuses", "ask", ask.ID, `1 e1 item b1:1/1 b2:1/1 @2`, "failed 23514 refuses_two")
+	w.exec(`alter table text_editions drop constraint refuses_two`)
+	w.again()
+	w.expect("the edit done again", "comment", comment, `1 e1 here b1:1/1="secret words" until bob @1`, `2 e2 item b1:1/2="other secret words" @3`)
+	w.expect("the edit done again", "ask", ask.ID, `1 e1 event ask.opened b1:1/1 b2:1/1 @2`, `2 e2 item b1:1/2 b2:1/1 @4`)
+}
+
+// TestAChangeOfKeysAloneWritesNoEdition changes the columns that say who may read a text, and the marks
+// of owed work.
+func TestAChangeOfKeysAloneWritesNoEdition(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	w.owner = store.ArtifactOwner(w.document)
+	w.save(func(s *editionsSave) { s.index(s.post("A")); s.open("Q", "a") })
+	rows := `select e.xmin::text from text_editions e order by e.ctid`
+	before := w.read(rows)
+	w.exec(`update comment_block_state set owed_at = now(), windows_owed_at = now(), project_key = null`)
+	w.exec(`update ask_block_state set owed_at = now(), windows_owed_at = now(), project_key = null`)
+	w.exec(`update comment_block_texts set project_key = null`)
+	if after := w.read(rows); len(before) != 2 || !slices.Equal(before, after) {
+		t.Errorf("a change of keys and marks wrote the rows %q, which were %q", after, before)
+	}
+	w.exec(`update artifacts set project_key = 'EDP' where id = $1`, w.document)
+	if keys := w.read(`select project_key from text_editions`); !slices.Equal(keys, []string{"EDP", "EDP"}) {
+		t.Errorf("after the document moved to EDP the rows have the projects %q", keys)
+	}
 }

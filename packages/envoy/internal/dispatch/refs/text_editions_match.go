@@ -22,9 +22,19 @@ const (
 	partWhiteSpace  = " \t\r\n"
 )
 
+type partText struct {
+	lf, hash string
+	ink      ink
+}
+
+func newPartText(text string) *partText {
+	lf := lineFeeds(text)
+	return &partText{lf: lf, hash: itemblocks.BodySHA256(lf), ink: inkOf(lf)}
+}
+
 type editionPart struct {
 	id, nodeType string
-	text         *string
+	text         *partText
 }
 
 type placedPart struct {
@@ -35,7 +45,7 @@ type placedPart struct {
 type textEditionRow struct {
 	number  int
 	wordsIn string
-	words   *string
+	sum     string
 	wording int
 	parts   []placedPart
 }
@@ -45,11 +55,8 @@ type textEditionsMatch struct {
 	lost, unplaced, gaveUp int
 }
 
-func matchTextEditions(wordings []string, editions [][]editionPart, created *string, deleted bool) textEditionsMatch {
-	m := editionMatcher{deleted: deleted}
-	for _, words := range wordings {
-		m.wordings = append(m.wordings, newWordingCut(words))
-	}
+func matchTextEditions(wordings []*wordingCut, editions [][]editionPart, created *wordingCut, deleted bool, awake func() error) (textEditionsMatch, error) {
+	m := editionMatcher{wordings: wordings, deleted: deleted, awake: awake, gaveUp: map[*wordingCut]bool{}}
 	for _, parts := range editions {
 		m.editions = append(m.editions, newEditionTexts(parts))
 	}
@@ -60,18 +67,22 @@ func matchTextEditions(wordings []string, editions [][]editionPart, created *str
 		numbers = m.numbersByParts()
 	}
 	m.build(numbers, created)
-	return m.match
+	m.match.gaveUp = len(m.gaveUp)
+	return m.match, m.err
 }
 
 type editionMatcher struct {
 	wordings []*wordingCut
 	editions []editionTexts
 	deleted  bool
+	awake    func() error
+	gaveUp   map[*wordingCut]bool
 	match    textEditionsMatch
+	err      error
 }
 
 func (m *editionMatcher) repeated(index int) bool {
-	return index+1 < len(m.wordings) && m.wordings[index].words == m.wordings[index+1].words
+	return index+1 < len(m.wordings) && m.wordings[index].sum == m.wordings[index+1].sum
 }
 
 func (m *editionMatcher) numbersByOrder() []int {
@@ -98,6 +109,7 @@ func (m *editionMatcher) numbersByParts() []int {
 	most := make([][]int, present+1)
 	most[0] = make([]int, earlier+1)
 	for index := range present {
+		m.err = cmp.Or(m.err, m.awake())
 		fits[index], most[index+1] = make([]bool, earlier), make([]int, earlier+1)
 		for number := 1; number <= earlier; number++ {
 			most[index+1][number] = max(most[index][number], most[index+1][number-1])
@@ -124,22 +136,23 @@ func (m *editionMatcher) numbersByParts() []int {
 	return numbers
 }
 
-func (m *editionMatcher) build(numbers []int, created *string) {
+func (m *editionMatcher) build(numbers []int, created *wordingCut) {
 	rows := make([]textEditionRow, 0, len(numbers)+len(m.editions))
-	var after *string
+	var after *wordingCut
 	for index := len(numbers) - 1; index >= 0; index-- {
+		m.err = cmp.Or(m.err, m.awake())
 		cut := m.wordings[index]
-		row := textEditionRow{number: numbers[index], wordsIn: wordsInHere, words: &cut.words, wording: index}
+		row := textEditionRow{number: numbers[index], wordsIn: wordsInHere, sum: cut.sum, wording: index}
 		switch {
 		case index == len(numbers)-1:
 			row.wordsIn = wordsInItem
-		case after != nil && *after == cut.words:
+		case after != nil && after.sum == cut.sum:
 			row.wordsIn = wordsInNext
 		}
 		if row.number > 0 {
 			row.parts, _ = m.place(cut, row.number)
 		}
-		rows, after = append(rows, row), row.words
+		rows, after = append(rows, row), cut
 		if row.number == 0 {
 			continue
 		}
@@ -148,8 +161,9 @@ func (m *editionMatcher) build(numbers []int, created *string) {
 			older = numbers[before]
 		}
 		for number := row.number - 1; number > older; number-- {
-			unkept := m.unkept(number, after, created)
-			rows, after = append(rows, unkept), unkept.words
+			var unkept textEditionRow
+			unkept, after = m.unkept(number, after, created)
+			rows = append(rows, unkept)
 		}
 	}
 	slices.Reverse(rows)
@@ -163,23 +177,23 @@ func (m *editionMatcher) build(numbers []int, created *string) {
 	m.match.rows = rows
 }
 
-func (m *editionMatcher) unkept(number int, after, created *string) textEditionRow {
+func (m *editionMatcher) unkept(number int, after, created *wordingCut) (textEditionRow, *wordingCut) {
 	row := textEditionRow{number: number, wording: -1}
-	if number == 1 && created != nil && (after == nil || *created != *after) {
-		if parts, fit := m.place(newWordingCut(*created), number); fit || m.deleted {
-			row.wordsIn, row.words, row.parts = wordsInEvent, created, parts
-			return row
+	if number == 1 && created != nil && (after == nil || created.sum != after.sum) {
+		if parts, fit := m.place(created, number); fit || m.deleted {
+			row.wordsIn, row.sum, row.parts = wordsInEvent, created.sum, parts
+			return row, created
 		}
 	}
 	if after != nil {
-		parts, fit := m.place(newWordingCut(*after), number)
-		if fit || m.deleted && number == 1 && created != nil && *created == *after {
-			row.wordsIn, row.words, row.parts = wordsInNext, after, parts
-			return row
+		parts, fit := m.place(after, number)
+		if fit || m.deleted && number == 1 && created != nil && created.sum == after.sum {
+			row.wordsIn, row.sum, row.parts = wordsInNext, after.sum, parts
+			return row, after
 		}
 	}
 	row.wordsIn, row.parts = wordsLost, m.editions[number-1].unplaced()
-	return row
+	return row, nil
 }
 
 func (m *editionMatcher) place(cut *wordingCut, number int) ([]placedPart, bool) {
@@ -187,82 +201,103 @@ func (m *editionMatcher) place(cut *wordingCut, number int) ([]placedPart, bool)
 	if m.deleted {
 		return nil, false
 	}
-	spans, gaveUp := edition.spans(cut)
-	if gaveUp && !cut.gaveUp {
-		cut.gaveUp = true
-		m.match.gaveUp++
+	spans := edition.spansOfBlocks(cut)
+	if spans == nil && edition.mayHold(cut) && m.err == nil {
+		words, err := cut.again()
+		if err != nil {
+			m.err = err
+			return nil, false
+		}
+		var gaveUp bool
+		if spans, gaveUp = edition.spansBySearch(words); gaveUp {
+			m.gaveUp[cut] = true
+		}
 	}
 	if spans == nil {
 		return edition.unplaced(), false
 	}
-	return edition.placed(cut, spans, number == len(m.editions)), true
+	return edition.placed(spans, number == len(m.editions)), true
+}
+
+type cutBlock struct {
+	hash, nodeType string
+	from, to       int
 }
 
 type wordingCut struct {
-	words  string
-	lf     string
-	breaks []int
-	blocks []itemblocks.Block
-	texts  map[string]int
-	weight int
-	gaveUp bool
+	sum         string
+	blocks      []cutBlock
+	ink, inside ink
+	again       func() (string, error)
 }
 
-func newWordingCut(words string) *wordingCut {
-	cut := &wordingCut{words: words, lf: lineFeeds(words), blocks: itemblocks.Split(words), texts: map[string]int{}}
-	if len(cut.lf) < len(words) {
-		for from := 0; ; {
-			at := strings.Index(words[from:], "\r\n")
-			if at < 0 {
-				break
-			}
-			cut.breaks = append(cut.breaks, from+at-len(cut.breaks))
-			from += at + len("\r\n")
-		}
+func newWordingCut(words string, again func() (string, error)) *wordingCut {
+	cut := &wordingCut{sum: itemblocks.BodySHA256(words), ink: inkOf(words), again: again}
+	characters, reached := 0, 0
+	for _, block := range itemblocks.Split(words) {
+		characters += utf8.RuneCountInString(words[reached:block.From])
+		placed := cutBlock{hash: block.Hash, nodeType: block.Type, from: characters}
+		characters += utf8.RuneCountInString(words[block.From:block.To])
+		placed.to, reached = characters, block.To
+		cut.blocks = append(cut.blocks, placed)
+		cut.inside = cut.inside.and(inkOf(block.Text))
 	}
-	for index := range cut.blocks {
-		cut.texts[lineFeeds(cut.blocks[index].Text)]++
-	}
-	cut.weight = inkWeight(cut.lf)
 	return cut
-}
-
-func (cut *wordingCut) stored(offset int) int {
-	before, _ := slices.BinarySearch(cut.breaks, offset)
-	return offset + before
 }
 
 func lineFeeds(words string) string { return strings.ReplaceAll(words, "\r\n", "\n") }
 
 func isPartWhiteSpace(sign byte) bool { return strings.IndexByte(partWhiteSpace, sign) >= 0 }
 
-func inkWeight(words string) int {
-	weight := len(words)
-	for _, space := range []byte(partWhiteSpace) {
-		weight -= strings.Count(words, string(space))
+type ink struct {
+	weight int
+	runs   uint64
+}
+
+func (i ink) and(other ink) ink {
+	return ink{weight: i.weight + other.weight, runs: i.runs + other.runs}
+}
+
+func inkOf(words string) ink {
+	const basis, prime = 14695981039346656037, 1099511628211
+	all, run := ink{}, uint64(basis)
+	for index := range len(words) + 1 {
+		if index < len(words) && !isPartWhiteSpace(words[index]) {
+			all.weight++
+			run = (run ^ uint64(words[index])) * prime
+			continue
+		}
+		if run != basis {
+			all.runs += (run ^ run>>32) * prime
+			run = basis
+		}
 	}
-	return weight
+	return all
 }
 
 type editionTexts struct {
 	parts   []editionPart
-	byText  map[string][]int
-	weight  int
+	ink     ink
 	unheard int
 }
 
 func newEditionTexts(parts []editionPart) editionTexts {
-	edition := editionTexts{parts: parts, byText: make(map[string][]int, len(parts))}
-	for index, part := range parts {
+	edition := editionTexts{parts: parts}
+	for _, part := range parts {
 		if part.text == nil {
 			edition.unheard++
 			continue
 		}
-		text := lineFeeds(*part.text)
-		edition.byText[text] = append(edition.byText[text], index)
-		edition.weight += inkWeight(text)
+		edition.ink = edition.ink.and(part.text.ink)
 	}
 	return edition
+}
+
+func (e editionTexts) mayHold(cut *wordingCut) bool {
+	if e.unheard == 0 {
+		return cut.ink == e.ink
+	}
+	return cut.ink.weight > e.ink.weight
 }
 
 type partSpan struct {
@@ -270,59 +305,71 @@ type partSpan struct {
 	nodeType       string
 }
 
-func (e editionTexts) spans(cut *wordingCut) (spans []partSpan, gaveUp bool) {
-	if spans := e.spansOfBlocks(cut); spans != nil {
-		return spans, false
-	}
-	if e.unheard == 0 && cut.weight != e.weight || e.unheard > 0 && cut.weight <= e.weight {
-		return nil, false
-	}
-	search := newPartSearch(cut.lf, e)
-	if !search.from(0, false) {
-		return nil, search.steps > partSearchSteps
-	}
-	taken := make(map[string]int, len(e.byText))
-	spans = make([]partSpan, len(search.found))
-	for index, found := range search.found {
-		text := search.texts[found.text]
-		spans[index] = partSpan{part: e.byText[text][taken[text]], from: cut.stored(found.at), to: cut.stored(found.at + len(text))}
-		taken[text]++
-	}
-	return spans, false
-}
-
 func (e editionTexts) spansOfBlocks(cut *wordingCut) []partSpan {
 	heard := len(e.parts) - e.unheard
-	if e.unheard == 0 && len(cut.blocks) != heard || e.unheard > 0 && len(cut.blocks) <= heard {
+	if e.unheard == 0 && (len(cut.blocks) != heard || cut.inside != e.ink) || e.unheard > 0 && len(cut.blocks) <= heard {
 		return nil
 	}
-	for text, parts := range e.byText {
-		if cut.texts[text] < len(parts) {
-			return nil
+	open := make(map[string][]int, heard)
+	for index, part := range e.parts {
+		if part.text != nil {
+			open[part.text.hash] = append(open[part.text.hash], index)
 		}
 	}
-	taken := make(map[string]int, len(e.byText))
 	spans := make([]partSpan, 0, heard)
 	for _, block := range cut.blocks {
-		text := lineFeeds(block.Text)
-		if parts := e.byText[text]; taken[text] < len(parts) {
-			spans = append(spans, partSpan{part: parts[taken[text]], from: block.From, to: block.To, nodeType: block.Type})
-			taken[text]++
+		if parts := open[block.hash]; len(parts) > 0 {
+			spans = append(spans, partSpan{part: parts[0], from: block.from, to: block.to, nodeType: block.nodeType})
+			open[block.hash] = parts[1:]
 		}
+	}
+	if len(spans) < heard {
+		return nil
 	}
 	return spans
 }
 
-func (e editionTexts) placed(cut *wordingCut, spans []partSpan, present bool) []placedPart {
+func (e editionTexts) spansBySearch(words string) (spans []partSpan, gaveUp bool) {
+	lf := lineFeeds(words)
+	open := make(map[string][]int, len(e.parts))
+	for index, part := range e.parts {
+		if part.text != nil {
+			open[part.text.lf] = append(open[part.text.lf], index)
+		}
+	}
+	search := newPartSearch(lf, open, e.unheard > 0)
+	if !search.from(0, false) {
+		return nil, search.steps > partSearchSteps
+	}
+	spans = make([]partSpan, len(search.found))
+	characters, reached := 0, 0
+	to := func(offset int) int {
+		for ; reached < offset; reached++ {
+			if lf[reached] == '\n' && strings.HasPrefix(words, "\r\n") {
+				characters++
+				words = words[1:]
+			}
+			if utf8.RuneStart(words[0]) {
+				characters++
+			}
+			words = words[1:]
+		}
+		return characters
+	}
+	for index, found := range search.found {
+		text := search.texts[found.text]
+		spans[index] = partSpan{part: open[text][0], from: to(found.at), to: to(found.at + len(text))}
+		open[text] = open[text][1:]
+	}
+	return spans, false
+}
+
+func (e editionTexts) placed(spans []partSpan, present bool) []placedPart {
 	parts := e.unplaced()
 	order := make([]int, 0, len(parts))
-	characters, reached := 0, 0
 	for _, span := range spans {
 		part := &parts[span.part]
-		characters += utf8.RuneCountInString(cut.words[reached:span.from])
-		part.from = characters
-		characters += utf8.RuneCountInString(cut.words[span.from:span.to])
-		part.to, reached = characters, span.to
+		part.from, part.to = span.from, span.to
 		if !present {
 			part.nodeType = cmp.Or(span.nodeType, part.nodeType)
 		}
@@ -369,16 +416,17 @@ type partSearch struct {
 
 type foundPart struct{ text, at int }
 
-func newPartSearch(words string, edition editionTexts) *partSearch {
-	search := &partSearch{words: words, gaps: edition.unheard > 0, open: len(edition.parts) - edition.unheard}
-	for text := range edition.byText {
+func newPartSearch(words string, open map[string][]int, gaps bool) *partSearch {
+	search := &partSearch{words: words, gaps: gaps}
+	for text := range open {
 		search.texts = append(search.texts, text)
 	}
 	slices.SortFunc(search.texts, func(first, second string) int {
 		return cmp.Or(cmp.Compare(len(second), len(first)), cmp.Compare(first, second))
 	})
 	for _, text := range search.texts {
-		search.left = append(search.left, len(edition.byText[text]))
+		search.left = append(search.left, len(open[text]))
+		search.open += len(open[text])
 	}
 	return search
 }

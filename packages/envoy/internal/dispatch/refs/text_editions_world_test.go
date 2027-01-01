@@ -24,15 +24,18 @@ var editionsBegan = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 type editionsWorld struct {
 	t        testing.TB
 	database *store.Store
+	document string
+	owner    store.Owner
 	saves    int
 	events   int
 }
 
 func newEditionsWorld(t testing.TB) *editionsWorld {
 	t.Helper()
-	w := &editionsWorld{t: t, database: storetest.Open(t)}
-	w.exec(`insert into projects (key, name, default_assignee) values ('EDN', 'Editions', 'alice')`)
+	w := &editionsWorld{t: t, database: storetest.Open(t), owner: store.IssueOwner("EDN-1")}
+	w.exec(`insert into projects (key, name, default_assignee) values ('EDN', 'Editions', 'alice'), ('EDP', 'Papers', 'alice')`)
 	w.exec(`insert into issues (key, project_key, number, title, created_by, rank) values ('EDN-1', 'EDN', 1, 'Editions', '{"kind":"user","id":"alice"}', 'U')`)
+	w.document = w.read(`insert into artifacts (project_key, slug, name, kind, created_by) values ('EDN', 'paper', 'Paper', 'doc', '{"kind":"user","id":"alice"}') returning id::text`)[0]
 	return w
 }
 
@@ -68,7 +71,7 @@ func (w *editionsWorld) save(write func(s *editionsSave)) {
 	s := &editionsSave{w: w, at: editionsBegan.Add(time.Duration(w.saves) * time.Second)}
 	if err := pgx.BeginFunc(w.t.Context(), w.database.Pool, func(tx pgx.Tx) error {
 		s.tx = tx
-		if _, err := store.HoldOwner(w.t.Context(), tx, store.IssueOwner("EDN-1")); err != nil {
+		if _, err := store.HoldOwner(w.t.Context(), tx, w.owner); err != nil {
 			return err
 		}
 		write(s)
@@ -109,6 +112,20 @@ func (s *editionsSave) event(kind string, payload any) {
 		s.w.events, kind, string(encoded), s.at)
 }
 
+func (s *editionsSave) issue() *string {
+	if s.w.owner.Kind != store.OwnerIssue {
+		return nil
+	}
+	return &s.w.owner.Key
+}
+
+func (s *editionsSave) document() *string {
+	if s.w.owner.Kind != store.OwnerArtifact {
+		return nil
+	}
+	return &s.w.owner.Key
+}
+
 func (s *editionsSave) index(id string) {
 	s.w.t.Helper()
 	var body string
@@ -123,8 +140,8 @@ func (s *editionsSave) index(id string) {
 func (s *editionsSave) post(body string) string {
 	s.w.t.Helper()
 	var id string
-	if err := s.tx.QueryRow(s.w.t.Context(), `insert into comments (issue_key, author, body, created_at) values ('EDN-1', '{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
-		body, s.at).Scan(&id); err != nil {
+	if err := s.tx.QueryRow(s.w.t.Context(), `insert into comments (issue_key, artifact_id, author, body, created_at) values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $3, $4) returning id::text`,
+		s.issue(), s.document(), body, s.at).Scan(&id); err != nil {
 		s.w.t.Fatal(err)
 	}
 	s.event("comment.created", map[string]any{"id": id, "body": body, "created_at": s.at})
@@ -174,14 +191,13 @@ func askLabels(labels ...string) []model.AskOption {
 
 func (s *editionsSave) open(question string, labels ...string) *model.Ask {
 	s.w.t.Helper()
-	issue := "EDN-1"
-	ask := &model.Ask{IssueKey: &issue, Author: model.Actor{Kind: "user", ID: "alice"}, Question: question, Options: askLabels(labels...), State: "open", CreatedAt: s.at}
+	ask := &model.Ask{IssueKey: s.issue(), ArtifactID: s.document(), Author: model.Actor{Kind: "user", ID: "alice"}, Question: question, Options: askLabels(labels...), State: "open", CreatedAt: s.at}
 	encoded, err := json.Marshal(ask.Options)
 	if err != nil {
 		s.w.t.Fatal(err)
 	}
-	if err := s.tx.QueryRow(s.w.t.Context(), `insert into asks (issue_key, author, question, options, created_at) values ('EDN-1', '{"kind":"user","id":"alice"}', $1, $2, $3) returning id::text`,
-		question, encoded, s.at).Scan(&ask.ID); err != nil {
+	if err := s.tx.QueryRow(s.w.t.Context(), `insert into asks (issue_key, artifact_id, author, question, options, created_at) values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $3, $4, $5) returning id::text`,
+		ask.IssueKey, ask.ArtifactID, question, encoded, s.at).Scan(&ask.ID); err != nil {
 		s.w.t.Fatal(err)
 	}
 	s.indexAsk(ask)
@@ -287,5 +303,46 @@ func (w *editionsWorld) expect(what, kind, id string, want ...string) {
 	w.t.Helper()
 	if got := w.editions(kind, id); !slices.Equal(got, want) {
 		w.t.Fatalf("%s: the editions are\n\t%s\nwant\n\t%s", what, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+	}
+}
+
+func (w *editionsWorld) step(run func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(w.t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+		if _, err := store.HoldTableCopy(w.t.Context(), tx, TextEditionsCopy); err != nil {
+			return err
+		}
+		return run(tx)
+	})
+}
+
+func (w *editionsWorld) fill() (map[string]int, error) {
+	var place json.RawMessage
+	for done := false; !done; {
+		if err := w.step(func(tx pgx.Tx) (err error) {
+			place, _, done, err = (&TextEditions{}).Fill(w.t.Context(), tx, place)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	var end textEditionsFillPlace
+	err := json.Unmarshal(place, &end)
+	return end.Counts, err
+}
+
+func (w *editionsWorld) again() {
+	w.t.Helper()
+	after := store.OpenTableCopyItem{}
+	for found := true; found; {
+		if err := w.step(func(tx pgx.Tx) error {
+			items, err := store.ReadTableCopyOpen(w.t.Context(), tx, TextEditionsCopy, []string{store.TableCopyFailed, store.TableCopyToBuild}, after, 1)
+			if found = len(items) > 0; err != nil || !found {
+				return err
+			}
+			after = items[0]
+			return (&TextEditions{}).Again(w.t.Context(), tx, after)
+		}); err != nil {
+			w.t.Errorf("copy %s %s again: %v", after.Kind, after.ID, err)
+		}
 	}
 }

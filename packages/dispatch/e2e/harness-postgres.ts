@@ -1164,6 +1164,20 @@ export const restampedKeys: readonly {
     sourceKey: "id",
     table: "comment_watermarks",
   },
+  {
+    column: "project_key",
+    on: "ask_id",
+    source: "asks",
+    sourceKey: "id",
+    table: "text_editions",
+  },
+  {
+    column: "project_key",
+    on: "comment_id",
+    source: "comments",
+    sourceKey: "id",
+    table: "text_editions",
+  },
 ];
 
 // How the catalog's reading (readSnapshotCatalog) names the touch an entry stands for, after the

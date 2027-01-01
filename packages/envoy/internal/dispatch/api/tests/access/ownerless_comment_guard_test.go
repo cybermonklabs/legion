@@ -151,7 +151,7 @@ func (thread ownerlessThread) requireFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read table names: %v", err)
 	}
-	ownRecords := []string{"comments", "post_body_history", "comment_blocks", "comment_block_texts", "events"}
+	ownRecords := []string{"comments", "post_body_history", "comment_blocks", "comment_block_texts", "text_editions", "events"}
 	var elsewhere []string
 	for _, table := range tables {
 		alien, args := `true`, []any{ownerlessHead, ownerlessTail, ownerlessReply}
@@ -168,13 +168,13 @@ func (thread ownerlessThread) requireFixture(t *testing.T) {
 		}
 	}
 	if len(elsewhere) > 0 {
-		t.Errorf("rows other than the post's and its reply's own comment rows, edit history, blocks, block texts and events hold a marker of the thread: %v", elsewhere)
+		t.Errorf("rows other than the post's and its reply's own comment rows, edit history, blocks, block texts, editions and events hold a marker of the thread: %v", elsewhere)
 	}
 }
 
 var ownerlessTables = []string{
 	"comments", "comment_blocks", "comment_block_texts", "comment_block_state", "comment_block_refs", "comment_mentions",
-	"comment_deliveries", "delivery_intents", "comment_thread_follows", "post_body_history", "refs",
+	"comment_deliveries", "delivery_intents", "comment_thread_follows", "post_body_history", "refs", "text_editions",
 }
 
 func (thread ownerlessThread) ownerlessRows(t *testing.T) map[string]string {

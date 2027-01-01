@@ -17,7 +17,8 @@
 -- The lists of parts all have the order of the parts. part_made and part_changed are the editions in
 -- which a part was made and got its present text, and part_made is 0 where nobody recorded the first.
 -- part_from and part_to are the places of a comment's part in its words, in characters. They are empty
--- for a part without a recorded text, and always for a question.
+-- for a part without a recorded text, and always for a question. An edition is an integer, as in the
+-- tables that it comes from, and so is each place, since none passes the length of a text.
 --
 -- text_editions_follow makes the rows of one text right again. The triggers of the old tables call it
 -- at the commit (the four migrations text_editions_follow_*), and so does the job that copies the rows
@@ -44,10 +45,13 @@ set local lock_timeout = '500ms';
 create table public.text_editions (
   comment_id uuid,
   ask_id uuid,
+  -- squawk-ignore prefer-bigint-over-int
   place integer not null check (place > 0),
+  -- squawk-ignore prefer-bigint-over-int
   number integer check (number > 0),
   at timestamptz,
   text_sha256 text,
+  -- squawk-ignore prefer-bigint-over-int
   next_part integer,
   words_in text not null check (words_in in ('item', 'next', 'here', 'event', 'lost')),
   words text,
@@ -59,9 +63,13 @@ create table public.text_editions (
   replaced_at timestamptz,
   part_ids text[],
   part_types text[],
+  -- squawk-ignore prefer-bigint-over-int
   part_made integer[],
+  -- squawk-ignore prefer-bigint-over-int
   part_changed integer[],
+  -- squawk-ignore prefer-bigint-over-int
   part_from integer[],
+  -- squawk-ignore prefer-bigint-over-int
   part_to integer[],
   project_key text,
   constraint text_editions_one_text check (num_nonnulls(comment_id, ask_id) = 1),
@@ -212,19 +220,16 @@ begin
   end if;
 
   select * into present from public.text_editions e where e.comment_id = of_comment and e.words_in = 'item' for update;
+  if present.place is null and state.revision > 1 or present.number not in (state.revision, state.revision - 1) then
+    return 'revision';
+  end if;
   select coalesce(array_agg(h.id order by h.edited_at, h.id), '{}'), array_agg(public.text_edition_sum(h.body) order by h.edited_at, h.id)
     into fresh_ids, fresh_sums
     from public.post_body_history h where h.comment_id = of_comment and h.id > last_correction;
   fresh := cardinality(fresh_ids);
   if present.place is null then
-    if state.revision > 1 then
-      return 'revision';
-    end if;
     closes := false;
   else
-    if present.number not in (state.revision, state.revision - 1) then
-      return 'revision';
-    end if;
     closes := present.number < state.revision;
     if present.text_sha256 <> coalesce(fresh_sums[1], state.body_sha256) then
       return case when fresh = 0 then 'body_sha256' else 'correction_id' end;
