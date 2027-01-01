@@ -11,6 +11,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # keep
 DISPATCH_DB = [
+    "TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder",
     "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
     "TestTheReadLimitsPreflightPassesOnARealDispatch",
     "TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs",
@@ -309,7 +310,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_measurements_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "mentions_test.go",
         "metrics_test.go",
@@ -511,6 +512,7 @@ go_test(
         "routecost_test.go",
         "run_test.go",
         "seed_asks_test.go",
+        "seed_routes_test.go",
         "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
@@ -859,7 +861,7 @@ go_test_part(
 # keep
 go_test(
     name = "loadtest_ref_seed_test",
-    size = "medium",
+    size = "small",
     srcs = ["ref_seed_cases_test.go"],
     embed = [":loadtest_lib"],
 )
@@ -980,6 +982,25 @@ tool_harness_test(
     tools = [
         "go_sdk",
         "go_stdlib",
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "lint_counts_test",
+    size = "small",
+    src = "job/lint-counts.test.sh",
+    data = [
+        "job/issue-list-run.sh",
+        "//:.golangci.yml",
+        "//tools/quality/internal/tools:golangci.go",
+    ],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+        "golangci_lint",
         "jq",
     ],
 )
@@ -1129,7 +1150,7 @@ tool_harness_test(
 # keep
 go_test(
     name = "loadtest_pacing_test",
-    size = "medium",
+    size = "small",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
 )
@@ -1196,7 +1217,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_restart_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "restart_test.go",
         "restartreport_test.go",

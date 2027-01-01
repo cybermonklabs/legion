@@ -339,15 +339,22 @@ async function tellStop(
   if (isWithdrawn) await host.save(identity, told ?? notKnown(sessionId, person));
 }
 
+export type UntoldWithdrawals = (() => Promise<void>) & { readonly untold: () => boolean };
+
 function tellInTurn(
   host: UntoldWithdrawalsHost,
-  untold: () => Promise<readonly UntoldStop[]>,
+  saved: readonly UntoldStop[],
+  read: () => Promise<readonly UntoldStop[] | undefined>,
   noticeOf: (stop: UntoldStop, body: string, isRetried: boolean) => string
-): () => Promise<void> {
+): UntoldWithdrawals {
   const ended = new Set<string>();
+  let open = saved;
   let running: Promise<void> | undefined;
   const tellAll = async (): Promise<void> => {
-    for (const stop of await untold()) {
+    const found = await read();
+    if (found === undefined) return;
+    open = found;
+    for (const stop of open) {
       if (ended.has(stop.key)) continue;
       try {
         await tellStop(host, stop, (body, isRetried) => noticeOf(stop, body, isRetried));
@@ -360,12 +367,13 @@ function tellInTurn(
       }
     }
   };
-  return () => {
+  const tell = (): Promise<void> => {
     running ??= tellAll().finally(() => {
       running = undefined;
     });
     return running;
   };
+  return Object.assign(tell, { untold: () => open.some(({ key }) => !ended.has(key)) });
 }
 
 const withdrawalNotice = (host: UntoldWithdrawalsHost, body: string, isRetried: boolean): string =>
@@ -375,11 +383,12 @@ export function untoldWithdrawals(
   view: RecordView,
   now: number,
   host: UntoldWithdrawalsHost
-): () => Promise<void> {
-  const untold = savedStops(view, now, ({ isWithdrawn }) => isWithdrawn);
+): UntoldWithdrawals {
+  const saved = savedStops(view, now, ({ isWithdrawn }) => isWithdrawn);
   return tellInTurn(
     host,
-    async () => untold,
+    saved,
+    async () => saved,
     (_stop, body, isRetried) => withdrawalNotice(host, body, isRetried)
   );
 }
@@ -391,15 +400,15 @@ export interface UntoldStopsHost extends UntoldWithdrawalsHost {
   readonly notKnown: string;
 }
 
-export function untoldStops(host: UntoldStopsHost): () => Promise<void> {
+export function untoldStops(host: UntoldStopsHost): UntoldWithdrawals {
   const openedAt = host.now();
   const isUntold = ({ isWithdrawn, recordedAt, person }: Omit<UntoldStop, "key">): boolean =>
     !isWithdrawn || recordedAt < openedAt || host.wasUnnamed(person);
-  const untold = async (): Promise<readonly UntoldStop[]> => {
+  const read = async (): Promise<readonly UntoldStop[] | undefined> => {
     const view = await host.view().catch(() => undefined);
-    return view === undefined ? [] : savedStops(view, host.now(), isUntold);
+    return view === undefined ? undefined : savedStops(view, host.now(), isUntold);
   };
-  return tellInTurn(host, untold, ({ isWithdrawn }, body, isRetried) =>
+  return tellInTurn(host, [], read, ({ isWithdrawn }, body, isRetried) =>
     isWithdrawn ? withdrawalNotice(host, body, isRetried) : host.notKnown
   );
 }
