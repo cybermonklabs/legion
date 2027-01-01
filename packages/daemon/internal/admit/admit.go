@@ -1103,9 +1103,6 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
 		return summaryAwaitingReopen, nil
 	}
-	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
-		return summaryApplied, fmt.Errorf("the admission listing of %s now needs retained tree settlement", summary.Key)
-	}
 	if stored == nil {
 		stale, err := a.unrecordedSummaryStale(ctx, tx, summary)
 		if err != nil {
@@ -1114,6 +1111,9 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		if stale {
 			return summaryStale, nil
 		}
+	}
+	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
+		return summaryApplied, fmt.Errorf("the admission listing of %s now needs retained tree settlement", summary.Key)
 	}
 	outcome := summaryApplied
 	if hold && len(summary.ReopenedAncestors) != 0 {
@@ -1152,7 +1152,10 @@ func listedMemberReopen(stored record.Issue, summary intake.DispatchIssue) bool 
 const reopenedMemberWaitLine = "admission: a member Dispatch's parent-status rule reopened waits for the re-admission of its tree's root; a later read of the member re-enters it"
 
 func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bool {
-	if stored == nil || stored.Outdates(record.ReadSeq, summary.Seq) {
+	if stored == nil {
+		return len(summary.ReopenedAncestors) != 0
+	}
+	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return false
 	}
 	return len(summary.ReopenedAncestors) != 0 || stored.Status != summary.Status || stored.RepoChange != nil ||
@@ -1231,10 +1234,10 @@ func (a *Admission) ApplyReopenedAncestors(ctx context.Context, tx pgx.Tx, child
 		return nil
 	}
 	stored, err := a.store.Issue(ctx, tx, child.Key)
-	if err != nil || stored == nil {
+	if err != nil {
 		return err
 	}
-	if !stored.Behind(child.Seq) || stored.StoppedBy != "" || intake.ParentKey(stored.Parent) != child.Parent {
+	if stored != nil && !stored.Behind(child.Seq) {
 		return nil
 	}
 	for _, fact := range child.ReopenedAncestors {
@@ -1242,7 +1245,7 @@ func (a *Admission) ApplyReopenedAncestors(ctx context.Context, tx pgx.Tx, child
 		if err != nil {
 			return err
 		}
-		if ancestor == nil || ancestor.Project != a.project || ancestor.Tree != stored.Tree ||
+		if ancestor == nil || ancestor.Project != a.project ||
 			!listedAncestorReopen(*ancestor, fact) && !listedMemberReopen(*ancestor, fact) {
 			continue
 		}
@@ -1254,6 +1257,12 @@ func (a *Admission) ApplyReopenedAncestors(ctx context.Context, tx pgx.Tx, child
 }
 
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
+	if stored != nil && stored.Outdates(record.ReadSeq, summary.Seq) {
+		return nil
+	}
+	if err := a.ApplyReopenedAncestors(ctx, tx, summary); err != nil {
+		return err
+	}
 	handed := summary.HandedOver
 	if stored == nil {
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
@@ -1278,12 +1287,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 		return a.putNewRoot(ctx, tx, summary, false)
-	}
-	if stored.Outdates(record.ReadSeq, summary.Seq) {
-		return nil
-	}
-	if err := a.ApplyReopenedAncestors(ctx, tx, summary); err != nil {
-		return err
 	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err

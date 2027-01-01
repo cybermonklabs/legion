@@ -2101,6 +2101,12 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 type ancestry map[string]string
 
 func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, parent string) ([]string, error) {
+	return dispatchChain(ctx, walk, key, parent, w.dispatch.IssueRow)
+}
+
+func dispatchChain(ctx context.Context, walk ancestry, key, parent string,
+	readRow func(context.Context, string) (dispatch.Issue, error),
+) ([]string, error) {
 	project := claim.ProjectOfKey(key)
 	var chain []string
 	for ancestor := parent; ancestor != "" && ancestor != key && !slices.Contains(chain, ancestor); {
@@ -2110,7 +2116,7 @@ func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, paren
 		chain = append(chain, ancestor)
 		next, ok := walk[ancestor]
 		if !ok {
-			shown, err := w.dispatch.IssueRow(ctx, ancestor)
+			shown, err := readRow(ctx, ancestor)
 			if err != nil {
 				return nil, fmt.Errorf("read %s from Dispatch, an ancestor of %s: %w", ancestor, key, err)
 			}
