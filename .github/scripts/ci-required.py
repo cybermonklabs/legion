@@ -421,8 +421,18 @@ def workspace_manifest(paths):
     return 'go.mod' if root_module(paths) else 'go.work'
 
 
+def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
+    """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
+    change has an input of the graph and does not already select each package whose tests the graph serves."""
+    graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
+    return DISPATCH_WEB in old_tree and bool(dispatch_inputs) and not graphed <= changed
+
+
 def owners(base, head):
-    return changed_inputs(base, head)[:5]
+    """The changed packages before and after, the changed vetted modules, the vetted trees, the head's paths, and
+    whether a required selection reads the graph of the small tests of packages/dispatch."""
+    before, packages, modules, native, paths, old_tree, *_, dispatch_inputs, _ = changed_inputs(base, head)
+    return before, packages, modules, native, paths, reads_dispatch_graph(before | packages, old_tree, dispatch_inputs)
 
 
 def within(package, tree):
@@ -1031,8 +1041,7 @@ def select(base, head, mode='required'):
         document_readers = API_DOCUMENT_READERS if documents_changed else {}
         related = related_targets(changed, new_tree, script_tests) | labels_in(document_readers, new_tree)
         compared = related_targets(changed, old_tree, script_tests) | labels_in(document_readers, old_tree)
-        graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
-        if DISPATCH_WEB in old_tree and dispatch_inputs and not graphed <= changed:
+        if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base)
             # The base's table cannot be fixed by the pull request that runs it, so a row that the graph does not
             # hold selects each test that the graph would serve and fails .github/workflows/dispatch-graph.yaml on

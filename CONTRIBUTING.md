@@ -62,10 +62,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
 
 - A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
-  Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
+  Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner when their plan has no parts.
+  When it has parts, `ci` stops and says to set the repository variable `LEGION_BUILD_SERVICE` to `off` and rerun all jobs: a job's `if` cannot read a secret, so only that variable makes `prepare-packages` plan such a pull request.
   A rerun of all jobs then tests the head merged into the target branch's current tip, on the same terms as below; `ci`'s log names the merge.
 
-- On a pull request from a fork or from Dependabot, which gets no build service secret, `prepare-packages` divides some large selections among `package-part` jobs.
+- On a pull request from a fork or from Dependabot, which gets no build service secret, and on a pull request without the secret while `LEGION_BUILD_SERVICE` is `off`, `prepare-packages` divides some large selections among `package-part` jobs.
+  The plan cannot read Bazel's graph, so when the selector reads the graph of `packages/dispatch` for a change outside that package, the plan adds the parts `graph-layout` and `graph-web`: they take the layout and dashboard end-to-end tests of `packages/dispatch` that the graph selects, and its other selected tests, which would otherwise all run in one job.
   The required `ci` job checks their results against its own selection of the same merge.
   The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.

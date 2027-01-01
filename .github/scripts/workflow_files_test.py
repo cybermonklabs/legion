@@ -168,6 +168,13 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertEqual({"contents": "read"}, prepare["permissions"])
         for job in (worker, ci):
             self.assertEqual("${{ needs.prepare-packages.outputs.build-service }}", job["env"]["LEGION_RUN_BUILD_SERVICE"])
+        # The plan divides the tests only without the build service, so it reads the switch that it gives the jobs.
+        plan, = [step for step in prepare["steps"] if step.get("id") == "plan"]
+        for secret in secrets:
+            with self.subTest(plan_secret=secret):
+                context = {"secrets": {"BUILD_SERVICE": secret}, "env": {}}
+                self.assertIs(bool(secret), workflow_value(plan["env"]["LEGION_RUN_BUILD_SERVICE"], context))
+                self.assertIs(bool(secret), workflow_value(prepare["outputs"]["build-service"], context))
         signs_in = []
         for job in (worker, ci):
             for step in job["steps"]:
