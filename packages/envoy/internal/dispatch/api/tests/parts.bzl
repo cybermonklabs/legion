@@ -35,7 +35,6 @@ API_DATA = [
     "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
-    "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
@@ -760,13 +759,13 @@ _PARTS = {
         tags = _ALONE,
     ),
 } | {
-    "sight_walk_%d_test" % part: _part(
-        ["sight_walk_%d" % part],
+    group + "_test": _part(
+        [group],
         check = _SKIPS_CHECK,
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["sight_walk_%d" % part for part in range(1, 13)]
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
@@ -815,7 +814,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
+def _declare(name, part, pattern, plain, long, capped, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -870,7 +869,6 @@ def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
             plain,
             name in long_parts,
             name in capped_parts,
-            groups,
             part_tools.get(name, []),
         )
         declared.append(name)

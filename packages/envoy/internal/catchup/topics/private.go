@@ -20,7 +20,8 @@ const PrivateFor = 60 * time.Second
 
 const readFor = 5 * time.Second
 
-// Private holds the last reading of the private projects. It counts only on the connection that made it.
+// Private holds the last reading of the private projects. It counts only on the connection that made it, the one to the
+// servers of the log. A loss of the other storage connection says nothing about it.
 type Private struct {
 	clock  clock.Clock
 	logger *slog.Logger
@@ -45,15 +46,15 @@ func NewPrivate(c clock.Clock, logger *slog.Logger) *Private {
 }
 
 // List returns the last reading of the private projects, or a new one if that is older than PrivateFor or of another
-// connection. Calls that come together share one reading. It has 5 seconds, so that it outlives one lost answer, which
-// stores waits two seconds for. An unread list has the state visible.ListUnread. One without its key synced has
-// visible.ListPartial, and so has one where the stored header of synced or of a delete does not show that Dispatch
-// wrote it. Neither is held for the next call.
+// connection. Calls that come together share one reading, which takes the places of stores.PrivateRead and of no call.
+// It has 5 seconds, so that it outlives one lost answer, which stores waits two seconds for. An unread list has the
+// state visible.ListUnread. One without its key synced has visible.ListPartial, and so has one where the stored header
+// of synced or of a delete does not show that Dispatch wrote it. Neither is held for the next call.
 //
 // List waits for at most half of the time that ctx has left, so that a store that does not answer holds up only the
 // topics that need it, and not the whole call.
-func (p *Private) List(ctx context.Context, conn *nats.Conn, store *stores.Store) visible.PrivateList {
-	r := p.reading(ctx, conn, store)
+func (p *Private) List(ctx context.Context, conns stores.Conns, store *stores.Store) visible.PrivateList {
+	r := p.reading(ctx, conns.Log, store)
 	select {
 	case <-r.ended:
 		return r.list
@@ -78,7 +79,7 @@ func (p *Private) reading(ctx context.Context, conn *nats.Conn, store *stores.St
 	defer p.mu.Unlock()
 	if p.last == nil || !p.last.counts(conn, reconnects, now) {
 		p.last = &reading{conn: conn, reconnects: reconnects, began: now, ended: make(chan struct{})}
-		go p.read(context.WithoutCancel(ctx), p.last, store)
+		go p.read(context.WithoutCancel(ctx), p.last, store.For(stores.PrivateRead))
 	}
 	return p.last
 }
