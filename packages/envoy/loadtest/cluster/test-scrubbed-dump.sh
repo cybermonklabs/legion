@@ -132,14 +132,14 @@ scrubbed_order_checks() {
   grep -A12 '^prepare-m1-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy -target cloudsql .* -image-migrated -after-copy-fill search_items -multiple 1 -private-projects none -out /work/copy-m1 -copy-id $id -public-projects /work/copy-m1/public-projects.json -title-check-accept comments\.body( sh)?$" &&
     [ "$(grep '^prepare-m1-multiply ' "$starts")" = "prepare-m1-multiply sh -c DSN_HOST=10.9.8.11" ] ||
     fail "$what: the clone's second run is not one at multiple 1 of the copy $id on the clone's address, into a directory of its own: $(grep -A12 '^prepare-m1-multiply ' "$starts")"
-  grep -A12 '^prepare-m1-fills ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1( sh)?$" || fail "$what: the clone's search fill is not of the copy $id: $(grep -A12 '^prepare-m1-fills ' "$starts")"
+  grep -A12 '^prepare-m1-fills ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -public-projects /work/copy-m1/public-projects.json -copy-id $id -out /work/copy-m1( sh)?$" || fail "$what: the clone's search fill is not of the copy $id: $(grep -A12 '^prepare-m1-fills ' "$starts")"
   grep -A12 '^prepare-m1-word-scores ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1 -check-word-scores( sh)?$" || fail "$what: the words of the clone's keyword indexes are not checked, or not of the copy $id: $(grep -A12 '^prepare-m1-word-scores ' "$starts")"
   [ "$(grep -cE 'prepare: keyword-index-start.sql \(row-reach(-m1)?\), the order of the rows in the new indexes: search_items: 900 blocks\. .*: no; search_items_bm25 no sign; ERROR: canceling statement due to statement timeout$' "$tmp/out")" = 2 ] ||
     fail "$what: prepare does not report the order of the rows on the copy and on the clone: $(grep -F keyword-index-start "$tmp/out")"
   [ "$(sed -n '/- name: DSN_HOST/{n;s/.*value: "\(.*\)"/\1/p}' "$fake/row-reach-m1.yaml")" = 10.9.8.11 ] || fail "$what: the clone's row-reach.sql did not read the clone"
   grep -A12 '^copy-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy .* -multiple 10 -max-multiple 490 -private-projects none -out /work/copy -copy-id $id -public-projects /work/public-projects.json -title-check-accept comments\.body( sh)?$" ||
     fail "$what: the main copy's second run is not one at multiple 10 of the copy $id: $(grep -A12 '^copy-multiply ' "$starts")"
-  grep -A12 '^copy-fills ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy( sh)?$" || fail "$what: the main copy's search fill is not of the copy $id"
+  grep -A12 '^copy-fills ' "$starts" | grep -qE -- " -public-projects /work/public-projects.json -copy-id $id -out /work/copy( sh)?$" || fail "$what: the main copy's search fill is not of the copy $id, or has no list of the public projects"
   [ "$(grep -cE 'copy: the build of the index search_items_bm25 ended "loading tuples" at 2027-01-09T12:44:00Z, after 44m0s$' "$tmp/out")" = 1 ] ||
     fail "$what: prepare does not say once when the large index's build had loaded its tuples: $(grep -F 'loading tuples' "$tmp/out")"
   grep -A12 '^copy-word-scores ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy -check-word-scores( sh)?$" || fail "$what: the words of the main copy's keyword indexes are not checked, or not of the copy $id"
@@ -188,6 +188,11 @@ jq -e --arg s "$old_snapshot" '.search_items_before_multiply == null and .snapsh
   fail "prepare.json does not hold the first dump's time, or holds a count that nobody made: $(jq -c '{search_items_before_multiply, snapshot}' "$prep_json")"
 grep -qF 'prepare: the migrate step applied to the copy after its scrub: 20261230090000 made_up; loadgen copy refuses it' "$tmp/out" ||
   fail "prepare does not say which migration it applied after the scrub: $(grep -F 'migrate step' "$tmp/out")"
+jq -e '.search_items_filled == {
+    copy: {rows: {issue: 12, document: 24, comment: 36, ask: 48, message: 60}, projects: {outside_public_projects: 0, of_replaced_projects: 30, without_project: 20}},
+    clone: {rows: {issue: 1, document: 2, comment: 3, ask: 4, message: 5}, projects: {outside_public_projects: 0, of_replaced_projects: 3, without_project: 2}}}' "$prep_json" >/dev/null &&
+  grep -qF '"projects":{"outside_public_projects":0,"of_replaced_projects":30,"without_project":20}' "$tmp/out" && grep -qF 'search_items on the 1x clone is filled: {"rows":{"issue":1,' "$tmp/out" ||
+  fail "prepare does not give the filled rows of the copy and of its clone: $(jq -c .search_items_filled "$prep_json")"
 jq -e '.migrations_after_scrub == [{version: 20261230090000, name: "made_up"}]' "$prep_json" >/dev/null ||
   fail "prepare.json does not name the migration applied after the scrub: $(jq -c .migrations_after_scrub "$prep_json")"
 pass "prepare --dump-claim goes on with a scrubbed copy under the copy id that its database holds: no scrub and no count, the second run on the clone and on the main copy, the first dump's time in prepare.json, and in it and in the log the migration that the migrate step applied after the scrub"

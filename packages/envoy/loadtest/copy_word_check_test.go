@@ -290,3 +290,42 @@ func TestTheScoreCheckWantsCleanLinesOfEachIndex(t *testing.T) {
 		t.Errorf("the check logs its words:\n%s", &said)
 	}
 }
+
+// TestTheFillRefusesARowOfAProjectThatIsNotPublic fills one copy with its project on the list and one without.
+func TestTheFillRefusesARowOfAProjectThatIsNotPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fill := func(key string) (*store.Store, string, error) {
+		t.Helper()
+		db, out := openWordCheckFixture(t), t.TempDir()
+		list := filepath.Join(out, "public-projects.json")
+		// The fill of a large copy begins more than a day after the list was read.
+		raw := fmt.Sprintf(`{"read_at": %q, "public_projects": [%q]}`, time.Now().Add(-30*time.Hour).UTC().Format(time.RFC3339), key)
+		if err := os.WriteFile(list, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return db, out, runCopySearchFill(ctx, db, copyOptions{CopyID: "fixture", PublicProjects: list}, out)
+	}
+	db, out, err := fill("FILL")
+	if err != nil {
+		t.Fatalf("the fill of a copy whose project is public: %v", err)
+	}
+	var rows, without int64
+	if err := db.Pool.QueryRow(ctx, `select count(project_key), count(*) - count(project_key) from public.search_items`).Scan(&rows, &without); err != nil || rows == 0 {
+		t.Fatalf("the filled copy holds %d rows with a project, %v; want some", rows, err)
+	}
+	var record copySearchFillRecord
+	if raw, err := os.ReadFile(filepath.Join(out, "copy-fills.json")); err != nil || json.Unmarshal(raw, &record) != nil || record.Projects == nil || *record.Projects != (copySearchProjects{Without: without}) {
+		t.Errorf("copy-fills.json counts the rows by project as %+v, %v; want none outside and %d without one", record.Projects, err, without)
+	}
+	if got, err := countCopySearchProjects(ctx, db.Pool, []string{"ELSE"}, []string{"FILL"}); err != nil || got != (copySearchProjects{Replaced: rows, Without: without}) {
+		t.Errorf("a project under a key that the scrub made up is counted as %+v, %v; want its %d rows apart", got, err, rows)
+	}
+	_, out, err = fill("ELSE")
+	if want := fmt.Sprintf("rows of search_items whose project is not public in production: %d;", rows); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "FILL") {
+		t.Errorf("the fill of a copy whose project is not on the list ended with %v, want %q and no key", err, want)
+	}
+	if _, err := os.Stat(filepath.Join(out, "copy-fills.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused fill left a copy-fills.json: %v", err)
+	}
+}

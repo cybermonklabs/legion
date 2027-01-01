@@ -1118,7 +1118,9 @@
 #       search_items by kind, the live items that ought to have one and those still queued
 #       (prepare.json's search_items_before_multiply, which says so where the server is older than
 #       the table). Counts that differ stop nothing, since the copy's search_items is written anew;
-#       prepare stops only where search_items holds a kind that the copy does not fill. Then
+#       prepare stops only where search_items holds a kind that the copy does not fill. After the
+#       fill, prepare.json's search_items_filled gives the copy's and the clone's rows by kind and by
+#       whether their project is public in production. Then
 #       every meaning graph its pass built, each HNSW index
 #       on a partition of meaning_vectors, is dropped, the list, its query and each
 #       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); the tool's clone of the
@@ -5950,10 +5952,13 @@ copy_multiply_script() {
   copy_script "$1" dispatch "" "${tail% }"
 }
 
+# What a fill's record says of its rows, in numbers alone.
+COPY_FILL_COUNTS='{rows: .actual, projects: .projects}'
+
 # copy_fills_script MARKER OUT [FLAGS]
 copy_fills_script() {
   local script
-  script=$(copy_script "$1" dispatch "" "-copy-id $COPY_ID -out $2${3:-}")
+  script=$(copy_script "$1" dispatch "" "$PUBLIC_PROJECTS_FLAG-copy-id $COPY_ID -out $2${3:-}")
   printf '%s\n' "${script/\/work\/loadgen copy //work/loadgen copy-fills }"
 }
 
@@ -5983,7 +5988,7 @@ copy_fill_counts_check() {
     die "copy: copy-fills.json does not prove matching counts for copy $COPY_ID: $differences; no server was started"
   printf '%s\n' "$record" >"$RUN_DIR/copy-fills.json" ||
     die "copy: writing the explicit search_items fill counts failed"
-  note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c .actual <<<"$record")"
+  note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c "$COPY_FILL_COUNTS" <<<"$record")"
 }
 
 COPY_SETS_LATE_HOURS=30 COPY_SETS_POLL_SECONDS=300

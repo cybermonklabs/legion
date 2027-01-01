@@ -1771,10 +1771,14 @@ case $verb in
       "cat /work/copy/copy.json") [ -z "${FAKE_REAL_PLAN:-}" ] || exec cat -- "$FAKE_DIR/runner/work/copy/copy.json"
         jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" --arg f "${FAKE_COPY_FILE_SEARCH:-}" \
           '{schema: 1, multiple: $m, source: {kind: $k}} + (if $f == "" then {} else {file_search: $f} end)' ;;
+      "cat /work/copy-m1/copy-fills.json")
+        echo '{"actual": {"issue": 1, "document": 2, "comment": 3, "ask": 4, "message": 5}, "projects": {"outside_public_projects": 0, "of_replaced_projects": 3, "without_project": 2}}'
+        ;;
       "cat /work/copy/copy-fills.json")
         [ "${FAKE_COPY_FILLS:-}" != missing ] || exit 1
         jq -cn --arg id "$(grep -oE -- ' -copy-id [^ ]+' "$FAKE_DIR/runner-starts" | tail -n1 | cut -d' ' -f3)" --arg bad "${FAKE_COPY_FILLS:-}" '
-          {copy_id: $id, fill: "search_items", expected: {issue: 12, document: 24, comment: 36, ask: 48, message: 60}}
+          {copy_id: $id, fill: "search_items", expected: {issue: 12, document: 24, comment: 36, ask: 48, message: 60},
+            projects: {outside_public_projects: 0, of_replaced_projects: 30, without_project: 20}}
           | .actual = .expected
           | if $bad == "mismatch" then .actual.issue = 11
             elif $bad == "kind-missing" then del(.actual.message) else . end'
