@@ -46,6 +46,7 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",

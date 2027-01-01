@@ -157,6 +157,9 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 func TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn(t *testing.T) {
 	t.Parallel()
 	database, issue := openTestStore(t), turnIssues(1)[0]
+	if _, err := database.Pool.Exec(turnBackground(t), `create table checked_writes (id int)`); err != nil {
+		t.Fatalf("make the table of the checked write: %v", err)
+	}
 	process := newTurnProcess(t, database, "write-checked", defaultTurnLimits)
 	release := holdOutside(t, database, issue)
 	first := process.start(turnBackground(t), "the write at the lock", lockEach(issue))
@@ -174,7 +177,13 @@ func TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn(t *testing.T) {
 		t.Fatalf("a write that its check refuses got %v while its issue is busy, want the refusal at once", err)
 	}
 	checks.Store(0)
-	write := process.start(checked(nil), "the checked write", lockEach(issue))
+	write := process.start(checked(nil), "the checked write", func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockOwner(ctx, tx, issue); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into checked_writes values (1)`)
+		return err
+	})
 	process.awaitCounts("the checked write behind it", turnCounts{inLine: 1, inMemory: 1})
 	release()
 	for _, each := range []struct {
@@ -213,7 +222,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select 1`).Scan(&one); err != nil || one != 1 {
 			t.Errorf("the check could not use the pool before acquisition: %d, %v", one, err)
 		}
-		independent := WithoutBeforeCommit(ctx)
+		independent := AsideFromRequest(ctx)
 		tx, err := database.Pool.Begin(independent)
 		if err != nil {
 			t.Fatalf("the check could not resolve through independent work: %v", err)
@@ -236,7 +245,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 	if got := checks.Load(); got != 3 {
 		t.Fatalf("the three write entries made %d checks, want three", got)
 	}
-	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {BeginQuery: "begin isolation level repeatable read read only"}} {
+	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}} {
 		tx, err := database.Pool.BeginTx(ctx, options)
 		if err != nil {
 			t.Fatalf("open a read-only transaction: %v", err)
@@ -252,7 +261,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		}
 		_ = tx.Rollback(ctx)
 	}
-	for _, independent := range []context.Context{t.Context(), WithoutBeforeCommit(ctx)} {
+	for _, independent := range []context.Context{t.Context(), AsideFromRequest(ctx)} {
 		tx, err := database.Pool.Begin(independent)
 		if err != nil {
 			t.Fatalf("open independent work: %v", err)

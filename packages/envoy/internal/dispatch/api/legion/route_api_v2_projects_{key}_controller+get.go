@@ -3,6 +3,7 @@ package legion
 import (
 	"net/http"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -18,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A missing or invisible project is 404 PROJECT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getProjectController,
 		Read:     core.ReadNoHistory,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectControllerRecord{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: legionwire.ProjectControllerRecord{}},
 		Resource: "controller", Kind: core.KindSingletonForAPI,
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 		RefusalForm: core.RefusalProblem,

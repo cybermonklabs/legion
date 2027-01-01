@@ -1,0 +1,16 @@
+# nats-topics-no-topic-waits: the unread list is asked before the form, so a text that is no topic waits and comes again for ever.
+# package: ./internal/catchup/topics/
+# must fail: TestATextThatIsNoTopicNeverWaits
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -34,6 +34,10 @@
+ 		var facts mailrules.TopicFacts
+ 		if len(topic) <= native.SubjectMaxBytes {
+ 			facts = factsOf(topic, session, scope, allowed, private)
++		}
++		if facts.ProjectAccess == "" {
++			verdicts[i] = mailrules.TopicVerdict{Topic: topic, Later: true}
++			continue
+ 		}
+ 		verdicts[i] = mailrules.JudgeTopic(topic, facts)
+ 	}

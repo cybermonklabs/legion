@@ -51,7 +51,7 @@ func TestParentApprovalDownMigration(t *testing.T) {
 			insert into artifact_reviews (artifact_id, version, state, kind, actor, carries_version)
 			values ($1, 1, 'approved', 'person', '{"kind":"user","id":"alice"}', null)
 			returning id::text`, artifactID)
-		if _, err := db.Pool.Exec(ctx, string(down)); err != nil {
+		if err := runScript(ctx, db, string(down)); err != nil {
 			t.Fatalf("roll back with only a person approval: %v", err)
 		}
 		var kept bool
@@ -83,7 +83,7 @@ func TestParentApprovalDownMigration(t *testing.T) {
 		if err := db.Pool.QueryRow(ctx, `select to_jsonb(review)::text from artifact_reviews review where id = $1`, reviewID).Scan(&before); err != nil {
 			t.Fatalf("read the recorded parent approval: %v", err)
 		}
-		_, err := db.Pool.Exec(ctx, string(down))
+		err := runScript(ctx, db, string(down))
 		requireRefused(t, err, pgerrcode.ObjectNotInPrerequisiteState, "parent approvals exist; nothing changed", "roll back with a recorded parent approval")
 
 		var after string
