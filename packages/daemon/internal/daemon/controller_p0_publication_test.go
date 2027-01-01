@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -43,13 +44,13 @@ func TestControllerPublicationSendsTheSessionOnlyUnderControllerP0(t *testing.T)
 			runner.controllerP0 = tc.on
 			var publications int
 			var sent dispatch.ProjectControllerPublication
-			runner.putProjectController = func(_ context.Context, project string, publication dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+			runner.putProjectController = func(_ context.Context, project string, publication dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
 				if project != "LEGION" {
 					t.Fatalf("published to project %s, want LEGION", project)
 				}
 				publications++
 				sent = publication
-				return dispatch.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
+				return legion.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
 			}
 			if err := runner.publishProjectController(t.Context(), "LEGION"); err != nil {
 				t.Fatalf("publish the controller: %v", err)
@@ -107,7 +108,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	if err := runner.publishProjectController(ctx, project); err != nil {
 		t.Fatalf("publish the default controller to scratch Dispatch: %v", err)
 	}
-	var published dispatch.ProjectControllerRecord
+	var published legion.ProjectControllerRecord
 	person(http.MethodGet, "/api/v1/projects/"+project+"/controller", nil, &published)
 	if published.Session != nil || published.Revision == nil || *published.Revision <= 0 {
 		t.Fatalf("default publication returned %+v, want a positive revision without a P0 binding", published)
