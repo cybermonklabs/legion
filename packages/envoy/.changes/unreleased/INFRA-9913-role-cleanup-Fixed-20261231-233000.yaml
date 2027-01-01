@@ -25,6 +25,9 @@ body: |-
   project refuses the deletion with `403`, where it answered as if the role were free. Upgrade the role service before
   the listeners: an earlier one does not tell a session of its own hold in such a project, and the deletion then
   frees no such role.
+
+  Where a store of the role service is missing, the listener's log no longer advises to restart the hub's session
+  listener, which does not make it. It points to the role service's guide.
 time: 2026-12-31T23:30:00Z
 custom:
   Issue: INFRA-9913
