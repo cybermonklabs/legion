@@ -1006,7 +1006,6 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, core.TaskWriteError(err)
 		}
 		if receipt.Verdict != "fail" {
-			// A merger's pass after the recorded end of its launch ends its hold of the work it merges.
 			fixed, err := taskReport.workflow.ReleaseMergerCI(ctx, write.tx, taskReport.attempt.ID)
 			if err != nil {
 				return nil, core.TaskWriteError(err)
