@@ -283,7 +283,7 @@ func (p *startProgram) text(random *rand.Rand, at int, kind byte, number int) st
 		}
 		return "var " + name + " = new(error)"
 	case 'A':
-		return "var " + name + " = " + oneOf(random, "new(int)", "make(map[int]int)", "make(chan int)", "map[int]int{1: 1}", `[]rune("a")`, "make([]int, 2)",
+		return "var " + name + " = " + oneOf(random, "new(int)", "make(map[int]int)", "make(chan int)", "map[int]int{1: 1}", "make([]int, 2)",
 			"make(map[int]int, 9)", "[]map[int]int{{1: 1}}", "[1]map[int]int{{1: 1}}", "&struct{ M map[int]int }{map[int]int{1: 1}}")
 	}
 	value := literal
@@ -699,7 +699,7 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 			kept[2], _ = blind.Holds(now, groups.Rule{StartByUse: true})
 			for n, was := range before {
 				other := *r
-				other.Start = was.Start
+				other.Start, other.StartByUse = was.Start, was.StartByUse
 				kept[3+n], _ = other.Holds(w.blind[n], groups.Rule{})
 			}
 			for rule, k := range kept {

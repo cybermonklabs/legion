@@ -96,7 +96,6 @@ var madeAtStart = []struct{ value, lacks string }{
 	{"make(map[int]int)", "%s == nil"},
 	{"make(chan int)", "%s == nil"},
 	{"map[int]int{1: 1}", "%s == nil"},
-	{`[]rune("a")`, "%s == nil"},
 	{"make([]int, 3)", "%s == nil"},
 	{"make(map[int]int, 9)", "%s == nil"},
 	{"struct{ m map[int]int }{map[int]int{1: 1}}", "%s.m == nil"},

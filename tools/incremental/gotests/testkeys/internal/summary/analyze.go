@@ -446,10 +446,9 @@ func inert(info *types.Info, e ast.Expr) bool {
 }
 
 // allocates reports whether the compiler writes initialization code for an initializer that runs
-// nothing: a map literal, wherever an inert literal holds one, new or make, which allocate, and a
-// constant converted to runes. Every other inert form the compiler writes into the binary's data
-// (StaticAssign in cmd/compile/internal/staticinit). A test of groups builds a program with each
-// form and asks it.
+// nothing: a map literal, wherever an inert literal holds one, and new or make, which allocate.
+// Every other inert form the compiler writes into the binary's data (StaticAssign in
+// cmd/compile/internal/staticinit). A test of groups builds a program with each form and asks it.
 func allocates(info *types.Info, e ast.Expr) bool {
 	switch e := ast.Unparen(e).(type) {
 	case *ast.UnaryExpr:
@@ -471,10 +470,6 @@ func allocates(info *types.Info, e ast.Expr) bool {
 			}
 		}
 	case *ast.CallExpr:
-		if info.Types[e.Fun].IsType() {
-			s, isSlice := info.TypeOf(e).Underlying().(*types.Slice)
-			return isSlice && !info.Types[e.Args[0]].IsNil() && types.Identical(s.Elem().Underlying(), types.Typ[types.Int32])
-		}
 		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
 		if !ok {
 			return false

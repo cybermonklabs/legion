@@ -22,7 +22,7 @@
 //
 // Some of those forms still give the package an initialization task, which decides when its code
 // runs against the other packages' (Summary.Task): the compiler writes an inert initializer into
-// the binary's data unless it allocates, which a map literal, new, make and a conversion to runes do. Such an
+// the binary's data unless it allocates, which a map literal, new and make do. Such an
 // initializer runs no code a test can see, so what it holds stays out of every key but those of
 // the tests that use the variable.
 package summary
@@ -31,8 +31,8 @@ import "github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/st
 
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one. Format 6 adds Decl's Sig and SigRefs, and format 9 its Place and Entry. Format 10 adds
-// its Blocks, format 11 takes out the subtests and the variables that a declaration writes, and format 12 adds its Reads. In format 13 a constant
-// that is converted to runes has a Task.
+// its Blocks, format 11 takes out the subtests and the variables that a declaration writes, and format 12 adds its Reads. Format 13 holds
+// also a variable without a name whose first value runs nothing and has a Task.
 const Format = 13
 
 // Summary is the analysis of one package as one test binary compiles it.

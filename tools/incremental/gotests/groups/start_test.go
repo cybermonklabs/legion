@@ -57,7 +57,6 @@ var startCases = map[string]startCase{
 	"a channel without a size":   swapped("", "var Value = make(chan int)", "return Value == nil", "Early"),
 	"a map literal":              swapped("", `var Value = map[string]int{"a": 1}`, "return Value == nil", "Early"),
 	"a map literal of two names": swapped("", `var Value, Other = map[string]int{"a": 1}, 2`, "return Value == nil", "Early"),
-	"runes of a constant":        swapped("", `var Value = []rune("a")`, "return Value == nil", "Early"),
 	"a map in an array":          swapped("", "var Value = [1]map[int]int{{1: 1}}", "return Value[0] == nil", "Early"),
 	"a map in a slice":           swapped("", "var Value = []map[int]int{{1: 1}}", "return Value[0] == nil", "Early"),
 	"a map in a struct":          swapped("", "var Value = struct{ m map[int]int }{map[int]int{1: 1}}", "return Value.m == nil", "Early"),
@@ -69,6 +68,11 @@ var startCases = map[string]startCase{
 	"new that is written":        swapped("", "var Value = new(int)", "Value = new(int); *Value = 9; return 0", "*Value"),
 	"a channel that is written":  swapped("", "var Value = make(chan int)", "Value = make(chan int, 3); return 0", "cap(Value)"),
 	"a copy of a pointer":        swapped("", "var Value = new(int)", "return Value == Other", "Early").with("\nvar Other = Value\n"),
+	"a copy of a map": swapped("import \"reflect\"\n\n", "var Value = make(map[string]int)",
+		"return reflect.ValueOf(Value).Pointer() == reflect.ValueOf(Other).Pointer()", "Early").with("\nvar Other = Value\n"),
+	"a channel of channels in a struct": swapped("", "var Value = struct{ c chan chan int }{make(chan chan int)}", "return Value.c == nil", "Early"),
+	"a method of an embedded type": swapped("type inner struct{}\n\nfunc (inner) read() any { return Value == nil }\n\ntype outer struct{ inner }\n\n", "var Value = new(int)",
+		"return reader(outer{}).read()", "Early"),
 	"a map that another goroutine writes": swapped("", `var Value = map[string]int{"a": 1}`,
 		`done := make(chan bool); go func() { Value = map[string]int{"a": 9}; done <- true }(); return <-done`, `Value["a"]`),
 	"a call through reflect": swapped("import \"reflect\"\n\nfunc (holder) Get() bool { return Value == nil }\n\n", "var Value = new(int)",
@@ -199,7 +203,7 @@ func TestTheProgramSaysWhichFirstValuesNeedStartUpCode(t *testing.T) {
 		"1 + 2": false, `"a" + "b"`: false, "T(nil)": false, "(*S)(nil)": false, "any(1)": false, "any(nil)": false, `[]byte("x")`: false, `T2("x")`: false, `any("x")`: false, "error(nil)": false,
 		"f": false, "func() int { return f() }": false, "S{A: 1, F: f}": false, "&S{1, f, nil}": false, "[]*S{{A: 1}, {F: f}}": false, "[...]int{3: 1}": false, "[]any{1, &S{}, f}": false,
 		"map[string]int(nil)": false, "[]rune(nil)": false, "struct{ B []byte }{[]byte(\"x\")}": false, "&struct{ B []byte }{[]byte(\"x\")}": false, "[]string{\"a\", \"b\"}": false,
-		"new(S)": true, "make(map[string]int)": true, "make(chan int)": true, `[]rune("x")`: true, `T3("x")`: true, `map[any]int{1: 1, "a": 2}`: true, "map[string]int{}": true,
+		"new(S)": true, "make(map[string]int)": true, "make(chan int)": true, `[]rune("x")`: false, `T3("x")`: false, `map[any]int{1: 1, "a": 2}`: true, "map[string]int{}": true,
 		"[]map[int]int{{1: 1}}": true, "&struct{ M map[int]int }{map[int]int{1: 1}}": true, "S{F: f, M: make(map[int]int)}": true, "[1]*int{new(int)}": true, "[]any{new(int)}": true,
 	}
 	dir := t.TempDir()

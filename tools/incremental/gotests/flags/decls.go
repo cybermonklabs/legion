@@ -46,6 +46,10 @@ func codedDecls(s *source, path string, linknamed map[string]bool) []coded {
 				c.id = path + ".(" + receiver + ")." + name
 			case name == "init":
 				c.id = path + ".init#" + s.base + "#" + strconv.Itoa(inits)
+				if c.refused == "" && !statements(d.Body.List) {
+					// The compiler leaves it out, and with a mark it would not: then the package would start at a place of its own.
+					c.refused = "no statement"
+				}
 				inits++
 			default:
 				c.id = path + "." + name
@@ -77,6 +81,16 @@ func codedDecls(s *source, path string, linknamed map[string]bool) []coded {
 		above = d.End()
 	}
 	return all
+}
+
+func statements(body []ast.Stmt) bool {
+	return slices.ContainsFunc(body, func(s ast.Stmt) bool {
+		if block, is := s.(*ast.BlockStmt); is {
+			return statements(block.List)
+		}
+		_, empty := s.(*ast.EmptyStmt)
+		return !empty
+	})
 }
 
 func bodiesIn(node ast.Node) []*ast.BlockStmt {
