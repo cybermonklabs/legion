@@ -8,8 +8,8 @@
  			j.refuse(RuleReaderAccount, o.account, occupantName(o.Occupant), "a diagnostic reader sits in a store account")
  		}
  	}
--	reads, stepDowns := natsgrant.JSRead().Publish, natsgrant.StepDown().Publish
-+	stepDowns := natsgrant.StepDown().Publish
+-	reads, stepDowns := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog()
++	stepDowns := j.stepDownsBesideTheLog()
  	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
  	readers := j.readerAccounts()
  	names := make([]string, 0, len(readers))

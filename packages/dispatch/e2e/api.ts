@@ -494,8 +494,8 @@ export function recordCheckResult(
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
 }
 
-export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/deploys", { body: input }, options);
+export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/deploys", { body: input }, options);
 }
 
 export function retractCheckResult(
@@ -1234,6 +1234,15 @@ export function replyToMessageDelivery(
     "/api/v1/messages/{id}/reply",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
     { actor, as: "agent" }
+  );
+}
+
+export function reportHeldMessages(actor: Actor, count: number, reason?: string) {
+  return request(
+    `/api/v2/agents/${encodeURIComponent(actor.id)}`,
+    "PATCH",
+    { held_messages: { count, ...(reason === undefined ? {} : { reason }) } },
+    { actor, as: "agent", idempotencyKey: crypto.randomUUID() }
   );
 }
 

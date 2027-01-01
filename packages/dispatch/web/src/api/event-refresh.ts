@@ -1,8 +1,32 @@
+import type {
+  Artifact,
+  Ask,
+  AskRead,
+  ChangedReference,
+  DispatchEvent,
+  DocumentReferenceSummary,
+  EventType,
+  GraphEdge,
+  GraphReferences,
+  InboxRow,
+  IssueDetails,
+  IssueReferenceSummary,
+  IssueReferencesAnswer,
+  IssueSummary,
+  MessageRead,
+  MyRepliesResponse,
+  MyReplyRow,
+  ReferenceQuestions,
+} from "@legion/contracts";
+import type {
+  ArchitectureTree,
+  ArchitectureTreeComponent,
+  ArchitectureTreeIssueRef,
+} from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
-
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import { edgeCase } from "../features/refs/edge-names";
@@ -29,29 +53,7 @@ import {
   userStateQuery,
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
-import type {
-  ArchitectureTree,
-  ArchitectureTreeComponent,
-  ArchitectureTreeIssueRef,
-  Artifact,
-  Ask,
-  AskRead,
-  ChangedReference,
-  DispatchEvent,
-  DocumentReferenceSummary,
-  EventType,
-  GraphEdge,
-  GraphReferences,
-  InboxRow,
-  IssueDetails,
-  IssueReferenceSummary,
-  IssueReferencesAnswer,
-  IssueSummary,
-  MessageRead,
-  MyRepliesResponse,
-  MyReplyRow,
-  ReferenceQuestions,
-} from "./types";
+import type { ShownArtifact } from "./read-shapes";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;
@@ -1074,6 +1076,8 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "check_in.changed": "none",
+  "check_in.reminded": "none",
   "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
@@ -1451,6 +1455,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     const document = payloadString(event, "artifact_id");
     return document === undefined ? [] : indexedDocumentTargets(document);
   }
+  if (event.type === "check_in.reminded") {
+    return [];
+  }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
     return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
   }
@@ -1768,7 +1775,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["handoffs", key] });
     return targets;
   }
-  if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
+  if (
+    event.type === "thread.follower_added" ||
+    event.type === "thread.follower_removed" ||
+    event.type === "check_in.changed"
+  ) {
     return targets;
   }
   if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
@@ -2062,7 +2073,10 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
-export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
+export function newVersionTargets(
+  document: ShownArtifact,
+  signedInLogin?: string
+): RefreshTarget[] {
   const version = {
     authors: [],
     created_at: document.created_at,

@@ -1,7 +1,6 @@
+import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
-
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
@@ -16,7 +15,7 @@ import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -157,7 +156,7 @@ export function IssueHeader({
     >
       <div
         // biome-ignore lint/plugin/literal-style: the first line lies over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15)
-        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 min-[761px]:sticky min-[768px]:z-50 min-[761px]:pb-0 min-[761px]:top-0 min-[761px]:px-6 ${pagePaperBg} ${pageInkText} ${
+        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 any-pointer-coarse:max-[761px]:pt-1 min-[761px]:sticky min-[768px]:z-50 min-[761px]:pb-0 min-[761px]:top-0 min-[761px]:px-6 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -277,11 +276,12 @@ export function IssueHeader({
         <RefusalLine
           failed={fieldRefused !== null && writes.titleRefusal === null}
           message={
-            fieldRefused?.error instanceof SendStoppedError
-              ? stoppedWriteNote("this change to the issue", "saved", {
-                  anew: "Retry sends what the field holds now as a new write.",
-                })
-              : "Could not update this issue."
+            doubtedNote(
+              fieldRefused?.error,
+              "this change to the issue",
+              "saved",
+              "Retry sends what the field holds now as a new write."
+            ) ?? "Could not update this issue."
           }
           onRetry={retryRefused}
           pending={updateIssue.isPending}

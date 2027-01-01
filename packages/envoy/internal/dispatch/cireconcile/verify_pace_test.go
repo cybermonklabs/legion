@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type timedReads struct {
@@ -260,20 +260,12 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 	}
 }
 
-type answeredInMemory struct{ github *fakeGitHub }
-
-func (a answeredInMemory) RoundTrip(request *http.Request) (*http.Response, error) {
-	recorder := httptest.NewRecorder()
-	a.github.serve(recorder, request)
-	return recorder.Result(), nil
-}
-
 func inMemoryGitHub(t *testing.T, pem string) (*fakeGitHub, *githubapp.Client) {
 	t.Helper()
 	github := newFakeGitHub(t)
 	github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem}, "https://github.test",
-		githubapp.WithHTTPClient(&http.Client{Transport: answeredInMemory{github}}))
+		githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Handler(http.HandlerFunc(github.serve))}))
 	if err != nil || client == nil {
 		t.Fatalf("new client: %v", err)
 	}

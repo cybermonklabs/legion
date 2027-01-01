@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 
 import { artifactVersionPath } from "../../api/client";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import {
   buildAgentLivePath,
   buildIssuePath,

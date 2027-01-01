@@ -110,7 +110,7 @@ async function signsIn(): Promise<CanonicalScope | undefined> {
     env: {},
     session: SESSION,
     tokens: { trade: async () => token, held: () => token, drop: () => {} },
-    servers: ["nats://unused"],
+    servers: { urls: ["nats://unused"], setting: "ENVOY_NATIVE_NATS_URL" },
     connectionName: "host",
     warn: () => {},
     clock,

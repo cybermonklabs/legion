@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -63,7 +64,7 @@ func (s *Server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReviewReads(reviews, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 type createArtifactReviewInput struct {
@@ -209,11 +210,11 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(appended...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 	if reason != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	core.WriteJSON(w, http.StatusCreated, *review)
+	routing.WriteJSON(w, http.StatusCreated, *review)
 }
 
 type ApprovalRequestInput struct {
@@ -239,7 +240,7 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
-		core.WriteJSON(w, status, answer)
+		routing.WriteJSON(w, status, answer)
 	}
 }
 
@@ -336,7 +337,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	}
 	ask := *requesting.Ask
 	ask.WaitingOnPerson = waitingOnPerson
-	s.Publish(r.Context(), requesting.Events...)
+	s.PublishAt(r.Context(), requesting.CommittedAt, requesting.Events...)
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
 	status = http.StatusOK
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
@@ -565,8 +566,8 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), *reviewEvent)
-	core.WriteJSON(w, http.StatusCreated, review)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *reviewEvent)
+	routing.WriteJSON(w, http.StatusCreated, review)
 }
 
 func PlanReviewDocumentRefusal(artifact model.Artifact) error {

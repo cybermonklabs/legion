@@ -24,6 +24,7 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[committedCount]
+	delivery  atomic.Pointer[LiveDelivery]
 	// A nil logger means slog.Default at the time of each warning.
 	logger *slog.Logger
 	// recordsRecipients has each append write its event's static recipients and mark.
@@ -179,7 +180,7 @@ func moveEventOwner(e model.Event, newest string) string {
 			select issue.key, issue.project_key, greatest(coalesce(
 				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
 			from issue
-			` + store.IssueLastEventOnConflict("stored") + `
+			` + store.IssueLastEventOnConflict + `
 		)`
 	case e.ArtifactID != nil:
 		return `, artifact as (
@@ -582,6 +583,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
 		case model.PlanRecordedEventPayload:
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
+		case model.CheckInRemindedPayload:
+			return recordOwnerKey(e.Type, model.CheckInReminded, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -674,12 +677,13 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 }
 
 // ReachesNobody reports whether an event is sent to nobody:
-// a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
-// stored as published, so the outbox never takes it up, and the write that made it names no
+// a withdrawn message, an agent's report that it ended its own subscription, and a check-in
+// reminder, whose recorder gives it to the agent and no copy repeats. Such an event
+// is stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
 func ReachesNobody(e model.Event) bool {
 	switch e.Type {
-	case "message.withdrawn":
+	case "message.withdrawn", model.CheckInReminded:
 		return true
 	case "subscription.removed":
 		removal, err := model.SubscriptionRemoved.Payload(e)
@@ -707,6 +711,8 @@ func Quiet(e model.Event) bool {
 		update, err := model.ProjectUpdated.Payload(e)
 		return err == nil && len(update.Changed) == 1 && update.Changed[0] == model.ProjectRankOrderField
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
+		return true
+	case model.CheckInChanged, model.CheckInReminded:
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
 		return true
@@ -781,9 +787,43 @@ func resolvedPriorityField(field string) bool {
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
 
-// Publish counts a committed event and fans it out to local subscribers.
-// The caller invokes it once after the appending transaction commits.
-func (b *Broker) Publish(e model.Event) {
-	b.Committed(e)
-	b.stream.Publish(e)
+// TimeDeliveries has delivery stamp every event the broker is handed as committed from then on.
+func (b *Broker) TimeDeliveries(delivery *LiveDelivery) { b.delivery.Store(delivery) }
+
+// Delivery is what TimeDeliveries gave the broker, or nil.
+func (b *Broker) Delivery() *LiveDelivery {
+	if b == nil {
+		return nil
+	}
+	return b.delivery.Load()
+}
+
+// CommitReturned reads the time to give PublishAt for a write whose commit was just answered: zero
+// where nothing times deliveries. A writer calls it before any other work that follows the commit.
+func (b *Broker) CommitReturned() time.Time {
+	delivery := b.Delivery()
+	if delivery == nil {
+		return time.Time{}
+	}
+	return delivery.clock.Now()
+}
+
+// Publish stamps and counts the events of one committed write, once for them all, and then fans each
+// out to local subscribers in turn. With no event it does nothing, on a nil broker too.
+// The caller invokes it once, as soon as the appending transaction commits.
+func (b *Broker) Publish(committed ...model.Event) { b.PublishAt(time.Time{}, committed...) }
+
+// PublishAt is Publish for a write whose commit was answered at at (CommitReturned), for a caller that
+// has work to do between the two. A zero at is the time of the call.
+func (b *Broker) PublishAt(at time.Time, committed ...model.Event) {
+	if len(committed) == 0 {
+		return
+	}
+	if at.IsZero() {
+		at = b.CommitReturned()
+	}
+	b.committedAt(at, committed)
+	for _, event := range committed {
+		b.stream.Publish(event)
+	}
 }

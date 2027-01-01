@@ -36,6 +36,7 @@ type Ledger struct {
 	stepping        bool
 	staged          stagedWrites
 	events          []model.Event
+	committedAt     time.Time
 	afterPublish    []func()
 	live            map[string]*liveWrite
 	order           []string
@@ -61,11 +62,12 @@ type Ledger struct {
 	latest          map[string]latestVersionRow
 	anchors         map[string][]*PendingAnchor
 	reviews         map[string]model.ArtifactReview
+	storedReviews   map[string]*model.ArtifactReview
 	referenced      map[refs.Target][]refs.Target
 	blockIndexes    map[string]refs.BlockIndex
 	owedAuthors     map[string]map[string]model.Actor
 	owedRows        map[string]queuedOwedRow
-	askAuthors      map[string]map[string]model.Actor
+	askAuthors      map[string]map[string]queuedAskAuthor
 	closing         []preparedClose
 	owners          map[string]artifactOwner
 	lockedOwners    map[string]lockedOwner
@@ -254,6 +256,7 @@ func (l *Ledger) release() {
 	l.askAuthors = nil
 	l.anchors = nil
 	l.reviews = nil
+	l.storedReviews = nil
 	l.closing = nil
 	l.seeds = nil
 	l.rooms = nil

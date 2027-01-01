@@ -9,9 +9,9 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { useUserPreference } from "../../hooks/userPreference";
 import { borderDefault, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { useUserPreference } from "../shell/userPreference";
+import { SendStoppedError } from "../writes/keyed-write";
 
 interface RefusedRow {
   readonly label: string;
@@ -37,8 +37,9 @@ function useDetails(): Details {
 
 const RowRefusal = createContext<((refusal: string | null) => void) | null>(null);
 
-export function useDetailsRefusal(refusal: string | null): void {
+export function useDetailsRefusal(words: string | null, ending?: unknown): void {
   const report = useContext(RowRefusal);
+  const refusal = ending instanceof SendStoppedError ? null : words;
   useEffect(() => {
     report?.(refusal);
   }, [report, refusal]);

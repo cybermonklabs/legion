@@ -50,10 +50,8 @@ export function RefusableButton({
   busy,
   children,
   className = "",
-  describedBy,
   held = false,
   look = "primary",
-  onMouseDown,
   onPress,
   onRefusedPress,
   ref,
@@ -66,10 +64,8 @@ export function RefusableButton({
   readonly busy?: string;
   readonly children: ReactNode;
   readonly className?: string;
-  readonly describedBy?: string;
   readonly held?: boolean;
   readonly look?: keyof typeof LOOKS;
-  readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly onPress?: MouseEventHandler<HTMLButtonElement>;
   readonly onRefusedPress?: () => void;
   readonly ref?: Ref<HTMLButtonElement>;
@@ -82,11 +78,10 @@ export function RefusableButton({
   const tooltips = useTooltips();
   const ownReasonId = useId();
   const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
-  const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
   return (
     <>
       <button
-        aria-describedby={description === "" ? undefined : description}
+        aria-describedby={reasonId}
         aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
         onClick={(event) => {
@@ -106,7 +101,6 @@ export function RefusableButton({
           armHeldClick(event);
           onPress?.(event);
         }}
-        onMouseDown={onMouseDown}
         ref={ref}
         tabIndex={tabIndex}
         title={tooltips ? (refusal ?? undefined) : undefined}

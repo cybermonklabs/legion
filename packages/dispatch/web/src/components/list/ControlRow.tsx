@@ -455,7 +455,7 @@ export function ControlRow<TData = unknown>({
     const panelPlace = panel.length > 0 ? pending.panelPlace : null;
     const among = panelPlace === null ? [...line, ...panel] : panel;
     const at = panelPlace ?? pending.index;
-    const chip = at === -1 ? undefined : (among[at] ?? among[at - 1]);
+    const chip = at === -1 ? undefined : among[Math.min(at, among.length - 1)];
     const next = chip === undefined ? triggerNow() : focusableOf(chip);
     if (next !== null) landWhole(next);
   });
@@ -525,7 +525,7 @@ export function ControlRow<TData = unknown>({
 
   const chipsBox = (
     <div
-      className={`flex flex-nowrap items-center gap-2 ${
+      className={`flex flex-nowrap items-center gap-2 [&>button]:tabular-nums ${
         narrowBar && inPanel.length > 0
           ? "min-w-0 shrink-0"
           : searchGivesWay

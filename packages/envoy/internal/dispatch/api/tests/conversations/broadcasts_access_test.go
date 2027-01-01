@@ -14,8 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -46,13 +44,8 @@ type broadcastAccessRig struct {
 
 func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
-	return newBroadcastAccessRigAt(t, nil, intercepts...)
-}
-
-func newBroadcastAccessRigAt(t *testing.T, at clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
-	t.Helper()
 	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: at})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
@@ -353,7 +346,7 @@ func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
 	}
 	arrived := make(chan struct{}, len(sends))
 	released, release := apitest.HeldUntilReleased(t)
-	rig := newBroadcastAccessRigAt(t, clocktest.Held(), func(_ http.ResponseWriter, r *http.Request) bool {
+	rig := newBroadcastAccessRig(t, func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 			select {
 			case arrived <- struct{}{}:

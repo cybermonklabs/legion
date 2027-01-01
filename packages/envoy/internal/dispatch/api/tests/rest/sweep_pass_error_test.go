@@ -256,6 +256,20 @@ func (r *boundRecordingTx) Exec(_ context.Context, _ string, args ...any) (pgcon
 	return pgconn.CommandTag{}, nil
 }
 
+func TestASettlementThatItsOwnLimitStopsIsNotTheEndOfThePass(t *testing.T) {
+	t.Parallel()
+	ticks := clocktest.New(time.Now())
+	pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, usecases.MaintenanceSweepInterval)
+	defer stop()
+	settlement := conversations.NewSettlementTxForTest(core.SettlementTxFieldsForTest{Tx: &boundRecordingTx{}, Cutoff: *core.NewSweepCutoffForTest(core.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(usecases.MaintenanceSweepInterval)})})
+	work, end := context.WithCancel(pass)
+	end()
+	err := conversations.SettlementTxBeforeForTest(settlement, work)
+	if !errors.Is(err, context.Canceled) || conversations.SettlementBoundHitForTest(pass, err) {
+		t.Errorf("before in a settlement that its limit stopped = %v, taken for the end of the pass: %t; want context.Canceled, and a pass that goes on", err, conversations.SettlementBoundHitForTest(pass, err))
+	}
+}
+
 func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
