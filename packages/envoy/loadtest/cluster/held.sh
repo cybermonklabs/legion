@@ -457,7 +457,7 @@ held_step_run() {
       copy_migrate_image
       copy_migrate_first
       copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$( ((tries > 1)) && echo true || echo false)" "$snapshot" "$build_start" \
-        "$write_from" "$write_to" "$(($(duration_seconds "$duration") + $(replay_warmup_over)))"
+        "$write_from" "$write_to" "$(replay_reserve_seconds "$duration")"
       held_priorities_vacuum
       state_set '.copy_up = true'
       ;;

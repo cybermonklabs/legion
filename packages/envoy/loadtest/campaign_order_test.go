@@ -474,9 +474,9 @@ func TestCampaignFirstCutoffUsesActualFreshnessAndDeletion(t *testing.T) {
 		want           time.Duration
 		recall         bool
 	}{
-		{name: "copy deletion", ready: -time.Hour, deleted: 10 * time.Hour, want: 5*time.Hour + 20*time.Minute},
+		{name: "copy deletion", ready: -time.Hour, deleted: 11 * time.Hour, want: 5*time.Hour + 20*time.Minute},
 		{name: "inherited freshness", ready: -23 * time.Hour, deleted: 35 * time.Hour, want: 20 * time.Minute},
-		{name: "host evidence before deletion", ready: -time.Hour, deleted: 10 * time.Hour, want: time.Hour + 12*time.Minute, recall: true},
+		{name: "host evidence before deletion", ready: -time.Hour, deleted: 11 * time.Hour, want: time.Hour + 12*time.Minute, recall: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

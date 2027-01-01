@@ -78,6 +78,7 @@ var loadgenCommands = []struct {
 	{"intake-handled", "Write which accepted deliveries the listener handled, and when, from its bucket of handled deliveries", func(args []string) error { return runIntakeHandled(args, os.Stdout) }},
 	{"intake-judge", "Print the verdict of the webhook intake's check, one line for each of its sentences", func(args []string) error { return runIntakeJudge(args, os.Stdout) }},
 	{"copy-vectors", "Count a copy's vectors by the embedder that made them, before a run and after it", runCopyVectors},
+	{"warm-migrate", "Read the rows that migrate looks up into the copy's memory, before a migrate step", runWarmMigrate},
 	{"seed-finish", "Wait for the seed to settle, vacuum and install the commit-time trigger", runSeedFinish},
 	{"stub-embed", "Serve deterministic embeddings over HTTPS", runStubEmbed},
 	{"stub-merge-window", "Serve the merge window's conflict worker's questions, each answered clean after a sampled time", runStubMergeWindow},

@@ -143,7 +143,15 @@
 #       the pass's own line; skipped where its log holds no line of it). copy and start
 #       --reuse-copy keep their Jobs as the copy's stage times (copy.migrate_jobs, the logs in
 #       stage-logs/copy-migrate-<deployment>.log; a Job that an earlier holder of the run ran has
-#       log_lost, since its log went with that pod). replay-mix puts each Job's times and pass in its
+#       log_lost, since its log went with that pod). On a copy of production loadgen warm-migrate
+#       runs in the runner before the Job, for at most 1800 s, and reads the rows that migrate
+#       looks up into the copy's memory; the Job runs whatever its result, and state.json's
+#       migrate_warms (copy.migrate_warms beside copy.migrate_jobs) gives its begin, end and
+#       exit status by deployment. It does not run for a Job that replay-mix starts between its
+#       replay's start and end (--rollout-at's), where its reads would take the processors of the
+#       database that the replay measures; a --fleet build, started before the replay, has it.
+#       A cluster.sh rollout given from another shell during a replay still does these reads.
+#       replay-mix puts each Job's times and pass in its
 #       step, and neither its log nor its error, which may quote the database's text.
 #       For an image without it, no migrate command runs and Dispatch starts as before, migrating at
 #       boot and waited for on /healthz. replay-mix probes the image of each --fleet build and of the
@@ -549,9 +557,10 @@
 #       deadline adds to the replicas left; without it the check leaves that work out.
 #       --migrate-image REF@sha256:DIGEST is an image whose migrate step gives the object pass's reads
 #       more time, for a copy whose tables may take them past the server build's own limit. The
-#       server image's own migrate Job runs first, and only where it fails at that limit does the
-#       Job migrate-image-<deployment> of this image run, then the server image's own again
-#       (migrate-again-<deployment>), all within one --migrate-deadline. state.json keeps the image
+#       server image's own migrate Job runs first, and only where it fails at that limit, or fails
+#       with a last result that nobody could read, does the Job migrate-image-<deployment> of this
+#       image run, then the server image's own again (migrate-again-<deployment>), all within one
+#       --migrate-deadline. state.json keeps the image
 #       (migrate_image), and each Job's record names the image it ran, its time and its error.
 #       The runner leaves copy.json,
 #       copy-steps.json, census-<snapshot>.md and the two rankings in its step directory /work/copy;
@@ -701,10 +710,10 @@
 #       one dispatch Service, each started with its own probe, migrate step, setting and readiness
 #       (the migrate step, above), a failed step stopping the run before the window, and --drain-at
 #       scales the build of --drain's SHA to 0 at its offset. Each offset counts from the start of
-#       the load, which loadgen run sends once it has made its lists from the copy (beside a
-#       neighbour load, from that load's start, which fixes the window). The run waits at most
-#       REPLAY_LISTS_SECONDS (5400 s) for the lists: past that it stops loadgen run and fails, with no load
-#       sent. Where loadgen run ends during its lists, or they end after that fixed window opens, no arm fires;
+#       the load, which loadgen run sends once it has made its lists from the copy (and, beside a
+#       neighbour load, once that load has started, which fixes the window). The run waits at most
+#       REPLAY_LISTS_SECONDS (3600 s) for the lists: past that it stops loadgen run and fails, with no load
+#       sent. Where loadgen run ends during its lists, no arm fires;
 #       --mix-change is loadgen run's repeatable -mix-change: each change of the saved mix is applied
 #       in order; 'redraw <METHOD> <route> max-bytes=N|max-issues=N' bounds the projects a list route draws.
 #       'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>]
@@ -868,9 +877,10 @@
 #       --webhook-rates, each delivery M times (loadgen webhooks
 #       -phase-copies M), into <step>/phase/, while the Legion stand-in publishes the day at
 #       multiple 1 for T, each message M times (mode=phase&copies=M&for=T), and holds the
-#       stand-in's publishing again once they end. The phase runs no step 4: no open-documents
-#       drive holds the copy's documents, no api or rooms pod is stopped and no sender is probed
-#       for receipts. Step 5 raises
+#       stand-in's publishing again once they end. T counts from the start of the phase's load, for
+#       whose lists the run waits as it does for the window's. The phase runs no step 4: no
+#       open-documents drive holds the copy's documents, no api or rooms pod is stopped and no
+#       sender is probed for receipts. Step 5 raises
 #       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
 #       -held -multiple M, the start's count of the window); step 7 scales dispatch-worker back up
 #       and the Legion stand-in's publishing to the run's multiple (mode=window),
@@ -1763,8 +1773,9 @@
 #       from 1 to 60, with their sum at most 60; -warmup the measured replay's warm-up and -duration
 #       that warm-up, the window and 2 min; -conns --neighbour-conns (default 64, so 256 calls in
 #       flight on each database), into neighbour.json, which job-files ships. Warm-up and the
-#       post-window load use the hour's mean. The replay starts once its log says it drives, and
-#       it gets a SIGTERM at the window's end; the headroom and prewarm steps run without it)
+#       post-window load use the hour's mean. It starts once the replay has made its lists, the
+#       replay's load starts once its log says it drives, and it gets a SIGTERM at the window's end;
+#       the headroom and prewarm steps run without it)
 #       and --drop-neighbours (alone: each database
 #       loadtest_neighbour_* of the clone dropped with (force) after start --reuse-copy's guard,
 #       before the replay). With replay-mix's --schedule FILE and --schedule-start-minute M, the
@@ -2131,9 +2142,11 @@
 #       a Job, tenfold, all and up give the runner's Job and the restore's Job that deadline in place
 #       of their own 12 and 24 hours, since the restore, the copy and the replay all run while the
 #       runner made by up lives. In such a Job the copy's multiply must end before the Job's
-#       deadline by the time the steps after it may take: the migrate's deadline and its 300 s
+#       deadline by the time the steps after it may take: the 1800 s of the reads before migrate,
+#       the migrate's deadline and its 300 s
 #       wait, the probe projects' 1.5 h, seed-finish's 4 h, the copy's ranking's 1.5 h,
-#       the replay's --duration (tenfold's) and 30 min for the replay's roll and the teardown.
+#       the replay's lists (1 h, twice with --background-multiple) and --duration (tenfold's), and
+#       30 min for the replay's roll and the teardown.
 #       The note before the multiply gives each part. That end is the multiply's limit in place
 #       of its own 24 hours, and its loadgen copy -end-by, so it stops after a replica once the
 #       replicas left, each as long, would end it later. The output is plain YAML with no secret
@@ -2710,7 +2723,7 @@ RUNNER_STOP_GRACE_SECONDS=120
 # Ten times production's sessions took 10 minutes to register before a replay's warm-up.
 RUNNER_RUN_SLACK_SECONDS=2700
 # At ten times a replay makes its lists from the copy for 20 to 40 minutes before it sends any load.
-REPLAY_LISTS_SECONDS=5400
+REPLAY_LISTS_SECONDS=3600
 REPLAY_LISTS_POLL_SECONDS=5
 SEED_EMBED_DRAIN_SECONDS=7200
 RUNNER_WORK_SPARE_BYTES=$((1 << 30))
@@ -2884,6 +2897,7 @@ SHAPE_WARMUP_END_FILE=/work/steps/shape/warmup-done
 NEIGHBOUR_CONNS_DEFAULT=64
 NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '
 NEIGHBOUR_START_SECONDS=600
+NEIGHBOUR_FROM_FILE=warmup-from
 NEIGHBOUR_AFTER_SECONDS=120
 # A window on the full clock minute opens up to this long after its warm-up.
 FULL_MINUTE_SECONDS=60
@@ -2955,6 +2969,7 @@ MIGRATE_DEADLINE_SECONDS=$((1800 + POD_WAIT_SECONDS))
 MIGRATE_DEADLINE_MIN_SECONDS=60
 MIGRATE_DEADLINE_MAX_SECONDS=86400
 MIGRATE_WAIT_SLACK_SECONDS=300
+MIGRATE_WARM_SECONDS=1800
 MIGRATE_RESULT_RE='^migrate attempt [1-9][0-9]*: ended [-0-9T:.]+Z, exit ([0-9]+)(, step ([-a-z0-9]+)( \(SQLSTATE [0-9A-Z]{5}\))?(, object-read-limit)?)?$'
 MIGRATE_PASS_LINE='dispatch: filled task run starts for stored document versions'
 MIGRATE_EARLIER_PASS_LINES=('dispatch: filled document_search for the documents stored before this release'
@@ -3042,7 +3057,7 @@ GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
 SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_FLAGS=null SCRATCH_TRACK_IO=null
 REPLAY_BASE_BUILD="" REPLAY_COPY_SOURCE=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
-REPLAY_START_S=0 REPLAY_LOAD_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10
+REPLAY_START_S=0 REPLAY_LOAD_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_RUNS="" REPLAY_WINDOW_POLL_SECONDS=10
 PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
 PREWARM_YIELD_AT="" PREWARM_FIX_ROOM_AT="" PREWARM_CUT_WHY="" PREWARM_WRC=""
 declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() HEADROOM_MIX=()
@@ -3060,7 +3075,7 @@ SQL_PROXY_DSN=("DSN_HOST=${SQL_PROXY_ADDRESS%:*}" "DSN_PORT=${SQL_PROXY_ADDRESS#
 SQL_PROXY_CPU_DEFAULT=12 SQL_PROXY_DRIVER_CPU_DEFAULT=16 SQL_PROXY_MEMORY_DEFAULT=4Gi
 MANIFEST_OVERRIDES=()
 REPORT_NOTES=()
-MIGRATE_CARRIES=false FINAL_METRICS_LOG="" PROBE_SETTINGS=null PROBE_VALUES=() MIGRATE_JOB=null MIGRATE_ERROR="" MIGRATE_AT_LIMIT=false ROLLOUT_WATCHER=""
+MIGRATE_CARRIES=false FINAL_METRICS_LOG="" PROBE_SETTINGS=null PROBE_VALUES=() MIGRATE_JOB=null MIGRATE_ERROR="" MIGRATE_CLASS="" ROLLOUT_WATCHER=""
 REPLAY_MANIFEST=""
 REPLAY_TEMPLATE=dispatch_replay
 REPLAY_POD_DUMP=/var/lib/postgresql/copy/replay-seed.dump
@@ -3301,6 +3316,12 @@ duration_seconds() {
 replay_warmup_seconds() { duration_seconds "${OPT[warmup]:-${REPLAY_WARMUP_SECONDS}s}"; }
 
 replay_warmup_over() { echo $(($(replay_warmup_seconds) - REPLAY_WARMUP_SECONDS)); }
+
+replay_reserve_seconds() {
+  local lists=$REPLAY_LISTS_SECONDS
+  [ -z "${OPT[background-multiple]:-}" ] || lists=$((2 * lists))
+  echo $((lists + $(duration_seconds "$1") + $(replay_warmup_over)))
+}
 
 positive_number() {
   awk -v n="$1" 'BEGIN { exit !(n ~ /^[0-9]+(\.[0-9]+)?$/ && n > 0) }'
@@ -5445,12 +5466,43 @@ migrate_probe_result() {
     die "the image $image lists no DISPATCH_ROLES in its envoy-dispatch settings, so each server of --layout split would run every role and say nothing of it; none is started. Bring the copy up with --layout all --dispatch-replicas N, or on a build that has the roles"
 }
 
+# The rows that migrate looks up one after the other, read into the memory of a copy of production
+# first: read from a disk that no cache holds, they reach the time limit that a build gives those
+# reads. Migrate can pass without it, so nothing here stops the step. While a replay runs they are
+# left out: migrate's own reads are part of the release that it measures, and these are not.
+migrate_warm() {
+  local name=$1 job=migrate-warm-$1 at="DSN_DBNAME=dispatch"$'\n' kv script started rc="" why
+  shift
+  state_is '.restore.kind != "seed" and (.restore != null or .database == "cloudsql")' || return 0
+  if [ -n "$REPLAY_RUNS" ]; then
+    note "migrate step: a replay runs, so $job does not read the rows that migrate looks up into memory first"
+    # shellcheck disable=SC2016 # $n is jq's variable
+    state_set 'del(.migrate_warms[$n])' --arg n "$name"
+    return 0
+  fi
+  for kv in "$@"; do
+    case $kv in DSN_DBNAME=* | DSN_HOST=* | DSN_PORT=*) at+=$kv$'\n' ;; esac
+  done
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '# %s\n%s%s\n/work/loadgen warm-migrate -pg-file "$f"\n' "$job" "$at" "$COPY_DSN_ENV_PREFIX")
+  note "migrate step: reading the rows that migrate looks up into the copy's memory (loadgen warm-migrate, the runner job $job), for at most $MIGRATE_WARM_SECONDS s"
+  started=$(utc_ms)
+  if (runner_start "$job" setsid sh -c "$script" sh); then rc=$(runner_wait "$job" "$MIGRATE_WARM_SECONDS") || rc=""; fi
+  # shellcheck disable=SC2016 # $n, $s, $t and $e are jq's variables
+  state_set '.migrate_warms[$n] = {started_at: $s, ended_at: $t, exit: (if $e == "" then null else ($e | tonumber? // $e) end)}' \
+    --arg n "$name" --arg s "$started" --arg t "$(utc_ms)" --arg e "$rc"
+  why="ended with ${rc:-no exit status}"
+  [ "$rc" != timeout ] || why="passed its limit of $MIGRATE_WARM_SECONDS s and was stopped"
+  [ "$rc" = 0 ] || note "migrate step: $job $why, so not every row that migrate looks up may be in memory; migrate runs all the same. Its log is $RUN_DIR/logs/$job.log"
+}
+
 # The migrate step of a build: its image's own Job. Where --migrate-image is set and that Job failed
-# at the time limit its build gives the reads of the object pass, and for no other error, a Job of
-# that image does the work, and the build's own Job then runs again, since a server waits for the
-# receipts and the dashboard that only its own build writes. The three share one deadline.
+# at the time limit its build gives the reads of the object pass, or nobody could read its last
+# result, which can be that limit, a Job of that image does the work, and the build's own Job then
+# runs again, since a server waits for the receipts and the dashboard that only its own build
+# writes. Any other error stops the step. The three share one deadline.
 migrate_job_run() {
-  local name=$1 fallback="" seconds end job left first image=()
+  local name=$1 fallback="" seconds end job left first why image=()
   shift
   seconds=$(state ".migrate_deadline_seconds // $MIGRATE_DEADLINE_SECONDS") || die "migrate step: reading the run's migrate deadline from state.json failed"
   if [[ " $*" != *" ENVOY_IMAGE="* ]]; then
@@ -5458,12 +5510,18 @@ migrate_job_run() {
   fi
   # shellcheck disable=SC2016 # $n is jq's variable
   [ -z "$fallback" ] || state_set 'del(.migrate_jobs["migrate-image-" + $n], .migrate_jobs["migrate-again-" + $n])' --arg n "$name"
+  migrate_warm "$name" "$@"
   end=$(($(now) + seconds))
   ! migrate_job_one "migrate-$name" "$name" "$seconds" "$@" || return 0
-  [ -n "$fallback" ] && $MIGRATE_AT_LIMIT || return 1
+  [ -n "$fallback" ] || return 1
+  case $MIGRATE_CLASS in
+    object-read-limit) why="that is the time limit of the build's own object reads" ;;
+    result-lost) why="nobody could read that Job's last result, which can be the time limit of the build's own object reads" ;;
+    *) return 1 ;;
+  esac
   first=$MIGRATE_ERROR
   note "$first"
-  note "migrate step: that is the time limit of the build's own object reads, so a Job of $fallback (--migrate-image) runs, and then the build's own again"
+  note "migrate step: $why, so a Job of $fallback (--migrate-image) runs, and then the build's own again"
   for job in image again; do
     image=()
     [ "$job" = again ] || image=("ENVOY_IMAGE=$fallback")
@@ -5482,7 +5540,7 @@ migrate_job_one() {
   shift 3
   image=$(state .images.dispatch) || die "migrate step: reading the run's image from state.json failed"
   for kv in "$@"; do [[ $kv != ENVOY_IMAGE=* ]] || image=${kv#*=}; done
-  MIGRATE_JOB=null MIGRATE_ERROR="" MIGRATE_AT_LIMIT=false
+  MIGRATE_JOB=null MIGRATE_ERROR="" MIGRATE_CLASS=""
   copy_is_ours "the Job $job" ||
     die "refusing to create the Job $job in $NS: the lock does not give this run the copy (above)"
   kube delete job "$job" --ignore-not-found --cascade=foreground --wait=true >/dev/null ||
@@ -5548,10 +5606,11 @@ migrate_job_one() {
   elif [ -z "$msg" ]; then
     class=result-lost
   elif [[ $msg == *", object-read-limit" ]]; then
-    MIGRATE_AT_LIMIT=true class=object-read-limit
+    class=object-read-limit
   else
     class=$(failure_class <<<"$msg")
   fi
+  MIGRATE_CLASS=$class
   # shellcheck disable=SC2016 # $j and $e are jq's variables
   state_set '.migrate_jobs[$j].error = $e' --arg j "$job" --arg e "${msg:-the result of the command was not read}"
   ended=$(jq -r --arg j "$job" '.migrate_jobs[$j].ended_at // "no read time"' "$STATE") || ended="no read time"
@@ -5633,7 +5692,7 @@ copy_migrate_stage() {
     runner_exec mkdir -p "$STAGE_LOG_DIR" || die "copy: mkdir $STAGE_LOG_DIR in the runner failed"
     runner_put "$RUN_DIR/stage-logs/copy-$log" "$STAGE_LOG_DIR/copy-$log"
   done
-  state_set '.copy.migrate_jobs = ((.migrate_jobs // {}) | map_values(.log = "copy-" + .log))'
+  state_set '.copy.migrate_jobs = ((.migrate_jobs // {}) | map_values(.log = "copy-" + .log)) | .copy.migrate_warms = (.migrate_warms // {})'
 }
 
 dispatch_roll() {
@@ -6596,8 +6655,8 @@ copy_run() {
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
       die "copy: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline"
     migrate=$(state ".migrate_deadline_seconds // $MIGRATE_DEADLINE_SECONDS") || die "copy: reading the run's migrate deadline from state.json failed"
-    reserve=$((migrate + MIGRATE_WAIT_SLACK_SECONDS + COPY_PROBE_SECONDS + COPY_SEED_FINISH_SECONDS + COPY_RANK_COPY_SECONDS + replay_seconds + COPY_END_ROLL_SECONDS))
-    parts="the migrate's $((migrate + MIGRATE_WAIT_SLACK_SECONDS)) s (its deadline of $migrate s and $MIGRATE_WAIT_SLACK_SECONDS s more), the probe projects' $COPY_PROBE_SECONDS s, seed-finish's $COPY_SEED_FINISH_SECONDS s, the copy's ranking's $COPY_RANK_COPY_SECONDS s, the replay's $replay_seconds s (its window and what --warmup adds to its default) and $COPY_END_ROLL_SECONDS s for the replay's roll and the teardown"
+    reserve=$((MIGRATE_WARM_SECONDS + migrate + MIGRATE_WAIT_SLACK_SECONDS + COPY_PROBE_SECONDS + COPY_SEED_FINISH_SECONDS + COPY_RANK_COPY_SECONDS + replay_seconds + COPY_END_ROLL_SECONDS))
+    parts="the migrate's $((MIGRATE_WARM_SECONDS + migrate + MIGRATE_WAIT_SLACK_SECONDS)) s (the $MIGRATE_WARM_SECONDS s of the reads before it, its deadline of $migrate s and $MIGRATE_WAIT_SLACK_SECONDS s more), the probe projects' $COPY_PROBE_SECONDS s, seed-finish's $COPY_SEED_FINISH_SECONDS s, the copy's ranking's $COPY_RANK_COPY_SECONDS s, the replay's $replay_seconds s (its lists from the copy, those of a pre-window phase, its window and what --warmup adds to its default) and $COPY_END_ROLL_SECONDS s for the replay's roll and the teardown"
     end_at=$((JOB_STARTED + JOB_DEADLINE_SECONDS - reserve))
     multiply_limit=$((end_at - EPOCHSECONDS))
     ((multiply_limit > 0)) ||
@@ -10058,7 +10117,7 @@ copy_migrate_image() {
   [ -n "${OPT[migrate-image]:-}" ] || return 0
   # shellcheck disable=SC2016 # $i is jq's variable
   state_set '.migrate_image = $i' --arg i "${OPT[migrate-image]}"
-  note "migrate step: from now on a migrate Job of $(state .images.dispatch), which every server runs, that fails at its object reads' time limit is followed by one of ${OPT[migrate-image]} (--migrate-image)"
+  note "migrate step: from now on a migrate Job of $(state .images.dispatch), which every server runs, that fails at its object reads' time limit, or whose last result nobody can read, is followed by one of ${OPT[migrate-image]} (--migrate-image)"
 }
 
 copy_snapshot() {
@@ -10493,7 +10552,6 @@ replay_mix_arms_fire() {
   [ -z "$PREWARM_STEP" ] || lines+=("$PREWARM_AT prewarm")
   [ ${#lines[@]} -gt 0 ] || return 0
   [ -z "$REPLAY_WARMUP_END_FILE" ] || least=$(duration_seconds "$REPLAY_WARMUP_MIN")
-  [ -z "$REPLAY_WARMUP_FROM" ] || elapsed=$((REPLAY_LOAD_S - REPLAY_START_S))
   while IFS=' ' read -r sec kind; do
     [ -n "$kind" ] || continue
     if ((least >= 0 && sec >= least)); then
@@ -10533,10 +10591,8 @@ replay_window_plan() {
   local from=$1 warmup_s=$2 window_s=$3
   REPLAY_START_S=$from
   REPLAY_WINDOW_START_S=$((from + warmup_s))
-  [ -z "$REPLAY_WARMUP_FROM" ] || {
-    REPLAY_START_S=$(date -d "$REPLAY_WARMUP_FROM" +%s)
-    REPLAY_WINDOW_START_S=$(((REPLAY_START_S + warmup_s) / 60 * 60 + 60))
-  }
+  [ -z "$REPLAY_WARMUP_FROM" ] ||
+    REPLAY_WINDOW_START_S=$((($(date -d "$REPLAY_WARMUP_FROM" +%s) + warmup_s) / 60 * 60 + 60))
   REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + window_s))
 }
 
@@ -10547,35 +10603,40 @@ replay_load_read() {
   REPLAY_LOAD_S=$s
 }
 
+replay_lists_made() {
+  kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$1/meta.json" 2>/dev/null | jq -e '.lists_s != null' >/dev/null 2>&1
+}
+
+# The load of the loadgen run JOB, which writes its meta.json into STEP. COMMAND starts what that load
+# waits for once its lists are made; it runs with errexit off, so it ends the run itself when it fails.
 replay_lists_wait() {
-  local name=$1 dir=$2 job=replay-mix-$1 began rc
+  local name=$1 dir=$2 step=$3 job=$4 load="the replay" began rc
+  shift 4
+  [ "$step" = "$name" ] || load="the pre-window phase's replay"
   began=$(now) REPLAY_LOAD_S=0
-  note "replay-mix $name: waiting up to $REPLAY_LISTS_SECONDS s for the replay to make its lists from the copy and begin its load"
-  until replay_load_read "$name"; do
+  note "replay-mix $name: waiting up to $REPLAY_LISTS_SECONDS s for $load to make its lists from the copy and begin its load"
+  until replay_load_read "$step"; do
+    if (($# > 0)) && replay_lists_made "$step"; then
+      "$@"
+      set --
+      began=$(now)
+      continue
+    fi
     if { rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; } ||
       server_log_stopped >/dev/null || runner_ended >/dev/null || runner_unrecorded "$job"; then
       # The load can begin and the replay end between the two reads.
-      ! replay_load_read "$name" || break
-      note "replay-mix $name: no load began, since the replay, its runner pod or a server's log ended first, so no timed arm fires"
+      ! replay_load_read "$step" || break
+      note "replay-mix $name: no load began, since $load, its runner pod or a server's log ended first, so no timed arm fires"
       return 1
     fi
     (($(now) - began < REPLAY_LISTS_SECONDS)) || {
-      note "replay-mix $name: the replay has not made its lists within $REPLAY_LISTS_SECONDS s; stopping it"
+      note "replay-mix $name: $load has not made its lists within $REPLAY_LISTS_SECONDS s; stopping it"
       runner_wait "$job" 0 "$dir" >/dev/null || true
-      die "replay-mix $name: the replay was still making its lists from the copy after $REPLAY_LISTS_SECONDS s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent"
+      die "replay-mix $name: $load was still making its lists from the copy after $REPLAY_LISTS_SECONDS s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent"
     }
     sleep "$REPLAY_LISTS_POLL_SECONDS"
   done
-  note "replay-mix $name: the replay's load began at $(hold_at "$REPLAY_LOAD_S"), $((REPLAY_LOAD_S - began)) s after the replay started"
-}
-
-replay_window_missed() {
-  local name=$1 why
-  why="the replay's load began at $(hold_at "$REPLAY_LOAD_S"), after $(hold_at "$REPLAY_WINDOW_START_S"), when its window was to open beside the neighbour load"
-  note "replay-mix $name: $why, so no timed arm fires"
-  [ "$name" != "$SWAP_STEP" ] || swap_end replay_end "$why"
-  [ -z "$REPLAY_WINDOW_END_FILE" ] || runner_exec touch "$REPLAY_WINDOW_END_FILE" ||
-    die "replay-mix $name: touching $REPLAY_WINDOW_END_FILE in the runner failed, so the replay would run on with no window"
+  note "replay-mix $name: $load's load began at $(hold_at "$REPLAY_LOAD_S")"
 }
 
 replay_window_read() {
@@ -10980,7 +11041,7 @@ replay_neighbour_start() {
   [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
   runner_put "$REPLAY_NEIGHBOUR_PROFILE" "/work/steps/$name/neighbour-profile.json"
   endpoints "$job"
-  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -start-minute $start, -minutes $minutes, -warmup ${2}s, -full-minute, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay"
+  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -start-minute $start, -minutes $minutes, -warmup ${2}s, -full-minute, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay's load"
   ! state_is '.sql_proxy != null' || login=-P
   runner_start "$login" "$JOB_SECRETS" "$job" /work/loadgen neighbour-drive -dsn-file "$JOB_SECRETS/pg-url" \
     -profile "/work/steps/$name/neighbour-profile.json" -start-minute "$start" -minutes "$minutes" \
@@ -10989,13 +11050,21 @@ replay_neighbour_start() {
   deadline=$(($(now) + NEIGHBOUR_START_SECONDS))
   until kube_read exec "$RUNNER_POD" -c runner -- grep -qF "$NEIGHBOUR_DRIVING_LINE" "/work/logs/$job.log" 2>/dev/null; do
     if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/logs/$job.rc" 2>/dev/null || (($(now) >= deadline)); then
-      die "replay-mix $name: loadgen neighbour-drive did not start its schedule within $NEIGHBOUR_START_SECONDS s, or ended first, so no replay was started; its log is /work/logs/$job.log in the runner pod"
+      replay_neighbour_refuse "$name" "loadgen neighbour-drive did not start its schedule within $NEIGHBOUR_START_SECONDS s, or ended first"
     fi
     sleep 1
   done
   REPLAY_WARMUP_FROM=$(kube_read exec "$RUNNER_POD" -c runner -- sed -n "s/.*$NEIGHBOUR_DRIVING_LINE.*, the warm-up from //p" "/work/logs/$job.log") &&
     [[ $REPLAY_WARMUP_FROM =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] ||
-    die "replay-mix $name: loadgen neighbour-drive's log names no time that its warm-up counts from ('$REPLAY_WARMUP_FROM'), so the replay's window could not open with the neighbour load's and no replay was started"
+    replay_neighbour_refuse "$name" "loadgen neighbour-drive's log names no time that its warm-up counts from ('$REPLAY_WARMUP_FROM')"
+  printf '%s\n' "$REPLAY_WARMUP_FROM" >"$RUN_DIR/steps/$name/$NEIGHBOUR_FROM_FILE" ||
+    replay_neighbour_refuse "$name" "writing $RUN_DIR/steps/$name/$NEIGHBOUR_FROM_FILE failed"
+  runner_put "$RUN_DIR/steps/$name/$NEIGHBOUR_FROM_FILE" "/work/steps/$name/$NEIGHBOUR_FROM_FILE"
+}
+
+replay_neighbour_refuse() {
+  runner_wait "replay-mix-$1" 0 "$RUN_DIR/steps/$1" >/dev/null || true
+  die "replay-mix $1: $2, so the replay was stopped and no load was sent; the neighbour load's log is /work/logs/neighbour-$1.log in the runner pod"
 }
 
 replay_neighbour_stop() {
@@ -11748,7 +11817,6 @@ replay_mix_run() {
     while IFS= read -r line; do note "replay-mix $name: search text before any load: ${line#*search text before any load: }"; done < <(grep -F 'search text before any load: ' "$dir/search-prepare-$name.log" || true)
   fi
   REPLAY_WARMUP_FROM=""
-  [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || replay_neighbour_start "$name" "$warmup" "$duration"
   endpoints "pg-$name"
   local pg_secrets=$JOB_SECRETS pg_args=() bound
   if [ -z "$REPLAY_BASE_BUILD" ] && ((${#GRAPH_BOUNDS[@]} > 0)); then
@@ -11769,9 +11837,12 @@ replay_mix_run() {
     ${DB_READING_ARGS[@]+"${DB_READING_ARGS[@]}"}
 
   endpoints "replay-mix-$name"
-  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox warmup_end=() window_end=() full_minute_s=0
+  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox warmup_end=() window_end=() full_minute_s=0 neighbour=()
   [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
-  [ -z "$REPLAY_WARMUP_FROM" ] || { warmup_end+=(-warmup-from "$REPLAY_WARMUP_FROM") && full_minute_s=$FULL_MINUTE_SECONDS; }
+  [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || {
+    warmup_end+=(-warmup-from-file "/work/steps/$name/$NEIGHBOUR_FROM_FILE") full_minute_s=$FULL_MINUTE_SECONDS
+    neighbour=(replay_neighbour_start "$name" "$warmup" "$duration")
+  }
   [ -z "$REPLAY_WINDOW_END_FILE" ] || window_end=(-window-end-file "$REPLAY_WINDOW_END_FILE")
   [ -z "$probe" ] || probe_args=(-probe "$probe")
   if [ -n "$fake_latency" ]; then
@@ -11817,7 +11888,7 @@ replay_mix_run() {
   pg_log_start "$dir/postgres.log"
   [ "$layout" != split ] || probe_args+=(-dispatch-pods "http://${P}dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT")
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
-  REPLAY_STARTED_AT=$(utc_ms)
+  REPLAY_STARTED_AT=$(utc_ms) REPLAY_RUNS=1
   replay_window_plan "$(now)" "$warmup" "$(duration_seconds "$duration")"
   runner_start "$REPLAY_LOGIN" "$JOB_SECRETS" "replay-mix-$name" \
     "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 -live-resume \
@@ -11832,9 +11903,9 @@ replay_mix_run() {
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "$((REPLAY_LISTS_SECONDS + run_seconds))s" -rate-multiple "$rate" \
       -nats "nats://${P}nats.$NS.svc:4222" ${OPT[share]:+-share "${OPT[share]}"}
 
-  if replay_lists_wait "$name" "$dir"; then
+  if replay_lists_wait "$name" "$dir" "$name" "replay-mix-$name" ${neighbour[@]+"${neighbour[@]}"}; then
     replay_window_plan "$REPLAY_LOAD_S" "$warmup" "$(duration_seconds "$duration")"
-    if ((REPLAY_LOAD_S <= REPLAY_WINDOW_START_S)); then replay_mix_arms_fire "$name"; else replay_window_missed "$name"; fi
+    replay_mix_arms_fire "$name"
   elif [ "$name" = "$SWAP_STEP" ]; then
     swap_end replay_end "the replay ended before its load began"
   fi
@@ -11842,13 +11913,14 @@ replay_mix_run() {
 
   local rc
   rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
+  REPLAY_RUNS=""
   [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
   [ -z "${OPT[webhook-rates]:-}" ] || replay_webhooks_stop "$name" "$dir"
   stand_in_served "$name" end
 
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
   runner_stop "pg-$name" TERM || note "replay-mix $name: stopping pg-statements returned non-zero; it keeps whatever it wrote"
-  [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || replay_neighbour_stop "$name" "$dir"
+  [ -z "$REPLAY_WARMUP_FROM" ] || replay_neighbour_stop "$name" "$dir"
   replay_background "$name" end
   [ "$copy_source" != seed ] || attribution_passes_read "$name"
 
@@ -12833,7 +12905,7 @@ cmd_tenfold() {
       build_start=$(copy_build_start tenfold)
     fi
     copy_migrate_image
-    copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to" "$(($(duration_seconds "$duration") + $(replay_warmup_over)))"
+    copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to" "$(replay_reserve_seconds "$duration")"
   fi
   tenfold_visibility "$probe"
   jq -n --arg at "$(utc_now)" '{completed_at: $at}' >"$RUN_DIR/$TENFOLD_COPY_DONE" || die "tenfold: writing $TENFOLD_COPY_DONE failed"

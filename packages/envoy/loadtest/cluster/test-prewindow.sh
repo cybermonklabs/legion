@@ -291,8 +291,8 @@ steps=(
   "step 2's hold of the Legion stand-in's publishing|$(rline "/loadgen/publishing?mode=hold")"
   "step 2's stop of the worker|$(rline 'scale deployment dispatch-worker --replicas 0')"
   "step 2's count|$(rline2 "secrets='/work/secrets/background-held-pw." 'sh -c name=')"
-  "step 3's Legion copies|$(rline "/loadgen/publishing?mode=phase&copies=10&for=5m")"
   "step 3's writes|$(rline2 "secrets='/work/secrets/phase-pw." 'sh -c name=')"
+  "step 3's Legion copies|$(rline "/loadgen/publishing?mode=phase&copies=10&for=5m")"
   "step 3's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-phase-pw." 'sh -c name=')"
   "step 3's end, a hold of the Legion stand-in's publishing again|$(awk '$1 == "hold" { n++; if (n == 2) { print $2; exit } }' "$fake/legion-publishing")"
   "phase.json into the runner|$(rline ':/work/steps/pw/phase.json')"
@@ -361,8 +361,8 @@ got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started 
 [[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
   fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
 got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
-[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 8270s -rate-multiple 10 -nats nats://nats.$ns.svc:4222 -out /work/steps/pw/webhooks.json" ]] ||
-  fail "the window's webhook sender may not send for as long as loadgen run may take (its lists' 5400 s, the warm-up's 30, the window's 120, 20 and 2700), at the run's multiple, on the subscribed pull requests, reading what waits on the copy's NATS: $got"
+[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 6470s -rate-multiple 10 -nats nats://nats.$ns.svc:4222 -out /work/steps/pw/webhooks.json" ]] ||
+  fail "the window's webhook sender may not send for as long as loadgen run may take (its lists' 3600 s, the warm-up's 30, the window's 120, 20 and 2700), at the run's multiple, on the subscribed pull requests, reading what waits on the copy's NATS: $got"
 at=$(awk -v b="$base" 'NR > b && index($0, "cat /work/logs/replay-mix-pw.rc") { n = NR } END { print n }' "$fake/kubectl.log")
 prev=$(rline2 'kill -TERM' ' sh webhooks-pw')
 got=$(awk -v b="${prev:-0}" 'b > 0 && NR > b && index($0, "cat /work/logs/webhooks-pw.rc") { print NR; exit }' "$fake/kubectl.log")
@@ -479,6 +479,44 @@ FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
 pass "the pre-window phase stops the run naming why at a failed step 1 count (counting the check states settler's failures in the Dispatch pods' logs since the phase began and giving their SQLSTATE codes alone, on a dump's database too, and keeping the lines in time order in a file that it names), a failed step 3 sender, a failed step 3 loadgen run (whose webhook sender is then stopped), subscribers that registered no session and a Legion stand-in that refused the phase's copies"
+}
+
+part_prewindow_lists() {
+local fake_image rates utc_rates bgbase hook override load at what args
+prewindow_setup
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+override="$lists_clock
+$log_bounds"'
+eval "real_$(declare -f stub_legion_publishing)"
+stub_legion_publishing() { printf "%s %s\n" "$(now)" "$2" >>"$FAKE_DIR/../phase-helpers"; real_stub_legion_publishing "$@"; }
+eval "real_$(declare -f replay_webhooks_start)"
+replay_webhooks_start() { printf "%s %s\n" "$(now)" "$2" >>"$FAKE_DIR/../phase-helpers"; real_replay_webhooks_start "$@"; }'
+args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m
+  --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500)
+rm -f -- "$tmp/phase-helpers" "$fake/bounds"
+date +%s >"$fake/clock"
+FAKE_LISTS_SECONDS=1800 run_cluster_override "$override" replay-mix --namespace "$ns" pl "${args[@]}"
+((RC == 0)) || fail "a pre-window phase with lists of 1800 s exited $RC: $(tail -n 5 "$tmp/out")"
+read -r _ load _ <"$fake/load-starts/phase-pl"
+for what in "phase&copies=10&for=5m" webhooks-phase-pl; do
+  at=$(awk -v w="$what" '$2 == w { print $1; exit }' "$tmp/phase-helpers")
+  [ -n "$at" ] || fail "the phase never started $what: $(cat "$tmp/phase-helpers")"
+  ((at >= load)) || fail "the phase's helper $what started $((load - at)) s before the phase's load, whose lists took 1800 s, so its 300 s ended before the writes"
+done
+grep -qx 'wait phase-pl 3020' "$fake/bounds" || fail "the phase's own limit, from its load's start, is not its 300 s, 20 and 2700: $(grep phase-pl "$fake/bounds")"
+rm -f -- "$tmp/phase-helpers"
+FAKE_LISTS_SECONDS=1000000 run_cluster_override "$override" replay-mix --namespace "$ns" pk "${args[@]}"
+((RC != 0)) || fail "replay-mix passed a pre-window phase whose lists never ended: $(tail -n 5 "$tmp/out")"
+grep -qF "replay-mix pk: the pre-window phase's replay was still making its lists from the copy after 3600 s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent" "$tmp/out" ||
+  fail "the failed phase does not name its lists, their limit and that no load was sent: $(tail -n 5 "$tmp/out")"
+grep -qx phase-pk "$fake/runner-stops" || fail "the phase's replay got no SIGTERM at its lists' limit: $(cat "$fake/runner-stops" 2>/dev/null)"
+! grep -E '^(webhooks-phase|replay-mix)-pk ' "$fake/runner-starts" || fail "a phase that sent no load started its webhook sender or the window"
+! grep -F ' phase&' "$tmp/phase-helpers" || fail "a phase that sent no load had the Legion stand-in publish its copies"
+FAKE_LISTS_SECONDS=1000000 FAKE_RC_FAIL_JOB=phase-pj run_cluster_override "$override" replay-mix --namespace "$ns" pj "${args[@]}"
+((RC != 0)) || fail "replay-mix passed a pre-window phase whose replay ended during its lists: $(tail -n 5 "$tmp/out")"
+grep -qF "replay-mix pj: the pre-window phase stopped at step 3: its loadgen run ended with 1 before its load began" "$tmp/out" ||
+  fail "the failed phase does not say that its replay ended before its load: $(tail -n 5 "$tmp/out")"
+pass "the pre-window phase counts its own limit, its webhook sender and the Legion stand-in's copies from its load's start, 1800 s of lists after the program's; it stops a replay that has not made its lists within 3600 s, and names one that ended during them"
 }
 
 part_prewindow_copies() {

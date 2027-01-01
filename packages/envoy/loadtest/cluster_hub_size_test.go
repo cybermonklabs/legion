@@ -236,6 +236,9 @@ func TestTheCopysHubClaimsHoldARunAtTenTimes(t *testing.T) {
 	if warm := clusterShInt(t, script, "REPLAY_WARMUP_SECONDS"); warm != copyHubWarmupSeconds {
 		t.Errorf("cluster.sh's REPLAY_WARMUP_SECONDS is %d, and the default hub claim is sized with a warm-up of %d s", warm, copyHubWarmupSeconds)
 	}
+	if lists := clusterShInt(t, script, "REPLAY_LISTS_SECONDS"); lists != int64(campaignReplayLists.Seconds()) {
+		t.Errorf("cluster.sh's REPLAY_LISTS_SECONDS is %d, and the campaign counts %s for each replay's lists", lists, campaignReplayLists)
+	}
 	writes := new(big.Rat).Mul(perSecond, big.NewRat(copyHubRunMultiple*copyHubRunSeconds, 1))
 	needGi := ceilGi(new(big.Rat).Quo(writes, copyHubStopShare))
 	store, claim, _ := copyHub(t)

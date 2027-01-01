@@ -151,8 +151,8 @@ pass "tenfold holds its copy and the lock when a step fails after the load, trie
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-end
 LOADTEST_JOB_DEADLINE_SECONDS=1205 run_cluster tenfold "${HELD_FLAGS[@]}" --warmup 5m
-grep -qF "the replay's 390 s (its window and what --warmup adds to its default)" "$tmp/out" ||
-  fail "the held copy's multiply leaves no time for the 270 s that --warmup 5m adds to a 2 min window: $(grep -F 'the replay' "$tmp/out" | tail -n 2)"
+grep -qF "the replay's 3990 s (its lists from the copy, those of a pre-window phase, its window and what --warmup adds to its default)" "$tmp/out" ||
+  fail "the held copy's multiply leaves no time for the replay's lists of 3600 s and the 270 s that --warmup 5m adds to a 2 min window: $(grep -F 'the replay' "$tmp/out" | tail -n 2)"
 { ((RC != 0)) && grep -qF 'HOLD: step copy failed' "$tmp/out" && grep -qF "this Job's deadline is 1200 s away and no command came" "$tmp/out" && [ ! -f "$fake/lock.json" ]; } ||
   fail "a hold that reached the end of its Job did not go down: exit $RC: $(tail -n 5 "$tmp/out")"
 pass "a hold goes down by itself 1200 s before its Job's deadline"
