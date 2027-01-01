@@ -21,7 +21,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
-import { replaceQueryData } from "./query-client";
+import { keepingUnanswered, replaceQueryData } from "./query-client";
 import type {
   Actor,
   Artifact,
@@ -206,7 +206,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "handoff-body":
     "one handoff's body, kept for the page's life: a handoff is no comment or message",
   handoffs: "an issue's phase handoffs, without their bodies",
-  "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
   "issue-map": "one issue tree's map: cards, their arrows and the outside issues they wait on",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",
   issues: "issue lists: keys, titles, statuses and labels",
@@ -375,19 +374,23 @@ function correctRefusal(
   const { queryKey } = query;
   const { data, errorUpdateCount, fetchStatus } = query.state;
   const emptied = fetchStatus === "fetching" && data === undefined && errorUpdateCount > 0;
+  const cancel = () =>
+    keepingUnanswered(query, () => void queryClient.cancelQueries({ exact: true, queryKey }));
   if (emptied) {
-    void queryClient.cancelQueries({ exact: true, queryKey });
+    cancel();
   }
   const refusal = correctedRefusal(query.state.error, write, [post]);
   const askAgain = emptied || (answer !== undefined && fetchStatus !== "idle");
   if (askAgain && query.state.fetchStatus !== "idle") {
-    void queryClient.cancelQueries({ exact: true, queryKey });
+    cancel();
   }
   if (refusal !== undefined || answer !== undefined) {
-    query.setState({
-      ...(answer === undefined ? {} : { data: answer, dataUpdatedAt: Date.now() }),
-      error: refusal ?? query.state.error,
-    });
+    keepingUnanswered(query, () =>
+      query.setState({
+        ...(answer === undefined ? {} : { data: answer, dataUpdatedAt: Date.now() }),
+        error: refusal ?? query.state.error,
+      })
+    );
   }
   if (!askAgain) {
     return false;
