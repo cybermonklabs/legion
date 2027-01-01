@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// marksMove is a request of an old route beside the one of /me/marks that takes its place, on two targets in one project.
-// wrong is the id of a thing of another kind, and holds is what the old route's answer carries where it is taken. each is
-// whether every caller gets a target of its own, and named is whether the restricted member alone is sent, in the project that
-// names them.
 type marksMove struct {
 	name, old          string
 	gone, wrong, holds string
@@ -33,7 +29,6 @@ type marksMove struct {
 	was, is            func(id string) callerSend
 }
 
-// marksDifference is an answer of /me/marks that is not the one of the old route, and why it is wanted.
 type marksDifference struct {
 	move, was, is     string
 	projects, callers []string
