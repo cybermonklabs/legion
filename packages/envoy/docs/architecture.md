@@ -904,13 +904,11 @@ that carries none), so every role read and role forward takes it from one resolu
 optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `holder_epochs`
 (`HolderEpochs`) to `SubscribeRequest` and `UnsubscribeRequest`, and `role_refusals`
 (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to
-`SubscribeResponse` and `UnsubscribeResponse`. `modelreplay/roleepoch` checks the Quint
-one-holder model of `tests/models/role-epoch/`, its properties, step rule, read rule and witnesses,
-and that each of its three planted faults (`destination-skips-check.patch`,
-`destination-keeps-stale-epoch.patch`, `restore-without-raise.patch`) breaks it
-(`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and replays its traces against
-`internal/store` on an in-process NATS server (`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the
-Go comparison `tests/models/manifest.json`'s `role-epoch` entry names.
+`SubscribeResponse` and `UnsubscribeResponse`.
+`modelreplay/roleepoch` checks the one-holder model's properties, step rule, read rule and witnesses in `TestTheOneHolderModelHolds`.
+`TestEachPlantedFaultBreaksTheOneHolderModel` checks that a trace of each patched model violates the patch's named property.
+`TestTheRoleEpochCodeFollowsTheOneHolderModel` replays its traces against `internal/store` on an in-process NATS server.
+The `role-epoch` entry in `tests/models/manifest.json` names all three Go tests and the three fault patches that `models run` applies separately.
 
 ## Send and publish answers
 
@@ -4551,11 +4549,11 @@ the comment on an event with a failed try says that Dispatch does not know wheth
 event that is released at once counts a try all the same where the role service's answer was lost, as
 when Dispatch stops while the copy is on its way.
 
-Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
-back. Dispatch measures no send that it hands to the role sender: the answer `too_large` alone says
-that one is too large. An event's copy then goes once more with its payload left out, under the same id,
-and only a refusal of that copy ends it; a post ends. An event of the controller feed goes to a
-running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
+The role sender measures each send before it leaves, with 8 KiB free for the origin header (`RoleSender.encode`), and answers `too_large` for one that does not fit, as the role service does for one that is too large for it.
+Nothing of that send was stored.
+So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
+An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
