@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	apiMoveContext "context"
 	"errors"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -22,6 +21,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"time"
 )
@@ -87,12 +87,12 @@ func (s *Server) judgeIssueClose(ctx context.Context, q core.Queryer, caller cor
 
 func originalIssueReferencesReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, parent string, waits core.IssueWaitsInput) error {
 	if parent != "" {
-		if err := issuekit.OriginalReferenceReadable(ctx, q, caller, core.ProjectPathIssueForAPI, core.StepPath{"key": parent}); err != nil {
+		if err := issuekit.OriginalReferenceReadable(ctx, q, caller, routing.ProjectPathIssue, core.StepPath{"key": parent}); err != nil {
 			return err
 		}
 	}
 	for _, key := range waits.Targets {
-		if err := issuekit.OriginalReferenceReadable(ctx, q, caller, core.ProjectPathIssueForAPI, core.StepPath{"key": key}); err != nil {
+		if err := issuekit.OriginalReferenceReadable(ctx, q, caller, routing.ProjectPathIssue, core.StepPath{"key": key}); err != nil {
 			return err
 		}
 	}
@@ -554,15 +554,15 @@ func (s *Server) judgeIssueCreateWrite(ctx context.Context, q core.Queryer, writ
 }
 
 var (
-	_ = core.DeclareCapabilityJudge("PATCH /api/v2/issues/{key}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeIssuePatch(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PATCH /api/v2/issues/{key}", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeIssuePatch(arg0, arg1, arg2, arg3)
 	})
 
-	_ = core.DeclareCapabilityJudge("PUT /api/v2/issues/{key}/claim", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeIssueClaim(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/issues/{key}/claim", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeIssueClaim(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeIssueRelease(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeIssueRelease(arg0, arg1, arg2, arg3)
 	})
 )
 

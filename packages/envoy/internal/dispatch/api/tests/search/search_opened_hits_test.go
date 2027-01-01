@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -131,7 +131,7 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	if opened.Code != http.StatusCreated {
 		t.Fatalf("alice's own second hit at rank 2 answered %d %s, want 201", opened.Code, opened.Body.String())
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchOpenedHitForTest](t, opened)
+	answer := apitest.DecodeBody[apisearch.SearchOpenedHitForTest](t, opened)
 	if answer.SearchID != search || answer.Rank != 2 || answer.Kind != hits[1].Kind || answer.ID != hits[1].ID || answer.OpenedAt.IsZero() {
 		t.Errorf("the stored hit is answered %+v, want search %s, rank 2, %s %s and the time it was opened", answer, search, hits[1].Kind, hits[1].ID)
 	}
@@ -310,6 +310,53 @@ func TestAnOpenedHitTheCallersTokenMayNotReadIsRefusedAsAWrongGuess(t *testing.T
 	requireOpenedBy(t, "the hit of HIDDEN, for the session's token that reads it,", reads, search, "issue", hidden.Key, hiddenRank)
 	requireOpenedHits(t, rig.Database, "each hit opened by a token that may read it", search,
 		storedOpenedHit{Rank: seenRank, Kind: "issue", ItemID: seen.Key}, storedOpenedHit{Rank: hiddenRank, Kind: "issue", ItemID: hidden.Key})
+}
+
+func TestAnOpenedHitSentAtBothItsAddressesIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	seen := apitest.CreateInteractionIssue(t, rig.Handler, "SEEN", "Lanternwick harbour wall", "Notes on the harbour wall.")
+	hidden := apitest.CreateInteractionIssue(t, rig.Handler, "HIDDEN", "Lanternwick tide tables", "Notes on the tide tables.")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HIDDEN")
+	machine := testserver.NewBrokerCaller(t)
+	const reads, readsNot = "a-token-of-the-session-for-HIDDEN", "a-token-of-the-session-for-SEEN"
+	for token, project := range map[string]string{reads: "HIDDEN", readsNot: "SEEN"} {
+		answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
+		answer.Session, answer.Projects = "ses_a1a1a1a1a1a1", []string{project}
+		rig.Broker.Says(token, answer)
+	}
+	search, page := searchPageAs(t, rig, holderOf(t, rig, machine, reads), "/api/v1/search?q=lanternwick")
+	opens := func(token string, internal bool, id, key string) *httptest.ResponseRecorder {
+		method, target := http.MethodPost, "/api/v2/search-records/"+search+"/opened-hits"
+		if internal {
+			method, target = http.MethodPatch, "/api/internal/search-records/"+search
+		}
+		request := machine.Presenting(t, method, target, token, openedHitOf(displaymodel.SearchResult{Kind: "issue", ID: id}, rankOnPage(t, page, "issue", id)))
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+
+	refused, again := opens(readsNot, false, hidden.Key, uuid.NewString()), opens(readsNot, true, hidden.Key, uuid.NewString())
+	requireOpenedHitRefused(t, "the hit of HIDDEN, for a token that may not read it, at the internal address", again, apicode.OpenedHitNotAtRank)
+	if again.Body.String() != refused.Body.String() {
+		t.Errorf("the internal address refuses it with %s, want the public one's %s", again.Body.String(), refused.Body.String())
+	}
+	for _, hit := range []struct {
+		token, id     string
+		firstInternal bool
+	}{{readsNot, seen.Key, false}, {reads, hidden.Key, true}} {
+		key := uuid.NewString()
+		first, repeat := opens(hit.token, hit.firstInternal, hit.id, key), opens(hit.token, !hit.firstInternal, hit.id, key)
+		if first.Code != http.StatusCreated || apitest.Replayed(first) {
+			t.Errorf("the hit %s, first at the internal address: %t, answered %d %s (replayed: %t), want 201", hit.id, hit.firstInternal, first.Code, first.Body.String(), apitest.Replayed(first))
+		}
+		if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) || repeat.Body.String() != first.Body.String() {
+			t.Errorf("the hit %s again at its other address answered %d %s (replayed: %t), want the first answer: %s", hit.id, repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), first.Body.String())
+		}
+	}
+	requireOpenedHits(t, rig.Database, "two hits, each sent at both addresses", search,
+		storedOpenedHit{Rank: rankOnPage(t, page, "issue", seen.Key), Kind: "issue", ItemID: seen.Key},
+		storedOpenedHit{Rank: rankOnPage(t, page, "issue", hidden.Key), Kind: "issue", ItemID: hidden.Key})
 }
 
 func TestAnOpenedHitOfAConversationsCommentIsStoredForItsOwnSessionAlone(t *testing.T) {

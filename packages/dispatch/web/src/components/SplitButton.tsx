@@ -3,22 +3,16 @@ import { type ComponentProps, type ReactNode, useId, useRef } from "react";
 
 import { CONTROL } from "./control-names";
 import { usePanelParts } from "./panel-parts-store";
+import type { SplitButtonItem } from "./split-button-item";
 import { useTooltips } from "./tooltips";
 import { WaitingPanel } from "./WaitingPanel";
 
 const LABEL = "More actions";
 
-export interface SplitButtonItem {
-  id: string;
-  label: string;
-  hotkey: string;
-  refused?: string;
-  run: () => void;
-}
-
 export function SplitButton({
   action,
   actionBusy,
+  actionForm,
   actionHeld = false,
   actionMark,
   actionRefusal = null,
@@ -31,6 +25,7 @@ export function SplitButton({
 }: {
   action?: string;
   actionBusy?: string;
+  actionForm?: string;
   actionHeld?: boolean;
   actionMark?: Readonly<Record<string, string>>;
   actionRefusal?: string | null;
@@ -87,6 +82,7 @@ export function SplitButton({
               aria-describedby={isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined}
               aria-disabled={cannotPress || undefined}
               data-ask-action=""
+              form={actionForm}
               joined="left"
               label={actionBusy ?? action}
               onClick={(event) => {

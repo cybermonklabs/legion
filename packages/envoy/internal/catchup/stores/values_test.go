@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const openGaps = `[{"gap_id":"0123456789abcdef0123456789abcdef","kind":"lost","session":"ses_a","mailbox_id":"m","last_lost":12,"since":1798525300000,"open_start":true,"noted":true,"reason":"stood_still","future": { "x": 1 }},{"gap_id":"fedcba9876543210fedcba9876543210","kind":"went_to","session":"ses_a","mailbox_id":"m","since":1798525300001,"to":"ses_b","noted":true}]`
@@ -20,8 +21,8 @@ const sessionWithGaps = `{"v":1,"mailbox_id":"m","log_id":"l","records_id":"reco
 
 const smallSession = `{"v":1,"mailbox_id":"m","log_id":"l","records_id":"r","fanout_id":"f","place":{"seq":7,"log_seq":9}}`
 
-func sessionLosing(losses string) []byte {
-	return []byte(strings.Replace(sessionWithGaps, `[[10,12],[15,15]]`, losses, 1))
+func sessionWithRanges(field, ranges string) []byte {
+	return []byte(strings.Replace(sessionWithGaps, `"noted_lost":[[10,12],[15,15]]`, fmt.Sprintf(`%q:%s`, field, ranges), 1))
 }
 
 func jsonArray(n int, item func(i int) string) json.RawMessage {
@@ -42,11 +43,15 @@ func sizedRecord(t *testing.T, body []byte, size int) []byte {
 	return []byte(start + strings.Repeat("a", padding) + end)
 }
 
-func fullSession() Session {
+func fullSession() Session { return sessionWithFullLists(97, 200) }
+
+func replacedName(i, length int) string { return fmt.Sprintf("ses_%0*d", length-4, i) }
+
+func sessionWithFullLists(identity, nameLength int) Session {
 	const last = uint64(9_007_199_254_740_991)
-	mailbox, log, store := strings.Repeat("m", 97), strings.Repeat("l", 97), strings.Repeat("s", 64)
-	goneLog := strings.Repeat("g", 97)
-	name := func(i int) string { return fmt.Sprintf("ses_%0196d", i) }
+	mailbox, log, store := strings.Repeat("m", identity), strings.Repeat("l", identity), strings.Repeat("s", 64)
+	goneLog := strings.Repeat("g", identity)
+	name := func(i int) string { return replacedName(i, nameLength) }
 	raw := func(format string, args ...any) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(format, args...))
 	}
@@ -59,16 +64,17 @@ func fullSession() Session {
 	value.Gaps = jsonArray(32, func(i int) string {
 		return fmt.Sprintf(`{"gap_id":"%032x","kind":"went_to","session":%q,"mailbox_id":%q,"since":%d,"to":%q,"noted":true}`, i, name(i), mailbox, last, name(i+1))
 	})
-	value.PassedUnseen = copyAt
+	value.PassedUnseen = raw(`{"seq":%d,"told":true}`, last)
 	value.Refused = jsonArray(256, func(i int) string {
 		return fmt.Sprintf(`{"seq":%d,"notice":"%032x"}`, last-uint64(i), i)
 	})
 	value.ContextID = strings.Repeat("c", 64)
-	value.WithheldNewest = copyAt
-	value.NotedLost = make([][2]uint64, 256)
-	for i := range value.NotedLost {
-		to := last - 4*uint64(255-i)
-		value.NotedLost[i] = [2]uint64{to - 1, to}
+	value.NotedLost, value.Withheld = make([][2]uint64, 256), make([][2]uint64, 32)
+	for _, ranges := range [][][2]uint64{value.NotedLost, value.Withheld} {
+		for i := range ranges {
+			to := last - 4*uint64(255-i)
+			ranges[i] = [2]uint64{to - 1, to}
+		}
 	}
 	value.MustAsk = jsonArray(256, func(i int) string {
 		return fmt.Sprintf(`{"seq":%d,"since":%d}`, last-uint64(i), last)
@@ -79,13 +85,15 @@ func fullSession() Session {
 	value.GivenAgain = raw(`{"mailbox_id":%q,"next":%d,"to":%d,"since":%d,"given_at":%d}`, mailbox, last, last, last, last)
 	value.LastGivenAgain = raw(`{"request_id":"%032x","result":{"status":"marked","given_at":%d,"from":%d,"to":%d,"ends_open":false}}`, 1, last, last, last)
 	value.Unfinished = make([]string, 1_000)
+	value.Leaving = &Leaving{Since: int64(last), At: make([]int, 1_000)}
 	for i := range value.Unfinished {
-		value.Unfinished[i] = name(i)
+		value.Unfinished[i], value.Leaving.At[i] = name(i), i
 	}
 	value.StatedRecordsID = store
-	value.OthersPlace, value.OthersPassedUnseen = copyAt, copyAt
+	value.OthersPlace, value.OthersPassedUnseen = copyAt, raw(`{"seq":%d,"by":%q,"told":true}`, last, name(0))
 	value.MaybeUpTo = raw(`{"mailbox_id":%q,"seq":%d}`, mailbox, last)
 	value.PlaceSetFor, value.FirstListOpen = last, true
+	value.NotedListLost, value.NotedListAgain = last, last
 	return value
 }
 
@@ -113,51 +121,112 @@ func TestASessionUpdateKeepsEachGapUnderItsID(t *testing.T) {
 	require.Equal(t, openGaps, string(fields["gaps"]))
 }
 
-func TestMalformedNotedLossesAreRefused(t *testing.T) {
-	for name, losses := range map[string]string{
-		"more than 256 ranges":                `[` + strings.Repeat(`[10,10],`, 256) + `[10,10]]`,
-		"a range from zero":                   `[[0,10]]`,
-		"a range that runs back":              `[[10,9]]`,
-		"a number above 2^53 - 1":             `[[10,9007199254740992]]`,
-		"a bad range behind a good one":       `[[10,12],[16,15]]`,
-		"a range without numbers":             `[[]]`,
-		"a range without an end":              `[[10]]`,
-		"a range with a third number":         `[[10,12,13]]`,
-		"a third number behind a good range":  `[[10,12],[15,15,15]]`,
-		"a third place that is null":          `[[10,12,null]]`,
-		"null for a range":                    `[null]`,
-		"null for the start":                  `[[null,12]]`,
-		"null for the end":                    `[[10,null]]`,
-		"texts for the numbers":               `[["10","12"]]`,
-		"a fraction":                          `[[10,12.5]]`,
-		"a number below zero":                 `[[-1,12]]`,
-		"an object for a range":               `[{"from":10,"to":12}]`,
-		"numbers without a range around them": `[10,12]`,
-		"an object for the list":              `{"from":10,"to":12}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := DecodeSession(sessionLosing(losses))
-			require.Error(t, err)
-		})
+func TestMalformedRangesAreRefused(t *testing.T) {
+	t.Parallel()
+	for field, most := range map[string]int{"noted_lost": 256, "withheld": 32} {
+		for name, ranges := range map[string]string{
+			"one range too many":                  `[` + strings.Repeat(`[10,10],`, most) + `[10,10]]`,
+			"a range from zero":                   `[[0,10]]`,
+			"a range that runs back":              `[[10,9]]`,
+			"a number above 2^53 - 1":             `[[10,9007199254740992]]`,
+			"a bad range behind a good one":       `[[10,12],[16,15]]`,
+			"a range without numbers":             `[[]]`,
+			"a range without an end":              `[[10]]`,
+			"a range with a third number":         `[[10,12,13]]`,
+			"a third number behind a good range":  `[[10,12],[15,15,15]]`,
+			"a third place that is null":          `[[10,12,null]]`,
+			"null for a range":                    `[null]`,
+			"null for the start":                  `[[null,12]]`,
+			"null for the end":                    `[[10,null]]`,
+			"texts for the numbers":               `[["10","12"]]`,
+			"a fraction":                          `[[10,12.5]]`,
+			"a number below zero":                 `[[-1,12]]`,
+			"an object for a range":               `[{"from":10,"to":12}]`,
+			"numbers without a range around them": `[10,12]`,
+			"an object for the list":              `{"from":10,"to":12}`,
+		} {
+			t.Run(field+" "+name, func(t *testing.T) {
+				_, err := DecodeSession(sessionWithRanges(field, ranges))
+				require.Error(t, err)
+			})
+		}
 	}
 }
 
-func TestLegalNotedLossesKeepTheirNumbers(t *testing.T) {
-	for losses, want := range map[string][][2]uint64{
-		`[[1,1]]`: {{1, 1}},
-		`[[10,12],[14,14],[9007199254740990,9007199254740991]]`: {{10, 12}, {14, 14}, {9_007_199_254_740_990, 9_007_199_254_740_991}},
+func TestLegalRangesKeepTheirNumbers(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"noted_lost", "withheld"} {
+		for ranges, want := range map[string][][2]uint64{
+			`[[1,1]]`: {{1, 1}},
+			`[[10,12],[14,14],[9007199254740990,9007199254740991]]`: {{10, 12}, {14, 14}, {9_007_199_254_740_990, 9_007_199_254_740_991}},
+		} {
+			t.Run(field+" "+ranges, func(t *testing.T) {
+				value, err := DecodeSession(sessionWithRanges(field, ranges))
+				require.NoError(t, err)
+				require.Equal(t, want, map[string][][2]uint64{"noted_lost": value.NotedLost, "withheld": value.Withheld}[field])
+				body, err := EncodeSession(value)
+				require.NoError(t, err)
+				fields, err := jsonobject.Decode(body)
+				require.NoError(t, err)
+				require.Equal(t, ranges, string(fields[field]))
+			})
+		}
+	}
+}
+
+func sessionLeaving(leaving string) []byte {
+	return []byte(`{"v":1,"mailbox_id":"m","log_id":"l","records_id":"r","fanout_id":"f","place":{"seq":0,"log_seq":0},"unfinished":["ses_a","ses_b","ses_c"],"leaving":` + leaving + `}`)
+}
+
+func TestAMalformedLeavingGroupIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, leaving := range map[string]string{
+		"a first look at no time":          `{"since":0,"at":[0]}`,
+		"a first look before all time":     `{"since":-5,"at":[0]}`,
+		"a group without its first look":   `{"at":[0]}`,
+		"a place below zero":               `{"since":5,"at":[-1,0]}`,
+		"a place behind the last name":     `{"since":5,"at":[0,3]}`,
+		"places that fall":                 `{"since":5,"at":[1,0]}`,
+		"a place that stands there twice":  `{"since":5,"at":[1,1]}`,
+		"places that fall behind good one": `{"since":5,"at":[0,2,1]}`,
+		"a fraction":                       `{"since":5,"at":[0.5]}`,
+		"a text for a place":               `{"since":5,"at":["0"]}`,
+		"a list for the group":             `[0,2]`,
 	} {
-		t.Run(losses, func(t *testing.T) {
-			value, err := DecodeSession(sessionLosing(losses))
-			require.NoError(t, err)
-			require.Equal(t, want, value.NotedLost)
-			body, err := EncodeSession(value)
-			require.NoError(t, err)
-			fields, err := jsonobject.Decode(body)
-			require.NoError(t, err)
-			require.Equal(t, losses, string(fields["noted_lost"]))
+		t.Run(name, func(t *testing.T) {
+			_, err := DecodeSession(sessionLeaving(leaving))
+			require.Error(t, err)
 		})
 	}
+
+	value, err := DecodeSession(sessionLeaving(`{"since":5,"at":[0,2]}`))
+	require.NoError(t, err)
+	value.Unfinished = value.Unfinished[:2]
+	_, err = EncodeSession(value)
+	require.Error(t, err, "a name has gone and the group still names its place")
+}
+
+func TestALeavingGroupKeepsItsPlacesAndUnknownFields(t *testing.T) {
+	t.Parallel()
+	value, err := DecodeSession(sessionLeaving(`{"since":1798525300004,"at":[0,2],"future": { "x": 1 }}`))
+	require.NoError(t, err)
+	require.Equal(t, int64(1_798_525_300_004), value.Leaving.Since)
+	require.Equal(t, []int{0, 2}, value.Leaving.At)
+	value.Leaving.At = []int{2}
+	body, err := EncodeSession(value)
+	require.NoError(t, err)
+	fields, err := jsonobject.Decode(body)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"since":1798525300004,"at":[2],"future":{"x":1}}`, string(fields["leaving"]))
+
+	again, err := DecodeSession(body)
+	require.NoError(t, err)
+	again.Leaving = nil
+	body, err = EncodeSession(again)
+	require.NoError(t, err)
+	fields, err = jsonobject.Decode(body)
+	require.NoError(t, err)
+	require.NotContains(t, fields, "leaving")
 }
 
 func TestAPlaceTakesTheLogOfItsNumber(t *testing.T) {
@@ -187,8 +256,19 @@ func TestAPlaceTakesTheLogOfItsNumber(t *testing.T) {
 	}
 }
 
-func TestASessionWithEveryListFullFitsItsRecord(t *testing.T) {
+func TestASessionWithEveryListFullAndEightMoreLossesFitsItsRecord(t *testing.T) {
+	t.Parallel()
 	value := fullSession()
+	gaps, err := DecodeGaps(value.Gaps)
+	require.NoError(t, err)
+	for i := range 8 {
+		gaps = append(gaps, StoredGap{
+			ID: fmt.Sprintf("%032x", i+100), Kind: "lost", Session: gaps[0].Session, MailboxID: gaps[0].MailboxID, LastLost: 9_007_199_254_740_991,
+			Since: 9_007_199_254_740_991, OpenStart: true, Noted: true, Reason: strings.Repeat("r", 32),
+		})
+	}
+	value.Gaps, err = EncodeGaps(gaps)
+	require.NoError(t, err)
 	body, err := EncodeSession(value)
 	require.NoError(t, err)
 	t.Logf("a session with every list full takes %d of 344064 bytes and leaves %d", len(body), 344_064-len(body))
@@ -199,9 +279,41 @@ func TestASessionWithEveryListFullFitsItsRecord(t *testing.T) {
 	require.Equal(t, value.NotedLost, again.NotedLost)
 	require.Equal(t, value.Late, again.Late)
 	require.Equal(t, value.Unfinished, again.Unfinished)
+	require.Equal(t, value.Leaving.At, again.Leaving.At)
 	rewritten, err := EncodeSession(again)
 	require.NoError(t, err)
 	require.Equal(t, body, rewritten)
+}
+
+func TestAThousandSessionsThatWentBackFitIntoARecord(t *testing.T) {
+	t.Parallel()
+	size := func(nameLength int) (int, error) {
+		t.Helper()
+		const identity = 65
+		value := sessionWithFullLists(identity, nameLength)
+		value.Unfinished, value.Leaving = nil, nil
+		gaps, err := DecodeGaps(value.Gaps)
+		require.NoError(t, err)
+		for i := range 1_000 {
+			gaps = append(gaps, StoredGap{
+				ID: fmt.Sprintf("%032x", i+100), Kind: "went_back", Session: replacedName(i, nameLength), MailboxID: value.MailboxID,
+				Since: 9_007_199_254_740_991, Noted: true,
+			})
+		}
+		value.Gaps, err = EncodeGaps(gaps)
+		require.NoError(t, err)
+		body, err := EncodeSession(value)
+		return len(body), err
+	}
+	taken, err := size(36)
+	require.NoError(t, err)
+	t.Logf("with ids of 36 characters the record takes %d of 344064 bytes", taken)
+	longest := 36
+	for ; err == nil; longest++ {
+		_, err = size(longest + 1)
+	}
+	require.ErrorIs(t, err, ErrRecordTooLarge)
+	require.Equal(t, 54, longest-1, "the longest id with which a record has room for all of them")
 }
 
 func TestARecordUpdateKeepsUnknownNestedBytes(t *testing.T) {
@@ -315,7 +427,7 @@ func TestNestedListAndReplacementFieldsSurviveUpdates(t *testing.T) {
 func TestOneThousandAdmittedReplacementNamesFitWithoutTruncation(t *testing.T) {
 	value := Replaced{Sessions: make([]ReplacedName, 1000)}
 	for i := range value.Sessions {
-		value.Sessions[i] = ReplacedName{Session: string(bytes.Repeat([]byte("a"), 200)), Since: 1798525300000}
+		value.Sessions[i] = ReplacedName{Session: string(bytes.Repeat([]byte("a"), 200)), Since: 1798525300000, BackBy: native.JSONSequenceMax, Led: true}
 	}
 	body, err := EncodeReplaced(value)
 	require.NoError(t, err)

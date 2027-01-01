@@ -97,13 +97,14 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
+		var declared []model.Event
 		if input.PersonWait != nil {
-			if err := s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
+			if declared, err = s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
 				return nil, false, err
 			}
 		}
 		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, input.Attempts)
-		return taskAnswerWithEvents{answer: answer, Events: notices}, true, err
+		return taskAnswerWithEvents{answer: answer, Events: append(declared, notices...)}, true, err
 	})
 }
 
@@ -147,38 +148,40 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller co
 	return issuekit.AssertPlanDependencyGraph(ctx, tx, dependencies.Trees, &candidate)
 }
 
-func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
+func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) ([]model.Event, error) {
 	id, err := core.RunReportUUID("person_wait.id", wait.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	askID, err := core.RunReportUUID("person_wait.ask_id", wait.AskID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ask, err := readWorkflowAsk(ctx, tx, issue, askID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if wait.AskRevision < 1 || wait.AskRevision > ask.Revision {
-		return workflowstore.ErrTaskStale
+		return nil, workflowstore.ErrTaskStale
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from workflow_people_waits
 		where issue_key = $1 and ask_id = $2::uuid and ask_revision = $3)`, issue, askID, wait.AskRevision).Scan(&exists); err != nil || exists {
-		return err
+		return nil, err
 	}
 	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(issue).Event(ask.Author), ask.Author,
 		model.WorkflowWaitDeclaredEventPayload{WaitID: id, AskID: askID, AskRevision: wait.AskRevision}))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	wait.AskID = askID
-	_, err = workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID)
-	return err
+	if _, err := workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID); err != nil {
+		return nil, err
+	}
+	return []model.Event{event}, nil
 }
 
 func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
@@ -249,6 +252,14 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 				facts.FailedTasks = []string{target}
 			}
 			facts.ReturnTo = nil
+		}
+		if facts.Verdict == "fail" && workflow.ConvertedMerger(attempt) &&
+			legionkit.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, 0, []string{attempt.ID}, workflowstore.TestingResult{}); err != nil {
+				return nil, err
+			}
+			failed = true
+			continue
 		}
 		result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {

@@ -1,24 +1,16 @@
 import { ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
+import type { BarActionChoice } from "./bar-action-choice";
 import { CONTROL, type ControlSize } from "./control-names";
 import { heldPress } from "./held-press";
 import type { PanelTriggerAppearance } from "./PanelTrigger";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
 
-export interface BarActionRefusal {
-  readonly id: string;
-  readonly words: string;
-}
-
-export interface BarActionProps {
-  readonly checked?: boolean;
+export interface BarActionProps extends BarActionChoice {
   readonly icon?: ToolbarGlyphValue;
-  readonly label: string;
   readonly more?: boolean;
-  readonly onPress: (opener?: HTMLElement) => void;
   readonly panel?: ViewPanelProps["children"];
-  readonly refusal?: BarActionRefusal;
 }
 
 export function PanelAction({

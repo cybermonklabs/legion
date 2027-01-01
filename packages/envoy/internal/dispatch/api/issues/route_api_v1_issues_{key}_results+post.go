@@ -8,13 +8,14 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/results",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: fmt.Sprintf("Record one result of one check: {check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, request_id?, ran?}. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other id is 400 UNKNOWN_CHECK. "+
 		"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. "+
 		checkkit.WholeCIJobAbsentText+
@@ -33,7 +34,10 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"attempt_id and ran, and its result.recorded is the payload of the release before.\n\n" +
 		"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
 		"If the pin matches but the block index still holds different words after one retry, the request " +
-		"returns 409 BLOCK_INDEX_OWED and records nothing.\n\n" +
+		"returns 409 BLOCK_INDEX_OWED and records nothing. " +
+		"A check named without a version gets the same answer while the index does not hold its words in the newest " +
+		"version. Send it again as a new request. While this server cannot read the newest version of a document in scope, " +
+		"a check named by its block id alone gets that answer too: name it with its document.\n\n" +
 		"A closed issue answers 409 ISSUE_CLOSED for a before_merge check before Dispatch asks a pass " +
 		"for its negative_control. A row stored with an empty negative_control reads back as it was stored.\n\n" +
 		"For a fresh result, Dispatch reads the CI evidence before it opens the transaction. Inside the transaction, " +
@@ -127,11 +131,11 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"or nothing remain, before the cut or after that second judging, it says The reading holds only words this " +
 		"line leaves out. If there is no observation it says The role recorded no reading. Dispatch does not store the " +
 		"line. It builds it on demand using the projects it holds then.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).recordCheckResult(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).recordCheckResult(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/results"),
-	WriteClass: core.ScopeProjectForAPI,
+	WriteClass: routing.ScopeProject,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: checkResultRecorded{}, Request: checkkit.CheckResultInput{},
 	},

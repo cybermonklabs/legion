@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	githubapitest "github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -105,7 +108,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	pool, ctx := deliveryTestPool(t)
 	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	broker, registry := events.NewBroker(), metrics.New()
-	broker.Count(registry)
+	t.Cleanup(broker.Count(registry, pool))
 	in := &Intake{pool: pool, events: broker, attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	first := authorityTestEnvelope(t, "first", "privatized")
 	for index := range 2 {
@@ -285,5 +288,76 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		if row.every {
 			payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/github_repository.invalidated-writer-every-repository.json", nil)
 		}
+	}
+}
+
+var grantPayloads = []string{
+	`{"kind":"installation_repositories","action":"added","installation_id":"2","account":"acme","repository_ids":"3130"}`,
+	`{"kind":"installation","action":"created","installation_id":"2","account":"acme","repository_ids":"3130"}`,
+	`{"kind":"installation","action":"new_permissions_accepted","installation_id":"2","account":"acme","repositories_truncated":"true"}`,
+	`{"kind":"installation","action":"unsuspend","installation_id":"2","account":"acme","repository_ids":""}`,
+}
+
+func TestGitHubAuthorityEventGrantEndsNoAuthority(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for index, payload := range grantPayloads {
+		item := contracts.Envelope{Source: "github", SourceEventID: "grant-" + strconv.Itoa(index), Payload: payload}
+		if handled, failures := in.route(ctx, nil, &item); handled || failures != nil {
+			t.Fatalf("%s: route: handled=%t failures=%v", payload, handled, failures)
+		}
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
+			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want a grant to end nothing", payload, generation, effects, notices)
+		}
+	}
+	removed := contracts.Envelope{Source: "github", SourceEventID: "removed",
+		Payload: `{"kind":"installation_repositories","action":"removed","installation_id":"2","repository_ids":"3130"}`}
+	if handled, failures := in.route(ctx, nil, &removed); handled || failures != nil {
+		t.Fatalf("removal: route: handled=%t failures=%v", handled, failures)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+		t.Fatalf("removal: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
+	}
+}
+
+// TestGitHubAuthorityEventsSendNoGitHubRequest routes an envelope of each authority action, grants
+// included, through an intake whose GitHub client counts every request it sends, whatever its
+// answer: applying an authority event reads and writes Dispatch's own store alone. Each envelope
+// that ends authority must be applied, so an envelope that never reaches the intake's authority
+// step fails the test rather than passing it with no request.
+func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	var requests atomic.Int32
+	github := newAppClient(t, githubapitest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: http.NotFound})
+	in := &Intake{pool: pool, github: github, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	var items []contracts.Envelope
+	for _, action := range []string{"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"} {
+		items = append(items, *authorityTestEnvelope(t, "repository-"+action, action))
+	}
+	for index, payload := range append([]string{
+		`{"kind":"installation_repositories","action":"removed","installation_id":"2","account":"acme","repository_ids":"3130"}`,
+		`{"kind":"installation","action":"deleted","installation_id":"2","account":"acme","repositories_truncated":"true"}`,
+		`{"kind":"installation","action":"suspend","installation_id":"2","account":"acme","repository_ids":""}`,
+		`{"kind":"github_app_authorization","action":"revoked","github_user_id":"1","sender":"octocat"}`,
+	}, grantPayloads...) {
+		items = append(items, contracts.Envelope{Source: "github", SourceEventID: "installation-" + strconv.Itoa(index), Payload: payload})
+	}
+	for _, item := range items {
+		if _, failures := in.route(ctx, nil, &item); failures != nil {
+			t.Fatalf("%s: route failed: %v", item.Payload, failures)
+		}
+		if sent := requests.Load(); sent != 0 {
+			t.Fatalf("applying %s sent %d GitHub requests, want none", item.Payload, sent)
+		}
+	}
+	if _, effects, _ := authorityApplicationState(t, ctx, pool); effects != len(items)-len(grantPayloads) {
+		t.Fatalf("the github_authority effect holds %d of the %d deliveries that end authority, want each of them and no grant", effects, len(items)-len(grantPayloads))
+	}
+	if _, err := github.Installation(ctx, "acme", "widgets"); err == nil || requests.Load() == 0 {
+		t.Fatalf("the control request through the intake's client: error %v, %d requests counted; want its refusal, counted", err, requests.Load())
 	}
 }

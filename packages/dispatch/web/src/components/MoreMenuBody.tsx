@@ -18,10 +18,10 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import type { BarActionProps } from "./BarAction";
+import type { BarActionChoice } from "./bar-action-choice";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
-import type { PanelItemProps } from "./PanelTrigger";
+import type { PanelItemProps } from "./panel-item";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
 
@@ -45,8 +45,7 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
   );
 }
 
-export interface MoreMenuItemProps
-  extends Pick<BarActionProps, "checked" | "label" | "onPress" | "refusal"> {
+export interface MoreMenuItemProps extends BarActionChoice {
   readonly children: ReactNode;
 }
 

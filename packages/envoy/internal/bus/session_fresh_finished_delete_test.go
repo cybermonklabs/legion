@@ -96,12 +96,12 @@ var finishingFreshCalls = []freshCall{
 		_, err := consumers.Ensure(ctx, session, filters, 0)
 		return err
 	}},
-	{"EnsureAfterStop", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
-		_, err := consumers.EnsureAfterStop(ctx, session, filters, 0)
+	{"EnsurePlaced", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
+		_, err := consumers.EnsurePlaced(ctx, session, filters)
 		return err
 	}},
-	{"Prepare", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
-		_, _, err := consumers.Prepare(ctx, session, filters, 0, 0, false)
+	{"PrepareAt", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
+		_, _, err := consumers.PrepareAt(ctx, session, filters, 0, false, AtOwnStart)
 		return err
 	}},
 	{"CleanRetired", func(ctx context.Context, consumers *SessionConsumers, session string, _ []string, _ *jetstream.ConsumerInfo) error {

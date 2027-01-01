@@ -554,7 +554,7 @@ func task3RunCLIResult(t *testing.T, h *proofHistory, pairs []task3Pair, config 
 		config.registry = task3Registry(t, entries...)
 	}
 	t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
-	t.Setenv("EVENT_JOBS_LEAN_READERS", "1")
+	t.Setenv("EVENT_JOBS_LEAN_READERS", fmt.Sprint(max(config.readers, 1)))
 	t.Setenv("EVENT_JOBS_LEAN_TREES", "1")
 	t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", config.registry)
 	makeReader := newLeanEnvFromSettings

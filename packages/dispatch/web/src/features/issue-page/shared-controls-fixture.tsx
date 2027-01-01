@@ -27,7 +27,6 @@ import {
   groupFocusVisibleRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
-  pageField,
   THEME_COLORS,
   THEME_TINTS,
 } from "../../theme/classes";
@@ -131,14 +130,9 @@ const FOCUS_VARIANTS: readonly string[] = [
 ];
 
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [
-    focusBorder,
-    focusRing,
-    focusVisibleRing,
-    groupFocusVisibleRing,
-    hasFocusVisibleRing,
-    ...tokens(pageField).filter((token) => token.startsWith("focus:")),
-  ].flatMap(tokens)
+  [focusBorder, focusRing, focusVisibleRing, groupFocusVisibleRing, hasFocusVisibleRing].flatMap(
+    tokens
+  )
 );
 
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;

@@ -340,7 +340,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         await outlineControl(page).click();
         await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
         await assertNoSidewaysScroll(
-          outlineSheet(page).locator(":scope > div").last(),
+          outlineSheet(page).locator(":scope > div > div.overflow-y-auto"),
           `the Outline sheet's scrolling box at ${width} px`
         );
         await page.keyboard.press("Escape");
@@ -1100,7 +1100,7 @@ test("a reader with the preference off keeps today's shell on the issue page", a
         .split("\n")
         .map((word) => word.trim())
         .filter((word) => word !== ""),
-      "today's skeleton does not name its nine tabs"
+      "today's skeleton does not name the page's tabs"
     ).toEqual([...ISSUE_TAB_LABELS]);
     held.resolve();
     await arrival;

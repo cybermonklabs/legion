@@ -311,10 +311,8 @@ export function AskMoreMenu({
         <ReviewsDialog
           artifactId={reviews.artifactId}
           issueKey={reviews.issueKey}
-          onClose={() => {
-            setReviewsOpen(false);
-            trigger.current?.focus();
-          }}
+          onClose={() => setReviewsOpen(false)}
+          restoreFocusTo={() => trigger.current}
         />
       )}
     </span>

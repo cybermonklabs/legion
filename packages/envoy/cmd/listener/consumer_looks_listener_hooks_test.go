@@ -66,7 +66,7 @@ func TestARecreationIsReportedByOneProcess(t *testing.T) {
 				r := leaveReplacement(t, mode, mode == consumernames.ModeFresh || row == kept)
 				made := streamLastSeq(t, r.harness.client)
 				if row != moved {
-					r.relays.setOwned(false)
+					r.relays.clearOwned(nil)
 				}
 				elsewhere := 0
 				if row == moved || row == movedLost {
@@ -192,7 +192,7 @@ func TestADeleteLooksAtEachConsumerThatItReads(t *testing.T) {
 				}
 				return nil
 			})
-			r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil)
+			r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil)
 			consumers.SetInfoFault(nil)
 			if reads < 2 {
 				t.Fatalf("the plant did not take: the delete read the consumer %d times", reads)
@@ -230,7 +230,7 @@ func TestARegistrationsSlowCreateIsKnownBeforeItLands(t *testing.T) {
 	want := []countedRestart{{reason: consumerRestartLost, from: byRegistration}}
 	info := r.info(t)
 	let, landed := r.registersSlowly(t, func(hold func()) {
-		r.createThen(t, info.Config, info.AckFloor.Stream+1, info.Config.FilterSubjects, func() error { hold(); return answerLost() })
+		r.createThen(t, info.Config, 1, info.Config.FilterSubjects, func() error { hold(); return answerLost() })
 	})
 	free := r.deps.consumers.locks.lock(landedCreateSession)
 	restarted := make(chan landedRestart, 1)

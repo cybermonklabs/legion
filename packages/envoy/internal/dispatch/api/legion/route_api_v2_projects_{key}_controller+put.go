@@ -11,7 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: core.CallerRule{Kind: core.CallerProjectControllerForAPI},
-		Sight: core.SightProjectSettingsForAPI,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
+		Sight:    core.SightProjectSettingsForAPI,
 		Description: "Publish a Legion controller with status_session for status writes and session for P0 writes and its own project's settings writes. " +
 			"Both fields accept null; two non-null values must name the same session. If status_session is omitted, it takes the value of session. " +
 			"Only this project's daemon, with its own broker credential naming the project and holding legion-status, may publish either non-null binding. " +
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ProjectOf:   core.ProjectPathProjectForAPI,
 		Resource:    "controller", Kind: core.KindSingletonForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.ActingSessionMismatchRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.ActingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},

@@ -69,6 +69,10 @@ dispatch_token_broker: true           # required beside dispatch_url: the daemon
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
+# native_nats_urls: [wss://nats.example.com:443]  # optional: the servers an agent's session mail comes
+#                                      # from on the native path; the daemon itself never connects to
+#                                      # them. Where one set of servers carries both paths, name it in
+#                                      # both keys
 
 projects:
   WIDGETS: {}                          # each Dispatch project the daemon runs; it names no
@@ -76,11 +80,8 @@ projects:
                                        # resolves for it, and the project's default is set in Dispatch
   # WIDGETS:                           # optional: a pull request touching a by_hand path is merged by a
   #   merge: { by_hand: ['^migrations/versions/'] } # person; each pattern matches anywhere in a path, so anchor it
-  #   production_check: tester         # optional: who works the production check a merge closing
-  #                                    # one of this project's issues opens: tester (the default,
-  #                                    # and what a project that names no key gets) runs the check
-  #                                    # as the tester; off opens none. The key decides the checks
-  #                                    # opened after a load, never one already open
+  #   production_check: tester         # legacy key accepted and ignored. Define post-merge
+  #                                    # checks in the issue's Verification document.
   #   review_on_github: approve         # optional: approve (default) submits APPROVE or REQUEST_CHANGES.
   #                                    # comment submits COMMENT. In both modes the Dispatch task
   #                                    # report supplies the verdict for the reviewed revision.
@@ -215,20 +216,6 @@ projects:
 #                                      # refuses acme/a -> acme/b beside acme/c -> d/c.
 #                                      # legion config check prints one line
 #                                      # per pair, to read the equivalence back before a transfer.
-# prepush_repositories:                # optional: the repositories whose pushes from a pod run
-#   - https://github.com/acme/widgets.git # the push step, each a repository URL. A file
-#                                      # that names no key trusts none, as
-#                                      # prepush_repositories: [] does, so no push runs the
-#                                      # step until a repository is listed. A github.com URL
-#                                      # matches a push to that owner and name, compared without
-#                                      # case, in any spelling git writes it in (https, ssh or
-#                                      # git@github.com:<owner>/<name>); another host's URL
-#                                      # matches a push to that exact URL alone. The daemon
-#                                      # writes the list into every role's gh bundle as the
-#                                      # read-only prepush-repositories.txt; a pod made before
-#                                      # the key reads none, and trusts none until its next pod.
-#                                      # The loader refuses an entry that is no repository URL,
-#                                      # naming the key and the entry's index.
 # hooks:                               # optional: the words the daemon puts in front of an
 #   - name: work-back                  # issue's workers when its work keeps going back to an
 #     on: work_back                    # earlier phase. A file that names no hooks key runs this
@@ -457,7 +444,7 @@ runtime:
     #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,
-    #   refresh_minutes: 10            # holding a bare clone; how often it fetches GitHub; how long it outlives
+    #   refresh_minutes: 10            # holding a bare clone; the least time between its fetches of GitHub; how long it outlives
     #   retain_hours: 168              # the last live record that names its repository; and its one container's reservation,
     #   resources: { cpu: 1, memory: 4Gi, ephemeral_storage: 2Gi, ephemeral_storage_request: 1Gi }   # as a pod's.
     #                                  # These are the defaults. Issue pods reach the cache pods on port 8418.

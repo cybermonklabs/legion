@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -220,42 +221,6 @@ func (s *Server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 	s.RelayBrokerResponse(w, r, body, err)
 }
 
-func (s *Server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.MachineLogins(r.Context(), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) listSignIns(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.SignIns(r.Context(), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
 func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
 	if s.Deps.AgentSecrets == nil {
 		core.WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
@@ -287,8 +252,10 @@ func (s *Server) WriteBrokerUnanswered(w http.ResponseWriter, r *http.Request, e
 		core.WriteError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
 		return
 	}
-	name, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.AgentSecretsUnavailable)
-	s.Log().WarnContext(r.Context(), "dispatch: the secrets broker did not answer", core.RefusalConversionFields(r, err, name, status)...)
+	if !accesslog.ClosedByClient(w, err) {
+		name, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.AgentSecretsUnavailable)
+		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker did not answer", core.RefusalConversionFields(r, err, name, status)...)
+	}
 	core.WriteError(w, r, apicode.AgentSecretsUnavailable, BrokerUnreachableMessage)
 }
 

@@ -656,14 +656,11 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-export const pageField =
-  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
 export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-page-waiting-text";
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
-export const pageAvatar = "bg-page-ink text-page-paper";
 export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 export const pageRowBorder = "border-page-line";

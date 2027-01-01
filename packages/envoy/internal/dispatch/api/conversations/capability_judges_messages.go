@@ -5,7 +5,6 @@ import (
 	apicontext "context"
 	"errors"
 
-	apiMoveContext "context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"time"
 )
@@ -52,7 +52,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q core.Queryer, caller 
 		return nil, err
 	}
 	if parent.ID != "" {
-		err := issuekit.OriginalReferenceReadable(ctx, q, caller, core.ProjectPathMessageForAPI, core.StepPath{"id": parent.ID})
+		err := issuekit.OriginalReferenceReadable(ctx, q, caller, routing.ProjectPathMessage, core.StepPath{"id": parent.ID})
 		if issueKey == nil && errors.Is(err, core.ErrStepTargetUnreadable) {
 			err = conversationkit.ErrReplyParentOutsideConversation
 		}
@@ -93,15 +93,15 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q core.Queryer, caller 
 }
 
 var (
-	_ = core.DeclareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeAgentMessage(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeAgentMessage(arg0, arg1, arg2, arg3)
 	})
 
-	_ = core.DeclareCapabilityJudge("PATCH /api/v2/messages/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeMessageEdit(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PATCH /api/v2/messages/{id}", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeMessageEdit(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("DELETE /api/v2/messages/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeMessageDelete(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/messages/{id}", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeMessageDelete(arg0, arg1, arg2, arg3)
 	})
 )
 

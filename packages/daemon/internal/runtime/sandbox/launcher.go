@@ -452,9 +452,13 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
 	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
-		values = append(values,
-			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
-			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
+		values = append(values, workspace.TaskRepositoryVariable+"="+l.spec.Repository.String())
+	}
+	if l.spec.TaskWorktree != nil || l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
+		values = append(values, workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
+	}
+	if task := l.spec.TaskWorktree; task != nil {
+		values = append(values, workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
 	}
 	if r.captureSessionEvidence && l.runsOMP() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)

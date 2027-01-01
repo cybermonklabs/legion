@@ -58,7 +58,7 @@ func windowKey(spec runtime.SpawnSpec) string {
 var runtimeOwned = map[string]bool{
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
-	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
+	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_NATIVE_NATS_URL": true, "ENVOY_URL": true,
 	"GIT_TERMINAL_PROMPT": true, "LEGION_BOOT_TOKEN_FILE": true,
 	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
@@ -191,7 +191,7 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 
 type PaneInputs struct {
 	StateDir, Workspace, DaemonURL, EnvoyURL, DispatchURL, DispatchTokenFile string
-	NATSURLs                                                                 []string
+	NATSURLs, NativeNATSURLs                                                 []string
 	PaneStateDir                                                             string
 	GHOwnersDir, GHDefault, GH                                               string
 	SessionDSNFile                                                           string
@@ -267,6 +267,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	}
 	if len(in.NATSURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(in.NATSURLs, ","))
+	}
+	if len(in.NativeNATSURLs) > 0 {
+		add("ENVOY_NATIVE_NATS_URL", strings.Join(in.NativeNATSURLs, ","))
 	}
 	add("ENVOY_URL", in.EnvoyURL)
 	if in.DispatchURL != "" {
@@ -607,7 +610,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 	}
 	pairs := panePairs(spec, PaneInputs{
-		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: issueDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
+		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: issueDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNatsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),

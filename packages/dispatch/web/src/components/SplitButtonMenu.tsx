@@ -2,7 +2,7 @@ import { Kbd, MenuGroup, MenuItem, MenuSeparator } from "@legion/design/ui";
 import { Fragment, type ReactNode, type RefObject, useId, useState } from "react";
 
 import { MoreMenuBody } from "./MoreMenuBody";
-import type { SplitButtonItem } from "./SplitButton";
+import type { SplitButtonItem } from "./split-button-item";
 import { useTooltips } from "./tooltips";
 
 const MARKS = { "data-ask-menu": "" } as const;

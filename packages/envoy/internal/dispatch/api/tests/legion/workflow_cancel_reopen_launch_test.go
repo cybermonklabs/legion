@@ -43,7 +43,7 @@ func cancelThroughParent(t *testing.T, rig testserver.TaskWorkflowRig, status st
 			"reason": "The parent no longer wants the work.",
 		}), http.StatusOK)
 		state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", rig.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
-		if state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.FoldedInto != "" {
+		if state.State != "closed" || state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.FoldedInto != "" {
 			t.Fatalf("the close is %+v, want a cancellation that is not a fold", state)
 		}
 	}

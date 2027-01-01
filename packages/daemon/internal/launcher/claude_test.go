@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,11 +22,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const claudeSession = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
@@ -1640,6 +1643,7 @@ type claudeStarts struct {
 	*claudeRig
 	ordered                              bool
 	slot, directory, roleText, installer string
+	workspace                            string
 }
 
 func newClaudeStarts(t *testing.T, ordered bool) *claudeStarts {
@@ -1678,7 +1682,7 @@ func (s *claudeStarts) start(generation uint64) string {
 	got := s.rig.start(shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
 		Argv: []string{"/bin/true"},
 		Env: []string{"XDG_STATE_HOME=" + s.slot, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
-			ompsessions.DSNFileVariable + "=" + s.dsnFile},
+			ompsessions.DSNFileVariable + "=" + s.dsnFile, "LEGION_WORKSPACE=" + s.workspace},
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester",
 			Directory: s.directory, Conversation: claudeSession, RoleTextFile: s.roleText, SkillInstaller: s.installer}})
 	if got.OK || strings.Contains(got.Error, "skills") {
@@ -1947,4 +1951,74 @@ func realTempDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func workspaceMadeAt(t *testing.T, made time.Time) string {
+	t.Helper()
+	dir := newWorkspace(t)
+	if err := workspace.RecordCreated(dir, made); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestAnOrderedConversationIsOlderThanAWorkspaceThatWasMadeAfterItsLastLine(t *testing.T) {
+	t.Parallel()
+	saved := time.Now().Add(-2 * time.Hour).Truncate(time.Millisecond)
+	made := saved.Add(time.Hour)
+	unread := newWorkspace(t)
+	write(t, filepath.Join(unread, ".jj", "legion-created"), "yesterday\n", time.Now())
+	for name, tc := range map[string]struct {
+		workspace, conversation string
+		row                     bool
+		want                    time.Time
+		says                    string
+	}{
+		"a workspace from after its last line":  {workspaceMadeAt(t, made), claudeSession, true, made, ""},
+		"a workspace from before its last line": {workspaceMadeAt(t, saved.Add(-time.Hour)), claudeSession, true, time.Time{}, ""},
+		"a workspace that names no time":        {newWorkspace(t), claudeSession, true, time.Time{}, ""},
+		"a workspace whose time cannot be read": {unread, claudeSession, true, time.Time{}, "not recreated"},
+		"no workspace, as for the controller":   {"", claudeSession, true, time.Time{}, ""},
+		"a conversation without a copy":         {workspaceMadeAt(t, made), claudeSession, false, time.Time{}, "holds no copy"},
+		"a new conversation":                    {workspaceMadeAt(t, made), "", true, time.Time{}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			if tc.row {
+				if err := ompsessions.Replace(t.Context(), r.conn, r.file(claudeSession), ompsessions.Absent, []byte("{\"n\":1}\n"), saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := r.keeper(tc.conversation).newWorkspace(t.Context(), append(slices.Clip(r.env), "LEGION_WORKSPACE="+tc.workspace), r.log)
+			if err != nil || !got.Equal(tc.want) {
+				t.Errorf("the workspace is new since %s, %v; want %s", got, err, tc.want)
+			}
+			if log := r.log.String(); !strings.Contains(log, tc.says) || (tc.says == "" && log != "") {
+				t.Errorf("the launcher logged %q, want %q", log, tc.says)
+			}
+		})
+	}
+}
+
+func TestARunKeepsThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
+	t.Parallel()
+	s := newClaudeStarts(t, true)
+	saved := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	made := saved.Add(time.Hour)
+	s.seed(s.transcript, "{\"n\":1}\n", saved)
+	s.workspace = workspaceMadeAt(t, made)
+	if refused := s.start(1); refused != "" {
+		t.Fatalf("the start was refused: %s", refused)
+	}
+	var kept struct {
+		Held []journal.Held `json:"held"`
+	}
+	if err := json.Unmarshal([]byte(local(t, filepath.Join(s.slot, agentJournalDir, "state.json"))), &kept); err != nil {
+		t.Fatal(err)
+	}
+	want := agentrun.NewWorkspaceNote + made.UTC().Format(time.RFC3339) + ". "
+	if len(kept.Held) != 1 || kept.Held[0].State != journal.HeldWorkspace || !strings.HasPrefix(kept.Held[0].Name, want) || !strings.HasSuffix(kept.Held[0].Name, " before you go on.") {
+		t.Errorf("the journal of the run holds %+v, want one note that begins with %q and is whole", kept.Held, want)
+	}
 }

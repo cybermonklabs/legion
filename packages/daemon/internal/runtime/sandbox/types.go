@@ -164,7 +164,7 @@ type Options struct {
 	DaemonURL, EnvoyURL, DispatchURL         string
 	Dispatch                                 DispatchCredential
 	ListenerBroker                           bool
-	NATSURLs                                 []string
+	NATSURLs, NativeNATSURLs                 []string
 	Tools                                    Tools
 	AgentSecrets                             *AgentSecrets
 	Pod                                      Pod
@@ -199,8 +199,8 @@ type Options struct {
 	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
+	LaunchersClosed                          <-chan struct{}
 	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository

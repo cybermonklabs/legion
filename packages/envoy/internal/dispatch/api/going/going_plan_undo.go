@@ -33,10 +33,11 @@ func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) 
 	return requireAbsentReversalBody(w, r)
 }
 
-func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	id, reader, ok := s.goingReplayReader(w, r)
-	if !ok {
-		return false
+func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
+	id, reader, err := s.goingReplayReader(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
 	}
 	var held map[string]json.RawMessage
 	var heldRun string
@@ -44,18 +45,18 @@ func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	if json.Unmarshal(body, &held) != nil || json.Unmarshal(held["run"], &heldRun) != nil || heldRun != id ||
 		json.Unmarshal(held["lines"], &lines) != nil || lines == nil {
 		writeGoingRunNotFound(w, r)
-		return false
+		return nil, false
 	}
 	for key := range held {
 		switch key {
 		case "run", "lines", "write_recipients":
 		default:
 			writeGoingRunNotFound(w, r)
-			return false
+			return nil, false
 		}
 	}
 	if len(lines) == 0 {
-		return true
+		return body, true
 	}
 	plans, rowNumbers := make([]int32, len(lines)), make([]int32, len(lines))
 	for i, line := range lines {
@@ -64,13 +65,13 @@ func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	visible, err := storedGoingReversalVisible(r.Context(), reader, id, held["lines"], plans, rowNumbers)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
 	if !visible {
 		writeGoingRunNotFound(w, r)
-		return false
+		return nil, false
 	}
-	return true
+	return body, true
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *PlanBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
@@ -139,7 +140,7 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		if receipt.Fields[i].Field != field {
 			return nil, false
 		}
-		switch field {
+		switch goingplan.IssueField(field) {
 		case "parent":
 			for _, value := range [...]json.RawMessage{effect.Before[field], effect.After[field]} {
 				var parent string
@@ -441,17 +442,16 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 }
 
 func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.GoingRouteMutation) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
+			return err
+		}
+		return issuekit.LockPatchOwners(ctx, tx, mutation.Item)
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return err
-	}
-	if err := issuekit.LockPatchOwners(ctx, tx, mutation.Item); err != nil {
-		return err
-	}
 	issue, err := issuekit.Of(s.Server).LoadIssue(ctx, tx, mutation.Item)
 	if err != nil {
 		return err
@@ -534,7 +534,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 	}
 	body := map[string]json.RawMessage{}
 	for _, field := range effect.Fields {
-		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, field, effect.Sequence, effect.Kind == "create")
+		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, goingplan.IssueField(field), effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
@@ -561,7 +561,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 			}
 			line.Fields = append(line.Fields, undoneGoingField(field))
 			return goingplan.Call{Method: method, Path: path + "/claim", Body: json.RawMessage(`{}`)}, m, nil
-		case field == "blocked_by":
+		case goingplan.IssueField(field) == "blocked_by":
 			var before, after []string
 			if err := json.Unmarshal(value, &before); err != nil {
 				return goingplan.Call{}, nil, err

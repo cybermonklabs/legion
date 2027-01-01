@@ -107,7 +107,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	stop := func(by sightCaller, response *httptest.ResponseRecorder, twin string) {
 		if run := sightMadeID(response); run != "" {
 			w.try(by, "", sightWrite{step: "an own run stopped", method: put, pattern: runs + "/{id}/state", path: runs + "/" + run + "/state", twin: twin,
-				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}})
+				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}, again: true})
 		}
 	}
 	stop(unlisted, send(unlisted, "a run that cites a hidden issue", post, runs, runs, map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}, false), "")
@@ -160,15 +160,14 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		if at < len(past.tokens) && past.tokens[at] != "" {
 			ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[at], map[string]any{"scopes": []string{model.ScopePerson}})
 			ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[at], nil)
+			ask("an own earlier token that lists HIDDEN revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+past.tokens[at], nil)
 		}
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)
 	const push = "/api/v2/me/push-subscriptions"
 	w.try(writer, "", sightWrite{step: "an own push address", method: post, pattern: push, path: push, body: apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"), headers: map[string]string{"Origin": apitest.TestServerURL}})
 	ask("the own push address removed", remove, push+"/{id}", push+"/"+apitest.PushTestEndpointID, nil)
-	ask("an own sign-in ended", post, "/api/v1/signins/{id}/revoke", "/api/v1/signins/"+uuid.NewString()+"/revoke", map[string]any{})
 	ask("an own sign-in ended", remove, "/api/v2/me/signins/{id}", "/api/v2/me/signins/"+uuid.NewString(), nil)
-	ask("an own machine login ended", post, "/api/v1/machine-logins/{id}/revoke", "/api/v1/machine-logins/"+uuid.NewString()+"/revoke", map[string]any{})
 	ask("an own machine login ended", remove, "/api/v2/machine-logins/{id}", "/api/v2/machine-logins/"+uuid.NewString(), nil)
 }
 

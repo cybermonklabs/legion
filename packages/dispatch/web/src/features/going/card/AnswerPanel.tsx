@@ -3,6 +3,7 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SEARCH_FAILED,
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts/going";
@@ -37,6 +38,7 @@ const FAILURE_WORDS: Readonly<Record<string, string>> = {
   [GOING_ERROR_ANSWER_FAILED]: MODEL_UNREACHABLE_WORDS,
   [GOING_ERROR_ANSWER_WITHDRAWN]: ANSWER_WITHDRAWN_WORDS,
   [GOING_ERROR_NO_MODEL_CONFIGURED]: NO_MODEL_WORDS,
+  [GOING_ERROR_SEARCH_FAILED]: "The search for this answer failed.",
   [GOING_ERROR_SERVER_BUSY]: "Dispatch was too busy to finish this answer. Ask again.",
   [GOING_ERROR_SERVER_RESTARTED]: "Dispatch restarted before this answer finished. Ask again.",
 };

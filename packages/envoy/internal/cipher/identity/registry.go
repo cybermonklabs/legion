@@ -2,6 +2,7 @@ package identity
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
@@ -13,6 +14,8 @@ type Registry struct {
 	order     []string
 	callers   map[Use][]CallerVerifier
 	pods      PodProvider
+	podsOf    map[string]PodProvider
+	instances []InstanceVerifier
 	policy    *exchange.Set
 }
 
@@ -21,12 +24,17 @@ type registeredType struct {
 	provider  Provider
 }
 
+// NewRegistry composes providers, in the order the boot lists them. More than one may serve
+// pod-style tokens (PodProvider): Pods is the first of them, the Kubernetes provider wherever the
+// build holds it, and PodsOf finds the one whose issuer signed a registration's token. An issuer URL
+// two pod providers both name is refused, since a token of it would have two providers' rules.
 func NewRegistry(providers []Provider, callers map[Use][]CallerVerifier) (*Registry, error) {
 	r := &Registry{
 		providers: providers,
 		byKind:    make(map[Kind]Provider, len(providers)),
 		types:     map[string]registeredType{},
 		callers:   make(map[Use][]CallerVerifier, len(callers)),
+		podsOf:    map[string]PodProvider{},
 	}
 	var listings []exchange.Listing
 	for _, p := range providers {
@@ -36,10 +44,20 @@ func NewRegistry(providers []Provider, callers map[Use][]CallerVerifier) (*Regis
 		r.byKind[p.Kind()] = p
 		listings = append(listings, p.Listings()...)
 		if pods, ok := p.(PodProvider); ok {
-			if r.pods != nil {
-				return nil, fmt.Errorf("identity: the providers %q and %q both serve pods, and pods are one provider's", r.pods.Kind(), p.Kind())
+			if r.pods == nil {
+				r.pods = pods
 			}
-			r.pods = pods
+			for _, issuer := range pods.PodIssuers() {
+				if other, twice := r.podsOf[issuer]; twice && other.Kind() != p.Kind() {
+					return nil, fmt.Errorf("identity: the providers %q and %q both name one pod issuer URL, and an issuer's tokens are one provider's", other.Kind(), p.Kind())
+				}
+				r.podsOf[issuer] = pods
+			}
+			if source, ok := p.(InstanceSource); ok {
+				if verifier := source.Instances(); verifier != nil {
+					r.instances = append(r.instances, verifier)
+				}
+			}
 		}
 		for _, tt := range p.TokenTypes() {
 			if other, twice := r.types[tt.Name]; twice {
@@ -106,6 +124,24 @@ func (r *Registry) Callers(use Use) []CallerVerifier {
 }
 
 func (r *Registry) Pods() PodProvider { return r.pods }
+
+// PodsOf is the pod provider that names the issuer at the URL issuer among its PodIssuers, and
+// false where none does.
+func (r *Registry) PodsOf(issuer string) (PodProvider, bool) {
+	pods, ok := r.podsOf[issuer]
+	return pods, ok
+}
+
+// Instances are the verifiers of the registration tokens of every provider whose workloads are
+// instances an issuer names (InstanceSource), in the providers' order. The pod-session route
+// reads them from the registry, so every server built on a registry that lists such an issuer
+// takes its workloads' tokens.
+func (r *Registry) Instances() []InstanceVerifier {
+	if r == nil {
+		return nil
+	}
+	return slices.Clone(r.instances)
+}
 
 func (r *Registry) ReadSubject(subject string) Subject {
 	for _, p := range r.providers {

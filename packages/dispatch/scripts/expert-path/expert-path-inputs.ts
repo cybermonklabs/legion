@@ -4,7 +4,7 @@ import {
   CREDENTIALS_PATH,
   INBOX_PATH,
   ISSUE_PATH,
-} from "../../web/src/app-route-paths";
+} from "../../web/src/lib/app-route-paths";
 import {
   type DisplayMissingReason,
   isDisplayMissingReason,

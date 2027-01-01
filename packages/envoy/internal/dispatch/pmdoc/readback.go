@@ -27,6 +27,19 @@ type WrittenReadBack struct {
 	refused  error
 	reading  TextReading
 	schema   Schema
+	written  *RenderedDocument
+}
+
+// AsStored is r without the document that it read back, and what the text of stored reads back as,
+// where stored is that document as the server keeps it, without the attributes that a writer does
+// not set. The reading says nothing where the blocks that differ cannot decide.
+func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, TextReading) {
+	written := r.written
+	r.written = nil
+	if written == nil || written.Markdown == stored.Markdown {
+		return r, r.reading
+	}
+	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree))
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -155,16 +168,23 @@ func refusedMisread(refused error) misread {
 	return misread{kind: RefusalClass(refused), reason: refused.Error()}
 }
 
-func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
+	rendering, offsets, layout, err := RenderWithLayout(doc)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String(), nil)
-	return reading.read, reading.misread(), refused, err
+	if given != nil && SameRendering(given.Markdown, rendering) {
+		given.Markdown = rendering
+	}
+	reading, refused, err := storedMisread(doc, rendering, given)
+	read, found = reading.read, reading.misread()
+	if refused == nil && err == nil && found.reason == "" {
+		read.written = &RenderedDocument{Tree: doc, Markdown: rendering, Offsets: offsets, Layout: layout.WithReading(read.reading), Schema: read.schema}
+	}
+	return read, found, refused, err
 }
 
 type sameMisread struct{ id, differs string }
@@ -565,7 +585,7 @@ func orNone(value any) any {
 }
 
 func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
-	if ignore.all {
+	if ignore.all || attributesAlike(want, got) {
 		return nil
 	}
 	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
@@ -588,14 +608,22 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
 	return differ
 }
 
+func attributesAlike(want, got *Node) bool {
+	a, b := want.Attrs, got.Attrs
+	cell, _ := a.Core.(TableCellAttrs)
+	alignment, held := cell.Alignment.Get()
+	return want.Type == got.Type && (!held || writesAlignment(alignment)) &&
+		len(a.Block)+len(a.carried)+len(b.Block)+len(b.carried) == 0 && attrsEqualButBlockID(a, b)
+}
+
+func writesAlignment(alignment any) bool {
+	return alignment == "left" || alignment == "center" || alignment == "right"
+}
+
 func writtenAttrs(node *Node) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
-	if node.Type == "table_header" || node.Type == "table_cell" {
-		switch attrs["alignment"] {
-		case "left", "center", "right":
-		default:
-			delete(attrs, "alignment")
-		}
+	if (node.Type == "table_header" || node.Type == "table_cell") && !writesAlignment(attrs["alignment"]) {
+		delete(attrs, "alignment")
 	}
 	return attrs
 }
@@ -606,7 +634,7 @@ func inlineEqual(want, got []*Node) bool {
 	}
 	for index := range want {
 		w, g := want[index], got[index]
-		if w.Type != g.Type || w.Text != g.Text || !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
+		if w.Type != g.Type || w.Text != g.Text || !attributesAlike(w, g) && !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
 			return false
 		}
 	}
@@ -614,6 +642,9 @@ func inlineEqual(want, got []*Node) bool {
 }
 
 func sortedMarks(marks []Mark) []Mark {
+	if len(marks) < 2 {
+		return marks
+	}
 	sorted := slices.Clone(marks)
 	sortMarks(sorted)
 	return sorted

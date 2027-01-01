@@ -108,13 +108,13 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 func (s *laneScene) requireUnmarked(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readRefusedRow(t, s.database, event.ID)
+		row := readDelivery(t, s.database, event.ID)
 		if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it unmarked with nothing scheduled",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
 		}
-		if _, _, reached := eventState(t, s.database, event.ID); len(reached) != 0 {
-			t.Fatalf("event %d records %v reached, want nothing", event.ID, reached)
+		if len(row.destinations) != 0 {
+			t.Fatalf("event %d records %v reached, want nothing", event.ID, row.destinations)
 		}
 	}
 }
@@ -417,7 +417,7 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 
 func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{s.url})
+	client, err := envoybustest.Connect([]string{s.url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the successor's publisher: %v", err)
 	}
@@ -436,7 +436,7 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.WithholdFrom(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()

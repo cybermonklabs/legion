@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -17,11 +18,24 @@ import (
 type Change struct {
 	Stream   string
 	Consumer string
+	// Field is empty for a stream or consumer that was made. From and To are then empty too, but for a stream
+	// made under a cap below its declared byte limit, where From is that limit and To the cap.
 	Field    string
 	From, To string
 }
 
+func madeStream(store topology.Store, config nats.StreamConfig) Change {
+	change := Change{Stream: config.Name}
+	if declared := store.Config().MaxBytes; config.MaxBytes != declared {
+		change.From, change.To = show(declared), show(config.MaxBytes)
+	}
+	return change
+}
+
 func (c Change) String() string {
+	if c.Field == "" && c.To != "" {
+		return fmt.Sprintf("made %s with max_bytes %s, below the declared %s", named(c.Stream, c.Consumer), c.To, c.From)
+	}
 	if c.Field == "" {
 		return "made " + named(c.Stream, c.Consumer)
 	}
@@ -35,6 +49,16 @@ type Refusal struct {
 
 func (r *Refusal) Error() string {
 	return r.String() + ": " + r.Reason
+}
+
+// OnlyRefusals reports whether err, an error of Apply or ApplyReaders, holds nothing but Refusals: the
+// call then went through each of its stores or readers.
+func OnlyRefusals(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(one error) bool { return !OnlyRefusals(one) })
+	}
+	var refusal *Refusal
+	return err == nil || errors.As(err, &refusal)
 }
 
 type UnansweredWrite struct {
@@ -83,6 +107,9 @@ func unansweredWrite(err error, changes ...Change) error {
 // lead the stream before it knows what the cluster decided meanwhile, so Apply updates such a store
 // only where its leader has led for settledTerm, by the time in the same answer. Until then the error
 // is momentary (IsMomentary). Where nothing differs, it doesn't wait.
+//
+// A store with a cap below its declared byte limit (topology.Store.MaxBytesCap) is made with the cap as its
+// limit, and the change says so. Where it stands with a limit between the two, Apply leaves that limit.
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
@@ -133,10 +160,11 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		err := makeStream(ctx, conn, newStream(store))
+		config := newStream(store)
+		err := makeStream(ctx, conn, config)
 		switch {
 		case err == nil:
-			changes := []Change{{Stream: name}}
+			changes := []Change{madeStream(store, config)}
 			for _, consumer := range store.Consumers {
 				change, err := makeConsumer(ctx, conn, name, consumer)
 				if err != nil {
@@ -152,7 +180,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 				return nil, nil, err
 			}
 		default:
-			return nil, nil, unansweredWrite(err, Change{Stream: name})
+			return nil, nil, unansweredWrite(err, madeStream(store, config))
 		}
 	}
 	compared, err := compareStream(store, held)

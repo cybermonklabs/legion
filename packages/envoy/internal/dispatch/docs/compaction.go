@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,6 +27,15 @@ type compactRule struct {
 
 var tailRule = compactRule{}
 
+// heldEditSQL selects the version and the time of the first stored edit that compaction leaves out so that
+// the edits up to the end of the newest version stay apart from it, and no row where nothing is held. Its
+// age stands in the text because readCompaction passes only the document and one argument.
+var heldEditSQL = `
+	select past.version, past.created_at from (` + firstEditPastVersionSQL + `
+	) past
+	where past.created_at >= now() - make_interval(secs => ` + strconv.Itoa(int(compactMaxTailAge/time.Second)) + `)
+		and exists (select 1 from doc_updates kept where kept.artifact_id = $1 and kept.version < past.version)`
+
 func (r compactRule) foldPointSQL() (string, any) {
 	if r.keep > 0 {
 		return `select (
@@ -36,7 +46,9 @@ func (r compactRule) foldPointSQL() (string, any) {
 	}
 	return `select max(version) from doc_updates
 		where artifact_id = $1 and version <= ` + headVersion + `
-			and created_at < now() - make_interval(secs => $2)`, compactTail.Seconds()
+			and created_at < now() - make_interval(secs => $2)
+			and version < coalesce((select held.version from (` + heldEditSQL + `
+			) held), ` + pastEveryEdit + `)`, compactTail.Seconds()
 }
 
 type compactOutcome int
@@ -72,6 +84,7 @@ type compactFold struct {
 	bytes   int64
 	state   []byte
 	misread error
+	landed  []guardedRange
 }
 
 func (f compactFold) point() rowVersion {
@@ -207,18 +220,30 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 	if p.knownUnfoldable(room, folded.point()) {
 		return folded, compactUnfoldable, nil
 	}
+	cuts, err := readGuardedCuts(ctx, tx, room, *point)
+	if err != nil {
+		return compactFold{}, compactNothing, err
+	}
 	var readBack *crdt.Doc
 	through := persistence.Version(*point)
-	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", nil, func(updates updateSource) error {
+	err = p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", cuts, func(updates updateSource) error {
 		var err error
 		if folded.state, readBack, folded.misread, err = fold(ctx, updates, p.maxPendingItems); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
 		}
-		return nil
-	}); err != nil {
+		if folded.misread != nil || len(cuts.rows) == 0 {
+			return nil
+		}
+		folded.state, folded.landed, err = cuts.keep(ctx, folded.state, readBack.StateVector())
+		return err
+	})
+	switch {
+	case errors.Is(err, ErrDocumentUnloadable):
+		folded.misread = err
+	case err != nil:
 		return compactFold{}, compactNothing, err
 	}
-	if folded.misread != nil {
+	if folded.misread != nil || len(cuts.parts) > 0 {
 		return folded, compactNothing, nil
 	}
 	merged, err := p.mergeDeleted(ctx, folded.state, readBack)
@@ -346,6 +371,12 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool store.SeparatePo
 		contentChanged := false
 		for _, row := range folded.rows {
 			contentChanged = contentChanged || (row.version > cursor && row.contentChanged)
+		}
+		if len(folded.landed) > 0 {
+			ended := landedMarksDelete(room, folded.landed)
+			if _, err := tx.Exec(ctx, ended.sql, ended.args...); err != nil {
+				return fmt.Errorf("%s: %w", ended.what, err)
+			}
 		}
 		if _, err := tx.Exec(ctx, `
 			update doc_updates set update = $3, content_changed = $4 where artifact_id = $1 and version = $2

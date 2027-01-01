@@ -1,3 +1,4 @@
+import { shortDay } from "@legion/design/forms";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -57,7 +58,6 @@ import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
-import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";
@@ -513,6 +513,7 @@ function Bullet({
     );
   }
   return (
+    // biome-ignore lint/plugin/native-control: the row's bullet is itself the control that folds the row: a 7 px dot in the colour of its kind, in the 20 px column of the marks; the shared IconButton draws an icon in a square of 28 px
     <button
       aria-expanded={expanded}
       aria-label={expanded ? CONTROL_LABELS.fold : CONTROL_LABELS.unfold}

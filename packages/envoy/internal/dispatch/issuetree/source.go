@@ -226,7 +226,7 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 			roles.Verification = &doc.ArtifactID
 		case role == "plan" || doc.Slug == "plan-md":
 			roles.Plan = &doc.ArtifactID
-		case role == "decisions" || doc.Slug == "decisions-md":
+		case role == "decisions" || doc.Slug == refs.RetiredDecisionsSlug:
 		default:
 			list = append(list, doc)
 		}
@@ -234,17 +234,50 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 	return roles, list, rows.Err()
 }
 
+var treeIndexOwed = `with behind as materialized (
+	select a.id,a.issue_key,a.slug,a.ref_key,true as named
+	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+)
+select ` + refs.IndexOwed(`(
+	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check','requirement']")+`
+)`)
+
+// IndexOwed names the documents that the branch at position draws blocks from, or their counts, and
+// whose newest version the block index does not hold yet. Beside the branch's own document those are
+// the documents with checks or requirements, because a check stands under a requirement only
+// while it serves no other one.
+func (s *StoreSource) IndexOwed(ctx context.Context, position Position) (*displaymodel.IndexOwed, error) {
+	switch position.Kind {
+	case "issue", "artifact", "block":
+	default:
+		return nil, nil
+	}
+	if s.beforeTime != nil {
+		return nil, nil
+	}
+	return s.indexOwed(ctx, treeIndexOwed, s.issue, s.actor, s.viewer, position.Kind, position.ID)
+}
+
+func (s *StoreSource) indexOwed(ctx context.Context, statement string, args ...any) (*displaymodel.IndexOwed, error) {
+	var owed *displaymodel.IndexOwed
+	if err := s.q.QueryRow(ctx, statement, args...).Scan(&owed); err != nil {
+		return nil, fmt.Errorf("read the documents of the tree that the block index is behind of: %w", err)
+	}
+	return owed, nil
+}
+
 func visibleDocument(a string) string {
 	return visibleDocumentWith(a, "$4", "$5")
 }
+
+var typedBlock = `(` + store.QuoteLiterals(refs.IssueTreeBlockTypes) + `)`
+
+const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','` + refs.RetiredDecisionsSlug + `'))`
 
 func eligibleBlock(alias, actor string) string {
 	return fmt.Sprintf("octet_length(%s.node_id)<=%d and ", alias, graphstore.MaxAddressBytes) +
 		refs.VisibleKind("block", alias+".node_id", actor)
 }
-
-const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
-const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
 
 func visibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
@@ -408,7 +441,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position,indexed.version,a.id::text,c.author
+	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
@@ -418,10 +451,11 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join document_block_versions indexed on indexed.artifact_id=d.artifact_id
+	left join lateral (select ` + refs.BlockTextVersion("d", "indexed") + ` as version) stands on true
 	left join artifacts da on da.id=d.artifact_id
 	left join lateral (
 		select t.text from document_block_history t
-		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=indexed.version
+		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=stands.version
 		order by t.version desc limit 1
 	) bt on true
 	order by p.position,k.order_key collate "C"`
@@ -486,10 +520,10 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var actor, attrs, commentAuthor []byte
 		var block, document, slug *string
 		var artifactID *string
-		var position, indexedVersion *int
+		var position, textVersion *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &indexedVersion, &artifactID, &commentAuthor); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
 		}
 		if n.Kind == "artifact" && artifactID != nil {
@@ -534,11 +568,11 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			n.Attributes[key] = text
 		}
 		if block != nil && document != nil && slug != nil {
-			if position == nil || indexedVersion == nil {
+			if position == nil || textVersion == nil {
 				return nil, ErrDocumentOrderOwed
 			}
 			n.BlockID = *block
-			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position}
+			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position, TextVersion: *textVersion}
 		}
 		result[i-1].Rows = append(result[i-1].Rows, child)
 	}

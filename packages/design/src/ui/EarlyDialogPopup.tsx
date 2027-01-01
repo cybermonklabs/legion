@@ -10,10 +10,12 @@ import {
 } from "./dialog-look";
 import { ModalPortal, PANEL_MARKER } from "./layers";
 import { useModalElement } from "./modals";
+import { usePaletteMark } from "./PaletteScope";
 import { holdPageModal } from "./page-modal";
 
 export type EarlyDialogPopupProps = ComponentPropsWithRef<"div"> & {
   backdrop?: DialogBackdrop;
+  flush?: boolean;
   hidden?: boolean;
   onPressBackdrop: () => void;
   placement?: DialogPlacement;
@@ -25,6 +27,7 @@ export function EarlyDialogPopup({
   backdrop,
   children,
   className,
+  flush,
   hidden = false,
   onPressBackdrop,
   placement,
@@ -34,9 +37,11 @@ export function EarlyDialogPopup({
   ...props
 }: EarlyDialogPopupProps) {
   const popupRef = useModalElement(!hidden, ref, holdPageModal);
+  const palette = usePaletteMark();
   return createPortal(
     <>
       <div
+        {...palette}
         aria-hidden="true"
         className={dialogBackdropLook(backdrop)}
         hidden={hidden}
@@ -46,13 +51,14 @@ export function EarlyDialogPopup({
       />
       {cloneElement(render, {
         ...props,
+        ...palette,
         ...PANEL_MARKER,
         ...(hidden ? { "data-closed": "" } : {}),
         "aria-modal": true,
         children: (
           <ModalPortal.Provider value={{ container: undefined }}>{children}</ModalPortal.Provider>
         ),
-        className: `${dialogLook(placement, width)} ${className ?? ""}`,
+        className: `${dialogLook(placement, width, flush)} ${className ?? ""}`,
         hidden,
         ref: popupRef,
         role: "dialog",

@@ -37,6 +37,20 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 		}
 	})
 
+	t.Run("an oidc identity beside a key directory trades with the role's own agent-secrets key", func(t *testing.T) {
+		key, err := MachineKey(getenvOf(map[string]string{IdentityVar: IdentityOIDC, KeyDirVar: dir}))
+		if err != nil {
+			t.Fatalf("MachineKey for an oidc identity with %s: %v", filepath.Join(dir, RoleKeyFile), err)
+		}
+		if got, want := keyThumbprint(t, key), keyThumbprint(t, roleKey); got != want {
+			t.Fatalf("MachineKey for an oidc identity answered the key of thumbprint %s, want the role's own key.pem's %s", got, want)
+		}
+		if _, err := MachineKey(getenvOf(map[string]string{IdentityVar: IdentityOIDC, KeyDirVar: t.TempDir()})); err == nil ||
+			!strings.Contains(err.Error(), KeyDirVar) {
+			t.Fatalf("MachineKey for an oidc identity beside a key directory with no key.pem = %v, want a refusal naming %s", err, KeyDirVar)
+		}
+	})
+
 	t.Run("a role key that cannot be read or holds no key refuses the trade, naming the variable and not the path", func(t *testing.T) {
 		const pasted = "madeUpKeyDirToken0123456789abcdef"
 		root := t.TempDir()
@@ -70,6 +84,7 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 
 	for name, env := range map[string]map[string]string{
 		"a kubernetes identity with no key directory": {IdentityVar: IdentityKubernetes},
+		"an oidc identity with no key directory":      {IdentityVar: IdentityOIDC},
 		"another identity beside a key directory":     {IdentityVar: IdentityMetadata, KeyDirVar: dir},
 		"no identity beside a key directory":          {KeyDirVar: dir},
 	} {

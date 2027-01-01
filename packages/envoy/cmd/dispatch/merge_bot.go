@@ -72,9 +72,9 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		StagingGitHub: &stagingReads,
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
-		Tokens:        mergeBotTokens{writer: writer},
+		Tokens:        mergeBotTokens{writer: writer, profiles: boot.MergeBotProfiles},
 		Teller:        apiMoveDelivery.NewMergeBotTeller(deps),
-		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
+		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles),
 	}
 	if worker != nil {
 		bot.Builder = worker
