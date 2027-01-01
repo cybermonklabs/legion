@@ -554,7 +554,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		publishAsAnOlderOutbox(t, database, good.ID, contracts.LegacyAgentSubject("session-a"))
 		nullSubject := aPersonsComment(t, database)
 		if _, err := database.Pool.Exec(ctx, `
-			update events set published_at = now(), published_destinations = array[null]::text[] where id = $1
+			update event_delivery_state set published_at = now(), published_destinations = array[null]::text[] where id = $1
 		`, nullSubject.ID); err != nil {
 			t.Fatalf("publish an event whose subjects hold null: %v", err)
 		}
@@ -689,7 +689,7 @@ func publishAsAnOlderOutbox(t *testing.T, database *store.Store, eventID int64, 
 	t.Helper()
 	var published time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
-		update events set published_at = now(), published_destinations = $2 where id = $1 returning published_at
+		update event_delivery_state set published_at = now(), published_destinations = $2 where id = $1 returning published_at
 	`, eventID, subjects).Scan(&published); err != nil {
 		t.Fatalf("publish event %d to %v: %v", eventID, subjects, err)
 	}
@@ -702,16 +702,19 @@ func publishedPersonsComments(t *testing.T, database *store.Store, n int, sessio
 	var published time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
 		with appended as (
-			insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations)
-			select i.key, i.last_seq + n, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), true,
-			       now(), array[$3::text]
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select i.key, i.last_seq + n, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), true
 			  from issues i, generate_series(1, $2::int) n
 			 where i.key = $1
-			returning id, seq, published_at
+			returning id, seq
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations)
+			select id, now(), array[$3::text] from appended
+			returning id, published_at
 		), owner as (
 			update issues set last_seq = (select max(seq) from appended) where key = $1
 		)
-		select array_agg(id order by id), max(published_at) from appended
+		select array_agg(id order by id), max(published_at) from delivered
 	`, "T-1", n, contracts.LegacyAgentSubject(session)).Scan(&ids, &published); err != nil {
 		t.Fatalf("insert %d person's comments on T-1 published to %s: %v", n, session, err)
 	}
@@ -746,7 +749,7 @@ func awaitALockWait(t *testing.T, database *store.Store, locktype, what string) 
 func publishIn(t *testing.T, tx pgx.Tx, eventID int64, subjects ...string) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `
-		update events set published_at = now(), published_destinations = $2 where id = $1
+		update event_delivery_state set published_at = now(), published_destinations = $2 where id = $1
 	`, eventID, subjects); err != nil {
 		t.Fatalf("publish event %d to %v in an open transaction: %v", eventID, subjects, err)
 	}
@@ -755,7 +758,7 @@ func publishIn(t *testing.T, tx pgx.Tx, eventID int64, subjects ...string) {
 func recordSubjects(t *testing.T, database *store.Store, eventID int64, subjects ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		update events set published_destinations = $2 where id = $1
+		update event_delivery_state set published_destinations = $2 where id = $1
 	`, eventID, subjects); err != nil {
 		t.Fatalf("record the subjects %v of event %d: %v", subjects, eventID, err)
 	}
@@ -976,15 +979,19 @@ func publishedInReverse(t *testing.T, database *store.Store, count int, eventTyp
 	var ids []int64
 	if err := database.Pool.QueryRow(t.Context(), `
 		with appended as (
-			insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+			insert into events (seq, type, actor, payload, notify, created_at)
 			select 0, $2::text, '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), false,
-			       publish.at, publish.at, array[$4::text]
+			       publish.at
 			  from generate_series(1, $1::int) n
 			  cross join lateral (select now() - interval '1 hour' - make_interval(secs => $3::float8) - n * interval '2 seconds' as at) publish
 			 order by n
+			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations)
+			select id, created_at, array[$4::text] from appended
 			returning id, published_at
 		)
-		select array_agg(id order by published_at, id) from appended
+		select array_agg(id order by published_at, id) from delivered
 	`, count, eventType, earlier.Seconds(), contracts.LegacyAgentSubject(session)).Scan(&ids); err != nil {
 		t.Fatalf("insert %d %s events published to %s, the first of them last: %v", count, eventType, session, err)
 	}
@@ -996,11 +1003,12 @@ func backedOffComments(t *testing.T, database *store.Store, count int, session s
 	var ids []int64
 	if err := database.Pool.QueryRow(t.Context(), `
 		with appended as (
-			insert into events (seq, type, actor, payload, notify, next_attempt_at, published_destinations)
-			select 0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), false,
-			       now() + interval '1 hour', array[$2::text]
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), false
 			  from generate_series(1, $1::int)
 			returning id
+		), appended_delivery as (
+			insert into event_delivery_state (id, next_attempt_at, published_destinations) select id, now() + interval '1 hour', array[$2::text] from appended
 		)
 		select array_agg(id order by id) from appended
 	`, count, contracts.LegacyAgentSubject(session)).Scan(&ids); err != nil {

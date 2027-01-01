@@ -34,7 +34,7 @@ type seedRun struct {
 
 	tableRow string
 
-	searchItems, fileText, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
+	searchItems, fileText, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed, deliveryState bool
 
 	upkeepTriggers upkeepTriggerSwitch
 
@@ -98,6 +98,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.taskProgressOwed, err = schemaCarriesTable(ctx, r.database, "task_progress_owed"); err != nil {
+		return err
+	}
+	if r.deliveryState, err = schemaCarriesTable(ctx, r.database, "event_delivery_state"); err != nil {
 		return err
 	}
 	if r.upkeepTriggers, err = readUpkeepTriggers(ctx, r.database); err != nil {

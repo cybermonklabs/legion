@@ -263,7 +263,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 		sent := &SentCreate{Plan: planned}
 		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Create: sent})
 		sent.Sends()
-		info, err := s.sendCreate(ctx, name, planned, config)
+		info, err := s.sendCreate(ctx, name, planned, nil, config)
 		sent.Answers(info, err)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
@@ -337,7 +337,7 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 				return consumernames.Start{Seq: floor + 1}, nil
 			}
 			if recorded {
-				return consumernames.Start{Seq: s.returnOf(sessionID).notBefore(state.id, startSeq)}, nil
+				return consumernames.Start{Seq: s.returnOf(sessionID).NotBefore(state.id, startSeq)}, nil
 			}
 		case recorded:
 			return consumernames.Start{Seq: floor + 1}, nil
@@ -507,7 +507,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOver(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if !back.isOf(ConsumerStay(info)) {
+		if !back.IsOf(ConsumerStay(info)) {
 			return SessionConsumerStart{}, notOfThisStay(sessionID)
 		}
 		s.forgetFormerEnd(sessionID, info.Created)
@@ -556,7 +556,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	if info == nil || info.NumAckPending != 0 || !s.beginStay(sessionID).isOf(ConsumerStay(info)) {
+	if info == nil || info.NumAckPending != 0 || !s.beginStay(sessionID).IsOf(ConsumerStay(info)) {
 		return SessionConsumerStart{}, false, nil
 	}
 	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(info.Name).filters != nil {

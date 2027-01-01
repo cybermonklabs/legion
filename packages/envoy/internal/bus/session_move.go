@@ -147,7 +147,7 @@ func (s *SessionConsumers) forgetStart(name string) {
 	s.pendingMu.Lock()
 	s.setPendingStartLocked(name, 0)
 	if sent, underWay := s.creating[name]; underWay {
-		sent.start.StartSeq = 0
+		sent.start.StartSeq, sent.start.Clamped = 0, false
 		s.creating[name] = sent
 	}
 	s.pendingMu.Unlock()

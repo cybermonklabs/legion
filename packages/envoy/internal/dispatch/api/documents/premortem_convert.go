@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -511,7 +512,7 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		Lens:     PremortemLens{Kind: graphstore.LensKindPreMortem, On: "dispatch://" + key},
 		Risks:    []PremortemRisk{},
 	}
-	moved, err := graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, source.refKey, []string{graphstore.TupleMovedTo})
+	moved, err := graphstore.LinksOut(ctx, tx, graphstore.KindArtifact, source.refKey, []string{graphstore.TupleMovedTo})
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}
@@ -749,7 +750,7 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	if !report.DryRun {
 		graphkit.Of(s.Server).StoreDisplayTrees(ctx, key, graphkit.WalkedTexts(report.texts)...)
 	}
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }
 
 const (

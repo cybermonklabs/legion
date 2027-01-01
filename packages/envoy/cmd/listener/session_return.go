@@ -38,6 +38,13 @@ func (m *sessionDelivery) returnOf(sessionID string) bus.SessionReturn {
 	return bus.SessionReturn(m.paths.Returned(sessionID))
 }
 
+func (m *sessionDelivery) ofStay(sessionID string, entry session.SessionEntry) session.SessionEntry {
+	if !m.returnOf(sessionID).IsOf(entry.ConsumerStay) {
+		entry.ConsumerStart, entry.ConsumerCreatedAt, entry.ConsumerUnconfirmed = 0, time.Time{}, ""
+	}
+	return entry
+}
+
 func tookReturn(d *listenerDeps, sessionID string, stay uint64) bool {
 	if stay == 0 {
 		return true

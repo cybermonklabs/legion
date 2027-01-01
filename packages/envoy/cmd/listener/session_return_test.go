@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,6 +120,114 @@ func TestASessionThatComesBackGoesOnWhereItsRecordSays(t *testing.T) {
 	reports := rig.storedReady(t, "infra")
 	if len(reports) != 1 || reports[0].Session != session || reports[0].Path != listenerwire.DeliveryReadyPathOld || reports[0].MissingSince == nil || *reports[0].MissingSince != unread.UnixMilli() {
 		t.Fatalf("the project's wake lane holds the reports %+v, want one of %s on the old path with mail missing since %s", reports, session, unread)
+	}
+}
+
+// The session's record still promises the start that it was told before it left. Each registration and each restart of
+// its relay after the return could go back there.
+func TestAPromiseFromBeforeASessionLeftBringsNoFinishedMailBack(t *testing.T) {
+	t.Parallel()
+	const session = "ses_promised_before_it_left"
+	rig, records := newReturnRig(t, session)
+	var open atomic.Uint64
+	standIn := startSessionStandIn(t, rig.url, session, func(frame relayedFrame) []string {
+		if frame.seq == open.Load() {
+			return []string{bus.RelayReplyReceived}
+		}
+		return answerDone(frame)
+	})
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	entry := rig.entry(t, session)
+	entry.ConsumerCreatedAt = time.Time{}
+	entry.MarkConsumerUnconfirmed()
+	if err := rig.harness.sessions.Put(session, entry); err != nil {
+		t.Fatal(err)
+	}
+	records.leave(t, rig, session)
+
+	_, start := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	if promised := rig.entry(t, session).PromisedStart(); promised == 0 || promised > start {
+		t.Fatalf("control: the record of %s promises the start %d, want one up to %d", session, promised, start)
+	}
+	records.putReturned(t, session, rig.streamID(t), start, func(*native.TransferStart) {})
+	finished, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	registers := func(epoch string) {
+		t.Helper()
+		if answer := rig.subscribe(t, consumerRegistration(session, epoch)); answer.Delivery == nil || answer.Delivery.ConsumerStart < start+1 {
+			t.Errorf("answer %s, want no start up to %d, where the session's stay begins", answer.raw, start)
+		}
+	}
+	registers("epoch-2")
+	standIn.next(t, finished)
+	awaitAcked(t, rig.consumers, session, seq)
+	made := rig.created(t, session)
+	for range 2 {
+		registers("epoch-2")
+		rig.requireSameConsumer(t, session, made)
+	}
+
+	unfinished, seq := rig.storeEvent(t, otherTopic)
+	open.Store(seq)
+	standIn.next(t, unfinished)
+	registers("epoch-3")
+	standIn.next(t, unfinished)
+	made = rig.created(t, session)
+	registers("epoch-3")
+	rig.requireSameConsumer(t, session, made)
+	rig.noneThroughMarker(t, standIn, session)
+}
+
+func TestAPromiseCountsOnlyInTheStayThatItWasMadeIn(t *testing.T) {
+	t.Parallel()
+	for name, stay := range map[string]uint64{"before the session left": 0, "after its return": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_promised_in_a_stay"
+			rig := newSessionConsumerRig(t)
+			records := followMoves(t, rig)
+			records.delivery.returned.ctx = nil
+			start := rig.store(t, contracts.LegacyAgentSubject("ses_another"))
+			promised, want := rig.store(t, contracts.LegacyAgentSubject(session)), rig.store(t, contracts.LegacyAgentSubject(session))
+			records.putReturned(t, session, rig.streamID(t), start, func(*native.TransferStart) {})
+			records.delivery.askSide(testwait.Context(t), session, nil)
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			makeLater := rig.anotherConsumerAt(t, session, want)
+			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, session)); err != nil {
+				t.Fatal(err)
+			}
+			makeLater()
+			entry := rig.entry(t, session)
+			if entry.ConsumerStart != promised || entry.ConsumerStay != 2 {
+				t.Fatalf("control: the record of %s names the start %d of the stay %d, want %d of 2", session, entry.ConsumerStart, entry.ConsumerStay, promised)
+			}
+			entry.ConsumerCreatedAt, entry.ConsumerStay = time.Time{}, stay
+			entry.MarkConsumerUnconfirmed()
+			if err := rig.harness.sessions.Put(session, entry); err != nil {
+				t.Fatal(err)
+			}
+			if stay != 0 {
+				want = promised
+			}
+			rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+			if got := rig.startSeq(t, session); got != want {
+				t.Fatalf("the consumer of %s starts at %d, want %d", session, got, want)
+			}
+		})
+	}
+}
+
+func TestAReturnDuringAnUnansweredCreateIsToldNoPlaceBeforeIt(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_back_during_its_create", false, nil)
+	records := followMoves(t, c.sessionConsumerRig)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, c.sessionID, c.streamID, c.asked, func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), c.sessionID, nil)
+
+	again := c.subscribe(t, consumerResumeRegistration(c.sessionID, "epoch-2", c.streamID, c.asked-1))
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked+1)
+	if promised := c.entry(t, c.sessionID).PromisedStart(); promised != c.asked+1 {
+		t.Fatalf("the record of %s promises the start %d, want %d, where the session's stay begins", c.sessionID, promised, c.asked+1)
 	}
 }
 

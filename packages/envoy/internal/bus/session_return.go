@@ -41,14 +41,17 @@ func (r SessionReturn) record(streamID string) (SessionResumeRecord, bool) {
 	return SessionResumeRecord{Floor: r.Start, StreamID: streamID, Stay: r.Stay, ofReturn: true}, true
 }
 
-func (r SessionReturn) notBefore(streamID string, seq uint64) uint64 {
-	if r.Stay == 0 || r.Log != streamID {
+// NotBefore is seq, a start in the log streamID that somebody names for the session, or the first message of its
+// stay where that comes later. A start of 0 names none and stays 0.
+func (r SessionReturn) NotBefore(streamID string, seq uint64) uint64 {
+	if r.Stay == 0 || r.Log != streamID || seq == 0 {
 		return seq
 	}
 	return max(seq, r.Start+1)
 }
 
-func (r SessionReturn) isOf(stay uint64) bool { return r.Stay == 0 || r.Stay == stay }
+// IsOf reports whether what has the number stay counts for the session now.
+func (r SessionReturn) IsOf(stay uint64) bool { return r.Stay == 0 || r.Stay == stay }
 
 // ConsumerStay is the number of the stay that a session's consumer serves, and 0 for a consumer that was made for
 // a session which had never come back.
@@ -97,7 +100,7 @@ func (s *SessionConsumers) beginStay(sessionID string) SessionReturn {
 
 func (s *SessionConsumers) infoOfStay(ctx context.Context, sessionID, name string, back SessionReturn) (*jetstream.ConsumerInfo, error) {
 	info, err := s.info(ctx, name)
-	if err != nil || back.isOf(ConsumerStay(info)) {
+	if err != nil || back.IsOf(ConsumerStay(info)) {
 		return info, err
 	}
 	if err := s.dropOfAnotherStay(ctx, sessionID); err != nil {
@@ -128,7 +131,7 @@ func (s *SessionConsumers) beginFreshStay(ctx context.Context, sessionID string)
 	switch {
 	case errors.Is(err, ErrSessionConsumerNotFound) && !errors.Is(err, ErrSessionConsumerUnsettled):
 		return nil
-	case err != nil || back.isOf(ConsumerStay(sel.Info)):
+	case err != nil || back.IsOf(ConsumerStay(sel.Info)):
 		return err
 	}
 	return s.dropOfAnotherStay(ctx, sessionID)
