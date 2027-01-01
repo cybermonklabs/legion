@@ -1,4 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Comment,
+  CommentRead,
+  InboxRow,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -17,14 +25,6 @@ import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { answerAskAnswers, answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  CommentRead,
-  InboxRow,
-  IssueDetails,
-  MyReplyThreadRow,
-} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

@@ -1,3 +1,4 @@
+import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "@legion/contracts";
 import {
   hashKey,
   type QueryClient,
@@ -11,7 +12,6 @@ import { versionTextQuery } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { type PageRead, usePageReads, useReadStates } from "../../api/page-error";
 import { artifactQueryOptions } from "../../api/queries";
-import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "../../api/types";
 import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";

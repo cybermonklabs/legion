@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { AskRead } from "@legion/contracts";
 import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,7 +10,6 @@ import { savePriority } from "../../__tests__/save-priority";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { AskRead } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { framesByHand } from "../issue-page/outline-fixtures";

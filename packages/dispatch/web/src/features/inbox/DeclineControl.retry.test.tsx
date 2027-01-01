@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, InboxRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -13,7 +14,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, declineAskRequest, NetworkError } from "../../api/client";
-import type { Ask, AskRead, InboxRow } from "../../api/types";
 import { useFocusAfterPress } from "../../components/press-focus";
 import { declineSubject } from "../ask-body/decline-write";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

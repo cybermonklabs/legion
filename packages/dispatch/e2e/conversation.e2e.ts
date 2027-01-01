@@ -40,6 +40,7 @@ import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { openIssueDetails } from "./issue-details";
+import { boxesApart } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expectNoneOf } from "./none-of";
 import {
@@ -2058,9 +2059,21 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
 
 test("clearing a conversation's New mark moves no card @phone", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "New mark layout" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The port closes early.",
+    title: "New mark layout",
+  });
   await createMessage(issue.key, { body: "A message card" }, agent);
-  await createComment(issue.key, { body: "A comment card" }, agent);
+  await createComment(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "early" },
+      body: "A suggestion card",
+      suggestion: { replace_with: "at noon" },
+    },
+    agent
+  );
   await createAsk(issue.key, { question: "An ask card" }, agent);
 
   const alice = await asUser(browser, "alice");
@@ -2072,6 +2085,40 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     const turns = page.getByRole("list", { name: "Conversation turns" });
     const marks = turns.getByText("New", { exact: true });
     await expect(marks).toHaveCount(3);
+    const controls = turns
+      .locator(":is(a, button):visible")
+      .filter({ hasNot: page.getByText("New", { exact: true }) });
+    const drawn = (found: Locator) =>
+      found.evaluateAll((elements) =>
+        elements.map((element) => {
+          const { height, width, x, y } = element.getBoundingClientRect();
+          const name = element.getAttribute("aria-label") ?? element.textContent ?? "";
+          return { height, name: name.trim(), width, x, y };
+        })
+      );
+    const viewport = page.viewportSize();
+    const scrolled = await page.evaluate(() => window.scrollY);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      for (const font of [16, 32]) {
+        await setDefaultFont(page, font);
+        await expect(turns.getByRole("button", { name: "Reject suggestion" })).toBeVisible();
+        const shown = await drawn(marks);
+        const pressable = await drawn(controls);
+        expectNoneOf(
+          shown.flatMap((mark) => pressable.map((control) => ({ control, mark }))),
+          {
+            amongAtLeast: 3 * 8,
+            are: ({ control, mark }) => !boxesApart(mark, control),
+            matched: "New marks that lie over a control",
+            measured: `New marks, each against each control of the conversation, at ${width} px in a font of ${font} px`,
+          }
+        );
+      }
+    }
+    await setDefaultFont(page, 16);
+    if (viewport !== null) await page.setViewportSize(viewport);
+    await page.evaluate((top) => window.scrollTo(0, top), scrolled);
     const boxes = () =>
       turns.evaluate((list) => {
         const origin = list.getBoundingClientRect().top;

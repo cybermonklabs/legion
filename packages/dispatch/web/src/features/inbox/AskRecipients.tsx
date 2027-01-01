@@ -1,11 +1,10 @@
+import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "@legion/contracts";
 import { Button, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
-
 import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { useReadBound } from "../../api/read-bound";
-import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";

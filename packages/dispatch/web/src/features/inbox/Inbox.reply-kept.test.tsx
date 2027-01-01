@@ -1,4 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Ask,
+  AskRead,
+  Comment,
+  GraphReferences,
+  InboxRow,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -25,17 +36,6 @@ import {
   myAnswersQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Artifact,
-  Ask,
-  AskRead,
-  Comment,
-  GraphReferences,
-  InboxRow,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

@@ -1,10 +1,10 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { AskRead } from "@legion/contracts";
 import { act, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
-import type { AskRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";

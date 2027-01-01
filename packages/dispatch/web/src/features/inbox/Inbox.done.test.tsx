@@ -1,9 +1,22 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskAnswer,
+  AskRead,
+  Comment,
+  DisplayTree,
+  IssueDetails,
+  MyAgreementsResponse,
+  MyAnswerRow,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -26,20 +39,6 @@ import {
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskAnswer,
-  AskRead,
-  Comment,
-  DisplayTree,
-  IssueDetails,
-  MyAgreementsResponse,
-  MyAnswerRow,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

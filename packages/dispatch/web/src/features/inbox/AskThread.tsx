@@ -1,3 +1,4 @@
+import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
@@ -6,7 +7,6 @@ import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api
 import { usePageRead } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
-import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";

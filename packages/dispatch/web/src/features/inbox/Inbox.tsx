@@ -1,3 +1,4 @@
+import type { InboxRow } from "@legion/contracts";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -16,7 +17,6 @@ import { useCredentialRequests } from "../../api/credential-pending";
 import { inboxWaitingOn } from "../../api/inbox-one-read";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import {
   barActionOrMoreIn,

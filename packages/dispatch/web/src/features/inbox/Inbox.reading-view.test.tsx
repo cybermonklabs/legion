@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { disarm } from "../../__tests__/armed-press";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
@@ -22,7 +22,6 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
-import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import {
   armHandOff,
   holdHandOff,

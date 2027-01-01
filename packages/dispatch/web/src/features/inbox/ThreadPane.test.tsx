@@ -1,10 +1,22 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Ask,
+  CommentRead,
+  HandoffSummary,
+  IssueDetails,
+  IssueReferenceSummary,
+  MessageRead,
+  MyReplyAgentRow,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -15,19 +27,6 @@ import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, askThreadQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Artifact,
-  ArtifactV2,
-  Ask,
-  CommentRead,
-  HandoffSummary,
-  IssueDetails,
-  IssueReferenceSummary,
-  MessageRead,
-  MyReplyAgentRow,
-  MyReplyRow,
-  MyReplyThreadRow,
-} from "../../api/types";
 import { PaintMark } from "../../components/list/paint-mark";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

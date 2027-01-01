@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, Ask, InboxRow } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,7 +22,6 @@ import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusal
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Artifact, Ask, InboxRow } from "../../api/types";
 import {
   requestRefusalKey,
   takeFormRefusalFocus,

@@ -1,3 +1,4 @@
+import type { MyAgreementRow, MyReplyRow } from "@legion/contracts";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
@@ -9,7 +10,6 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { MyAgreementRow, MyReplyRow } from "../../api/types";
 import { type ButtonRead, nextPageRead, type ReadRetry } from "../../hooks/read-button";
 import { isHuman } from "../../hooks/useIsHuman";
 import { useLastError } from "../../hooks/useLastError";

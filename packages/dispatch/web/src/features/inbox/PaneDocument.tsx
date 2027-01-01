@@ -19,7 +19,7 @@ import {
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
-import type { ShownArtifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
