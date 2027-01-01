@@ -429,7 +429,7 @@ func TestCommandBarMakesTwoChangesToOneIssueOnOneApproval(t *testing.T) {
 	t.Parallel()
 	for words, script := range map[string]apitest.ScriptedDecisions{
 		"claim %s and start it":        {Yes: []string{"op:claim", "op:status", "claim:%s"}, Picks: map[string]string{"status:%s": "in_progress"}},
-		"close %s with the label late": {Yes: []string{"op:status", "op:label_add", "add:%s:late"}, Picks: map[string]string{"status:%s": "done"}},
+		"close %s with the label late": {Yes: []string{"op:status", "op:label_add"}, Picks: map[string]string{"status:%s": "done", "word:%s": "late"}},
 	} {
 		t.Run(words, func(t *testing.T) {
 			t.Parallel()
