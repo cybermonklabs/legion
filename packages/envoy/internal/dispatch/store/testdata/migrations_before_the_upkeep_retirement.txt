@@ -105,6 +105,7 @@
 20261231194500_check_results_request_attempt_ran.up.sql
 20261231220300_check_results_older_than_role_rule.up.sql
 20261231220301_check_results_role_rule_validated.up.sql
+20261231222745_issue_blocker_deliveries.up.sql
 20261231231143_primary_key_stamp_read.up.sql
 20261231232000_access_losses.up.sql
 20261231232218_events_workflow_report_receipt.up.sql
