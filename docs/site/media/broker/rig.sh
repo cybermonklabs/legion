@@ -69,13 +69,13 @@ fail() {
 . "$root/packages/envoy/scripts/lib/exec-env.sh"
 mkdir -p "$work/logs" "$work/bin" "$work/agent"
 
-broker_pid='' issuer_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' helper_pid='' dispatch_keeper_pid=''
-broker_database='' admin_url='' dispatch_port='' fake_envoy_port='' fake_github_port=''
+broker_pid='' issuer_pid='' fake_envoy_pid='' fake_github_pid='' fake_model_pid='' dispatch_pid='' helper_pid='' dispatch_keeper_pid=''
+broker_database='' admin_url='' dispatch_port='' fake_envoy_port='' fake_github_port='' fake_model_port=''
 cleanup() {
   local status=$? pid
   [ -n "$helper_pid" ] || record_pid_file "$work/agent/helper.pid" helper_pid || true
   stop_pid "$helper_pid"
-  for pid in "$dispatch_pid" "$fake_github_pid" "$fake_envoy_pid" "$broker_pid" "$issuer_pid"; do
+  for pid in "$dispatch_pid" "$fake_model_pid" "$fake_github_pid" "$fake_envoy_pid" "$broker_pid" "$issuer_pid"; do
     [ -z "$pid" ] || signal_group "$pid" TERM
     stop_pid "$pid"
   done
@@ -158,16 +158,20 @@ if [ ! -f "$root/packages/dispatch/web/dist/index.html" ]; then
 fi
 start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
 start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+start_process fake_model bun "$root/packages/dispatch/e2e/fake-model.ts"
 await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy to report its port" \
   report_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:'
 fake_envoy_port=$(report_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:')
 await_start fake_github "$fake_github_pid" 60 "the fake GitHub to report its port" \
   report_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:'
 fake_github_port=$(report_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:')
-export FAKE_ENVOY_PORT=$fake_envoy_port FAKE_GITHUB_PORT=$fake_github_port
+await_start fake_model "$fake_model_pid" 60 "the fake model to report its port" \
+  report_port "$work/logs/fake_model.log" 'fake model listener on 127\.0\.0\.1:'
+fake_model_port=$(report_port "$work/logs/fake_model.log" 'fake model listener on 127\.0\.0\.1:')
+export FAKE_ENVOY_PORT=$fake_envoy_port FAKE_GITHUB_PORT=$fake_github_port FAKE_MODEL_PORT=$fake_model_port
 export DISPATCH_E2E_AGENT_SECRETS_URL="$broker_url" DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-account-token"
 note "starting Dispatch at $dispatch_url"
-DISPATCH_E2E_LISTEN_FROM="$work/dispatch_keeper.sock" start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
+DISPATCH_E2E_LISTEN_FROM="${rig_keeper_socket[dispatch_keeper]}" start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
 await_start dispatch "$dispatch_pid" 600 "Dispatch" curl -sf --max-time 5 "$dispatch_url/"
 export DISPATCH_E2E_PORT=$dispatch_port
 note "emptying the Dispatch database"

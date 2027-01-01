@@ -1700,7 +1700,7 @@ test("the Agents page's group, machine and role round-trip through the address, 
 
   await page.goto("/agents?group=bogus,quiet,needs-you");
   await expect(filter, "an unknown group is dropped").toHaveAccessibleName("Filter · 2");
-  await rows("Waiting on you, Quiet", "Any", "Any", "the groups in the page's order");
+  await rows("Waiting on you +1", "Any", "Any", "the groups in the page's order");
   await expect(titles).toHaveText(["Charlie"]);
 });
 

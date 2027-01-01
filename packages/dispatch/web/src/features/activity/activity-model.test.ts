@@ -449,7 +449,7 @@ test("a recorded result of a session or a person with no role says it was record
     `recorded pass for check k1 at ${commit} as tester`,
   ]);
   expect(activityDescription(recorded("", session))).toEqual([
-    `recorded pass for check k1 at ${commit} as a session with no role of CORE-9`,
+    `recorded pass for check k1 at ${commit} as an agent with no role of CORE-9`,
   ]);
   expect(activityDescription(recorded("", { id: "alice", kind: "user" }))).toEqual([
     `recorded pass for check k1 at ${commit} as a person with no role of CORE-9`,
@@ -458,7 +458,7 @@ test("a recorded result of a session or a person with no role says it was record
   if (hidden.type !== "result.recorded") throw new Error("expected a recorded result");
   const { issue: _issue, ...visible } = hidden.payload;
   expect(activityDescription({ ...hidden, payload: visible })).toEqual([
-    `recorded pass for check k1 at ${commit} as a session with no role`,
+    `recorded pass for check k1 at ${commit} as an agent with no role`,
   ]);
 });
 

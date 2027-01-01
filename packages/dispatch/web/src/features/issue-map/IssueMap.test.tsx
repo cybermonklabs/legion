@@ -190,7 +190,8 @@ test("each card names the cards it waits on and the cards that wait on it", asyn
   within(cardOf("B2")).getByText("Needs B1");
   within(cardOf("B2")).getByText("Needed by C1");
   within(cardOf("C1")).getByText("Needs B2");
-  expect(within(cardOf("A")).queryByText(/^Needs /)).toBeNull();
+  const needsOfA = within(cardOf("A")).queryAllByText(/^Needs /);
+  expect(needsOfA.map((line) => line.textContent)).toEqual(["Needs X The outside issue · Todo"]);
 });
 
 test("a card that waits on an issue outside the tree names it with its title and status", async () => {

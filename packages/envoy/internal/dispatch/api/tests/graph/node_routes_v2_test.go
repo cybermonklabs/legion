@@ -117,7 +117,7 @@ func TestAStateSentTwiceIsWrittenOnce(t *testing.T) {
 		}
 		address = lens()
 		_, again, written = sendTwice("", settle(address))
-		apitest.RequireRefused(t, again, http.StatusConflict, apicode.NodeNotProposed.V1Name(), address, graphstore.StateSettled)
+		apitest.RequireRefused(t, again, http.StatusConflict, apicode.NodeNotProposed.V1Name(), address, graphstore.StateWord(graphstore.StateSettled))
 		if written != 1 {
 			t.Errorf("a settle sent twice with no key writes %d state tuples, want 1", written)
 		}

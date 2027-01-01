@@ -130,13 +130,10 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(dialog).toBeVisible();
     const issueSection = dialog.getByRole("region", { name: "Issue", exact: true });
-    await expect(issueSection).toContainText("Set priority level P0–P3");
+    await expect(issueSection).toContainText("Set priority P0–P3");
     await expect(issueSection).toContainText("Focus the status");
     await expect(
-      issueSection
-        .getByRole("listitem")
-        .filter({ hasText: "Set priority level P0–P3" })
-        .locator("kbd")
+      issueSection.getByRole("listitem").filter({ hasText: "Set priority P0–P3" }).locator("kbd")
     ).toHaveText(["0", "3"]);
     const advertised = new Map<string, string[]>();
     for (const text of labels) {

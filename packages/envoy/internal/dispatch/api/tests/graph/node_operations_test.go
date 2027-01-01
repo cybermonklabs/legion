@@ -1568,8 +1568,8 @@ func TestAnOpNamesOnlyANodeAnEarlierCreateOfItsWriteMade(t *testing.T) {
 		{"an op that names one that made no node", "NODE_OPERATION_INPUT", "makes no node", []map[string]any{
 			nodeOp("text", existing, "text", "Writes keep the order they were sent in."), check("op:1"),
 		}},
-		{"serves that names a check", "NODE_OPERATION_INPUT", "takes only a requirement", []map[string]any{check(existing.Address), check("op:1")}},
-		{"a later op that removes the new requirement", "NODE_OPERATION_INPUT", "is no address of a requirement or a check", []map[string]any{
+		{"serves that names a check", "NODE_OPERATION_INPUT", "takes only a statement", []map[string]any{check(existing.Address), check("op:1")}},
+		{"a later op that removes the new requirement", "NODE_OPERATION_INPUT", "is no address of a statement or a check", []map[string]any{
 			requirement, check("op:1"), {"op": "delete", "node": "op:1"},
 		}},
 		{"a check its write refuses", "NEGATIVE_CONTROL_REQUIRED", "negative_control", []map[string]any{requirement, {

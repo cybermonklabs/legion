@@ -6682,7 +6682,7 @@ test("a session not answering the live view keeps the empty transcript's explana
     responding: false,
   });
   expect(await screen.findByTestId("agent-thread-empty")).toHaveTextContent(
-    "This session is not answering the live view"
+    "This agent is not answering the live view"
   );
   expect(screen.getByTestId("agent-thread-empty")).toHaveTextContent(NOT_ANSWERING_EMPTY_TEXT);
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
@@ -6735,7 +6735,7 @@ test("the not-answering line above turns the session streamed says records may b
   view.respond(false);
 
   const line = screen.getByTestId("agent-silence-line");
-  expect(line.textContent).toContain("This session is not answering the live view");
+  expect(line.textContent).toContain("This agent is not answering the live view");
   expect(line.textContent).toContain("Records may be missing.");
   expect(line.compareDocumentPosition(streamed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(thread).getByText("Check the backfill.")).toBeInTheDocument();

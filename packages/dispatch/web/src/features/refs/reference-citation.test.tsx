@@ -340,7 +340,7 @@ test("a bare address of an ask's part that writes the ask's id short reads nothi
     await waitFor(() =>
       expect(client.getQueryState(["references", "to", address, "node"])?.status).toBe("success")
     );
-    await waitFor(() => expect(view.container.textContent).toBe("See CORE-1 · question first."));
+    await waitFor(() => expect(view.container.textContent).toBe("See CORE-1 · ask first."));
     expect(api.getAsk).not.toHaveBeenCalledWith(short);
     expect(client.getQueryState(["ask", short])).toBeUndefined();
   } finally {
@@ -386,10 +386,8 @@ test("an answer part whose ask's read failed reads as its key and question, with
   expect(client.getQueryState(["ask", FAILED_ASK_ID])?.status).toBe("error");
   const view = body(`See ${address} first.`, client);
   try {
-    await waitFor(() =>
-      expect(linkTo(view.container, address)?.textContent).toBe("CORE-1 · question")
-    );
-    expect(view.container.textContent).toBe("See CORE-1 · question first.");
+    await waitFor(() => expect(linkTo(view.container, address)?.textContent).toBe("CORE-1 · ask"));
+    expect(view.container.textContent).toBe("See CORE-1 · ask first.");
   } finally {
     view.unmount();
   }

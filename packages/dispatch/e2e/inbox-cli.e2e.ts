@@ -317,16 +317,16 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     expect(printedAsks(section(sections, "Waiting on agents"))).toEqual(
       await bandAsks(page, "agent")
     );
-    expect(printedAsks(section(sections, "Later"))).toEqual(await bandAsks(page, "later"));
+    expect(printedAsks(section(sections, "Snoozed"))).toEqual(await bandAsks(page, "later"));
     expect(section(sections, "Waiting on agents").count).toBe(
       (await bandAsks(page, "agent")).length
     );
-    expect(section(sections, "Later").count).toBe((await bandAsks(page, "later")).length);
+    expect(section(sections, "Snoozed").count).toBe((await bandAsks(page, "later")).length);
     const listed = await listedRows(page);
     expect(listed.filter((id) => !isThreadRow(id))).toHaveLength(
       section(sections, "Asks waiting on you").rows.length +
         section(sections, "Waiting on agents").rows.length +
-        section(sections, "Later").rows.length
+        section(sections, "Snoozed").rows.length
     );
     expect(listed.filter(isThreadRow)).toHaveLength(
       section(sections, "Unread threads").rows.length

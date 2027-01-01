@@ -2537,7 +2537,7 @@ test.each([
 );
 
 interface ConversationRead {
-  readonly what: "comments" | "handoffs" | "messages" | "questions";
+  readonly what: "comments" | "handoffs" | "messages" | "asks";
   readonly list:
     | "listCommentThreads"
     | "listHandoffs"
@@ -2562,7 +2562,7 @@ const CONVERSATION_READS: ConversationRead[] = [
     answer: (row) => [askRow({ id: row, question: row === "kept" ? "Ship it?" : "Hold it?" })],
     list: "listIssueAskThreads",
     queryKey: ["asks", "CORE-1", "thread"],
-    what: "questions",
+    what: "asks",
     words: { kept: "Ship it?", late: "Hold it?" },
   },
   {
@@ -2841,7 +2841,7 @@ test("each of four failed reads has its own line, and a Retry takes away its lin
     screen.getAllByRole("alert").map((line) => line.querySelector("p")?.textContent);
   try {
     await screen.findByText(failedLoad("comments"));
-    expect(said()).toEqual(["comments", "questions", "messages", "handoffs"].map(failedLoad));
+    expect(said()).toEqual(["comments", "asks", "messages", "handoffs"].map(failedLoad));
     const line = screen.getByText(failedLoad("messages")).closest<HTMLElement>('[role="alert"]');
     if (line === null) throw new Error("expected the messages' line");
     (api.listIssueMessages as Mock<() => Promise<unknown>>).mockResolvedValue([
@@ -2852,7 +2852,7 @@ test("each of four failed reads has its own line, and a Retry takes away its lin
     await user.keyboard("{Enter}");
     await screen.findByText("Body of late");
     await afterFrameAndTasks();
-    expect(said()).toEqual(["comments", "questions", "handoffs"].map(failedLoad));
+    expect(said()).toEqual(["comments", "asks", "handoffs"].map(failedLoad));
     expect(readCounts()).toEqual({ ...before, messages: (before.messages ?? 0) + 1 });
     expect(document.activeElement).not.toBe(document.body);
     expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(

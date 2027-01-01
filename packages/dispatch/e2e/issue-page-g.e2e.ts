@@ -11,8 +11,8 @@ import {
   CONTROL_LABELS,
   GLYPH_TOKENS,
   issueStatusWord,
+  NODE_REFERENCES_WORDS,
   NODE_STATE_WORDS,
-  NODE_TYPE_NAMES,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
@@ -187,7 +187,9 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(child.locator("[data-node-margin] [data-node-author]")).toHaveCount(0);
 
     const cites = nodeRow(page, `${seeded.slugs.spec}#b-r-cites`).first();
-    await expect(cites.locator("a[data-row-chip]").first()).toHaveText(NODE_TYPE_NAMES.document);
+    await expect(cites.locator("a[data-row-chip]").first()).toHaveText(
+      NODE_REFERENCES_WORDS.kinds.artifact
+    );
     await expect(rowWords(cites)).not.toContainText("notes.md");
     await expectIssueReference(
       cites.locator(`a[data-row-reference="dispatch://${seeded.child}"]`),

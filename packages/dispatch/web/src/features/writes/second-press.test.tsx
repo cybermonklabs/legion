@@ -36,7 +36,7 @@ function Card({
   const words = heldPressWords(heldPress, {
     changes: false,
     documents: drawn === undefined ? [] : [{ name: "spec.md", version: Number(drawn.slice(1)) }],
-    kind: "question",
+    kind: "ask",
   });
   const send = () => {
     sent.push(version === undefined ? askId : `${askId} ${version}`);
@@ -294,14 +294,14 @@ const plan = (version: number) => ({ name: "plan.md", version });
 test.each([
   [
     "an edited question",
-    { documents: [], edited: "e1", kind: "question" },
-    { documents: [], edited: "e2", kind: "question" },
+    { documents: [], edited: "e1", kind: "ask" },
+    { documents: [], edited: "e2", kind: "ask" },
     "Not sent: the ask was edited just as you pressed. Press again to send.",
   ],
   [
     "a rewritten question",
-    { documents: [], edited: "e1", kind: "question" },
-    { documents: [], edited: "rewritten", kind: "question" },
+    { documents: [], edited: "e1", kind: "ask" },
+    { documents: [], edited: "rewritten", kind: "ask" },
     "Not sent: the ask was edited just as you pressed. Press again to send.",
   ],
   [

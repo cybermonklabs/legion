@@ -1276,7 +1276,7 @@ for (const refusal of [
     message: "This ask was closed",
     status: 409,
   },
-  { code: "ASK_EDITED", error: "question changed", message: "the question changed", status: 409 },
+  { code: "ASK_EDITED", error: "question changed", message: "the ask changed", status: 409 },
   {
     code: "CAP_EXCEEDED",
     error:

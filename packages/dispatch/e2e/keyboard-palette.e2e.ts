@@ -35,7 +35,7 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await expect(actions.getByRole("option", { name: "Create issue" }).locator("kbd")).toHaveText([
       "c",
     ]);
-    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toBeVisible();
+    await expect(actions.getByRole("option", { name: "Set priority P2" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Reopen issue" })).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Go to Artifacts" })).toHaveCount(1);
     for (const absent of ["Search and actions", "Search"]) {
@@ -71,7 +71,7 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(actions.getByRole("option", { name: "Reopen issue" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
-    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toHaveCount(0);
+    await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
 
     await actions.getByRole("option", { name: "Reopen issue" }).click();
     await expect(dialog).toHaveCount(0);
@@ -81,7 +81,7 @@ test("the palette lists the issue page's actions, guarded like their buttons, an
     await page.locator("body").focus();
     await page.keyboard.press(`${await modKey(page)}+k`);
     await input.fill("priority p2");
-    const setP2 = actions.getByRole("option", { name: "Set priority level P2" });
+    const setP2 = actions.getByRole("option", { name: "Set priority P2" });
     await expect(actions.getByRole("option")).toHaveCount(1);
     await expect(dialog.getByText('No results for "priority p2"')).toBeVisible();
     await expect(input).not.toHaveAttribute("aria-activedescendant");
@@ -321,7 +321,7 @@ test("a header write in flight withdraws the rows whose buttons it disables", as
     });
     await expect(actions.getByRole("option", { name: "Go to Inbox" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
-    await expect(actions.getByRole("option", { name: "Set priority level P2" })).toHaveCount(0);
+    await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
     release.resolve();
   } finally {
     await context.close();
@@ -356,7 +356,7 @@ test("a Set priority row the server refuses is reported by the header, in the di
     const dialog = page.getByRole("dialog", { name: "Search" });
     await dialog
       .getByRole("group", { name: "Actions" })
-      .getByRole("option", { name: "Set priority level P2" })
+      .getByRole("option", { name: "Set priority P2" })
       .click();
     await expect(dialog).toHaveCount(0);
 

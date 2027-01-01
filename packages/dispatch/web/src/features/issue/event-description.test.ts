@@ -343,7 +343,7 @@ test("eventDescription says a session or a person with no role recorded with no 
     `Check k1 passed at ${payload.commit_sha}, recorded by tester on CORE-9`,
   ]);
   expect(eventDescription(recorded("", session))).toEqual([
-    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role of CORE-9`,
+    `Check k1 passed at ${payload.commit_sha}, recorded by an agent with no role of CORE-9`,
   ]);
   expect(eventDescription(recorded("", person))).toEqual([
     `Check k1 passed at ${payload.commit_sha}, recorded by a person with no role of CORE-9`,
@@ -355,7 +355,7 @@ test("eventDescription says a session or a person with no role recorded with no 
     `Check k1 passed at ${payload.commit_sha}, recorded by tester`,
   ]);
   expect(eventDescription({ ...hidden, payload: { ...visible, role: "" } })).toEqual([
-    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role`,
+    `Check k1 passed at ${payload.commit_sha}, recorded by an agent with no role`,
   ]);
   const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
   const cut = (type: string, fields: object = check) =>
@@ -1128,7 +1128,7 @@ test("a node.changed reads as one sentence: its act, its kind and its first word
         changedNode("accepted", "requirement", "One two three four five six seven eight nine ten."),
       ])
     )
-  ).toEqual(['Accepted a requirement: "One two three four five six seven eight…"']);
+  ).toEqual(['Accepted a statement: "One two three four five six seven eight…"']);
   expect(
     activityDescription(
       nodeChangedEvent([
@@ -1138,9 +1138,9 @@ test("a node.changed reads as one sentence: its act, its kind and its first word
         changedNode("rejected", "check"),
       ])
     )
-  ).toEqual(["proposed 2 requirements and a check and rejected a check"]);
+  ).toEqual(["proposed 2 statements and a check and rejected a check"]);
   expect(activityDescription(nodeChangedEvent([changedNode("split", "requirement")]))).toEqual([
-    'changed a requirement: "Writes keep their order."',
+    'changed a statement: "Writes keep their order."',
   ]);
   expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
     "Moved a check",
@@ -1163,7 +1163,7 @@ test("a node.changed that moved a question or a post says who moved which, as th
     }) as ChangedNode;
   const question = nodeChangedEvent([moved("ask", "Should writes keep their order?")]);
   expect(activityDescription(question)).toEqual([
-    'moved a question: "Should writes keep their order?"',
+    'moved an ask: "Should writes keep their order?"',
   ]);
   expect(
     buildActivityItems({ events: [question], lastReadSeq: 0, today: "2026-09-11" }).find(
@@ -1175,14 +1175,12 @@ test("a node.changed that moved a question or a post says who moved which, as th
       nodeChangedEvent([moved("comment", "Writes keep the order they were sent in.")])
     )
   ).toEqual(['moved a post: "Writes keep the order they were sent in."']);
-  expect(eventDescription(question)).toEqual([
-    'Moved a question: "Should writes keep their order?"',
-  ]);
+  expect(eventDescription(question)).toEqual(['Moved an ask: "Should writes keep their order?"']);
   expect(
     activityDescription(
       nodeChangedEvent([moved("comment", "A post."), changedNode("accepted", "requirement")])
     )
-  ).toEqual(["moved a post and accepted a requirement"]);
+  ).toEqual(["moved a post and accepted a statement"]);
   expect(
     eventDescription(
       nodeChangedEvent([
@@ -1190,5 +1188,5 @@ test("a node.changed that moved a question or a post says who moved which, as th
         { act: "moved", address: "dispatch://CORE-1/comment/7a2e3d4c-5b6f-4a71-9c8d-2e3f4a5b6c7d" },
       ])
     )
-  ).toEqual(["Moved a question and a post"]);
+  ).toEqual(["Moved an ask and a post"]);
 });

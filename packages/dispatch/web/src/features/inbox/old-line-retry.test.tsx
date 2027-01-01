@@ -585,7 +585,7 @@ test.each([
       await typeOver(label, OWN_WORDS);
       await sendAgain(pending(), end, sent, client);
       const said = place().textContent ?? "";
-      expect(said).toContain(end === "SPEC_FORM" ? OLDER_FINDINGS : "This question changed");
+      expect(said).toContain(end === "SPEC_FORM" ? OLDER_FINDINGS : "This ask changed");
       expect(said.includes(NEXT_STEP)).toBe(end === "SPEC_FORM" && pick === "Request changes");
       expect(within(place()).getByRole("radio", { name: pick })).toBeChecked();
       expect(within(place()).getByLabelText(label)).toHaveValue(OWN_WORDS);

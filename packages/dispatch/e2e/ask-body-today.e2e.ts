@@ -233,7 +233,7 @@ const SURFACES: readonly Surface[] = [
   },
 ];
 
-const KIND = /^question$/i;
+const KIND = /^ask$/i;
 
 interface Box {
   readonly height: number;

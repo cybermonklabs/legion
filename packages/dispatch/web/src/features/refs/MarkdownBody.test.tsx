@@ -1442,7 +1442,7 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   );
 
   try {
-    const link = await within(view.container).findByRole("link", { name: "CORE-1 · question" });
+    const link = await within(view.container).findByRole("link", { name: "CORE-1 · ask" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     await waitFor(() => expect(link.textContent).toBe("CORE-1 · ask by alice"));
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);

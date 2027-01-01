@@ -106,7 +106,7 @@ func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing
 	}
 	apitest.RequireRefused(t,
 		routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateSettled, "alice"),
-		http.StatusConflict, settleRefused.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateSettled)
+		http.StatusConflict, settleRefused.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateWord(graphstore.StateSettled))
 
 	before := apitest.StateTupleCount(t, rig.Database)
 	apitest.RequireRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, "propsed", "alice"),

@@ -285,7 +285,7 @@ const FIFTEEN = body({
 
 const R6_COLUMNS = ["Key", "Title", "Status", "Claimed by", "Updated", "Project"];
 const OTHER_COLUMNS = [
-  "Priority",
+  "Priority level",
   "Queue",
   "Assignee",
   "Created by",
@@ -564,7 +564,7 @@ test("a Priority column shown on a fault list stays shown across a tab switch an
   );
   await user.click(
     within(screen.getByRole("dialog", { name: "Columns" })).getByRole("checkbox", {
-      name: "Priority",
+      name: "Priority level",
     })
   );
   await user.keyboard("{Escape}");

@@ -59,7 +59,7 @@ test("beside the reading pane Shift+F opens the Filter panel and Shift+V the Vie
     act(() => (document.activeElement as HTMLElement | null)?.blur());
     await user.keyboard(FILTER_KEY);
     const panel = screen.getByRole("dialog", { name: "Filter" });
-    expect(within(panel).getByRole("button", { name: "Filter by priority" })).toHaveFocus();
+    expect(within(panel).getByRole("button", { name: "Filter by priority level" })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(document.body).toHaveFocus();

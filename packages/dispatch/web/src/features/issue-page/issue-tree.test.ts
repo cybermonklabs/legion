@@ -1012,7 +1012,7 @@ test("a chip naming an ask, a comment or a message draws its citation, an issue 
   const marked = "**Hold** the `deploy` until [the plan](https://example.com/plan) lands";
   const issueRef = "dispatch://CORE-7";
   const title = "Load __init__.py first";
-  const words = { ask: "question", comment: "comment", message: "message" } as const;
+  const words = { ask: "ask", comment: "comment", message: "message" } as const;
   for (const kind of ["ask", "comment", "message"] as const) {
     const ref = `dispatch://${KEY}/${kind}/${kind}-9`;
     const reads = {
