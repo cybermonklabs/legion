@@ -662,7 +662,7 @@ export const dsLinkText = "text-page-question";
 export const pageWordsText = "text-page-words";
 export const pageGuideLineBg = "bg-page-line";
 export const pageFocusedRow =
-  "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid";
+  "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid forced-colors:outline-[CanvasText]";
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
