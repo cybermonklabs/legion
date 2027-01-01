@@ -43,7 +43,7 @@
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
 // ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
-// it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder stops at a block's
+// it (bus.ReadExactValue reads one whole), since nats.go's decoder stops at a block's
 // first empty line, past which nats-server appends a direct get's headers.
 //
 // It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
@@ -274,6 +274,10 @@ const (
 	// for the session and makes nothing new. The message says whether the record of the session's moves
 	// or the sign-in service's answer is missing.
 	CodePathUnknown = "path_unknown"
+	// CodeCheckWaitUnavailable: GET /v1/github/checks/wait could not set its write deadline, check
+	// the caller's authorization, establish the current CI attempt, or make, read or keep its check
+	// subscription, so it returned no settlement; the caller waits again.
+	CodeCheckWaitUnavailable = "check_wait_unavailable"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -324,6 +328,7 @@ var codes = map[string]struct{}{
 	CodeBodyBudgetFull:            {},
 	CodePathElsewhere:             {},
 	CodePathUnknown:               {},
+	CodeCheckWaitUnavailable:      {},
 }
 
 const (

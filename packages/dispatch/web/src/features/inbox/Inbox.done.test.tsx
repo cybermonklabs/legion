@@ -252,7 +252,8 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
-test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+test("Answered by keeps the answers an agent made through the reader's approve token, as its Filter row says", async () => {
+  const user = userEvent.setup();
   const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
@@ -277,14 +278,24 @@ test("Answered by keeps the answers an agent made through the reader's approve t
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    expect(screen.getAllByText("Answered by: an agent").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Filter by answered by",
+      })
+    ).toHaveTextContent("Answered byAn agent, through your token");
   } finally {
     unmount();
   }
   const you = renderInbox("/?show=done&answered_by=you");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-plain"]));
-    expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Filter by answered by",
+      })
+    ).toHaveTextContent("Answered byYou");
   } finally {
     you.unmount();
     restoreViewport();
@@ -1528,6 +1539,29 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
     await user.click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(document.querySelector("[data-done-marks-failed]")).toBeNull());
     expect(marks.mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    unmount();
+  }
+});
+
+test("the answers and their Agree marks that Dispatch refuses to read stand in lines without Retry", async () => {
+  const refused = new ApiError(403, { error: "You may not read this" });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]), marks: refused });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  const lines = () => [
+    ...document.querySelectorAll<HTMLElement>(
+      "[data-done-answers-failed], [data-done-marks-failed]"
+    ),
+  ];
+  try {
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    spyOn(api, "listMyAnswers").mockRejectedValue(refused);
+    await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    for (const line of lines()) {
+      expect(line).toHaveTextContent("You may not read this");
+      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
+    }
   } finally {
     unmount();
   }

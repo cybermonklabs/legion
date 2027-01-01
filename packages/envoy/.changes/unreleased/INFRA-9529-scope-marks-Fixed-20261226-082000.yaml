@@ -6,7 +6,7 @@ body: |-
   Dispatch's migration `20261226082000_comment_list_mark_scope_owners` replaces the function
   `comment_list_mark_scope` and locks no table. To undo it, run
   `packages/envoy/internal/dispatch/store/migrations/20261226082000_comment_list_mark_scope_owners.down.sql`
-  by hand, as the store's README says, and do not write the old definition again. No later start applies
+  by hand, and do not write the old definition again. No later start applies
   the migration again after that, so run its `.up.sql` by hand to put it back.
 time: 2026-12-26T08:20:00Z
 custom:

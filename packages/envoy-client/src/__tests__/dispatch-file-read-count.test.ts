@@ -138,7 +138,7 @@ interface StdinOutcome {
   readonly requests: readonly string[];
 }
 
-const childEnvironment = { PATH: process.env.PATH ?? "", ...bunCacheOff };
+const childEnvironment = { PATH: process.env["PATH"] ?? "", ...bunCacheOff };
 const CHUNK = Buffer.alloc(1 << 16, 0x61);
 
 function errorCode(error: unknown): unknown {

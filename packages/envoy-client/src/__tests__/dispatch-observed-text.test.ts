@@ -74,7 +74,7 @@ const record = [...PROJECT, "--commit", SPEC_COMMIT];
 
 function environment(form: "job" | "session"): Record<string, string | undefined> {
   const shared = {
-    PATH: process.env.PATH,
+    PATH: process.env["PATH"],
     HOME: stateDir,
     DISPATCH_STATE_DIR: stateDir,
     DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
@@ -240,7 +240,7 @@ describe("result's observed text keeps each NUL and each invalid UTF-8 sequence 
             [...words, "--commit", SPEC_COMMIT, "--observed-file", path],
             { readText: (read, bound) => readFileText(read, bound, () => bytes) }
           );
-          observed[key] = parsed.kind === "call" ? parsed.args.observed : parsed;
+          observed[key] = parsed.kind === "call" ? parsed.args["observed"] : parsed;
           expected[key] = kept;
         }
       }
@@ -259,7 +259,7 @@ describe("result's observed text keeps each NUL and each invalid UTF-8 sequence 
           },
         });
         observed[`${name} ${given.length === 1 ? "=" : "value"}`] =
-          parsed.kind === "call" ? parsed.args.observed : parsed;
+          parsed.kind === "call" ? parsed.args["observed"] : parsed;
       }
     }
     expect(observed).toEqual({

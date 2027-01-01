@@ -1,0 +1,23 @@
+# nats-calls-stretch-passes-its-unanswered-copy: a page gives the copies of a stretch behind one that has no answer, so a receipt passes that one.
+# package: ./internal/catchup/calls/
+# must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/an_unanswered_copy_of_a_stretch_holds_up_its_own_stretch_alone
+--- a/packages/envoy/internal/catchup/calls/again.go
++++ b/packages/envoy/internal/catchup/calls/again.go
+@@ -121,7 +121,7 @@
+ 			case each.late != nil:
+ 				silent++
+ 			default:
+-				stops[each.box] = true
++				stops[each.box] = false
+ 			}
+ 		}
+ 		wanted = slices.DeleteFunc(wanted, stopped)
+@@ -192,7 +192,7 @@
+ 		}
+ 		switch word, judged := each.judged(v); word {
+ 		case "later":
+-			stops[each.box] = stops[each.box] || each.late == nil
++			stops[each.box] = false
+ 		case "copy":
+ 			judged.Copy.HandledElsewhere = native.SessionHandledElsewhereNo
+ 			each.out = &native.SessionGivenCopy{GivenAt: each.givenAt(), SessionMailCopy: judged.Copy}

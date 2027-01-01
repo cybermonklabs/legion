@@ -107,7 +107,6 @@ type verifyFailure struct {
 	stream        int64
 	claimID       string
 	failures      int
-	jobs          int
 	retryAt       time.Time
 	gaveUp        bool
 	unmarked      bool
@@ -182,18 +181,18 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 //
 // For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
 // jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
-// attempt GitHub gives the job of the same id. A re-run that keeps jobs of the attempt before is
-// short so: GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it,
-// and the check run says nothing of its attempt. An attempt that starts between the two lists has
-// other ids, so it places none of the runs read, and the head stays held. A job list GitHub
-// refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
-// what was read is written, and the listener asks again on its own waits. Any other failure of the
-// list has the head read again after the backoff, and is passed over in the same way at its
-// rerunJobsTries-th failure since the head was last read whole, so a list that keeps failing is
-// read only as long as the listener asks. Until then the read writes nothing, so what else it
-// found, such as the end of another run, waits for those tries too. A verify request passes the
-// list over at once: the settlement it holds back waits on no job's attempt. A rate limit is never
-// passed over.
+// attempt GitHub gives the job of the same id. It lists none for a full record, which takes no
+// attempt. A re-run that keeps jobs of the attempt before is short so: GitHub gives each job it
+// keeps a new id in the new attempt and sends no webhook of it, and the check run says nothing of
+// its attempt. An attempt that starts between the two lists has other ids, so it places none of the
+// runs read, and the head stays held. A job list GitHub refuses for good (a 403 that is no rate
+// limit, a 404) is logged and leaves the runs unplaced: what was read is written, and the listener
+// asks again on its own waits. Any other failure of the list has the head read again after the
+// backoff, and is passed over in the same way once the request has failed rerunJobsTries times in a
+// row, so a list that keeps failing is read only as long as the listener asks. Until then the read
+// writes nothing, so what else it found, such as the end of another run, waits for those tries too.
+// A verify request passes the list over at once: the settlement it holds back waits on no job's
+// attempt. A rate limit is never passed over.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	clock, interval := r.deadlineClock(), r.every(VerifyInterval)
 	next := clock.Now().Add(interval)
@@ -634,7 +633,6 @@ func verifyHeadKey(head contracts.CIHead) string {
 type requestedRead struct {
 	what     string
 	err      error
-	jobs     bool
 	stopped  bool
 	goOn     bool
 	changed  bool
@@ -656,13 +654,11 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	}
 	pull := pullHead{token: token, scope: scope, owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA, statuses: statuses}
 	answer, err := r.readWhole(ctx, pull, c)
-	jobs := false
 	if err == nil {
 		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
 		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
 		if err == nil {
 			err = r.readRerunJobs(ctx, pull, held, lastTry, &answer, c)
-			jobs = err != nil
 		}
 	}
 	if err != nil {
@@ -672,7 +668,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		if ctx.Err() != nil {
 			return requestedRead{stopped: true}
 		}
-		return requestedRead{what: "GitHub's answer for the head was not read whole", err: err, jobs: jobs}
+		return requestedRead{what: "GitHub's answer for the head was not read whole", err: err}
 	}
 	// The answer of a verify request is two writes in this order, never one: what GitHub answered
 	// (record, the runs in one compare-and-swap), and then V0 as the record's verified_rev
@@ -1303,7 +1299,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	var c counts
-	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.jobs+1 >= rerunJobsTries, &c, nil)
+	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if !read.stopped && read.err == nil {
 		decided = true
@@ -1320,9 +1316,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return read.goOn
 	}
 	if read.err != nil {
-		if read.jobs {
-			failed.jobs++
-		}
 		fail(read.what, read.err)
 		return true
 	}

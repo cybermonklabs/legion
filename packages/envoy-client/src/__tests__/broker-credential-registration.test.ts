@@ -83,8 +83,10 @@ test("an unregistered pod session's call fails at its deadline naming the sessio
     registered = true;
     jest.advanceTimersByTime(PENDING_FIRST_WAIT_MS);
     const next = await credential.headers("GET", url, undefined, new AbortController().signal);
-    expect(broker.minted.map((token) => `DPoP ${token}`)).toContain(next.Authorization);
-    expect(((await waiting) as Record<string, string>).Authorization).toBe(next.Authorization);
+    expect(broker.minted.map((token) => `DPoP ${token}`)).toContain(next["Authorization"]);
+    expect(((await waiting) as Record<string, string>)["Authorization"]).toBe(
+      next["Authorization"]
+    );
   } finally {
     jest.useRealTimers();
     warned.mockRestore();

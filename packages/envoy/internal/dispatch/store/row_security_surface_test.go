@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -17,26 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
-
-type rowSecurityKeyCase struct {
-	Name                 string
-	Tables               []string
-	Seed, Move, WriteOld func(*testing.T, *Store)
-	Verify               func(*testing.T, *Store, string)
-
-	MoveNotApplicable     string
-	WriteOldNotApplicable string
-	MoveUnchanged         map[string]string
-}
-
-var rowSecurityKeyCaseProviders = map[string]func(*testing.T, *Store) []rowSecurityKeyCase{}
-
-func registerRowSecurityKeyCases(surface string, provider func(*testing.T, *Store) []rowSecurityKeyCase) {
-	if surface == "" || provider == nil || rowSecurityKeyCaseProviders[surface] != nil {
-		panic("row security key cases require a distinct surface and a provider")
-	}
-	rowSecurityKeyCaseProviders[surface] = provider
-}
 
 func TestEveryKeyIsItsParents(t *testing.T) {
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
@@ -353,15 +335,6 @@ func requireRowSecurityWrites(t *testing.T, fixture rowSecurityKeyCase, before, 
 	}
 }
 
-func countRowSecurityRows(t *testing.T, database *Store, table, where string) int {
-	t.Helper()
-	var rows int
-	if err := database.Pool.QueryRow(context.Background(), "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()+" t where "+where).Scan(&rows); err != nil {
-		t.Fatalf("count the rows of %s: %v", table, err)
-	}
-	return rows
-}
-
 func rowSecurityMetadataOf(t *testing.T, table string) RowSecurityMetadata {
 	t.Helper()
 	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
@@ -393,42 +366,6 @@ func statesItsOwnKey(table string) bool {
 	return len(entry.Parents) == 0 || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool {
 		return strings.HasSuffix(parent.On, "t."+entry.KeyColumn())
 	})
-}
-
-func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (all, added []string) {
-	t.Helper()
-	metadata := rowSecurityMetadataOf(t, table)
-	entry := RowSecurityClasses[table]
-	names := slices.Clone(metadata.CopyColumns)
-	for _, column := range metadata.Columns {
-		names = append(names, column.Name)
-	}
-	if entry.Writer {
-		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
-	}
-	if entry.Recipient != "" {
-		names = append(names, "recipient_person", "recipient_decided")
-	}
-	rows, err := database.Pool.Query(context.Background(), `select attname::text, attnotnull from pg_attribute
-		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attname = any($2::text[]) order by attname`, table, names)
-	if err != nil {
-		t.Fatalf("read the protection columns of %s: %v", table, err)
-	}
-	var name string
-	var required bool
-	if _, err := pgx.ForEachRow(rows, []any{&name, &required}, func() error {
-		all = append(all, name)
-		if !required && (name != entry.KeyColumn() || !statesItsOwnKey(table)) {
-			added = append(added, name)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the protection columns of %s: %v", table, err)
-	}
-	if len(all) != len(names) {
-		t.Fatalf("%s holds the protection columns %v, want %v", table, all, names)
-	}
-	return all, added
 }
 
 func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) {
@@ -561,4 +498,40 @@ func rowSecurityRows(t *testing.T, database *Store, tables []string, shown func(
 		held[table] = encoded[index]
 	}
 	return held
+}
+
+func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (all, added []string) {
+	t.Helper()
+	metadata := rowSecurityMetadataOf(t, table)
+	entry := RowSecurityClasses[table]
+	names := slices.Clone(metadata.CopyColumns)
+	for _, column := range metadata.Columns {
+		names = append(names, column.Name)
+	}
+	if entry.Writer {
+		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
+	}
+	if entry.Recipient != "" {
+		names = append(names, "recipient_person", "recipient_decided")
+	}
+	rows, err := database.Pool.Query(context.Background(), `select attname::text, attnotnull from pg_attribute
+		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attname = any($2::text[]) order by attname`, table, names)
+	if err != nil {
+		t.Fatalf("read the protection columns of %s: %v", table, err)
+	}
+	var name string
+	var required bool
+	if _, err := pgx.ForEachRow(rows, []any{&name, &required}, func() error {
+		all = append(all, name)
+		if !required && (name != entry.KeyColumn() || !statesItsOwnKey(table)) {
+			added = append(added, name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the protection columns of %s: %v", table, err)
+	}
+	if len(all) != len(names) {
+		t.Fatalf("%s holds the protection columns %v, want %v", table, all, names)
+	}
+	return all, added
 }

@@ -23,7 +23,8 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	}
 	old, notOld := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld}
 	unread, saysUnknown := sessionpath.Answer{Lack: sessionpath.LacksRead}, sessionpath.Answer{Lack: sessionpath.LacksSide}
-	noPlace, deleted := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}, sessionpath.Answer{Side: sessionpath.NotOld, Delete: true}
+	noPlace := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}
+	newSide, deleted := sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true}, sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true, Delete: true}
 	for sessionID, row := range map[string]struct {
 		put  func(sessionID string)
 		want sessionpath.Answer
@@ -34,11 +35,14 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		"ses_on_its_way":        {put(went(native.SideNative, morning)), notOld},
 		"ses_on_its_way_back":   {put(went(native.SideLegacy, morning)), notOld},
 		"ses_delete":            {put(deletes), deleted},
-		"ses_new_side":          {put(closed, went(native.SideNative, morning)), notOld},
+		"ses_new_side":          {put(closed, went(native.SideNative, morning)), newSide},
 		"ses_back":              {put(closed, went(native.SideLegacy, morning), kept), old},
 		"ses_back_no_place":     {put(closed, went(native.SideLegacy, morning)), noPlace},
 		"ses_given_up":          {put(closed, kept), old},
 		"ses_given_up_no_place": {put(closed), noPlace},
+		"ses_back_from_new":     {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide), unread},
+		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), unread},
+		"ses_moves_again":       {put(went(native.SideNative, morning), afterAWayBack), unread},
 		"ses_unknown":           {put(func(r *native.Transfer) { *r = native.Transfer{State: native.TransferUnknown, SessionID: r.SessionID} }), saysUnknown},
 		"ses_damaged":           {func(sessionID string) { h.put(sessionID, []byte("{")) }, unread},
 		"ses_wrong_name":        {func(sessionID string) { h.put(sessionID, encoded(t, record("ses_other"))) }, unread},
@@ -197,7 +201,7 @@ func TestARecordThatHoldsASessionBackIsLoggedOnce(t *testing.T) {
 	h.run()
 	h.look()
 	h.Ask(h.ctx, "ses_open", nil)
-	for part, times := range map[string]int{"session=ses_open record=open": 1, "session=ses_damaged record=damaged": 1, "ses_closed": 0, topic: 0} {
+	for part, times := range map[string]int{"session=ses_open record=open": 1, "session=ses_damaged record=unreadable": 1, "ses_closed": 0, topic: 0} {
 		require.Equal(t, times, h.lines(part), "%s in\n%s", part, h.log)
 	}
 	require.Equal(t, 1, strings.Count(h.log.String(), "every record"))

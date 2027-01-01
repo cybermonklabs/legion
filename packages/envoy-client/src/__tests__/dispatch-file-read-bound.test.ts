@@ -336,7 +336,7 @@ beforeEach(() => {
 
 function environment(home: string): Record<string, string> {
   return {
-    PATH: process.env.PATH ?? "",
+    PATH: process.env["PATH"] ?? "",
     HOME: home,
     DISPATCH_URL: `http://127.0.0.1:${serverPort}`,
     DISPATCH_TOKEN: TOKEN,
