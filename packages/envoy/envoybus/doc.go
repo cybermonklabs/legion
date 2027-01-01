@@ -5,6 +5,7 @@
 // Envoy reads them back.
 //
 // DispatchSessions asks the listeners' endpoints about sessions, under a reply prefix of Dispatch's
-// own too, and reads who is present. Publisher stores a message under the id that its caller gives,
-// and writes the origin record of a person's direct Send, which a listener reads back.
+// own too, and reads who is present. DispatchFanout asks fan-out who follows a topic. Publisher stores a
+// message under the id that its caller gives, and writes the origin record of a person's direct Send,
+// which a listener reads back.
 package envoybus

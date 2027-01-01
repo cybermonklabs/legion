@@ -38,7 +38,7 @@ func TestEachSliceAnswersForItsOwnSessions(t *testing.T) {
 			t.Fatalf("slice %d names the followers %v, want its own session %s", answer.Slice, answer.Followers, own[answer.Slice])
 		}
 	}
-	if missing := Missing(answers); len(answers) != 8 || len(missing) != 0 {
+	if missing := native.MissingFanoutSlices(answers); len(answers) != 8 || len(missing) != 0 {
 		t.Fatalf("%d answers, without slices %v, want one from each of 8", len(answers), missing)
 	}
 }
@@ -50,7 +50,7 @@ func TestASliceThatIsNotOwnedGivesNoAnswer(t *testing.T) {
 	session := sessionOf(2, "lost")
 	r.list(listOf(session, owner, []string{"OPEN"}, []string{topic}))
 	question := native.FanoutQuestion{Requester: everything, Topic: topic}
-	if answers := r.ask(question); len(Missing(answers)) != 0 || !slices.Equal(followersOf(answers), []string{session}) {
+	if answers := r.ask(question); len(native.MissingFanoutSlices(answers)) != 0 || !slices.Equal(followersOf(answers), []string{session}) {
 		t.Fatalf("while every slice is owned: %+v", answers)
 	}
 	first.with(func() {
@@ -61,7 +61,7 @@ func TestASliceThatIsNotOwnedGivesNoAnswer(t *testing.T) {
 		}
 	})
 	answers := r.ask(question)
-	if missing := Missing(answers); !slices.Equal(missing, []int{2}) {
+	if missing := native.MissingFanoutSlices(answers); !slices.Equal(missing, []int{2}) {
 		t.Fatalf("slice 2 lost its owner while it answered: the result lacks slices %v, want [2]", missing)
 	}
 	if followers := followersOf(answers); len(followers) != 0 {
@@ -69,7 +69,7 @@ func TestASliceThatIsNotOwnedGivesNoAnswer(t *testing.T) {
 	}
 	r.servers[1].Close()
 	r.servers = r.servers[:1]
-	if missing := Missing(r.ask(question)); !slices.Equal(missing, []int{2, 4, 5, 6, 7}) {
+	if missing := native.MissingFanoutSlices(r.ask(question)); !slices.Equal(missing, []int{2, 4, 5, 6, 7}) {
 		t.Fatalf("one server stopped: the result lacks slices %v, want [2 4 5 6 7]", missing)
 	}
 }
@@ -259,7 +259,7 @@ func TestAQuestionWithoutAnAnswerIsRefused(t *testing.T) {
 	if len(answers) != 2 || refused < 0 || answers[refused].Refusal.Code != native.FanoutRefusedAnswerTooLarge {
 		t.Fatalf("%d answers, one of them refused at %d, want slice 0's answer and slice 7's refusal answer_too_large", len(answers), refused)
 	}
-	if missing := Missing(answers); !slices.Equal(missing, []int{1, 2, 3, 4, 5, 6, 7}) {
+	if missing := native.MissingFanoutSlices(answers); !slices.Equal(missing, []int{1, 2, 3, 4, 5, 6, 7}) {
 		t.Fatalf("the result lacks slices %v, want each but 0", missing)
 	}
 }

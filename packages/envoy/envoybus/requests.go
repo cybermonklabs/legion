@@ -62,7 +62,8 @@ func WithRoleServiceCredential(credential natscred.Credential) RoleServiceOption
 	return func(o *roleServiceOptions) { o.credential = &credential }
 }
 
-// ReplyState says whether the answers to the requests of a RoleService or a DispatchSessions can arrive.
+// ReplyState says whether the answers to the requests of a RoleService, a DispatchSessions or a
+// DispatchFanout can arrive.
 type ReplyState string
 
 const (
