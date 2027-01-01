@@ -43,6 +43,9 @@
 #   OVERLOAD_LISTENER_GONE seconds between the listener's end and its next start (default 0)
 #   OVERLOAD_LEFT_OUT      entries of the mix that the rig cannot send, separated by commas, beside those
 #                          that prepare finds and names in left-out.txt
+#   OVERLOAD_UNSENT        entries of the mix that no run sends, separated by commas (default: POST
+#                          /api/v1/deploys, since each recorded deploy writes an event to every
+#                          made-up issue, and reads of all events then wait for those writes)
 #   OVERLOAD_MOST          the highest overload, as a multiple of the highest load (default 4)
 set -euo pipefail
 
@@ -63,6 +66,7 @@ STATE=$OV/state.json
 MIX=${OVERLOAD_MIX:-mix-2026-11-30-routes.json}
 [[ $MIX == */* ]] || MIX=$here/testdata/mix/$MIX
 MIX_GIVEN=$MIX
+UNSENT=${OVERLOAD_UNSENT-POST /api/v1/deploys}
 SEARCH_PROFILE=${OVERLOAD_SEARCH_PROFILE:-}
 [[ -z $SEARCH_PROFILE || $SEARCH_PROFILE == */* ]] || SEARCH_PROFILE=$here/testdata/mix/$SEARCH_PROFILE
 MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
@@ -313,11 +317,11 @@ base_refusals() {
 prepare_record() {
   state_set --arg f "$(base_refusals)" '.base_refusals = $f'
   count_rows
-  name_large_issues
+  own_mix
   "$LOADGEN" replay-plan -source mix -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple 1 -session-multiple 1 -duration 1m >"$OV/plan.json"
   {
     jq -r '.left_out[]?.name' "$OV/plan.json"
-    tr ',' '\n' <<<"${OVERLOAD_LEFT_OUT:-}"
+    tr ',' '\n' <<<"${OVERLOAD_LEFT_OUT:-},$UNSENT"
     [ ! -f "${MIX_GIVEN%.json}.left-out.txt" ] || cat "${MIX_GIVEN%.json}.left-out.txt"
   } | awk 'NF' | sort -u >"$OV/left-out.txt"
   note "named before the first run as entries that the rig cannot send: $(wc -l <"$OV/left-out.txt")"
@@ -419,10 +423,14 @@ cmd_install() {
   wait_quiet "$build after the reset"
 }
 
-# name_large_issues: from here on the mix is one that names the large issues of the seed, where it has any.
-name_large_issues() {
-  [ -s "$ROOT/large.json" ] && [ "$MIX" != "$OV/mix.json" ] || return 0
-  "$LOADGEN" overload-mix -mix "$MIX" -large "$ROOT/large.json" -out "$OV/mix.json"
+# own_mix: from here on the mix is the run's own copy, which names the large issues of the seed, where
+# it has any, and holds no entry of OVERLOAD_UNSENT.
+own_mix() {
+  [ "$MIX" != "$OV/mix.json" ] || return 0
+  cp "$MIX" "$OV/mix.given.json"
+  [ ! -s "$ROOT/large.json" ] || "$LOADGEN" overload-mix -mix "$MIX" -large "$ROOT/large.json" -out "$OV/mix.given.json"
+  jq -c --arg unsent "$UNSENT" '($unsent | split(",")) as $names | .routes |= map(select((.method + " " + .route) as $name | any($names[]; . == $name) | not))' \
+    "$OV/mix.given.json" >"$OV/mix.json"
   MIX=$OV/mix.json
 }
 
@@ -441,7 +449,7 @@ cmd_run() {
   dir=$RUNS/$name
   rm -rf "$dir"
   mkdir -p "$dir"
-  name_large_issues
+  own_mix
   prepare_searches
   sampling
   worker_from=$(stat -c %s "$OV/servers-$build/worker.log")
