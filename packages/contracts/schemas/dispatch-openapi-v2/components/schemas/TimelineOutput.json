@@ -4,7 +4,7 @@
       "additionalProperties": false,
       "properties": {
         "awaits_first_review": {
-          "description": "True when an open, non-draft pull request in a configured repository still awaits its first review. A review that only comments does not count.",
+          "description": "True when an open, non-draft pull request in a configured repository still awaits its first review. A review that only comments does not count. An approval whose webhook Dispatch missed, while GitHub still requires more reviews, can still show as awaited.",
           "type": "boolean"
         },
         "closed_at": {

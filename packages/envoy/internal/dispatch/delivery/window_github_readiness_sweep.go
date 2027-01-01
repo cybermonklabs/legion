@@ -510,6 +510,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	if len(subjects) == 0 {
 		return nil, nil
 	}
+	pulls := make([]windowGitHubPull, 0, len(subjects))
 	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
 	if err != nil {
 		return nil, err
@@ -563,6 +564,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 				}
 			}
 		}
+		pulls = append(pulls, p)
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified)
 		if err != nil {
 			return nil, err
@@ -582,7 +584,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			}
 		}
 	}
-	return incomplete, nil
+	return incomplete, r.markReviewsSeen(ctx, repo.full, pulls)
 }
 
 func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {

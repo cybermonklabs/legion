@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,6 +331,40 @@ func TestIssueTimelineAwaitsFirstReviewOnlyForOpenPullsInConfiguredRepos(t *test
 				t.Errorf("pull #%d = %+v, want %q state, null first_review_at and awaits_first_review = %t", test.number, output, test.state, test.awaits)
 			}
 		})
+	}
+}
+
+func TestIssueTimelineDoesNotAwaitAReviewSeenWithoutItsTime(t *testing.T) {
+	t.Parallel()
+	tour, issue, repos := timelineReviewTour(t)
+	for _, test := range []struct {
+		name, factsRepo string
+		number          int
+		seen, awaits    bool
+	}{
+		{"seen under the lower-case spelling", strings.ToLower(timelineReviewRepo), 50, true, false},
+		{"seen under the configured spelling", timelineReviewRepo, 51, true, false},
+		{"not seen", timelineReviewRepo, 52, false, true},
+	} {
+		apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: timelineReviewHeadRepo, Number: test.number, State: "open", Issue: issue})
+		apitest.SeedExec(t, tour.Database, "a reconcile read that saw a review or none", `
+			insert into pull_request_window_facts (repo, number, head_sha, review_seen) values ($1, $2, $3, $4)`,
+			test.factsRepo, test.number, fmt.Sprintf("%040d", test.number), test.seen)
+		t.Run(test.name, func(t *testing.T) {
+			output := timelineReviewOutputs(t, tour, issue)[test.number]
+			if string(output.FirstReviewAt) != "null" || output.AwaitsReview == nil || *output.AwaitsReview != test.awaits {
+				t.Errorf("pull #%d = %+v, want null first_review_at and awaits_first_review = %t", test.number, output, test.awaits)
+			}
+		})
+	}
+	const pull = 53
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: timelineReviewHeadRepo, Number: pull, State: "open", Issue: issue})
+	apitest.SeedExec(t, tour.Database, "a review seen under the lower-case spelling", `
+		insert into pull_request_window_facts (repo, number, head_sha, review_seen) values ($1, $2, $3, true)`,
+		strings.ToLower(timelineReviewRepo), pull, fmt.Sprintf("%040d", pull))
+	recordTimelineReview(t, tour, repos, pull, "bob", 5301, "approved", apitest.DatabaseClock(t, tour.Database).Add(-time.Minute))
+	if output := timelineReviewOutputs(t, tour, issue)[pull]; string(output.FirstReviewAt) != "null" || output.AwaitsReview == nil || *output.AwaitsReview {
+		t.Errorf("pull #%d after a webhook under the configured spelling = %+v, want null first_review_at and awaits_first_review = false", pull, output)
 	}
 }
 
