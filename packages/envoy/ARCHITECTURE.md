@@ -815,7 +815,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
   A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_comment_thread_dismissed_clear`).
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
-  A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.ConversationClause`) and name no recipient, because the result of the attempt can hold the agent's title.
+  A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as at the commit (`access.ConversationClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
   The answer kept for a stop's idempotency key goes back only to a caller who still sees the agent.
   Another agent can answer or report a failure in the place of the one that was asked.
