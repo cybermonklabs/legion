@@ -137,7 +137,7 @@ func (h deliveryReady) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (i
 	if wake, ok := fact.(intake.ListenerWake); ok && wake.Kind == intake.ListenerWakeReady {
 		pg.OnCommit(ctx, func() {
 			if notices := h.w.taskNotices.Load(); notices != nil {
-				notices.reached(wake.Session)
+				_ = notices
 			}
 		})
 	}
