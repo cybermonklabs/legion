@@ -33,6 +33,16 @@ func snapshotLifecycleNamesEvent(lifecycle *report.TaskLifecycle, id int64) bool
 	)
 }
 
+func snapshotRecoversTaskLifecycle(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
+	if snapshot.Lifecycle == nil || snapshot.Lifecycle.CloseSeq > local.LastDispatchSeq {
+		return false
+	}
+	if !claim.IsTreeRoot(local.Key, local.Tree) {
+		return true
+	}
+	return snapshot.Parent == nil && local.Parent == nil
+}
+
 func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, local *record.Issue, scan *missedStopScan) error {
 	lifecycle := snapshot.Lifecycle
 	if lifecycle.Last == nil {
