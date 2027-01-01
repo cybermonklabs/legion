@@ -4,7 +4,7 @@ use crate::message::Unit;
 use crate::{Error, Result};
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::rc::Rc;
 
 /// The number of a unit in a [`Plan`].
@@ -47,6 +47,8 @@ pub struct Plan {
     is_status: bool,
     /// The orders that were dropped since [`Plan::dropped`] was asked, each as the unit and the one that it comes after.
     dropped: Vec<(String, String)>,
+    /// How often chains were worked out anew ([`Plan::chains_changed`]).
+    chains_changed: usize,
 }
 
 /// Which of the units that are ready are decided first.
@@ -105,6 +107,11 @@ struct Planned {
     /// The first without a result, of this unit and those that it made.
     bad: Option<No>,
     rank: Rank,
+    /// How many units stand in the longest chain of those that wait for it, one behind the other, itself counted
+    /// ([`Plan::chain`]). Naught where it is not worked out: for a unit that is not needed, and while it is worked out anew.
+    chain: usize,
+    /// The units that it made.
+    made: Range<No>,
 }
 
 impl Plan {
@@ -153,7 +160,12 @@ impl Plan {
                 bad: None,
                 // What a unit made is waited for by those that wait for that unit.
                 rank: maker.map_or(Rank::Rest, |maker| self.all[maker].rank),
+                chain: 0,
+                made: 0..0,
             });
+        }
+        if let Some(maker) = maker {
+            self.all[maker].made = first..self.all.len();
         }
         let mut next = Vec::new();
         for no in first..self.all.len() {
@@ -175,7 +187,7 @@ impl Plan {
             }
         }
         added.sort_unstable();
-        for no in added {
+        for &no in &added {
             let needs: BTreeSet<No> = self.all[no].needs.iter().copied().collect();
             let after = self.all[no].unit.after.iter().filter(|_| !self.skips_after);
             let after: BTreeSet<No> = after.filter_map(|other| self.by_name.get(other).copied()).collect();
@@ -218,7 +230,72 @@ impl Plan {
             }
             self.look(no);
         }
+        self.chains(&added);
         Ok(())
+    }
+
+    /// Works out the chain anew of these units, and of each whose chain they can change: all that they wait for, and what those
+    /// made ([`Plan::chain`]). These units were added, or are needed now, or another one began or stopped to wait for them.
+    /// Nobody waits for a settled unit any more, so its chain stays as it is, and so does the chain of all above it. The list
+    /// of the project costs one walk over all units and what they wait for, and the list of a unit that makes others one over
+    /// what its units wait for.
+    fn chains(&mut self, added: &[No]) {
+        self.chains_changed += 1;
+        for no in added {
+            self.all[*no].chain = 0;
+        }
+        let (mut anew, mut at, mut up) = (added.to_vec(), 0, Vec::new());
+        while let Some(&no) = anew.get(at) {
+            at += 1;
+            let one = &self.all[no];
+            let made = if one.unit.needed_alone { 0..0 } else { one.made.clone() };
+            up.clear();
+            up.extend(one.needs.iter().chain(&one.after).chain(&one.reads).copied().chain(made));
+            for other in up.drain(..) {
+                if self.all[other].chain != 0 && !self.is_settled(other) {
+                    self.all[other].chain = 0;
+                    anew.push(other);
+                }
+            }
+        }
+        for no in anew {
+            if self.all[no].chain == 0 {
+                self.chain_of(no);
+            }
+        }
+    }
+
+    /// Works out the chain of this unit, and on the way that of each that has none yet and of which it needs the chain. Units
+    /// that read from each other wait for each other: where the walk comes back to a unit that it is still on, that unit
+    /// counts for nothing there, so each chain counts each unit once at most.
+    fn chain_of(&mut self, no: No) {
+        const ON_THE_WAY: usize = usize::MAX;
+        self.all[no].chain = ON_THE_WAY;
+        // Each unit on the way, how many of those that wait for it were looked at, and the longest chain so far.
+        let mut way: Vec<(No, usize, usize)> = vec![(no, 0, 1)];
+        while let Some(&(no, at, most)) = way.last() {
+            let one = &self.all[no];
+            // Those that wait for it, and then the unit that made it: where the ones that wait for that one wait for all
+            // that it made, this one stands in its place, with its chain.
+            let (next, more) = match one.behind.get(at) {
+                Some((behind, _)) => (Some(*behind), 1),
+                None if at == one.behind.len() => (one.maker.filter(|maker| !self.all[*maker].unit.needed_alone), 0),
+                None => {
+                    self.all[no].chain = most;
+                    way.pop();
+                    continue;
+                }
+            };
+            let top = way.len() - 1;
+            match next.map(|next| (next, self.all[next].chain)) {
+                Some((next, 0)) => {
+                    self.all[next].chain = ON_THE_WAY;
+                    way.push((next, 0, 1));
+                }
+                Some((_, ON_THE_WAY)) | None => way[top].1 += 1,
+                Some((_, chain)) => way[top] = (no, at + 1, most.max(chain + more)),
+            }
+        }
     }
 
     fn number(&self, unit: &str) -> Result<No> {
@@ -364,6 +441,21 @@ impl Plan {
         }
     }
 
+    /// How many units stand in the longest chain of needed units that wait for this one, one behind the other, itself
+    /// counted; naught for a unit that is not in the plan or not needed. Of the units that wait for a place to run, the one
+    /// with the longest chain starts first: the build can't end before the last unit of that chain ends. A unit that another
+    /// one made has at least the chain of that one, where the units that wait for that one wait for all that it made. A
+    /// chain counts units and not their times. Like the rank it is only an order ([`Plan::take`]): it never decides whether
+    /// a unit runs or is kept.
+    pub fn chain(&self, unit: &str) -> usize {
+        self.by_name.get(unit).map_or(0, |no| self.all[*no].chain)
+    }
+
+    /// How often the chains were worked out anew: where this is another number than before, a chain may have changed.
+    pub fn chains_changed(&self) -> usize {
+        self.chains_changed
+    }
+
     /// Whether each unit that was taken had all before it that the list says, and the list was whole from the start: no unit
     /// adds others to it.
     pub fn is_in_order(&self) -> bool {
@@ -387,6 +479,9 @@ impl Plan {
             self.all[no].reads.push(*other);
             self.all[no].waits_to_read += 1;
             self.all[no].is_decided = false;
+        }
+        if !new.is_empty() {
+            self.chains(&new);
         }
         Ok(!new.is_empty())
     }
@@ -422,6 +517,7 @@ impl Plan {
         self.all[other].behind.remove(place);
         self.all[no].waits_to_read -= 1;
         self.look(no);
+        self.chains(&[other]);
         Ok(true)
     }
 
@@ -694,5 +790,89 @@ mod tests {
         plan.add(Some("maker"), &made.into(), &BTreeMap::new(), |_| false).expect("what it made");
         plan.settle("maker", true).expect("maker");
         assert_eq!(order(&mut plan), ["made", "changed", "other"]);
+    }
+
+    fn chains(plan: &Plan, units: &[&str]) -> Vec<usize> {
+        units.iter().map(|one| plan.chain(one)).collect()
+    }
+
+    /// `side` and `middle` wait for `foot`, and `top` for `middle`: the longest chain behind `foot` has three units. `extra`
+    /// waits for `top`, but nobody wants it, so it is in no chain and has none. Where it is wanted, it counts.
+    #[test]
+    fn a_chain_counts_the_needed_units_that_wait_one_behind_the_other() {
+        let units = [
+            r#"{"unit":"lone"}"#,
+            r#"{"unit":"foot"}"#,
+            r#"{"unit":"side","needs":["foot"]}"#,
+            r#"{"unit":"middle","needs":["foot"]}"#,
+            r#"{"unit":"top","needs":["middle"]}"#,
+            r#"{"unit":"extra","needs":["top"]}"#,
+        ];
+        let names = ["lone", "foot", "side", "middle", "top", "extra"];
+        for (is_wanted, want) in [(false, [1, 3, 1, 2, 1, 0]), (true, [1, 4, 1, 3, 2, 1])] {
+            let mut plan = Plan::default();
+            let wanted = |name: &str| is_wanted || name != "extra";
+            plan.add(None, &units.map(unit).into(), &BTreeMap::new(), wanted).expect("the plan takes the units");
+            assert_eq!(chains(&plan, &names), want, "`extra` is wanted: {is_wanted}");
+        }
+    }
+
+    /// `a` and `b` turned out to read from each other, and `c` needs `a`; `x` and `y` need each other, which the run refuses
+    /// later. The walks end, and no chain counts a unit twice.
+    #[test]
+    fn units_that_wait_for_each_other_have_chains_that_count_each_unit_once() {
+        let mut plan = Plan::default();
+        let reads = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [(other.to_owned(), false)].into()));
+        let units = [
+            r#"{"unit":"a"}"#,
+            r#"{"unit":"b"}"#,
+            r#"{"unit":"c","needs":["a"]}"#,
+            r#"{"unit":"x","needs":["y"]}"#,
+            r#"{"unit":"y","needs":["x"]}"#,
+        ];
+        plan.add(None, &units.map(unit).into(), &BTreeMap::from(reads), |_| true).expect("the plan takes the units");
+        let [a, b, c, x, y] = ["a", "b", "c", "x", "y"].map(|one| plan.chain(one));
+        assert!((2..=3).contains(&a) && (1..=3).contains(&b) && c == 1, "{a} {b} {c}");
+        assert!((1..=2).contains(&x) && (1..=2).contains(&y), "{x} {y}");
+        assert!(plan.circle().is_some());
+    }
+
+    /// `maker` lists `made`, which needs `base`, and `above`, which needs `made` and `spare`. `base` was taken, and nobody
+    /// waited for it: now a chain of three units stands on it. `spare` was not needed, and is now. `user` needs `maker`, so
+    /// it waits for all that `maker` made, and these have at least the chain of `maker`; where `maker` is needed alone,
+    /// nobody waits for what it made.
+    #[test]
+    fn the_chains_grow_where_a_maker_lists_units_that_wait() {
+        for (needed_alone, want) in [(false, [2, 4, 3, 2, 3]), (true, [2, 3, 2, 1, 2])] {
+            let mut plan = Plan::default();
+            let maker = Unit { makes: true, needed_alone, ..unit(r#"{"unit":"maker"}"#) };
+            let others =
+                [r#"{"unit":"user","needs":["maker"]}"#, r#"{"unit":"base"}"#, r#"{"unit":"spare"}"#].map(unit);
+            let units: Vec<Unit> = [maker].into_iter().chain(others).collect();
+            plan.add(None, &units.into(), &BTreeMap::new(), |name| name != "spare").expect("the plan takes the units");
+            assert_eq!(chains(&plan, &["maker", "base", "spare"]), [2, 1, 0]);
+            assert_eq!(names(plan.take(false, usize::MAX)), ["maker", "base"]);
+            let made = [r#"{"unit":"made","needs":["base"]}"#, r#"{"unit":"above","needs":["made","spare"]}"#];
+            plan.add(Some("maker"), &made.map(unit).into(), &BTreeMap::new(), |_| false).expect("what it made");
+            let now = chains(&plan, &["maker", "base", "made", "above", "spare"]);
+            assert_eq!(now, want, "`maker` is needed alone: {needed_alone}");
+        }
+    }
+
+    /// `c` needs `b`, and `b` turned out to read from `a` when it was decided: `a` has the chain of `b` and one more. Once the
+    /// run lets `b` go, nobody waits for `a` any more.
+    #[test]
+    fn a_chain_grows_where_a_unit_turns_out_to_read_from_another_and_shrinks_where_that_one_is_let_go() {
+        let mut plan = Plan::default();
+        let units = [r#"{"unit":"a"}"#, r#"{"unit":"b"}"#, r#"{"unit":"c","needs":["b"]}"#];
+        plan.add(None, &units.map(unit).into(), &BTreeMap::new(), |_| true).expect("the plan takes the units");
+        assert_eq!(plan.take(false, usize::MAX).len(), 2, "`a` and `b`");
+        assert_eq!(chains(&plan, &["a", "b", "c"]), [1, 2, 1]);
+        let changed = plan.chains_changed();
+        assert!(plan.wait_too("b", &["a".to_owned()].into()).expect("b"));
+        assert_eq!(chains(&plan, &["a", "b", "c"]), [3, 2, 1]);
+        assert!(plan.let_go_of("b", "a").expect("b"));
+        assert_eq!(chains(&plan, &["a", "b", "c"]), [1, 2, 1]);
+        assert_eq!(plan.chains_changed(), changed + 2, "the queue is told each time");
     }
 }

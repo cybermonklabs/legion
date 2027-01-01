@@ -8,6 +8,7 @@ use crate::plugin::WithoutRun;
 use crate::reason::NotUsed;
 use crate::store::Record;
 use crate::{Early, Error, Result};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -470,6 +471,65 @@ impl Beside {
     }
 }
 
+/// The units that have to run, in the order in which they get a place: first the one with the longest chain of units that wait
+/// for it ([`Plan::chain`]), and of those with chains of one length the one that came first, so a run is the same each time.
+/// The build can't end before the last unit of the longest chain, so that chain does not wait behind units for which nothing
+/// waits. Units whose claims the plug-in holds go before all others ([`Drive::start_next`]). Which units go together is for
+/// [`Drive::group`].
+#[derive(Default)]
+struct Queue {
+    units: BTreeMap<Place, (Listed, Why)>,
+    /// How many units came.
+    came: u64,
+    /// How often the plan had worked out chains when the queue was ordered last ([`Plan::chains_changed`]).
+    chains_changed: usize,
+}
+
+/// The place of a unit in the [`Queue`]: whether it goes after those whose claims the plug-in holds, its chain, the longest
+/// first, and when it came.
+type Place = (bool, Reverse<usize>, u64);
+
+impl Queue {
+    fn push(&mut self, plan: &Plan, unit: Listed, why: Why) {
+        self.put(true, plan, unit, why);
+    }
+
+    /// Puts this unit before all that came by [`Queue::push`].
+    fn push_first(&mut self, plan: &Plan, unit: Listed, why: Why) {
+        self.put(false, plan, unit, why);
+    }
+
+    fn put(&mut self, is_after: bool, plan: &Plan, unit: Listed, why: Why) {
+        self.units.insert((is_after, Reverse(plan.chain(&unit.unit)), self.came), (unit, why));
+        self.came += 1;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.units.is_empty()
+    }
+
+    /// Takes the units at these places out, in the order of the queue.
+    fn take(&mut self, places: &BTreeSet<Place>) -> Vec<(Listed, Why)> {
+        places.iter().filter_map(|place| self.units.remove(place)).collect()
+    }
+
+    /// Moves each unit whose chain is another one now to its new place, as it came, where the plan worked out chains since the
+    /// last time: a unit that makes others can list units that wait for one that is here, and a unit can turn out to read from
+    /// one that is here, or wait no more for it.
+    fn rechain(&mut self, plan: &Plan) {
+        if std::mem::replace(&mut self.chains_changed, plan.chains_changed()) == plan.chains_changed() {
+            return;
+        }
+        let moved = self.units.iter().filter(|((_, Reverse(chain), _), (unit, _))| *chain != plan.chain(&unit.unit));
+        let moved: Vec<Place> = moved.map(|(place, _)| *place).collect();
+        for place in moved {
+            if let Some((unit, why)) = self.units.remove(&place) {
+                self.units.insert((place.0, Reverse(plan.chain(&unit.unit)), place.2), (unit, why));
+            }
+        }
+    }
+}
+
 /// A unit that has an end.
 struct Settled {
     end: End,
@@ -517,7 +577,7 @@ struct Drive<'a, 'b> {
     /// How many units had an end when each of those that wait or run was decided.
     decided: HashMap<String, usize>,
     count: usize,
-    queue: Vec<(Listed, Why)>,
+    queue: Queue,
     /// The units of a request that took too long, and that nobody knows to be the one that did.
     alone: BTreeSet<String>,
     /// The units that made their outputs a second time.
@@ -638,7 +698,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             settled: HashMap::new(),
             decided: HashMap::new(),
             count: 0,
-            queue: Vec::new(),
+            queue: Queue::default(),
             alone: BTreeSet::new(),
             twice: BTreeSet::new(),
             held_late: BTreeSet::new(),
@@ -709,7 +769,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             if self.is_late {
                 // Another run may wait for one of these, and this one for that run in its next pass.
-                let queued: Vec<&str> = self.queue.iter().map(|(unit, _)| unit.unit.as_str()).collect();
+                let queued: Vec<&str> = self.queue.units.values().map(|(unit, _)| unit.unit.as_str()).collect();
                 self.engine.let_go(&queued)?;
                 return Ok(self.settled.into_iter().map(|(unit, one)| (unit, one.end)).collect());
             }
@@ -1159,7 +1219,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                     if is_claimed {
                         held.push((unit, why));
                     } else {
-                        self.queue.push((unit, why));
+                        self.queue.push(&self.plan, unit, why);
                     }
                     continue;
                 }
@@ -1181,7 +1241,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             let end = match given {
                 Ok(Some(why)) => {
                     self.engine.note_raced(&unit.unit);
-                    self.queue.push((unit, why));
+                    self.queue.push(&self.plan, unit, why);
                     continue;
                 }
                 // The plug-in left each output that was not in its place as it is: nothing was put back.
@@ -1222,8 +1282,12 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
         }
         self.engine.let_go(&later.iter().map(|(unit, _)| unit.unit.as_str()).collect::<Vec<_>>())?;
-        self.queue.splice(..0, now);
-        self.queue.extend(later);
+        for (unit, why) in now {
+            self.queue.push_first(&self.plan, unit, why);
+        }
+        for (unit, why) in later {
+            self.queue.push(&self.plan, unit, why);
+        }
         Ok(())
     }
 
@@ -1282,14 +1346,15 @@ impl<'a, 'b> Drive<'a, 'b> {
         Ok(())
     }
 
-    /// The places in the queue of the units that go in one request, for the first such group that fits. Units of one asker
-    /// go together, but not those with a limit to their time and those without. A unit that raced when it ran last
-    /// ([`crate::reason::Gap::Raced`]) waits until nothing runs, and all others wait until it ended. What does not run holds
-    /// nobody back, so where nothing runs there is always a group. In a group such a unit is alone too.
-    fn group(&self, fits: impl Fn(usize) -> bool) -> Option<BTreeSet<usize>> {
+    /// The places in the queue of the units that go in one request, for the first such group that fits, in the order of the
+    /// queue ([`Queue`]). Units of one asker go together, but not those with a limit to their time and those without. A unit
+    /// that raced when it ran last ([`crate::reason::Gap::Raced`]) waits until nothing runs, and all others wait until it
+    /// ended. What does not run holds nobody back, so where nothing runs there is always a group. In a group such a unit is
+    /// alone too.
+    fn group(&self, fits: impl Fn(usize) -> bool) -> Option<BTreeSet<Place>> {
         let running = self.running();
         let mut seen = BTreeSet::new();
-        for (place, (unit, _)) in self.queue.iter().enumerate() {
+        for (place, (unit, _)) in &self.queue.units {
             if !running.can_have(self.engine, &unit.unit) {
                 continue;
             }
@@ -1302,15 +1367,15 @@ impl<'a, 'b> Drive<'a, 'b> {
                 other.unit == unit.unit || !is_alone(unit) && !is_alone(other) && of_one
             };
             let mut with = running;
-            let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| {
+            let group = self.queue.units.range(place..).filter(|(_, (other, _))| {
                 let is_one = is_with(other) && with.can_have(self.engine, &other.unit);
                 if is_one {
                     with.add(self.engine, &other.unit);
                 }
                 is_one
             });
-            let (places, beside): (BTreeSet<usize>, Vec<Option<usize>>) =
-                group.map(|(place, (unit, _))| (place, unit.beside)).unzip();
+            let (places, beside): (BTreeSet<Place>, Vec<Option<usize>>) =
+                group.map(|(place, (unit, _))| (*place, unit.beside)).unzip();
             if fits(beside.into_iter().flatten().min().unwrap_or(usize::MAX)) {
                 return Some(places);
             }
@@ -1320,16 +1385,12 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     /// Fills the free places. Says whether a unit ended instead, which had started in this run as often as one can.
     fn start(&mut self) -> Result<bool> {
+        self.queue.rechain(&self.plan);
         while self.open.len() < self.jobs && self.engine.can_ask() {
             let running = self.open.values().flat_map(|open| &open.units).map(|(unit, _)| unit);
             let most = running.filter_map(|unit| unit.beside).min().unwrap_or(usize::MAX);
             let Some(places) = self.group(|group| self.open.len() < most.min(group).max(1)) else { return Ok(false) };
-            let mut place = 0;
-            let units = self.queue.extract_if(.., |_| {
-                place += 1;
-                places.contains(&(place - 1))
-            });
-            let units: Vec<(Listed, Why)> = units.collect();
+            let units = self.queue.take(&places);
             let (units, over): (Vec<_>, Vec<_>) =
                 units.into_iter().partition(|(unit, _)| self.engine.can_start(&unit.unit));
             let is_over = !over.is_empty();
@@ -1473,7 +1534,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                     if self.again.remove(&unit.unit) {
                         self.ended_again.push(unit);
                     } else if open.ended || is_again {
-                        self.queue.push((unit, why));
+                        self.queue.push(&self.plan, unit, why);
                     } else {
                         self.end(&unit, End::CannotRun("the plug-in ran nothing that it was asked to".to_owned()))?;
                     }
@@ -1493,13 +1554,13 @@ impl<'a, 'b> Drive<'a, 'b> {
             for (unit, why) in open.units {
                 if is_late && !is_one {
                     self.alone.insert(unit.unit.clone());
-                    self.queue.push((unit, why));
+                    self.queue.push(&self.plan, unit, why);
                 } else if is_late {
                     let took = unit.time_ms.unwrap_or_default();
                     self.end(&unit, End::Failed(why, format!("it took longer than its {took} ms")))?;
                     self.engine.stays_failed_now(&unit.unit);
                 } else {
-                    self.queue.push((unit, why));
+                    self.queue.push(&self.plan, unit, why);
                 }
             }
         }
@@ -1509,7 +1570,9 @@ impl<'a, 'b> Drive<'a, 'b> {
 
 #[cfg(test)]
 mod tests {
-    use super::Standstill;
+    use super::{Queue, Standstill};
+    use crate::message::{Unit, Why};
+    use crate::plan::Plan;
     use std::collections::BTreeMap;
 
     fn held(units: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1534,5 +1597,49 @@ mod tests {
         assert_eq!(standstill.round(4, held(&[("c", "d, which it needs")])), None, "another reason");
         assert_eq!(standstill.round(4, held(&[])), None, "nothing held back");
         assert_eq!(standstill.round(4, held(&[])), None, "nothing held back twice");
+    }
+
+    fn order(queue: &Queue) -> Vec<String> {
+        queue.units.values().map(|(unit, _)| unit.unit.clone()).collect()
+    }
+
+    /// `first` and `second` came in turn, and nothing waits for them. `maker` lists a unit that needs `second`: its chain is
+    /// longer now, and it moves before `first` once the queue is told so.
+    #[test]
+    fn a_unit_whose_chain_became_longer_moves_before_one_that_came_before_it() {
+        let unit = |json: &str| -> Unit { serde_json::from_str(json).expect(json) };
+        let mut plan = Plan::default();
+        let units = [r#"{"unit":"maker","makes":true}"#, r#"{"unit":"first"}"#, r#"{"unit":"second"}"#].map(unit);
+        plan.add(None, &units.into(), &BTreeMap::new(), |_| true).expect("the plan takes the units");
+        let mut queue = Queue::default();
+        for one in plan.take(false, usize::MAX).into_iter().filter(|one| !one.makes) {
+            queue.push(&plan, one, Why::NoRecord);
+        }
+        assert_eq!(order(&queue), ["first", "second"]);
+        let made = [unit(r#"{"unit":"made","needs":["second"]}"#)];
+        plan.add(Some("maker"), &made.into(), &BTreeMap::new(), |_| false).expect("what it made");
+        assert_eq!(order(&queue), ["first", "second"], "nothing moves before the queue is told");
+        queue.rechain(&plan);
+        assert_eq!(order(&queue), ["second", "first"]);
+    }
+
+    /// `long` is at the foot of a chain, and `lone` and `late` are not. The plug-in holds the claims of `late`, so it goes
+    /// before both; `lone` stays after `long`.
+    #[test]
+    fn a_unit_whose_claims_the_plug_in_holds_goes_before_one_with_a_longer_chain() {
+        let unit = |json: &str| -> Unit { serde_json::from_str(json).expect(json) };
+        let mut plan = Plan::default();
+        let units =
+            [r#"{"unit":"lone"}"#, r#"{"unit":"long"}"#, r#"{"unit":"late"}"#, r#"{"unit":"top","needs":["long"]}"#];
+        plan.add(None, &units.map(unit).into(), &BTreeMap::new(), |_| true).expect("the plan takes the units");
+        let mut queue = Queue::default();
+        for one in plan.take(false, usize::MAX) {
+            match one.unit.as_str() {
+                "late" => queue.push_first(&plan, one, Why::NoRecord),
+                _ => queue.push(&plan, one, Why::NoRecord),
+            }
+        }
+        queue.rechain(&plan);
+        assert_eq!(order(&queue), ["late", "long", "lone"]);
     }
 }

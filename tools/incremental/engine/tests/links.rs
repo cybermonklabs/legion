@@ -253,7 +253,9 @@ fn two_outputs_that_are_links_to_one_file_are_two_outputs() {
     fs::create_dir(scratch.path("out")).unwrap();
     let run = |name: &str| {
         if name == "u" {
-            scratch.write("u.out", &scratch.read("out/m"));
+            // Nothing says that `u` reads what `m` makes, and `n` waits for `u`, so in the first run `u` starts before `m`
+            // and finds nothing there.
+            scratch.write("u.out", &fs::read_to_string(scratch.path("out/m")).unwrap_or_default());
             return with_path(done("u", vec![Asked::Alone(file("out/m"))]), "out", "u.out");
         }
         cached(&scratch, &format!("out/{name}"), &scratch.read("in"));
