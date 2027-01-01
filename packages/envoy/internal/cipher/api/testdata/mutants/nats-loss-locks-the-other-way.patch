@@ -1,0 +1,14 @@
+# nats-loss-locks-the-other-way: a loss locks the tokens in another order than a revoke does, so the two can wait for each other.
+# package: ./internal/cipher/api/
+# must fail: TestLossesAndSignInsNeverBlockEachOther
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -221,7 +221,7 @@
+ 			union all select live.signature, live.request_id, loss.id from live
+ 				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''),
+ 		named as materialized (select distinct on (signature) signature, request_id, id from fits order by signature),
+-		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
++		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature desc for no key update of t),
+ 		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)
+ 		update access_losses l set tokens = l.tokens || names.tokens
+ 			from (select id, array_agg(request_id) as tokens from named group by id) names where l.id = names.id`
