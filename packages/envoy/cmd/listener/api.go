@@ -1878,12 +1878,9 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 }
 
 func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, item store.Interest) listenerwire.InterestRow {
-	row := listenerwire.InterestRow{Interest: item.Wire()}
+	row := listenerwire.InterestRow{Interest: hold.shownRow(item).Wire()}
 	entry, _ := sessions.Get(item.SessionID)
 	row.LastSeen = lastSeenOf(ctx, sessions, hold, item.SessionID, entry)
-	if hidden, err := hold.hidesSessionScope(item.SessionID, sessionScope{}); hidden || err != nil {
-		row.UpdatedAt = 0
-	}
 	return row
 }
 
@@ -2585,7 +2582,7 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 		}
 	}
 	claim.item.Topics = shownTopics
-	answer := roleSetResponse{Interest: claim.item, HolderEpoch: claim.epoch}
+	answer := roleSetResponse{Interest: hold.shownRow(claim.item), HolderEpoch: claim.epoch}
 	if claim.roleWarning != "" {
 		answer.Warnings = []string{claim.roleWarning}
 	}

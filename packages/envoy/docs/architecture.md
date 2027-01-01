@@ -761,7 +761,7 @@ For a role of the service, the rule counts a registration of another process tha
 A Legion daemon that looks a role up over HTTP is such a caller, with its token's one project.
 An edge listener applies this rule to nobody: it shows a holder by its own projects, with the time unchanged (`edgeScope.holderConfirmed`).
 An interest row's `updated_at` names no registration: a registration writes its own time there, a later one that changes nothing else can leave it, and the interest reaper writes the session's last heartbeat there.
-So the row answers `updated_at` as 0 to a caller from whom the rule withholds any private project (`interestRowFor`).
+So an interest row, and the `200` of a role claim, which carries the claimant's row, answer `updated_at` as 0 to a caller from whom the rule can hide any private project, the session's own token included (`privateHold.shownRow`).
 
 While the deployed stream captures the exception lane of the send's topic through every
 attempt of a key, a send that names its `idempotency_key` takes one message id for its copy and

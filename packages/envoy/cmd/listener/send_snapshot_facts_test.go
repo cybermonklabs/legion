@@ -480,6 +480,55 @@ func TestInterestAndRoleAnswersShowAStoppedPrivateRegistrationsTimesOnlyToACalle
 	}
 }
 
+func TestTheAnswerToARoleClaimShowsTheRowsTimeOnlyToACallerFromWhomNothingCanBeHidden(t *testing.T) {
+	t.Parallel()
+	const target, role = "ses_snapshot_claimed_for", "lead-reviewer"
+	for _, route := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+		for _, caller := range []struct {
+			name, ownProject string
+			shown            bool
+		}{
+			{name: "the shared bearer"},
+			{name: "an identity token"},
+			{name: "open loopback"},
+			{name: "the session's own token without PRIV", ownProject: "PUB"},
+			{name: "control: the session's own token names PRIV", ownProject: "PRIV", shown: true},
+		} {
+			t.Run(strings.TrimPrefix(route, "/v1/roles/")+"/"+caller.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newPrivateRig(t)
+				ask := rig.services(t)[caller.name]
+				rig.makePrivate(t, "PRIV")
+				privToken, pubToken := oneRegistrations["PRIV"].token(rig, target), oneRegistrations["PUB"].token(rig, target)
+				requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the registration of "+target+" under PRIV")
+				requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
+				rig.harness.sessionClock.Advance(20 * time.Second)
+				requireStatus(t, rig.subscribe(t, pubToken, target), http.StatusOK, "the registration of "+target+" under PUB")
+				entry, err := rig.deps.sessions.Get(target)
+				written := storedInterestRow(t, rig, target).UpdatedAt
+				if err != nil || written == 0 || written == entry.UpdatedAt {
+					t.Fatalf("UNKNOWN: the row is dated %d and the registration under PUB %d (%v), want the row dated by the registration under PRIV", written, entry.UpdatedAt, err)
+				}
+				if caller.ownProject != "" {
+					token := map[string]string{"PRIV": privToken, "PUB": pubToken}[caller.ownProject]
+					ask = func(method, path, body string) *httptest.ResponseRecorder {
+						return rig.call(t, method, token, path, body)
+					}
+				}
+				answer := ask(http.MethodPost, route, fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"epoch-1"}`, target, role))
+				requireStatus(t, answer, http.StatusOK, "the claim of "+role+" again")
+				want := int64(0)
+				if caller.shown {
+					want = storedInterestRow(t, rig, target).UpdatedAt
+				}
+				if got := readAnsweredTimes(t, answer, target); got.UpdatedAt != want {
+					t.Errorf("POST %s answered updated_at %d, want %d (the registration under PRIV dated the row %d): %s", route, got.UpdatedAt, want, written, answer.Body.String())
+				}
+			})
+		}
+	}
+}
+
 func TestAKeptPublishJudgesItsHoldersTimeByTheRegistrationItResolved(t *testing.T) {
 	t.Parallel()
 	const target, role = "ses_snapshot_holder_returns", "lead-reviewer"

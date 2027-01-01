@@ -2829,7 +2829,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list's directory and title filters judge only a session the private-project rule shows the reader, so no answer tells whether a hidden session matches them.
 
 - An interest row's `updated_at` names no registration, and a registration under a private project or the interest reaper can have written a heartbeat there.
-  So the row answers it only to a reader from whom the private-project rule withholds no project, and answers 0 to every other reader.
+  So the row, and the answer to a role claim that carries it, give it only to a reader from whom the private-project rule withholds no project, and give 0 to every other reader, the session's own token included.
 
 - A known-session record's registration metadata changes only through one write, which takes one registration's scope, title, capabilities, topics and time together from one read of that registration (`KnownSessions.write`), so the record shows nothing of a registration its scope would hide.
   The record carries no stable id of the registration it describes, so the write takes two registrations as one where they record the same scope and projects and, where it read the registration's entry, that entry's own title and capabilities; two registrations alike in all of these keep the first one's topics under the second one's scope, and where neither records a scope, as after a cleared principal, the projects are not compared, so the same holds across projects for a record that stays unscoped and fails closed.

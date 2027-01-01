@@ -1128,6 +1128,13 @@ func (h *privateHold) shownHeartbeat(sessionID string, registration session.Sess
 	return registration.UpdatedAt
 }
 
+func (h *privateHold) shownRow(item store.Interest) store.Interest {
+	if h.over(item.SessionID).mayHide() {
+		item.UpdatedAt = 0
+	}
+	return item
+}
+
 func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
 	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
 		return h.hidesSessionScope(sessionID, entryScope(entry))
