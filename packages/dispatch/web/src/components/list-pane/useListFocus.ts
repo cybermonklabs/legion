@@ -1,4 +1,3 @@
-import type { QueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type RefObject,
@@ -8,10 +7,6 @@ import {
   useRef,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery } from "../../api/queries";
-import type { AskRead } from "../../api/types";
-import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
-import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import {
   focusEmptyList,
   landWhereRowStood,
@@ -25,6 +20,7 @@ import {
   roveIndex,
 } from "../../features/shell/roving";
 import { armHandOff, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
+import { ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -69,7 +65,7 @@ export function useListFocus<Row extends ListRow>({
   paneSelection,
   phoneBarFocus,
   presented,
-  queryClient,
+  openItemClosed,
   readerTook,
   regionRef,
   rows,
@@ -82,7 +78,7 @@ export function useListFocus<Row extends ListRow>({
   columns: boolean;
   composing: boolean;
   dismissedRowIndex: (id: string) => number;
-  dismissedWindow: RefObject<DismissedWindowHandle | null>;
+  dismissedWindow: RefObject<RowWindow | null>;
   done: boolean;
   idOf: (row: Row) => string;
   keysOnShownRow: boolean;
@@ -95,7 +91,7 @@ export function useListFocus<Row extends ListRow>({
   paneSelection: PaneSelection<Row>;
   phoneBarFocus: RefObject<PhoneBarFocus | null>;
   presented: RefObject<readonly PlacedRow<Row>[]>;
-  queryClient: QueryClient;
+  openItemClosed: (id: string) => boolean;
   readerTook: (id: string) => boolean;
   regionRef: RefObject<HTMLElement | null>;
   rows: () => HTMLElement[];
@@ -363,8 +359,7 @@ export function useListFocus<Row extends ListRow>({
   const shownQuestionClosed = (): boolean => {
     const id = paneSelection.paneId;
     if (id === undefined || byId.get(id)?.kind !== "ask") return false;
-    const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
-    return state !== undefined && state !== "open";
+    return openItemClosed(id);
   };
   /** Arms the column's own hand-off (below `paneScroller`) for a key of the reader's that acts
    *  with the focus in the column - `j`, `k` and `e` - as a press in the column arms it

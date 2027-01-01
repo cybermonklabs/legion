@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -9,16 +8,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { AskAnswered } from "../../features/ask-body/ask-writes";
-import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
-import { ALL_GROUP_KEY } from "../../features/inbox/grouping";
-import {
-  type InboxOpenSelection,
-  useInboxOpenTiming,
-} from "../../features/inbox/inbox-open-timing";
-import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import { inboxRowOf } from "../../features/inbox/list-row";
-import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
 import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
 import { focusLost, scrollToNearest } from "../focus-place";
@@ -26,7 +15,15 @@ import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../Sele
 import { holdRows, withHeld } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame, type ShownItem } from "./ListPaneFrame";
-import { type OwnSendHold, useInboxOwnSend } from "./own-send-landing";
+import {
+  ALL_GROUP_KEY,
+  type AskAnswered,
+  type InboxDismissRow,
+  ROW_ATTRIBUTE,
+  ROW_SELECTOR,
+  type RowWindow,
+} from "./list-types";
+import { type OwnSendHold, type SendHoldInput, useInboxOwnSend } from "./own-send-landing";
 import type { ReadingItem } from "./PhoneReadingView";
 import { type ListAddress, type PaneSelection, usePaneSelection } from "./pane-selection";
 import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
@@ -99,8 +96,6 @@ export interface Placement<Row extends ListRow, Bands> {
   readonly listed: readonly PlacedRow<Row>[];
 }
 
-export type RowWindow = DismissedWindowHandle;
-
 export interface UndrawnRows {
   readonly indexOf: (id: string) => number;
   readonly window: RefObject<RowWindow | null>;
@@ -160,7 +155,6 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly openFocused: (target?: ReadingViewTarget, event?: Event) => void;
   readonly openWithoutRow: (id: string, opener?: HTMLElement) => void;
   readonly openRow: (id: string, event?: Event, target?: ReadingViewTarget) => void;
-  readonly openTiming: RefObject<InboxOpenSelection | undefined>;
   readonly own: OwnSendHold<Row>;
   readonly ownStop: () => HTMLElement | null;
   readonly paneScroller: () => HTMLElement | null;
@@ -234,14 +228,17 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   // biome-ignore lint/plugin/free-element-prop: the notices under the list, which the page draws from the handle
   readonly notices?: (list: ListPaneState<Row>) => ReactNode;
   readonly onOpen?: () => void;
+  readonly onOpenStart?: (id: string, event: Event | undefined) => void;
   readonly onOpenRowLeft?: (id: string) => void;
   readonly openFoldedBand?: (group: string) => void;
+  readonly openItemClosed?: (id: string) => boolean;
   readonly opensUnlisted: boolean;
   readonly ownPage?: (list: ListPaneState<Row>) => string | undefined;
   // biome-ignore lint/plugin/free-element-prop: the reading pane or view, which the page draws for the row the handle shows
   readonly pane?: (list: ListPaneState<Row>) => ReactNode;
   readonly paneClassName?: string;
   readonly place?: (list: ListPaneState<Row>) => Placement<Row, Bands>;
+  readonly readingHead?: (row: Row) => ShownItem["row"];
   readonly readsAdopted?: boolean;
   readonly ready: boolean;
   readonly refs?: {
@@ -251,6 +248,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly rowsById?: ReadonlyMap<string, Row>;
   readonly scroller?: RefObject<HTMLElement | null>;
   readonly search?: ListSearch;
+  readonly sendHold: SendHoldInput<Row>;
   readonly split?: boolean;
   readonly stillListed: (id: string) => boolean;
   readonly subject?: (list: ListPaneState<Row>) => Row | ReadingItem | undefined;
@@ -263,7 +261,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
 
 const NO_ELEMENT: RefObject<HTMLElement | null> = { current: null };
 
-const NO_WINDOW: RefObject<DismissedWindowHandle | null> = { current: null };
+const NO_WINDOW: RefObject<RowWindow | null> = { current: null };
 
 const doNothing = (): undefined => undefined;
 
@@ -351,19 +349,23 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   marks = NO_MARKS,
   notices,
   onOpen = doNothing,
+  onOpenStart = doNothing,
   onOpenRowLeft = doNothing,
   openFoldedBand = doNothing,
+  openItemClosed = never,
   opensUnlisted,
   ownPage,
   pane: paneContent,
   paneClassName,
   place,
+  readingHead = noAddress,
   readsAdopted = true,
   ready,
   refs,
   rowsById: rowsByIdGiven,
   scroller,
   search: searchGiven,
+  sendHold,
   split = true,
   stillListed,
   subject: subjectOf,
@@ -390,7 +392,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   );
   const rowsById = rowsByIdGiven ?? candidatesById;
   const search = searchGiven ?? NO_SEARCH;
-  const queryClient = useQueryClient();
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(split);
   /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
    *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
@@ -511,6 +512,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     release,
     renders,
     retained: paneSelection.retained,
+    sendHold,
     shownId: split ? paneSelection.paneId : undefined,
     threads: candidates.filter((row) => row.kind !== "ask"),
     // The page's own stop as it draws it when a form asks for it (`InboxOwnSend.viewStop`).
@@ -535,10 +537,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     searchField: search.field,
     setPhoneSearching: search.setSearching ?? doNothing,
   });
-  const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
-    paneSelection.paneId,
-    paneRef
-  );
+  const startOpenTiming = onOpenStart;
   const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
     startOpenTiming(id, event);
     landOnRow(id, target);
@@ -623,7 +622,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     paneSelection,
     phoneBarFocus,
     presented: drawn,
-    queryClient,
+    openItemClosed,
     readerTook,
     regionRef,
     rows,
@@ -791,7 +790,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     move,
     openFocused,
     openRow,
-    openTiming,
     openWithoutRow,
     own: ownSend,
     ownStop: barStop,
@@ -889,13 +887,13 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   // with it and mounting a fresh one a commit later.
   const shownItem = (loaded: boolean): ShownItem | undefined => {
     if (list.subject !== undefined) {
-      return { id: idOf(list.subject), row: inboxRowOf(list.subject) };
+      return { id: idOf(list.subject), row: readingHead(list.subject) };
     }
     const page = loaded ? subjectOf?.(list) : undefined;
     if (page === undefined) return undefined;
     return isReadingItem(page)
       ? { id: page.id, row: page }
-      : { id: idOf(page), row: inboxRowOf(page) };
+      : { id: idOf(page), row: readingHead(page) };
   };
   const readingPane = (shown: ShownItem | undefined): ReactNode =>
     shown !== undefined && withdrawn(shown.id) ? (

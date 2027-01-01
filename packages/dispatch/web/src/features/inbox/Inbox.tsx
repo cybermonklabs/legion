@@ -20,7 +20,7 @@ import {
   inboxRowSnapshotAt,
   whoAmIQuery,
 } from "../../api/queries";
-import type { InboxRow, MyReplyRow } from "../../api/types";
+import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
@@ -47,12 +47,15 @@ import {
   type ListAddress,
   ListPane,
   type ListPaneState,
+  type ListRow,
   PHONE_READING_STRIP,
   type PlacedRow,
   type Placement,
   pickEntry,
   ROW_OWNER_SELECTOR,
   type RowFacts,
+  type RowSend,
+  type SendHoldInput,
   withHeld,
 } from "../../components/list-pane";
 import type { ListMarks } from "../../components/MultiSelect";
@@ -78,6 +81,7 @@ import {
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
@@ -169,14 +173,16 @@ import {
   inboxFilterCount,
   inboxFilterFields,
 } from "./inbox-filter-fields";
+import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
-import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE } from "./inbox-row";
+import { EMPTY_ATTRIBUTE, INBOX_THREAD_SEND, inboxThreadSentBy, LIST_ATTRIBUTE } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
   askPagePath,
   type InboxListRow,
+  inboxRowOf,
   rowApprovalGate,
   rowDocumentAddress,
   rowId,
@@ -957,6 +963,39 @@ export function useAskWritesOut() {
   return { answers, askWriteOut, assigns, declines, handOns, questionsBack, replies };
 }
 
+export function useListSendHold<Row extends ListRow>(
+  own: () => Pick<ListPaneState<Row>["own"], "onComposerOutcome"> | undefined
+): SendHoldInput<Row> {
+  const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
+  const askWrites = [
+    useInboxWrites(AskAnswerWritesContext),
+    useInboxWrites(AskDeclineWritesContext),
+    useInboxWrites(AskClarificationWritesContext),
+    useInboxWrites(AskReplyWritesContext),
+  ];
+  useHeldSendOutcomes((outcome) => own()?.onComposerOutcome(outcome));
+  return { askWrites, composerSends, sendOf: listRowSend, threadOfSend: inboxThreadSentBy };
+}
+
+function listRowSend(row: ListRow): RowSend | undefined {
+  const inbox = inboxRowOf(row);
+  if (inbox === undefined) return undefined;
+  if (inbox.kind === "ask") return { id: inbox.ask.id, kind: "ask" };
+  if (inbox.kind === "answered") return { id: inbox.answered.id, kind: "answered" };
+  return {
+    id: inbox.thread.thread_id,
+    kind: inbox.thread.kind === "ask" ? "ask-thread" : "composer",
+  };
+}
+
+export function useOpenAskClosed(): (id: string) => boolean {
+  const client = useQueryClient();
+  return (id) => {
+    const state = client.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
+    return state !== undefined && state !== "open";
+  };
+}
+
 export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   useNotedPresses();
   const handOns = useAskHandOnWrites();
@@ -1104,6 +1143,9 @@ function InboxBody({
   );
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   const handle = useRef<InboxListPane>(null);
+  const sendHold = useListSendHold(() => handle.current?.own);
+  const openAskClosed = useOpenAskClosed();
+  const openTiming = useInboxOpenTiming(() => handle.current?.paneId);
   const adoptedInbox = useMotionHold(inbox.data, listRef);
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
@@ -2345,6 +2387,7 @@ function InboxBody({
     address: inboxAddress(filter, viewer, savedEntry, navigate),
     answerKeysReach: "page" as const,
     afterSettle: (list: InboxListPane) => {
+      openTiming.settle(list.paneId, list.refs.pane.current);
       setUnlisted(list.unlisted);
       recordTakes(list);
       noteBarShown();
@@ -2395,21 +2438,25 @@ function InboxBody({
       shown: bulkBarShown,
     },
     onOpen: () => setRowLeft(false),
+    onOpenStart: openTiming.start,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
     // list's filter or section - a priority changed elsewhere, say - which is still there.
     onOpenRowLeft: (id: string) => {
       if (!inInbox(id)) setRowLeft(true);
     },
     openFoldedBand,
+    openItemClosed: openAskClosed,
     opensUnlisted: false,
     ownPage,
     paneClassName:
       show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : undefined,
+    readingHead: inboxRowOf,
     readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
     ready: restoredPath === undefined && !threadRowsPending,
     refs: { list: listRef, listScroller },
     rowsById: byId,
     scroller,
+    sendHold,
     search: {
       available: () => inbox.isSuccess && viewer !== undefined,
       field: () => searchRef.current,
@@ -3064,12 +3111,14 @@ function InboxBody({
       );
     return subjectLeft(list) && !askStillListed;
   };
-  const readingPane = ({ answered, openTiming, subject }: InboxListPane): ReactNode =>
+  const readingPane = ({ answered, subject }: InboxListPane): ReactNode =>
     subject === undefined ? null : (
       <ReadingPane
         onAnswered={answered}
         openTiming={
-          openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+          openTiming.slot.current?.id === rowId(subject)
+            ? openTiming.slot.current.timing
+            : undefined
         }
         row={subject}
         viewer={viewer}

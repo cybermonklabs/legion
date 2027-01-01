@@ -50,8 +50,20 @@ import { InAskRowContext } from "../inbox/ask-writes";
 import { type InboxEntryState, inboxEntryState } from "../inbox/entry-state";
 import { ALL_GROUP_KEY } from "../inbox/grouping";
 import { HeadActsContext } from "../inbox/head-acts";
-import { InboxAskWrites, inboxRowFacts, useAskWritesOut } from "../inbox/Inbox";
-import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
+import {
+  InboxAskWrites,
+  inboxRowFacts,
+  useAskWritesOut,
+  useListSendHold,
+  useOpenAskClosed,
+} from "../inbox/Inbox";
+import {
+  type InboxListRow,
+  inboxRowOf,
+  rowDocumentAddress,
+  rowId,
+  rowLastActivityAt,
+} from "../inbox/list-row";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
@@ -698,6 +710,8 @@ function ThreadsOfIssue({
   const clock = Date.now();
   const handle = useRef<ListPaneState<ThreadsRow>>(null);
   const askWrites = useAskWritesOut();
+  const sendHold = useListSendHold(() => handle.current?.own);
+  const openAskClosed = useOpenAskClosed();
   const heldUnder = useRef<{ readonly id: string; readonly words: string } | undefined>(undefined);
   const presentedBands = useRef<{
     readonly layout: string | undefined;
@@ -986,11 +1000,14 @@ function ThreadsOfIssue({
               {listPane.viewportAnchor(listBodyOf(placed.drawn.map(({ row }) => row)))}
             </div>
           )}
+          openItemClosed={openAskClosed}
           opensUnlisted
           pane={() => pane}
+          readingHead={inboxRowOf}
           ready={!list.pending}
           refs={{ list: paneList, listScroller }}
           search={{ field: searchField, label: "Search threads" }}
+          sendHold={sendHold}
           stillListed={(id) => entryOf.has(id)}
           subject={() => readingRow}
           withdrawn={(id) => withdrawn(id) || id === refusedOpen}

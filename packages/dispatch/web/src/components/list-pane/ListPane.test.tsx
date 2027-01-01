@@ -10,6 +10,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { HandoffSummary } from "../../api/types";
 import { InboxAskWrites } from "../../features/inbox/Inbox";
+import { inboxRowOf } from "../../features/inbox/list-row";
 import {
   handoffTitle,
   type ThreadsRow,
@@ -26,6 +27,7 @@ import {
   type Placement,
   type ReadingItem,
   type RowFacts,
+  type SendHoldInput,
 } from ".";
 
 const NEW_THREAD = "new-thread";
@@ -57,6 +59,13 @@ const UNLISTED_ID = threadsRowId(UNLISTED);
 const NO_FACTS: RowFacts = { answers: false, copyOpens: false, options: 0, replies: false };
 
 const THREAD_FACTS: RowFacts = { ...NO_FACTS, replies: true };
+
+const NO_SEND_HOLD: SendHoldInput<ThreadsRow> = {
+  askWrites: [],
+  composerSends: [],
+  sendOf: () => undefined,
+  threadOfSend: () => undefined,
+};
 
 interface EntryMarks {
   readonly automatic?: true;
@@ -190,7 +199,9 @@ function ThreadsTabStub({
       opensUnlisted={opensUnlisted}
       pane={paneOf}
       ready
+      readingHead={inboxRowOf}
       search={{ field: () => null, label: "Search threads" }}
+      sendHold={NO_SEND_HOLD}
       stillListed={(id) => ROWS.some((row) => threadsRowId(row) === id)}
       subject={subjectOf}
     />
