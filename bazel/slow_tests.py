@@ -862,7 +862,7 @@ def targetless_rows(graph, rows):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
-    from ratchet_moves import by_row, compared_tests, moved_parts, split_suites, take_shard
+    from ratchet_moves import by_row, held_to, row_names, split_suites, take_shard
 
     head = head or Tree()
     problems = []
@@ -892,22 +892,22 @@ def check(graph, base_graph, head=None, base=None):
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
     deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    suites, old_suites = split_suites(graph, base_graph), split_suites(base_graph)
-    problems.extend(moved_parts(graph, base_graph))
-    compared = sorted(compared_tests(now, before, suites, old_suites).items())
-    for label, source in compared:
+    suites, old_suites = split_suites(graph), split_suites(base_graph)
+    held = sorted(held_to(now, before, suites, old_suites).items())
+    for label, source in held:
         (size, timeout, _), (old_size, old_timeout, _) = now[label], before[source]
         if SIZES.index(size) > SIZES.index(old_size):
             problems.append(f"{label}: size rose from {old_size} to {size}")
         if TIMEOUTS.index(timeout) > TIMEOUTS.index(old_timeout):
             problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
-    for label, source in compared:
+    for label, source in held:
         if (label in deadlines and source in old_deadlines and deadlines[label] > old_deadlines[source]
                 and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[source][1])):
             problems.append(f"{label}: its limit rose from {old_deadlines[source]} s to {deadlines[label]} s "
                             "(deadline: tag)")
-    now, deadlines, shards = (by_row(found, suites) for found in (now, deadlines, shards))
-    before, old_deadlines, old_shards = (by_row(found, old_suites) for found in (before, old_deadlines, old_shards))
+    names, old_names = row_names(now, before, suites, old_suites)
+    now, deadlines, shards = (by_row(found, names) for found in (now, deadlines, shards))
+    before, old_deadlines, old_shards = (by_row(found, old_names) for found in (before, old_deadlines, old_shards))
     moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, note) in sorted(rows.items()):

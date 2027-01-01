@@ -713,6 +713,10 @@ def packages_of(labels):
     return {label[2:].partition(':')[0] for label in labels}
 
 
+def labels_in_packages(labels, packages):
+    return {label for label in labels if label[2:].partition(':')[0] in packages}
+
+
 def split_suites(names, *, cwd=None):
     """{<name>: its parts} of each of names that is a test_suite of each test <name>_shard_<n> of its package, numbered
     from 1 without a gap, and of no other test."""
@@ -753,7 +757,7 @@ def named_labels(suites):
 
 def base_tests(base, packages, related, extra_tests, protected):
     """The required tests of base, and split_suites of the tests that the selector names in their packages."""
-    related = related | {label for label in NAMED_LABELS if label[2:].partition(':')[0] in packages}
+    related = related | labels_in_packages(NAMED_LABELS, packages)
     labels, suites = query_named(packages, 'required', related, cwd=comparison_workspace(base), extra_tests=extra_tests)
     return labels.difference(set(KNOWN_FAILURES) - named_labels(suites)) | (labels & protected), suites
 
@@ -1101,15 +1105,16 @@ def check_dispatch_graph(base):
         sys.exit(broken)
 
 
-def renamed_first_parts(missing, base, packages):
-    """{missing test: its new name} of each first part of a split test that only changed its name. On one side, it is
-    <name> and stands beside the other parts <name>_shard_<n>. On the other, it is <name>_shard_1, and <name> is the
-    suite of it and of exactly those. Each part is a small nonmanual test now."""
-    missing = {label for label in missing if label[2:].partition(':')[0] in packages}
+def split_or_joined(missing, base, packages):
+    """{missing test: the tests that take its place} of each split test that gives its name to the suite of its parts,
+    or takes it back. The parts <name>_shard_<n> of such a suite are small nonmanual tests now. For a test that
+    NAMED_LABELS holds, they are exactly the parts that stand beside the test <name> on the other side. Any other test
+    may also get its first parts so."""
+    missing = labels_in_packages(missing, packages)
     workspace = comparison_workspace(base)
     made = split_suites(missing)
-    ended = split_suites({label.removesuffix('_shard_1') for label in missing if label.endswith('_shard_1')},
-                         cwd=workspace)
+    ended = split_suites({label.removesuffix('_shard_1') for label in missing if label.endswith('_shard_1')} &
+                         NAMED_LABELS, cwd=workspace)
     if not made and not ended:
         return {}
     affected = packages_of(made.keys() | ended.keys())
@@ -1119,22 +1124,22 @@ def renamed_first_parts(missing, base, packages):
     def others(name, tests):
         return {label for label in tests if re.fullmatch(re.escape(name) + '_shard_[0-9]+', label)}
 
-    renamed = {name: f'{name}_shard_1' for name, parts in made.items()
-               if parts <= small and parts - {f'{name}_shard_1'} == others(name, before)}
-    renamed.update({f'{name}_shard_1': name for name, parts in ended.items()
-                    if {name} | others(name, now) <= small and parts - {f'{name}_shard_1'} == others(name, now)})
-    return renamed
+    found = {name: parts for name, parts in made.items() if parts <= small and
+             (name not in NAMED_LABELS or parts - {f'{name}_shard_1'} == others(name, before))}
+    found.update({f'{name}_shard_1': {name} for name, parts in ended.items()
+                  if {name} | others(name, now) <= small and parts - {f'{name}_shard_1'} == others(name, now)})
+    return found
 
 
 def check_demotions(missing, base, packages, protected, named):
     refuse_missing_extra_tests(missing & protected)
-    renamed = renamed_first_parts(missing, base, packages)
+    replaced = split_or_joined(missing, base, packages)
     affected = packages_of(missing)
     present = query_labels(affected & packages, 'rules')
     refused = False
     for label in sorted(missing):
-        if label in renamed:
-            message = f'The first part of a split test only changed its name, to {renamed[label]}, a required test'
+        if label in replaced:
+            message = f'{" ".join(sorted(replaced[label]))} take{"" if len(replaced[label]) > 1 else "s"} the place of'
         elif label not in present and label not in named:
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
@@ -1270,7 +1275,7 @@ def select(base, head, mode='required'):
         workspace_tests = ('//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum',)
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    kept = {label for label in suites_before if label[2:].partition(':')[0] in new_tree}
+    kept = labels_in_packages(with_parts(suites_before, suites_before) | suites_before.keys(), new_tree)
     labels, suites = query_named(packages | whole | (order & new_tree.keys()), mode, related | guarded | reached | kept,
                                  extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
@@ -1283,7 +1288,7 @@ def select(base, head, mode='required'):
         unlisted = with_parts(related | suites.keys(), suites) - labels - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        labels.difference_update(with_parts(guarded, suites) - related - reached)
+        labels.difference_update((with_parts(guarded, suites) | with_parts(guarded, suites_before)) - related - reached)
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)

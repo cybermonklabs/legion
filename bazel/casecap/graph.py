@@ -193,7 +193,7 @@ def compare(head, before, defaults, problems, *, base_tests=None):
 def compare_owners(graph, earlier, head, before, defaults, problems):
     """Hold each case of a test that both sides run to its limit at the base, where the rows of the test have another
     label now: the suite of its parts came or went."""
-    owners, old_owners = case_owners(graph, earlier), case_owners(earlier)
+    owners, old_owners = case_owners(graph), case_owners(earlier)
     both = set(graph.tests()) & set(earlier.tests())
     for label in sorted(both & (owners.keys() | old_owners.keys())):
         owner, old_owner = owners.get(label, label), old_owners.get(label, label)
@@ -263,13 +263,13 @@ def route(graph, public):
     return chain
 
 
-def case_owners(graph, earlier=None):
+def case_owners(graph):
     """{part: the label of its rows} of each split test: its first part, or the test_suite of its parts."""
     capped = {
         label for label in graph.tests() if "go-case-cap" in graph.values(label, "tags")
     }
-    suites = split_suites(graph, earlier)
-    return {
+    suites = split_suites(graph)
+    return {f"{name}_shard_1": name for name in suites} | {
         label: match[1]
         for label in capped
         if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label))
@@ -371,11 +371,11 @@ def declared_fragment(graph, label, chain, runner, prefix):
     return fragment
 
 
-def declarations(graph, ceilings, head, root, problems, warnings=None, *, earlier=None):
+def declarations(graph, ceilings, head, root, problems, warnings=None):
     remaining = defaultdict(dict)
     for (label, runner, case), row in head.items():
         remaining[label, runner][case] = row.cap
-    owners = case_owners(graph, earlier)
+    owners = case_owners(graph)
     matched, exceeded = set(), set()
     fragments = set()
     defaults = {}
@@ -487,11 +487,7 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
             print(f"test case ratchet: no cap inputs changed from {base}")
             return
         head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
-        defaults = (
-            declarations(graph, ceilings, head, root, problems, warnings, earlier=earlier)
-            if check_declarations
-            else {}
-        )
+        defaults = declarations(graph, ceilings, head, root, problems, warnings) if check_declarations else {}
         if base is None:
             print("test case ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only.")
             return
@@ -503,7 +499,7 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
         if adopted and (go_actions or central_changed):
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(
-                graph, root, head, changes, touched | go_actions, case_owners(graph, earlier),
+                graph, root, head, changes, touched | go_actions, case_owners(graph),
                 problems, warnings, base=base, before=before,
             )
         print(f"test case ratchet: compared {len(head)} exceptions with {source}")

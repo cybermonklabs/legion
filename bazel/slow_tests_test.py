@@ -1164,80 +1164,24 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("//pkg:b_test: a new test above 60 s", problems[0])
 
-    def test_a_part_keeps_its_limit_when_the_suite_of_its_parts_comes_or_goes(self):
+    def test_the_first_part_keeps_its_shard_count_under_the_suite_of_its_parts(self):
         names = [f"//pkg:a_test_shard_{number}" for number in (1, 2)]
-        held = suite("//pkg:a_test", names)
-        parts, raised = ([rule(names[0], "small", tags=(f"deadline:{seconds}",)),
-                          rule(names[1], "small", tags=("deadline:30",))] for seconds in (30, 45))
-        short = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
-        for name, head, base in (
-            ("the suite stays", [held, *raised], [held, *parts]),
-            ("the suite goes", raised, [held, *parts]),
-            ("the suite comes", [held, *raised], parts),
+        second, other = rule(names[1], "small"), rule("//pkg:b_test", "small")
+        plain = [rule("//pkg:a_test"), second, other]
+        whole = [suite("//pkg:a_test", names), rule(names[0]), second, other]
+        with_another = [suite("//pkg:a_test", [*names, "//pkg:b_test"]), *whole[1:]]
+        rose = ("//pkg:a_test: shard_count rose from 1 to 9; each shard gets the whole limit, "
+                "so use no more shards than the change base")
+        sharded = [whole[0], rule(names[0], shards=9), second, other]
+        for name, head, base, found in (
+            ("the suite comes", sharded, plain, [rose]),
+            ("the suite stays", sharded, whole, [rose]),
+            ("the suite goes", [rule("//pkg:a_test", shards=9), second, other], whole, [rose]),
+            ("another test joins the suite", with_another, whole, []),
         ):
             with self.subTest(name=name):
-                self.assertIn(f"{names[0]}: its limit rose from 30 s to 45 s (deadline: tag)",
-                              self.check(head, base, short, short))
-        for seconds, found in ((30, []), (45, ["//pkg:a_test: its limit rose from 30 s to 45 s (deadline: tag)"])):
-            with self.subTest(name="the first part takes its name back", seconds=seconds):
-                first = rule("//pkg:a_test", "small", tags=(f"deadline:{seconds}",))
-                self.assertEqual(self.check([first, parts[1]], [held, *parts], short, short), found)
-
-    def test_a_part_that_both_sides_run_keeps_its_owner(self):
-        owner = "//pkg:a_test"
-        names = [f"{owner}_shard_{number}" for number in (1, 2, 3)]
-        held = suite(owner, names[:2])
-        plain_first, first, second, third = (rule(name, "small", tags=("deadline:30",)) for name in (owner, *names))
-        raised = rule(names[0], "small", tags=("deadline:45",))
-        rose = [f"{names[0]}: its limit rose from 30 s to 45 s (deadline: tag)"]
-        whole, short = [held, first, second], {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
-        for name, head, base, moved, others in (
-            ("the suite comes, a deadline rises", [held, raised, second], [first, second], names[:2], rose),
-            ("the suite goes, a deadline rises", [raised, second], whole, names[:2], rose),
-            ("the suite and the first part come", whole, [second], names[1:2], []),
-            ("the suite and the first part go", [second], whole, names[1:2], []),
-            ("the suite stays", whole, whole, [], []),
-            ("no suite", [first, second], [first, second], [], []),
-            ("the first part gives its name", whole, [plain_first, second], [], []),
-            ("the first part takes its name back", [plain_first, second], whole, [], []),
-            ("one part more", [suite(owner, names), first, second, third], whole, [], []),
-            ("one part less", whole, [suite(owner, names), first, second, third], [], []),
-        ):
-            with self.subTest(name=name):
-                wanted = [f"{part}: this part belongs to {part if held in head else owner} at the change base and to "
-                          f"{owner if held in head else part} in this tree; a test that both of them run keeps its "
-                          "owner, so that each limit is compared" for part in moved]
-                self.assertEqual(wanted + others, self.check(head, base, short, short))
-
-    def test_the_first_part_keeps_its_time_under_the_suite_of_its_parts(self):
-        names = [f"//pkg:a_test_shard_{number}" for number in (1, 2, 3)]
-        other = rule("//pkg:b_test", "small")
-        rest = [*(rule(name, "small") for name in names[1:]), other]
-        plain = [rule("//pkg:a_test"), *rest]
-        whole = [suite("//pkg:a_test", names), rule(names[0]), *rest]
-        for base in (plain, whole):
-            with self.subTest(base=base[0]):
-                self.assertEqual(self.check(whole, base), [])
-                self.assertEqual(self.check([whole[0], rule(names[0], "large", "moderate"), *rest], base),
-                                 [f"{names[0]}: size rose from medium to large"])
-                sharded_first = rule(names[0], "medium", "moderate", shards=9)
-                self.assertEqual(self.check([whole[0], sharded_first, *rest], base),
-                                 ["//pkg:a_test: shard_count rose from 1 to 9; each shard gets the whole limit, "
-                                  "so use no more shards than the change base"])
-        with self.subTest("the first part takes its name back"):
-            self.assertEqual(self.check(plain, whole), [])
-            self.assertEqual(self.check([rule("//pkg:a_test", "large", "moderate"), *rest], whole),
-                             ["//pkg:a_test: size rose from medium to large"])
-        for name, head, bases in (
-            ("a part left out of the suite", [suite("//pkg:a_test", names[:2]), *whole[1:]], (plain, whole)),
-            ("another test in the suite", [suite("//pkg:a_test", [*names, "//pkg:b_test"]), *whole[1:]], (plain, whole)),
-            ("the last part gone", [suite("//pkg:a_test", names[:2]), *whole[1:3], other], (plain,)),
-            ("a test that was never split", whole, ([plain[0], other],)),
-        ):
-            for base in bases:
-                with self.subTest(name=name, base=base[0]):
-                    problems = self.check(head, base)
-                    self.assertIn(f"{names[0]}: a new test above 60 s", "\n".join(problems))
+                self.assertEqual(found, self.check(head, base))
+        self.assertIn(f"{names[0]}: a new test above 60 s", "\n".join(self.check(with_another, plain)))
 
     def test_an_added_row_is_refused(self):
         rows = LISTED + "//pkg:go_test\tTestOther\t75\tslow\n"

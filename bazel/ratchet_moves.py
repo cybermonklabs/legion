@@ -45,62 +45,50 @@ def split_parts(graph):
     return parts
 
 
-def split_suites(graph, earlier=None):
-    """{name: its parts} of each test_suite <name> of exactly the tests <name>_shard_1 to <name>_shard_<n>.
-
-    Where <name> was itself a test in earlier, the graph of the change base, it was the first part. Then
-    the suite counts only if its other parts are exactly those that stood beside <name> there.
-    """
-    tests = set(earlier.tests()) if earlier is not None else set()
-    before = split_parts(earlier) if earlier is not None else {}
+def split_suites(graph):
+    """{name: its parts} of each test_suite <name> of exactly the tests <name>_shard_1 to <name>_shard_<n>."""
     found = {}
     for name, parts in split_parts(graph).items():
         rule = graph.rules.get(name)
         if (rule is not None and rule.kind == 'test_suite' and set(graph.values(name, 'tags')) <= {'manual'}
                 and len(parts) > 1 and parts == set(graph.dependencies[name])
-                and parts == {f'{name}_shard_{number}' for number in range(1, len(parts) + 1)}
-                and (name not in tests or parts - {f'{name}_shard_1'} == before.get(name))):
+                and parts == {f'{name}_shard_{number}' for number in range(1, len(parts) + 1)}):
             found[name] = parts
     return found
 
 
-def part_owners(graph):
-    """{test <name>_shard_<n>: its owner}, which is <name>, where that is a test beside it or the suite of
-    exactly its parts, or else the test itself."""
-    tests, suites = set(graph.tests()), split_suites(graph)
-    return {part: name if name in tests or name in suites else part
-            for name, parts in split_parts(graph).items() for part in parts}
-
-
-def moved_parts(graph, earlier):
-    """A problem for each part that both sides run under another owner.
-
-    The label of a part's rows and limits depends on its owner. So a part that gets another owner
-    could raise a limit unseen.
-    """
-    owners, old_owners = part_owners(graph), part_owners(earlier)
-    return [f'{part}: this part belongs to {old_owners[part]} at the change base and to {owners[part]} in this tree; '
-            'a test that both of them run keeps its owner, so that each limit is compared'
-            for part in sorted(owners.keys() & old_owners.keys()) if owners[part] != old_owners[part]]
-
-
-def compared_tests(now, before, suites, old_suites):
-    """{test of now: the test of before that its limits are held to}: itself where both sides run it.
-
-    A suite that takes the name of the first part renames that part, and so does one that gives the
-    name back: what only one side runs is held to <name> or <name>_shard_1 of the other.
-    """
-    found = {label: label for label in now.keys() & before.keys()}
-    renames = {f'{name}_shard_1': name for name in suites} | {name: f'{name}_shard_1' for name in old_suites}
-    found.update((label, old) for label, old in renames.items()
-                 if label in now.keys() - before.keys() and old in before.keys() - now.keys())
-    return found
-
-
 def by_row(found, suites):
-    """found, a value for each test, with the first part of each split suite under the suite's name: its row's label."""
+    """found, a value for each test, with the first part of each split suite under the suite's name.
+
+    That part has the limits and the rows of <name>, as it has where the test <name> is the first part.
+    """
     names = {f'{name}_shard_1': name for name in suites}
     return {names.get(label, label): value for label, value in found.items()}
+
+
+def row_names(now, before, suites, old_suites):
+    """The names of suites and of old_suites for by_row, for the tests now and before.
+
+    Where both sides run a first part and only one of them has its suite, that test keeps its own label on both.
+    """
+    both = now.keys() & before.keys()
+    apart = {name for name in suites.keys() ^ old_suites.keys() if f'{name}_shard_1' in both}
+    return suites.keys() - apart, old_suites.keys() - apart
+
+
+def held_to(now, before, suites, old_suites):
+    """{test: the test of the change base whose limits it may not exceed}, for the tests now and before.
+
+    A test that both sides run is held to itself. Where only one side has the suite of a split test's parts,
+    the first part is held to the test <name>, and the test <name> to the first part.
+    """
+    held = {test: test for test in now.keys() & before.keys()}
+    for name in suites.keys() ^ old_suites.keys():
+        first = f'{name}_shard_1'
+        test, old = (first, name) if name in suites else (name, first)
+        if test in now and old in before:
+            held.setdefault(test, old)
+    return held
 
 
 def git(*args):

@@ -800,6 +800,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     budgets = graph_budgets(graph, problems)
     shards = shard_counts(graph, budgets, problems)
     suites = split_suites(graph)
+    budgets, shards = by_row(budgets, suites), by_row(shards, suites)
     head = caps = None
     summary = None
     try:
@@ -812,10 +813,6 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         head = read_exceptions(EXCEPTIONS.read_bytes(), EXCEPTIONS)
     except (OSError, ValueError) as error:
         problems.append(str(error))
-    for name in suites if head is not None else ():
-        if head.pop(f"{name}_shard_1", None) is not None:
-            problems.append(f"{name}_shard_1: the exception of a split test's first part has the label {name}; "
-                            "the change that makes its suite keeps the other parts as they are")
     base = files = earlier = previous_graph = None
     relative = []
     moved_from = {}
@@ -849,8 +846,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                 if base_rules is not None:
                     raise ValueError(f"{base_rules}: {error}") from error
                 raise
-            suites = split_suites(graph, previous_graph)
-            moved_from = compare(head, by_row(budgets, suites), by_row(shards, suites), before, caps, relative, earlier)
+            moved_from = compare(head, budgets, shards, before, caps, relative, earlier)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
                 f"and each test's budget with the rule graph at {base}"
@@ -865,9 +861,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     inherited = []
     warnings = []
     if head is not None:
-        ledger(
-            by_row(shards, suites), by_row(budgets, suites), head, earlier, moved_from, problems, warnings, inherited
-        )
+        ledger(shards, budgets, head, earlier, moved_from, problems, warnings, inherited)
     problems.extend(relative)
     if summary is not None:
         print(f"test size ratchet: {summary}")

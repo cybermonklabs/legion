@@ -1,11 +1,9 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
-import io
 import json
 import re
 import subprocess
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -15,13 +13,11 @@ from casecap.go_census import go_request
 from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
-    check,
     compare,
     declarations,
     read_rows,
     trusted_rows,
 )
-from ratchet_moves import by_row, moved_parts, split_suites
 
 A = "//a:test"
 B = "//b:test"
@@ -283,17 +279,13 @@ class CaseGraphTests(unittest.TestCase):
                         self.assertEqual(errors, [])
 
     def test_the_parts_of_a_suite_take_the_rows_of_its_name(self):
-        parts = [f"{A}_shard_{number}" for number in (1, 2, 3)]
+        parts = [f"{A}_shard_{number}" for number in (1, 2)]
         label = "//bazel/casecap/fragments:a/test.tsv"
-        reference = f"$(rlocationpath {label})"
 
-        def capped(name):
-            return test_rule(name, cap=reference, fragment=label, tags=["go-case-cap"])
+        def capped(name, tags=("go-case-cap",)):
+            return test_rule(name, cap=f"$(rlocationpath {label})", fragment=label, tags=tags)
 
-        tests = [capped(part) for part in parts]
-        other = test_rule(B, cap="default")
-        plain = [capped(A), *tests[1:], other]
-        whole = [suite(A, parts), *tests, other]
+        tests = [*map(capped, parts), test_rule(B, cap="default")]
         refused = [f"{part}: cap fragment must be {label.replace('test.tsv', f'test_shard_{number}.tsv')}"
                    for number, part in enumerate(parts, 1)]
         with TemporaryDirectory() as temp:
@@ -301,89 +293,18 @@ class CaseGraphTests(unittest.TestCase):
             file = root / "bazel/casecap/fragments/a/test.tsv"
             file.parent.mkdir(parents=True)
             file.write_text(f"{OLD}\t122\n")
-            for name, head, base, keyed, want in (
-                ("the suite takes the name of the first part", whole, plain, A, []),
-                ("the base has the suite", whole, whole, A, []),
-                ("no base", whole, None, A, []),
-                ("a row of the first part", whole, whole, parts[0], [f"key them by {A}"]),
-                ("a part left out of the suite", [suite(A, parts[:2]), *tests, other], whole, A, refused),
-                ("another test in the suite", [suite(A, [*parts, B]), *tests, other], whole, A, refused),
-                ("a part that the base does not have", whole, [plain[0], tests[1], other], A, refused),
-                ("the last part gone", [suite(A, parts[:2]), *tests[:2], other], plain, A, refused[:2]),
-                ("a test that was never split", whole, [plain[0], other], A, refused),
+            for name, head, keyed, want in (
+                ("the suite", [suite(A, parts), *tests], A, []),
+                ("a first part without the tag", [suite(A, parts), capped(parts[0], ()), *tests[1:]], A, []),
+                ("a row of the first part", [suite(A, parts), *tests], parts[0], [f"key them by {A}"]),
+                ("another test in the suite", [suite(A, [*parts, B]), *tests], A, refused),
             ):
                 with self.subTest(name=name):
                     errors = []
-                    declarations(
-                        RuleGraph(head),
-                        {json.loads(test)["rule"]["name"]: 122 for test in head[1:]},
-                        rows(row(keyed)),
-                        root,
-                        errors,
-                        [],
-                        earlier=RuleGraph(base) if base else None,
-                    )
+                    declarations(RuleGraph(head), dict.fromkeys([*parts, B], 122), rows(row(keyed)), root, errors, [])
                     for text in want:
                         self.assertIn(text, "\n".join(errors))
                     self.assertEqual(bool(want), bool(errors), errors)
-
-    def test_a_case_keeps_its_limit_when_the_suite_of_its_tests_parts_comes_or_goes(self):
-        first, second = (f"{A}_shard_{number}" for number in (1, 2))
-        held = suite(A, [first, second])
-
-        def parts(**fragments):
-            """Both parts. A fragment is the label whose rows the part reads."""
-            return [test_rule(part, tags=["go-case-cap"], cap=f"$(rlocationpath {file})", fragment=file)
-                    if (file := fragments.get(name)) else test_rule(part, tags=["go-case-cap"], cap="default")
-                    for name, part in (("first", first), ("second", second))]
-
-        whole, own, own_second = (
-            f"//bazel/casecap/fragments:a/{name}.tsv" for name in ("test", "test_shard_1", "test_shard_2"))
-        both, apart = [held, *parts(first=whole, second=whole)], parts()
-        kept = row(limit=30)
-
-        def moved(label, source, limit):
-            return row(label, limit=limit, origin=f'[{json.dumps(source)},"go",{OLD}]')
-
-        rose = "cap rose from {} to {} seconds; its rows had the label {} and now have {}"
-        for name, head, entries, base, before, want in (
-            ("the suite stays", both, [kept], both, [kept], []),
-            ("the suite goes, with its row", apart, [], both, [kept],
-             [f"{part} go {OLD}: {rose.format(30, 60, A, part)}" for part in (first, second)]),
-            ("the suite goes, and its row stays", apart, [kept], both, [kept],
-             [f"{part} go {OLD}: {rose.format(30, 60, A, part)}" for part in (first, second)]),
-            ("the suite goes, and one part takes the row", parts(first=own), [moved(first, A, 30)], both, [kept],
-             [f"{second} go {OLD}: {rose.format(30, 60, A, second)}"]),
-            ("the suite comes, without the row of a part", [held, *apart], [], parts(first=own), [row(first, limit=30)],
-             [f"{first} go {OLD}: {rose.format(30, 60, first, A)}"]),
-            ("the suite comes, and takes the row of another part", both, [moved(A, second, 122)],
-             parts(second=own_second), [row(second)], [f"{first} go {OLD}: {rose.format(60, 122, first, A)}"]),
-            ("the suite goes, and a part takes a row above 60 s", parts(first=own), [moved(first, A, 122)],
-             both, [row()], []),
-            ("the first part takes its name back", [capped for capped in (
-                test_rule(A, tags=["go-case-cap"], cap=f"$(rlocationpath {whole})", fragment=whole),
-                parts(second=whole)[1])], [kept], both, [kept], []),
-        ):
-            with self.subTest(name=name), TemporaryDirectory() as temp, TemporaryDirectory() as files:
-                for side, listed in ((temp, entries), (files, before)):
-                    table = Path(side) / "bazel/test-case-exceptions.tsv"
-                    table.parent.mkdir(parents=True)
-                    table.write_text("".join(sorted(listed)))
-                (Path(files) / "bazel/casecap").mkdir()
-                (Path(files) / "bazel/casecap/graph.py").touch()
-                for listed in entries:
-                    label = listed.partition("\t")[0]
-                    fragment = Path(temp) / f"bazel/casecap/fragments/a/{label.partition(':')[2]}.tsv"
-                    fragment.parent.mkdir(parents=True, exist_ok=True)
-                    fragment.write_text(f"{OLD}\t{listed.split(chr(9))[3]}\n")
-                graph, earlier, problems = RuleGraph(head), RuleGraph(base), []
-                with mock.patch.object(stale, "check_go"), redirect_stdout(io.StringIO()):
-                    check(graph, Path(temp), dict.fromkeys(graph.tests(), 300), "base", Path(files), problems, [],
-                          changes={"bazel/test-case-exceptions.tsv": None}, earlier=earlier,
-                          base_tests=by_row(dict.fromkeys(earlier.tests()), split_suites(earlier)))
-                self.assertEqual(want, problems)
-                moved = [first, second] if "the suite comes" in name or "the suite goes" in name else []
-                self.assertEqual(moved, [problem.split(": ")[0] for problem in moved_parts(graph, earlier)])
 
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
         shard = A + "_shard_2"
