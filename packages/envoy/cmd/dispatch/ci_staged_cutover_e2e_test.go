@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,11 +83,8 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	lane := func(args ...string) (string, error) {
 		t.Helper()
-		home := t.TempDir()
-		cmd := exec.CommandContext(testwait.Context(t), s.binary, append([]string{"ci-lane"}, args...)...)
-		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + s.databaseURL, "NATS_URLS=" + s.natsURL}
-		out, err := cmd.CombinedOutput()
+		out, err := dispatchCommand(t, s.binary, map[string]string{"DATABASE_URL": s.databaseURL, "NATS_URLS": s.natsURL},
+			append([]string{"ci-lane"}, args...)...).CombinedOutput()
 		return string(out), err
 	}
 	passes := func() int {
@@ -181,11 +177,14 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	wantResults("failure")
 	wantWindow(false)
 	wantVerify(false)
+	before := passes()
 	testwait.Until(t, "the server to end its legacy CI reconcile in event-serving mode", func() ([]string, bool) {
 		running := reconciling()
 		return running, len(running) == 0
 	})
-	before := passes()
+	if n := passes(); n != before {
+		t.Fatalf("the legacy CI reconcile recorded %d passes, %d of them once the server served events, want none then", n, n-before)
+	}
 	if out, err := lane("legacy"); err != nil {
 		t.Fatalf("ci-lane legacy: %v\n%s", err, out)
 	}

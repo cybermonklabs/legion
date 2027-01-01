@@ -54,6 +54,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
 	"search_records.acting_session",
+	"session_moves.prior_registration_key_thumbprint",
 	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
 	"workflow_run_report_acceptances.original_reply",
@@ -73,10 +74,6 @@ var readerFormerInvocationGrants = []string{
 	"request_invocations.invocation_id",
 }
 
-// readerTaskWorkflowWithheld are the task workflow's columns that
-// 20261228210345_dispatch_reader_task_workflow_columns does not grant: the activation fence, the
-// report replay keys, digests and stored reply, the imported documents that hold launch bindings,
-// and the release fence. No migration before the cutover makes them.
 var readerTaskWorkflowWithheld = []string{
 	"qualified_need_activation.fence",
 	"workflow_run_report_acceptances.original_reply",
@@ -94,7 +91,12 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"merge_bot_build_journal.payload", "passkey_links.token_sha256", "search_records.acting_session", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"merge_bot_build_journal.payload", "passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+
+// readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
+// only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order
+// leaves them unread before readerTaskRunStartsGrantVersion.
+var readerSessionMoveLegacyColumns = []string{"session_moves.legacy_source_sandbox_uid", "session_moves.prior_registration_principal"}
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
@@ -197,10 +199,6 @@ var readerIssueListColumns = []string{
 	"issue_list_times.updated_at",
 }
 
-// readerTaskWorkflowColumnsBeforeTheAdditiveGrant are the task workflow's columns that fresh
-// version order makes before readerTaskRunStartsGrantVersion. Only
-// 20261228210345_dispatch_reader_task_workflow_columns grants them, so they are unread until it
-// runs. readerTaskWorkflowWithheld is left out, as unreadColumns leaves out every withheld column.
 var readerTaskWorkflowColumnsBeforeTheAdditiveGrant = []string{
 	"check_result_supersessions.created_at", "check_result_supersessions.earlier_context",
 	"check_result_supersessions.earlier_result_id", "check_result_supersessions.later_context",
@@ -524,7 +522,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, []string{
+			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, readerSessionMoveLegacyColumns, []string{
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
@@ -563,9 +561,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-			if _, err := st.Pool.Exec(t.Context(), ensureReaderRoleSQL); err != nil {
-				t.Fatal(err)
-			}
+			execScript(t, t.Context(), st, "create the read role", ensureReaderRoleSQL)
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
@@ -954,13 +950,11 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-	if _, err := st.Pool.Exec(ctx, ensureReaderRoleSQL+`
+	execScript(t, ctx, st, "grant the read role what it held before", ensureReaderRoleSQL+`
 		grant select on all tables in schema public to dispatch_reader;
 		alter default privileges grant select on tables to dispatch_reader;
 		alter default privileges grant usage on schemas to dispatch_reader;
-	`); err != nil {
-		t.Fatal(err)
-	}
+	`)
 	asReader := func(query string) string {
 		t.Helper()
 		tx := readerTx(t, st)
@@ -1023,8 +1017,8 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select max(version), max(applied_at) from public.schema_migrations",
 		"select type, count(*) from public.events group by type limit 1",
 		"select * from public.issues limit 1",
-		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
-		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",
+		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by from public.agent_tokens limit 1",
+		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by from public.agent_read_tokens limit 1",
 		"select email, name, sub, member_kind, signed_in_at, confirmed_at, signin_epoch from public.people limit 1",
 		"select issuer, subject, state, github_user_id, github_login, access_expires_at, refresh_expires_at from public.github_connections limit 1",
 		"select person, issuer, subject, created_at, consumed_at from public.github_pending_links limit 1",

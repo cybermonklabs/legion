@@ -450,7 +450,13 @@ func (b *Bot) notReadyBeforeTheRun(ctx context.Context, s Staging) ([]StagingLef
 }
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
-	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	var runs []StagingRun
+	var completionErr error
+	if push.Run == 0 {
+		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	} else {
+		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
+	}
 	var pushRun StagingRun
 	if completionErr == nil {
 		for _, run := range runs {

@@ -89,11 +89,14 @@ func (r *WindowReconcile) readinessRules(ctx context.Context, repo windowReadine
 	}
 	started, err := r.windowClock(ctx)
 	if err != nil {
-		return windowReadinessRuleResult{err: err}
+		return windowReadinessRuleResult{err: windowReadFailure{err}}
 	}
 	begin := r.clock.Now()
 	cost.readinessRuleReads++
 	rules, err := r.readRules(ctx, repo.windowRepo, ref)
+	if err != nil {
+		err = windowReadFailure{err}
+	}
 	cost.readinessRuleTime += r.clock.Now().Sub(begin)
 	return cost.rememberReadinessRules(repo.windowRepo, ref, rules, err, started)
 }
@@ -176,7 +179,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 			} `json:"contexts"`
 		}
 		if err := json.Unmarshal(raw, &rollup); err != nil {
-			return nil, fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)
+			return nil, windowReadFailure{fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)}
 		}
 		if rollup.Commit.OID != sha {
 			return nil, fmt.Errorf("check rollup page %d answered commit %q, want %q", pageIndex+1, rollup.Commit.OID, sha)
@@ -257,9 +260,11 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
 			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
-			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
+			return nil, windowReadFailure{fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)}
 		}
-		raw = data.Repository.Commit.Checks
+		if raw = data.Repository.Commit.Checks; len(raw) == 0 || string(raw) == "null" {
+			return nil, fmt.Errorf("check rollup page %d answered no rollup", pageIndex+2)
+		}
 	}
 	return nil, fmt.Errorf("check rollup still has a continuation after %d pages", windowReadinessCheckPages)
 }

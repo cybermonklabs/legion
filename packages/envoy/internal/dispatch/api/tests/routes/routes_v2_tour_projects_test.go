@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -67,12 +68,12 @@ func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 		rows         []string
 		total, limit int
 	}{
-		{"no window", nil, ids, 3, core.NearCopyChecksPageMaxForTest},
-		{"from the second row's instant", url.Values{"from": {at(1)}}, ids[1:], 2, core.NearCopyChecksPageMaxForTest},
-		{"to the third row's instant", url.Values{"to": {at(2)}}, ids[:2], 2, core.NearCopyChecksPageMaxForTest},
-		{"between the two", url.Values{"from": {at(1)}, "to": {at(2)}}, ids[1:2], 1, core.NearCopyChecksPageMaxForTest},
+		{"no window", nil, ids, 3, graphkit.NearCopyChecksPageMaxForTest},
+		{"from the second row's instant", url.Values{"from": {at(1)}}, ids[1:], 2, graphkit.NearCopyChecksPageMaxForTest},
+		{"to the third row's instant", url.Values{"to": {at(2)}}, ids[:2], 2, graphkit.NearCopyChecksPageMaxForTest},
+		{"between the two", url.Values{"from": {at(1)}, "to": {at(2)}}, ids[1:2], 1, graphkit.NearCopyChecksPageMaxForTest},
 		{"one row from the second", url.Values{"limit": {"1"}, "offset": {"1"}}, ids[1:2], 3, 1},
-		{"past the last row", url.Values{"offset": {"3"}}, []string{}, 3, core.NearCopyChecksPageMaxForTest},
+		{"past the last row", url.Values{"offset": {"3"}}, []string{}, 3, graphkit.NearCopyChecksPageMaxForTest},
 	} {
 		answer := read(want.query)
 		got := make([]string, 0, len(answer.Items))

@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/copyform/id.go b/packages/envoy/internal/copyform/id.go
+--- a/packages/envoy/internal/copyform/id.go
++++ b/packages/envoy/internal/copyform/id.go
+@@ -27,6 +27,7 @@
+ 	}
+ 	w := NewIDWriter(messageIDTag)
+ 	w.Text(message.Frame.Subject())
++	w.Number(message.Seq)
+ 	w.Text(eventID)
+ 	return w.Sum(), digest, nil
+ }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -58,8 +59,15 @@ func (e *APIError) momentary() bool {
 		e.ErrCode == ErrCodeNoSuitablePeers && e.Description == peerOfflineDescription
 }
 
+const settledTerm = time.Minute
+
+var errUnsettledLeader = fmt.Errorf("the stream's leader has led it for less than %s", settledTerm)
+
 func IsMomentary(err error) bool {
 	for err != nil {
+		if err == bus.ErrNotFromLeader || err == errUnsettledLeader {
+			return true
+		}
 		switch held := err.(type) {
 		case *UnansweredRead:
 			return true
@@ -124,6 +132,16 @@ func request(ctx context.Context, conn Requester, subject string, body []byte, a
 
 type rawConfig map[string]json.RawMessage
 
+type heldConfig struct {
+	Config  rawConfig              `json:"config"`
+	Cluster *jetstream.ClusterInfo `json:"cluster"`
+	Now     time.Time              `json:"ts"`
+}
+
+func (h heldConfig) fromSettledLeader() bool {
+	return h.Cluster.LeaderSince == nil || h.Now.Sub(*h.Cluster.LeaderSince) >= settledTerm
+}
+
 type UnansweredRead struct {
 	Err error
 }
@@ -136,27 +154,25 @@ func (e *UnansweredRead) Unwrap() error { return e.Err }
 
 var errReadBound = errors.New("the read's bound passed")
 
-func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, int, error) {
+func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (heldConfig, bool, int, error) {
 	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()
-	var answer struct {
-		Config rawConfig `json:"config"`
-	}
+	var answer heldConfig
 	err := request(bounded, conn, subject, nil, &answer)
 	code := answerCode(err)
 	if code == int(missing) {
-		return nil, false, code, nil
+		return heldConfig{}, false, code, nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
-		return nil, false, code, &UnansweredRead{Err: err}
+		return heldConfig{}, false, code, &UnansweredRead{Err: err}
 	}
 	if err != nil {
-		return nil, false, code, err
+		return heldConfig{}, false, code, err
 	}
 	if answer.Config == nil {
-		return nil, false, code, fmt.Errorf("the answer on %s holds no config", subject)
+		return heldConfig{}, false, code, fmt.Errorf("the answer on %s holds no config", subject)
 	}
-	return answer.Config, true, code, nil
+	return answer, true, code, nil
 }
 
 func legacyConfig[C any](held rawConfig) (C, error) {

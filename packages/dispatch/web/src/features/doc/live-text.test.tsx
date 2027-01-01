@@ -114,7 +114,6 @@ function openPlace(inPane: boolean) {
 
 const PROMPTED_PAGE = "a page that shows its prompt";
 const OPENING_PAGE = "a page that is still opening";
-const CLOSED_PAGE = "a page whose connection the server closed";
 const CLOSED_PANE = "an Inbox pane whose connection the server closed";
 const LOST_PANE = "an Inbox pane that lost the document it showed";
 const REFUSED_PANE = "an Inbox pane that was refused the document while it held an older text";
@@ -123,7 +122,7 @@ const BEFORE = "before that read fails";
 const AFTER = "after that read failed";
 
 test.each(
-  [PROMPTED_PAGE, OPENING_PAGE, CLOSED_PAGE, ...PANES].flatMap((place) =>
+  [PROMPTED_PAGE, OPENING_PAGE, ...PANES].flatMap((place) =>
     [BEFORE, AFTER].map((focus) => [place, focus] as const)
   )
 )(
@@ -172,7 +171,7 @@ test.each(
       seed.text = NEW_TEXT;
       server.read = async () => textRead(NEW_TEXT);
       const connections = page.connections.length;
-      if (place === CLOSED_PAGE || place === CLOSED_PANE) {
+      if (place === CLOSED_PANE) {
         await act(async () => page.refuse());
         await waitFor(() => expect(page.connections[0]?.destroyed).toBe(true));
         await afterFrameAndTasks();
@@ -209,28 +208,117 @@ test.each(
   }
 );
 
-test("a page that the server closed after a rebuild refreshes the document's blocks where no read of its text failed", async () => {
+test("a page that the server closed after a rebuild shows the rebuilt text with no focus where a read from before the rebuild is still out", async () => {
+  const old = Promise.withResolvers<ArtifactText>();
   const opened = openPlace(false);
+  const opening = spyOn(opened.fake.runtime, "loadTransport");
   const page = opened.render();
   try {
     await page.sync();
     await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
-    const otherView = screen.getByLabelText("Blocks in another view");
-    expect(otherView).toHaveTextContent("old-block");
+    opened.server.read = () => old.promise;
+    await opened.readTextAgain();
+    expect(opened.client.getQueryState(queryKey)?.fetchStatus, "the old read is out").toBe(
+      "fetching"
+    );
     opened.seed.text = NEW_TEXT;
     opened.server.read = async () => textRead(NEW_TEXT);
 
+    const opens = opening.mock.calls.length;
     await act(async () => page.refuse());
+    await waitFor(() => expect(opening.mock.calls.length).toBeGreaterThan(opens));
+    await act(async () => old.reject(unloadable()));
 
     await waitFor(() => expect(page.connections).toHaveLength(2));
     act(() => opened.fake.sync());
     await waitFor(() => expect(page.view.container).toHaveTextContent(NEW_TEXT));
-    await waitFor(() => expect(otherView).toHaveTextContent("rebuilt-block"));
+    expect(page.view.container).not.toHaveTextContent(OLD_TEXT);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Blocks in another view")).toHaveTextContent("rebuilt-block")
+    );
   } finally {
     page.view.unmount();
     opened.restore();
   }
 });
+
+test.each([
+  ["the rebuilt text is new", [], undefined, NEW_TEXT, "rebuilt-block"],
+  [
+    "the page read the rebuilt text before the close",
+    [NEW_TEXT],
+    undefined,
+    NEW_TEXT,
+    "rebuilt-block",
+  ],
+  [
+    "the rebuild undid the text that the page read",
+    [NEW_TEXT],
+    undefined,
+    OLD_TEXT,
+    "rebuilt-block",
+  ],
+  [
+    "the page read that undone text too",
+    [NEW_TEXT, OLD_TEXT],
+    undefined,
+    OLD_TEXT,
+    "rebuilt-block",
+  ],
+  ["the read of the undone text was still out", [], NEW_TEXT, OLD_TEXT, "rebuilt-block"],
+  ["the text stayed as the page opened it", [OLD_TEXT], undefined, OLD_TEXT, "old-block"],
+])(
+  "a page that the server closed after a rebuild reads the document's blocks again only where its text changed since it opened: %s",
+  async (_where, readBefore, readOut, rebuilt, shown) => {
+    const out = Promise.withResolvers<ArtifactText>();
+    const opened = openPlace(false);
+    const opening = spyOn(opened.fake.runtime, "loadTransport");
+    const page = opened.render();
+    try {
+      await page.sync();
+      await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
+      const otherView = screen.getByLabelText("Blocks in another view");
+      expect(otherView).toHaveTextContent("old-block");
+      for (const text of readBefore) {
+        const reads = opened.getText.mock.calls.length;
+        opened.server.read = async () => textRead(text);
+        await opened.readTextAgain();
+        await waitFor(() => {
+          expect(opened.getText.mock.calls.length).toBeGreaterThan(reads);
+          expect(opened.client.getQueryState(queryKey)?.fetchStatus).toBe("idle");
+          expect(opened.client.getQueryData(queryKey)?.markdown).toBe(text);
+        });
+        expect(otherView).toHaveTextContent("old-block");
+      }
+      if (readOut !== undefined) {
+        opened.server.read = () => out.promise;
+        await opened.readTextAgain();
+        expect(opened.client.getQueryState(queryKey)?.fetchStatus, "a read is out").toBe(
+          "fetching"
+        );
+      }
+      opened.seed.text = rebuilt;
+      opened.server.read = async () => textRead(rebuilt);
+
+      const opens = opening.mock.calls.length;
+      await act(async () => page.refuse());
+      if (readOut !== undefined) {
+        await waitFor(() => expect(opening.mock.calls.length).toBeGreaterThan(opens));
+        await act(async () => out.resolve(textRead(readOut)));
+      }
+
+      await waitFor(() => expect(page.connections).toHaveLength(2));
+      act(() => opened.fake.sync());
+      await waitFor(() => expect(page.view.container).toHaveTextContent(rebuilt));
+      await waitFor(() => expect(otherView).toHaveTextContent(shown));
+      await afterFrameAndTasks();
+      expect(otherView).toHaveTextContent(shown);
+    } finally {
+      page.view.unmount();
+      opened.restore();
+    }
+  }
+);
 
 test("a focus that comes while a page's text read is out starts no second read where that read succeeds", async () => {
   const opened = openPlace(false);

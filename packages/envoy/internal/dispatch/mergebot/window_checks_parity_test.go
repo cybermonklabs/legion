@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergebot_test
 
 import (
@@ -11,22 +13,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) {
+func TestWindowAndBotExcludeAFailedRulesetCheckBeforeHoldingOthers(t *testing.T) {
 	t.Parallel()
 	high, low := readyPull(1, 1), readyPull(2, 2)
-	setRequiredGitHubCheck(&high, "private-names", "FAILURE")
-	setRequiredGitHubCheck(&low, "private-names", "SUCCESS")
+	setRequiredGitHubCheck(&high, "check-metadata", "FAILURE")
+	setRequiredGitHubCheck(&low, "check-metadata", "SUCCESS")
 	in := botInput([]mergewindow.PullRequest{high, low}, 4)
 	requireLowerFree(t, in.Snapshot)
 	bot := mergebot.Build(in)
-	if len(bot.LeftOut) != 1 || bot.LeftOut[0].Number != 1 || bot.LeftOut[0].Check != "private-names" {
+	if len(bot.LeftOut) != 1 || bot.LeftOut[0].Number != 1 || bot.LeftOut[0].Check != "check-metadata" {
 		t.Fatalf("bot group = %+v", bot)
 	}
 }
 
 func TestWindowAndBotShareObservedCheckPolicyAcrossModes(t *testing.T) {
 	t.Parallel()
-	for _, check := range []string{"private-names", "ci-ok"} {
+	for _, check := range []string{"check-metadata", "ci-ok"} {
 		for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
 			t.Run(check+"/"+mode, func(t *testing.T) {
 				high, low := readyPull(1, 1), readyPull(2, 2)
@@ -71,17 +73,6 @@ func TestBotChecksDoNotChangeTheApprovalSource(t *testing.T) {
 	}) {
 		t.Fatalf("bot accepted a check in place of review approval: %+v", bot)
 	}
-}
-
-func setRequiredGitHubCheck(p *mergewindow.PullRequest, name, conclusion string) {
-	o := p.GitHubReadiness
-	if !slices.Contains(o.Rules.Required, name) {
-		o.Rules.Required = append(o.Rules.Required, name)
-	}
-	o.Rules.Checks.CheckApps[name] = []int64{15368}
-	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: name, Run: 10, App: 15368, State: "COMPLETED", Conclusion: conclusion,
-	})
 }
 
 func requireLowerFree(t *testing.T, s mergewindow.Snapshot) {

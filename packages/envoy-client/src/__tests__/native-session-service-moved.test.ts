@@ -134,6 +134,25 @@ describe("the record of the move", () => {
   });
 
   test.each([
+    { log: "log-1", hasGap: false },
+    { log: "log-2", hasGap: true },
+  ])(
+    "gives the first list a gap only under another log than its own: $log",
+    async ({ log, hasGap }) => {
+      const { service, program } = bench();
+      const { log: entries, records, fanout } = service.moment();
+      service.move(SESSION, 7n, [B]);
+      await program.list();
+      await program.stored({ whole: true, add: [A] });
+      service.restore({ log: entries, records, fanout }, { log });
+      await program.list();
+      const answer = await program.stored({ whole: true, add: [A] });
+      expect(answer.added).toEqual([B]);
+      expect(answer.gap !== undefined).toBe(hasGap);
+    }
+  );
+
+  test.each([
     { what: "a copy of this stay", mails: 1, word: undefined, isFirst: false },
     { what: "the word of this move under this log", mails: 0, word: WORD, isFirst: false },
     { what: "the word of this move under another log", mails: 0, word: "7.log-0", isFirst: true },

@@ -54,6 +54,7 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
+  IssueRoleFailedEventPayload,
   IssueRoleHoldersChangedEventPayload,
   IssueStoppedEventPayload,
   NodeChangedEventPayload,
@@ -391,6 +392,10 @@ export type DispatchEvent =
       readonly payload: IssueRoleHoldersChangedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "issue.role_failed";
+      readonly payload: IssueRoleFailedEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "issue.deployed";
       readonly payload: IssueDeployedEventPayload;
     })
@@ -554,7 +559,7 @@ export type DispatchEvent =
         readonly result_id: string;
         readonly supersedes: string;
         readonly check_block_id: string;
-        readonly commit_sha: string;
+        readonly commit_sha?: string;
       };
     })
   | (DispatchEventBase & {
