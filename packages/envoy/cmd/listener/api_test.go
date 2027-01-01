@@ -2032,6 +2032,72 @@ func TestARegistrationBesideAHangingLastSeenBucketAnswersWithinItsBudget(t *test
 	}
 }
 
+// With the last-seen bucket, a request that the private-project rule let past on a public record,
+// and whose session then stopped under PRIV, answers 404 naming the session's last-seen time from
+// the bucket's record (lastSeenOf, through LastSeenEntry). That record holds no projects, so the rule
+// hides the time from a caller whose token does not name PRIV, as it hides the registration the time
+// is of, and shows it to a caller whose token names PRIV.
+func TestALastSeenTimeFromTheBucketIsHiddenFromACallerWhoMayNotSeeTheSessionsProject(t *testing.T) {
+	t.Parallel()
+	const target = "ses_bucket_heartbeat"
+	for _, namesPRIV := range []bool{false, true} {
+		reader := "token_without_PRIV"
+		if namesPRIV {
+			reader = "control_token_names_PRIV"
+		}
+		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
+			rig, token := newSnapshotRig(t, namesPRIV)
+			seen, _ := openLastSeenBucket(t)
+			rig.deps.sessions.SetLastSeenBucket(seen)
+			path := "/v1/registry/" + target + "?include=unresponsive"
+			probing, release := holdSnapshotProbe(t, rig)
+			putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""))
+			testwait.Receive(t, "the route to probe "+target+" once it authorized the public record", probing)
+			privToken := rig.namedToken(target, "PRIV")
+			requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the registration of "+target+" under PRIV")
+			requireStatus(t, rig.call(t, http.MethodDelete, privToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
+			testwait.Eventually(t, "the registry to hold no entry of the stopped "+target, func() bool {
+				_, err := rig.deps.sessions.Get(target)
+				return errors.Is(err, nats.ErrKeyNotFound)
+			})
+			testwait.Eventually(t, "the known-session copy to hold the scope the clean stop recorded", func() bool {
+				record, found := rig.deps.known.Get(target)
+				return found && slices.Equal(record.ScopeProjects(), []string{"PRIV"})
+			})
+			held, err := seen.Get(bus.LastSeenKey(target))
+			if err != nil {
+				t.Fatalf("UNKNOWN: read the last-seen record of %s, which its registration under PRIV wrote: %v", target, err)
+			}
+			var record struct {
+				At int64 `json:"at"`
+			}
+			if err := json.Unmarshal(held.Value(), &record); err != nil || record.At == 0 {
+				t.Fatalf("UNKNOWN: the last-seen record of %s names no time (%v): %s", target, err, held.Value())
+			}
+			if at := rig.deps.sessions.LastSeen(t.Context(), target); at != record.At {
+				t.Fatalf("UNKNOWN: the registry answers last seen %d for the stopped %s, not its record's %d, so the route reads no record", at, target, record.At)
+			}
+			release()
+			got := testwait.Receive(t, "the route to answer once its probe did", answers)
+			requireStatus(t, got, http.StatusNotFound, "GET "+path)
+			var refusal listenerwire.NoLiveSessionRefusal
+			if err := json.Unmarshal(got.Body.Bytes(), &refusal); err != nil {
+				t.Fatal(err)
+			}
+			want := int64(0)
+			if namesPRIV {
+				want = record.At
+			}
+			if refusal.State != session.Gone || refusal.LastSeen != want {
+				t.Errorf("GET %s answered state %q, last_seen %d; want state %q and last_seen %d (the bucket's record of the stopped registration under PRIV: %d): %s",
+					path, refusal.State, refusal.LastSeen, session.Gone, want, record.At, got.Body.String())
+			}
+		})
+	}
+}
+
 func TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment(t *testing.T) {
 	t.Parallel()
 	inspector := &fakeStreamInfo{info: &nats.StreamInfo{}}

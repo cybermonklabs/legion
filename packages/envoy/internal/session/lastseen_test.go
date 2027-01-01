@@ -912,10 +912,11 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 // last-seen time where its last registration put it, and a renewal of the stored entry
 // (RenewWithin) moves it to the renewal's stamp: the mark says nothing of whether the session
 // answers, and a renewal stands for the heartbeats a repository outage refuses. The registry has
-// no last-seen bucket, as the edge listener's has none (it opens none), so LastSeen
-// answers the stamp of the entry its copy holds. Its clock moves on a second before each write,
-// so a write that stamped the entry would show. Control: with SetRepositoryGap stamping the entry
-// as RenewWithin does, the mark's write moves the last-seen time and the row fails.
+// no last-seen bucket, as the edge listener's has none (it opens none), so once the session lapses
+// LastSeen answers the stamp of the last entry its copy held (lastSeenLocked), and the test reads
+// that stamp from the entry the copy holds. Its clock moves on a second before each write, so a
+// write that stamped the entry would show. Control: with SetRepositoryGap stamping the entry as
+// RenewWithin does, the mark's write moves the last-seen time and the row fails.
 func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) {
 	t.Parallel()
 	const sessionID, mark = "ses_mark_last_seen", "a-mark"
@@ -931,8 +932,15 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 	if err := reg.Put(sessionID, SessionEntry{MachineID: "box-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
+	stamp := func(after string) int64 {
+		entry, err := reg.Get(sessionID)
+		if err != nil {
+			t.Fatalf("UNKNOWN: read %s's entry after %s: %v", sessionID, after, err)
+		}
+		return entry.UpdatedAt
+	}
 	registered := clock.Load()
-	if seen := reg.LastSeen(t.Context(), sessionID); seen != registered {
+	if seen := stamp("its registration"); seen != registered {
 		t.Fatalf("UNKNOWN: %s's last-seen time after its registration is %d, not the registration's stamp %d, so the row reads nothing", sessionID, seen, registered)
 	}
 
@@ -951,7 +959,7 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 		if entry, err := reg.Get(sessionID); err != nil || entry.RepositoryGap != write.mark {
 			t.Fatalf("UNKNOWN: after %s %s's entry is %+v (%v), not marked %q, so the write did not land and the row holds nothing", write.what, sessionID, entry, err, write.mark)
 		}
-		if seen := reg.LastSeen(t.Context(), sessionID); seen != registered {
+		if seen := stamp(write.what); seen != registered {
 			t.Fatalf("%s moved %s's last-seen time to %d from the registration's %d: a write of the mark alone says nothing of whether the session answers",
 				write.what, sessionID, seen, registered)
 		}
@@ -961,7 +969,7 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 	if _, err := reg.RenewWithin(t.Context(), sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew %s: %v", sessionID, err)
 	}
-	if seen, renewed := reg.LastSeen(t.Context(), sessionID), clock.Load(); seen != renewed {
+	if seen, renewed := stamp("the renewal"), clock.Load(); seen != renewed {
 		t.Fatalf("after the renewal %s's last-seen time is %d, want the renewal's stamp %d", sessionID, seen, renewed)
 	}
 }

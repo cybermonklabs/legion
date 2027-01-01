@@ -120,17 +120,10 @@ func (r *SessionRegistry) expireDue() {
 			if !ok || !cs.expiresAt.Equal(item.deadline) {
 				continue
 			}
-			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, cs.expiresAt))
+			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, now))
 			r.cache.Remove(id)
 			r.lapsedLocked(Change{SessionID: id, Previous: &cs.entry})
 		case expireLastSeen:
-			if at, ok := r.seenLocal[id]; ok {
-				if until := seenUntil(at, r.ttl, r.retention()); until.After(now) {
-					r.setExpiryLocked(id, expireLastSeen, until)
-					continue
-				}
-				delete(r.seenLocal, id)
-			}
 			if seen, ok := r.lastSeen[id]; ok {
 				if seen.expiresAt.After(now) {
 					r.setExpiryLocked(id, expireLastSeen, seen.expiresAt)

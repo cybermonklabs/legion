@@ -62,8 +62,8 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			sessionClock.Set(passTime)
 			if row == "gone entry still held" {
 				entry, err := harness.sessions.Get(id)
-				if err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || harness.sessions.LastSeen(t.Context(), id) != entry.UpdatedAt {
-					t.Fatalf("fixture must hold the gone entry, which LastSeen answers from: %+v, %v, LastSeen %d", entry, err, harness.sessions.LastSeen(t.Context(), id))
+				if err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || harness.sessions.LastSeen(t.Context(), id) != 0 {
+					t.Fatalf("fixture must hold the gone entry but no departed heartbeat: %+v, %v, LastSeen %d", entry, err, harness.sessions.LastSeen(t.Context(), id))
 				}
 			}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
