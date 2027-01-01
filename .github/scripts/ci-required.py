@@ -170,7 +170,8 @@ BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/p
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
-API_LABELS = '//packages/contracts:api_(documents|generated)'
+API_TARGETS = ('//packages/contracts:api_documents', '//packages/contracts:api_generated')
+API_LABELS = f'({"|".join(API_TARGETS)})'
 API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
@@ -181,6 +182,9 @@ API_DOCUMENT_READERS = {
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
+# What the server's operations are declared in, and the versions of the modules that render them.
+PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
+    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -648,12 +652,20 @@ def names_bound(text, uses):
                 yield from names_in(statement)
 
 
+def build_files_naming(pattern, commit):
+    grep = subprocess.run(['git', 'grep', '-lzwE', pattern, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl'],
+                          stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        grep.check_returncode()
+    return grep.stdout.decode('utf-8', 'surrogateescape').split('\0')[:-1]
+
+
 def document_packages(commit, definitions):
     names, known = {API_LABELS}, set()
     while names != known:
         known = set(names)
         uses = '|'.join(sorted(names))
-        files = git('grep', '-lzwE', uses, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl').split('\0')[:-1]
+        files = build_files_naming(uses, commit)
         for file in files:
             if file.endswith('.bzl'):
                 names.update(names_bound(git('show', file), re.compile(rf'(?<!\w)({uses})(?!\w)')))
@@ -663,6 +675,9 @@ def document_packages(commit, definitions):
 
 
 def route_tests(commit, definitions):
+    if unnamed := [target for target in API_TARGETS if not build_files_naming(f'{target}"', commit)]:
+        sys.exit(f'No BUILD or .bzl file names {" or ".join(unnamed)}, so the tests that check a removed route are not '
+                 'found through it. First merge a selector whose API_TARGETS holds the name that it has now.')
     packages = ' '.join(f'//{package}:*' for package in sorted(document_packages(commit, definitions)))
     held = ' union '.join(rf'attr({name}, "{API_LABELS}[,\]]", $all)' for name in ('data', 'generated', 'srcs'))
     rows = query_rows(rf'let all = set({packages}) in let held = {held} in attr(size, "^small$", '

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"slices"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -51,11 +50,6 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	caller, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	request := core.V2Body[issues.DeliveryRankRequest](r)
 	for _, optional := range []struct {
 		name string
@@ -83,17 +77,13 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var named []string
-	if caller.Tied() && access.WritesByItsListAlone(actor.Credential) && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
-		named = []string{key}
-	}
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	readable, err := DeliveryRankReadable(ctx, tx, actor, named...)
+	readable, err := DeliveryRankReadable(ctx, tx, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -171,10 +161,10 @@ func validateDeliveryRankRequest(request issues.DeliveryRankRequest) error {
 
 const DeliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
-func DeliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
+func DeliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor) (deliveryrank.Readable, error) {
 	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		return deliveryrank.Readable{}, err
 	}
-	return deliveryrank.ReadableBy(append(slices.Clone(viewer.Sees), named...)), nil
+	return deliveryrank.ReadableBy(viewer.Sees), nil
 }

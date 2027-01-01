@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch reads rows of `graph_tuples` in a shorter form that a later release will write. A row can leave out its writer, which is then the actor of its event, and a block that names its parent can leave out the row that places it in its document. The graph answers, the counts of what links to a document and `census --store` are the same for both forms. Nothing writes the shorter form yet, and stored rows stay as they are.
+time: 2026-12-31T20:30:00Z
+custom:
+  Issue: INFRA-7288
