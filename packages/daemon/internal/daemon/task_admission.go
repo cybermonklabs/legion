@@ -199,7 +199,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 		}
 		if recorded != nil && listingReadmits(*recorded, fact) {
-			change, todo, err := w.listingProof(ctx, recorded, fact, w.taskIssues != nil)
+			change, todo, err := w.listingProof(ctx, recorded, fact, false)
 			if err == nil && len(todo.replay) > 0 {
 				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, todo.orderedReplay)
 				continue
