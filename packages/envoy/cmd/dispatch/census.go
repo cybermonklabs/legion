@@ -16,19 +16,13 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 	flags.SetOutput(errOut)
 	storeSide := flags.Bool("store", false,
 		"census the graph's node and tuple store against the tables that project it")
-	sizing := flags.Bool("sizing", false,
-		"with --store, add the growth pass: the write rate, each table's size, and a year's projection")
 	issueLists := flags.Bool("issue-lists", false,
 		"compare the two tables that issue lists read, issue_resolved and priority_members, with what the issues say")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if flags.NArg() > 0 {
-		_, _ = fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store, --sizing and --issue-lists\n", flags.Arg(0))
-		return 2
-	}
-	if *sizing && !*storeSide {
-		fmt.Fprintln(errOut, "census: --sizing is the growth pass of the store census; run it as `census --store --sizing`")
+		_, _ = fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store and --issue-lists\n", flags.Arg(0))
 		return 2
 	}
 	if *storeSide && *issueLists {
@@ -46,7 +40,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 	if *issueLists {
 		return issueListsCensus(ctx, databaseURL, out, errOut)
 	}
-	return storeCensus(ctx, databaseURL, *sizing, out, errOut)
+	return storeCensus(ctx, databaseURL, out, errOut)
 }
 
 func issueListsCensus(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
@@ -74,8 +68,8 @@ func issueListsCensus(ctx context.Context, databaseURL string, out, errOut io.Wr
 	return 0
 }
 
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, out, errOut io.Writer) int {
-	report, err := graphcensus.StoreCensus(ctx, databaseURL, sizing)
+func storeCensus(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
+	report, err := graphcensus.StoreCensus(ctx, databaseURL)
 	if err != nil {
 		writeCensusFailure(errOut, err)
 		return 2
