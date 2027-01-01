@@ -407,8 +407,13 @@ func (w *workflowRuntime) readStandingStatus(ctx context.Context, before record.
 	if err != nil {
 		return intake.DispatchIssue{}, false, err
 	}
-	if snapshot.Issue != read.Key || snapshot.Project != w.dispatchProject || !snapshot.Open || !snapshot.Labeled ||
-		snapshot.Revision != read.Seq || snapshot.Status != read.Status || snapshot.Parent != nil && snapshot.Parent.Issue != read.Parent {
+	sameIssue := snapshot.Issue == read.Key && snapshot.Project == w.dispatchProject
+	if sameIssue && snapshot.Revision > read.Seq {
+		return read, false, nil
+	}
+	if !sameIssue || !snapshot.Open || !snapshot.Labeled ||
+		snapshot.Revision != read.Seq || snapshot.Status != read.Status ||
+		(snapshot.Parent != nil && snapshot.Parent.Issue != read.Parent) {
 		return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch did not confirm the open issue %s at revision %d", read.Key, read.Seq)
 	}
 	covered, err := intake.StandingStatusReadCoversHistory(ctx, w.dispatch.EventsPage, read.Key, before.LastDispatchSeq, read.Seq)

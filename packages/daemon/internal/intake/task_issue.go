@@ -1433,7 +1433,7 @@ func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Contex
 }
 
 // StandingStatusReadCoversHistory reports whether the current title and open status
-// account for every revision after the recorded cursor.
+// account for every revision after the recorded cursor. A gap leaves the range uncovered.
 func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error),
 	issue string, after, through int64,
 ) (bool, error) {
@@ -1464,6 +1464,10 @@ func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Cont
 		}
 		return nil
 	})
+	var gap taskIssueHistoryGap
+	if errors.As(err, &gap) {
+		return false, nil
+	}
 	return covered, err
 }
 
@@ -1471,6 +1475,15 @@ func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, 
 	return walkTaskIssueRawRange(ctx, read, issue, after, through, func(_ json.RawMessage, event dispatchEvent) error {
 		return observe(event)
 	})
+}
+
+type taskIssueHistoryGap struct {
+	issue    string
+	revision int64
+}
+
+func (g taskIssueHistoryGap) Error() string {
+	return fmt.Sprintf("Dispatch history of %s is unavailable at revision %d", g.issue, g.revision)
 }
 
 func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(json.RawMessage, dispatchEvent) error) error {
@@ -1491,8 +1504,11 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 			if err := json.Unmarshal(raw, &event); err != nil {
 				return taskLogUnusable(err)
 			}
-			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
+			if event.ID <= 0 || event.IssueKey != issue || event.Seq <= after {
 				return taskLogUnusable(fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1))
+			}
+			if event.Seq > after+1 {
+				return taskLogUnusable(taskIssueHistoryGap{issue: issue, revision: after + 1})
 			}
 			after = event.Seq
 			if err := observe(raw, event); err != nil {
@@ -1500,7 +1516,7 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 			}
 		}
 		if after < through && (!page.More || page.Last != after || after == start) {
-			return taskLogUnusable(fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1))
+			return taskLogUnusable(taskIssueHistoryGap{issue: issue, revision: after + 1})
 		}
 	}
 	return nil

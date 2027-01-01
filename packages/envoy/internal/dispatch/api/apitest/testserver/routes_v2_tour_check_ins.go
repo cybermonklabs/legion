@@ -69,9 +69,9 @@ func tourCheckedIn(t *testing.T, tour *RouteTour) (apitest.TourIssue, string) {
 	issue := tour.Issue(t)
 	session := tourKnownRecipient(t, tour, issue)
 	comment := tour.Comment(t, issue)
-	response := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/issues/"+issue.Key+"/check-in",
-		map[string]any{"thread_id": comment, "session_id": session}, "alice")
-	if response.Code != http.StatusCreated {
+	response := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue.Key,
+		map[string]any{"check_in": map[string]any{"thread_id": comment, "session_id": session}}, "alice")
+	if response.Code != http.StatusOK {
 		t.Fatalf("turn on a check-in of %s in the thread of comment %s: status=%d body=%s", issue.Key, comment, response.Code, response.Body.String())
 	}
 	return issue, session
@@ -83,7 +83,7 @@ func checkInsTourSteps() []TourStep {
 	on := func(object func(*testing.T, *RouteTour) (string, any)) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
 			key, body := object(t, tour)
-			return TourRequest{Path: map[string]string{"key": key}, Body: body, As: alice}
+			return TourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"check_in": body}, As: alice}
 		}
 	}
 	checkedIn := func(body any) func(*testing.T, *RouteTour) (string, any) {
@@ -92,18 +92,11 @@ func checkInsTourSteps() []TourStep {
 			return issue.Key, body
 		}
 	}
-	const reminders = "/issues/{key}/check-in/reminders"
-	record := func(t *testing.T, tour *RouteTour) TourRequest {
-		issue, session, id := tourDueCheckIn(t, tour)
-		return TourRequest{
-			Path: map[string]string{"key": issue.Key},
-			Body: map[string]any{"check_in_id": id},
-			As:   tourRecipientCaller(t, tour, issue, session),
-		}
-	}
+	const issue, reminders = "/issues/{key}", "/issues/{key}/check-in/reminders"
 	return []TourStep{
 		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Status: http.StatusCreated, Missing: issueMissing,
+			Method: http.MethodPatch, Pattern: issue, Name: "a check-in turned on", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(func(t *testing.T, tour *RouteTour) (string, any) {
 				issue := tour.Issue(t)
 				session := tourKnownRecipient(t, tour, issue)
@@ -111,22 +104,21 @@ func checkInsTourSteps() []TourStep {
 			}),
 		},
 		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Name: "a pause", Status: http.StatusOK, Missing: issueMissing,
+			Method: http.MethodPatch, Pattern: issue, Name: "a check-in paused", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(checkedIn(map[string]any{"state": "paused"})),
 		},
 		{
-			Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Name: "a move", Status: http.StatusCreated, Missing: issueMissing,
+			Method: http.MethodPatch, Pattern: issue, Name: "a check-in moved", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(func(t *testing.T, tour *RouteTour) (string, any) {
 				issue, _ := tourCheckedIn(t, tour)
 				return issue.Key, map[string]any{"thread_id": tour.Comment(t, issue)}
 			}),
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/issues/{key}/check-in", Status: http.StatusOK, Missing: issueMissing,
-			Setup: on(checkedIn(nil)),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/issues/{key}/check-in", Status: http.StatusOK, Missing: issueMissing,
+			Method: http.MethodPatch, Pattern: issue, Name: "a check-in removed", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(checkedIn(nil)),
 		},
 		{
@@ -137,20 +129,15 @@ func checkInsTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: reminders, Status: http.StatusOK, Missing: issueMissing,
+			Method: http.MethodPost, Pattern: reminders, Status: http.StatusCreated, Missing: issueMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				request := record(t, tour)
-				route := tour.StepRoute(t, TourStep{Method: http.MethodPost, Pattern: reminders})
-				response := tour.Send(t, route, request, "")
-				if response.Code != http.StatusCreated {
-					t.Fatalf("record the reminder of %s: status=%d body=%s", request.Path["key"], response.Code, response.Body.String())
+				issue, session, id := tourDueCheckIn(t, tour)
+				return TourRequest{
+					Path: map[string]string{"key": issue.Key},
+					Body: map[string]any{"check_in_id": id},
+					As:   tourRecipientCaller(t, tour, issue, session),
 				}
-				return TourRequest{Path: request.Path, As: alice}
 			},
-		},
-		{
-			Method: http.MethodPost, Pattern: reminders, Status: http.StatusCreated,
-			Setup: record, Missing: issueMissing,
 		},
 	}
 }

@@ -661,7 +661,7 @@ func TestAWalkedCopyThatIsGoneStopsNoSearchWhereTheNewestKeptMessageCannotBeRead
 	}
 	gone := bus.KeptPosition{Sequence: end.Sequence + 1000, Stored: end.Stored}
 	walks := &harness.config.roleKeepDrains.walks
-	walk := walks.begin(0, gone, leader)
+	walk := walks.begin(newKeptRoleSweep(), gone, leader)
 	walks.found(walk, bus.StoredMessage{Subject: lane.subject(), Sequence: gone.Sequence, Time: gone.Stored})
 	walks.finish(walk)
 	reads.Fail(bustest.LastRead, lane.subject(), -1)
