@@ -351,7 +351,7 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	running, err := listedWithoutEntry(readCtx, d, d.known.Look(), nil, held, query, gone, nil)
+	running, err := listedWithoutEntry(readCtx, d, d.clk().Now(), d.known.Look(), nil, held, query, gone, nil)
 	if err != nil {
 		return "", nil, err
 	}

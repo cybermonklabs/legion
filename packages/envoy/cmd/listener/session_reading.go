@@ -158,7 +158,10 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 
 const listProbeConcurrency = 128
 
-const unregisteredListTimeout = 3 * connectionProbeTimeout
+const (
+	listRolesTime = sendRequestBudget * 12 / 14
+	listAsksTime  = sendRequestBudget * 13 / 14
+)
 
 func probeEach[T any](ctx context.Context, sessions []T, probe func(ctx context.Context, each T) (relayProbe, error)) ([]relayProbe, []error) {
 	heard, errs := make([]relayProbe, len(sessions)), make([]error, len(sessions))
@@ -231,7 +234,7 @@ func (c listCandidate) row(hold *privateHold, held map[string][]string) (listene
 	}, err
 }
 
-func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.KnownLook, hold *privateHold, held map[string][]string, query listenerwire.SessionsQuery, gone []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
+func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time, records session.KnownLook, hold *privateHold, held map[string][]string, query listenerwire.SessionsQuery, gone []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
 	recorded := make([]listCandidate, 0, len(gone))
 	for _, entry := range gone {
 		record, shown, err := knownRecordOf(records, entry.SessionID)
@@ -253,7 +256,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		recorded = append(recorded, listCandidate{ListEntry: entry, record: record})
 	}
 
-	judgeAgents(ctx, d, hold, recorded)
+	asks, cancelAsks := d.clk().WithDeadline(ctx, arrived.Add(sendRequestBound(listAsksTime)))
+	defer cancelAsks()
+	judgeAgents(asks, d, hold, recorded)
 	probed := make([]listCandidate, 0, len(recorded))
 	for _, candidate := range recorded {
 		if errors.Is(candidate.unseen, errPrivateProjectsUnknown) {
@@ -270,14 +275,18 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		probed = append(probed, candidate)
 	}
 
-	probeCtx, cancel := d.clk().WithTimeout(ctx, connectionProbeTimeout)
+	probeCtx, cancel := d.clk().WithTimeout(asks, connectionProbeTimeout)
 	defer cancel()
 	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, candidate listCandidate) (relayProbe, error) {
 		return d.probeForList(ctx, candidate.SessionID)
 	})
+	cutShort := asks.Err() != nil
 	running := make([]listCandidate, 0, len(probed))
 	for i, candidate := range probed {
 		candidate.heard, candidate.probeErr = heard[i], errs[i]
+		if cutShort && candidate.heard == relaySilent {
+			candidate.heard = relayUnprobed
+		}
 		if judgeSession(sessionReading{heard: candidate.heard}) != sessionStopped || candidate.heard == relayUnprobed {
 			running = append(running, candidate)
 		}
