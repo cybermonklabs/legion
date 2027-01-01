@@ -289,22 +289,22 @@ func settleChunk(ctx context.Context, deps Deps, rows []pendingRow) (settled int
 
 const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_count + 1, next_attempt_at = v.due`
 
-var retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) v(kind, id, content_hash, due)
-	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead`
+var retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[]) v(kind, id, content_hash, pending_since, due)
+	where (q.kind, q.id, q.pending_since) = (v.kind, v.id, v.pending_since) and ` + currentQueueHash + ` and not q.dead`
 
 const retryWritten = ` returning q.kind, q.id, q.content_hash, q.dead, q.attempt_count`
 
 var retryQueueRows = retryUpdate + retryInput + retryWritten
 
 var confirmQueueFailures = retryUpdate + `, confirmed_failures = q.confirmed_failures + 1,
-	dead = q.confirmed_failures + 1 >= $5, dead_model = case when q.confirmed_failures + 1 >= $5 then $6::text end` +
+	dead = q.confirmed_failures + 1 >= $6, dead_model = case when q.confirmed_failures + 1 >= $6 then $7::text end` +
 	retryInput + retryWritten
 
-var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
-	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
-	join embedding_queue q using (kind, id)
+var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $5
+	from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) v(kind, id, content_hash, pending_since)
+	join embedding_queue q using (kind, id, pending_since)
 	where (e.kind,e.id,e.content_hash) = (q.kind,q.id,q.content_hash)
-	  and ` + currentQueueHash + ` and not q.dead and q.confirmed_failures + 1 >= $5`
+	  and ` + currentQueueHash + ` and not q.dead and q.confirmed_failures + 1 >= $6`
 
 func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) (map[pendingKey]int, bool) {
 	if ctx.Err() != nil {
@@ -321,6 +321,10 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		taken := keepOnly(rows, took)
 		kinds, ids, hashes := itemKeys(taken)
+		queued, next := make([]time.Time, len(taken)), make([]time.Time, len(taken))
+		for i, row := range taken {
+			queued[i], next[i] = row.pendingSince, deps.clock().Now().Add(retryDelay(row))
+		}
 		if permanent {
 			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
 				return err
@@ -337,16 +341,12 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 			}
 			if kept {
 				if _, err := tx.Exec(ctx, markKeptRowsDead,
-					kinds, ids, hashes, identity, retry.DeadLetterAttempts); err != nil {
+					kinds, ids, hashes, queued, identity, retry.DeadLetterAttempts); err != nil {
 					return err
 				}
 			}
 		}
-		next := make([]time.Time, len(taken))
-		for i, row := range taken {
-			next[i] = deps.clock().Now().Add(retryDelay(row))
-		}
-		query, args := retryQueueRows, []any{kinds, ids, hashes, next}
+		query, args := retryQueueRows, []any{kinds, ids, hashes, queued, next}
 		if permanent {
 			query, args = confirmQueueFailures, append(args, retry.DeadLetterAttempts, identity)
 		}
