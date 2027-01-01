@@ -391,7 +391,7 @@ func (s *Store) dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pg
 			slog.Info(indexRetirementDropLine, "index", qualified, "as", next.what)
 			return nil
 		}}
-	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+	if err := locking.ExecIndexDrop(ctx, conn, drop); err != nil {
 		if notOwed != nil && errors.Is(err, notOwed) {
 			return true, nil
 		}

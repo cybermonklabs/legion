@@ -179,6 +179,9 @@ func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
 }
 
 func armSettlement(service *Service, artifactID string) {
+	if service.stopping.Load() || service.shuttingDown(artifactID) {
+		return
+	}
 	state := service.lockState(artifactID)
 	defer service.unlockState(artifactID, state)
 	service.scheduleSettleAfterLocked(artifactID, state, 0)

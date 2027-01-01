@@ -1,4 +1,4 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type ComponentType,
@@ -10,7 +10,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
 import type { TransformReferenceAnchors } from "./markdown-anchors";

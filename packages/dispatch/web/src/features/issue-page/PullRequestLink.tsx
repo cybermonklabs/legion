@@ -1,6 +1,5 @@
+import type { IssueDetails } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { safeExternalHref } from "../../lib/external-href";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "./page-structure";

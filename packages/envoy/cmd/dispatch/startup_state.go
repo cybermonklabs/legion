@@ -93,8 +93,6 @@ type startupState struct {
 	receiptCoverage           cievents.ReceiptCoverageWake
 	mergeWindow               []string
 	attributor                *delivery.Attributor
-	intakeLimits              delivery.IntakeLimits
-	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string

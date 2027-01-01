@@ -38,12 +38,7 @@ func (startup *startupState) buildAppContext() bool {
 	built.ParentStatusRule = parentStatusRule
 	built.CIEvidence = cievents.NewServingReader(database.Pool, &startup.receiptCoverage)
 	built.StagedCI = true
-	processIDTestHook(func() string {
-		if registration := startup.registered.Load(); registration != nil {
-			return registration.ID
-		}
-		return ""
-	}, &built)
+	processIDTestHook(startup, &built)
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)

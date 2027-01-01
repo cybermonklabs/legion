@@ -1,48 +1,41 @@
 package documents
 
 import (
-	"context"
-
-	"errors"
-
-	"net/http"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"io"
 	"log/slog"
 	"mime"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
@@ -1415,11 +1408,6 @@ func validateArtifactRequestRef(r *http.Request) error {
 	return err
 }
 
-func (s *Server) loadDocumentOfPath(ctx context.Context, q core.Queryer, path core.PathValues, owner routing.DocumentOwnerKind, pattern string) (model.Artifact, error) {
-	return documentkit.Of(s.Server).DocumentOfPath(ctx, q, path, owner, pattern,
-		documentkit.LoadArtifactRowAtSlug, core.LoadArtifactRowByID, documentkit.MatchedArtifactRow)
-}
-
 func loadVersionRow(ctx context.Context, q core.Queryer, artifact model.Artifact, number int) (model.Version, error) {
 	version, err := core.ScanVersion(q.QueryRow(ctx, `
 		select `+core.VersionColumns+`
@@ -1454,7 +1442,6 @@ func editedDocumentRefusal(ctx context.Context, q core.Queryer, artifact model.A
 	return nil
 }
 
-// refuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
 func RefuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	_, err := core.LiveArtifact(core.LoadArtifactRowByID(ctx, tx, artifactID))
 	return err

@@ -129,12 +129,10 @@ func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}
-	if checkWritten != nil {
-		checkWritten(entry.Key, row, func() (any, error) {
-			decoded, _, err := decodeRecord(entry, s.verdictApp)
-			return decoded, err
-		})
-	}
+	checkTaken(entry.Key, row, func() (any, error) {
+		decoded, _, err := decodeRecord(entry, s.verdictApp)
+		return decoded, err
+	})
 	return row, true, nil
 }
 

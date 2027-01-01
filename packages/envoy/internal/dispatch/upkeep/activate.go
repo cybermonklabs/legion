@@ -177,7 +177,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 			slices.SortFunc(items, compareItems)
 			return items, nil
 		})
-		if err != nil {
+		if err = r.runAfterPendingBatch(ctx, last, page, err); err != nil {
 			return err
 		}
 		if len(page) == 0 {
@@ -185,9 +185,6 @@ func (r *runner) reconcile(ctx context.Context) error {
 		}
 		pending = last
 		held.settle(page, left)
-		if err := r.runAfterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-			return err
-		}
 	}
 	for cursor := (item{}); ; {
 		var last item
@@ -300,10 +297,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 			return nil
 		}
 		kinds, ids = pick(kinds, taken), pick(ids, taken)
-		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
-			return err
-		}
-		if err := r.runBeforeReconcileWrite(ctx); err != nil {
+		if err := r.runBeforeReconcileWrite(ctx, lockReconcileVectors(ctx, tx, kinds, ids)); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
@@ -502,10 +496,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
-		return err
-	}
-	if err := r.runBeforeActivationFill(ctx, tx); err != nil {
+	_, err = tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources)
+	if err = r.runBeforeActivationFill(ctx, tx, err); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()
