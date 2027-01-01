@@ -1039,6 +1039,7 @@ seed_writes() {
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
+  [ "${LOADTEST_LARGE_ISSUES:-}" != on ] || seed_step seed-large
   [ "$polls" != true ] || seed_step seed-polls
   [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
   if [ "$corpus" = dispatch-seed ]; then

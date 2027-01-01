@@ -41,6 +41,8 @@
 #                           seed of another corpus, or of another LOADTEST_ISSUE_LIST_ISSUES, is
 #                           refused unless --force.
 #                           --asks-census FILE adds the ask and references read populations.
+#                           LOADTEST_LARGE_ISSUES=on runs loadgen seed-large after seed-refs, which
+#                           adds issues of production's size and writes large.json.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
 #                           and the listener. Run migrate before capable builds; start Dispatch and
@@ -1188,6 +1190,10 @@ seed_step() {
     seed-refs)
       note "writing production-shaped references (historical PG16 timing: about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
       loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
+      ;;
+    seed-large)
+      note "writing issues of production's size; log $LOGS/seed-large.log"
+      loadgen seed-large -out "$ROOT/large.json" 2>&1 | tee "$LOGS/seed-large.log" >&2
       ;;
     seed-polls)
       note "writing the poll fixtures through Dispatch; log $LOGS/seed-polls.log"

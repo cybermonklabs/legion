@@ -37,6 +37,16 @@ Every question and every thread of the made-up rows waits on one person, so each
 The load reads the Inbox of each of them equally often.
 With 14 copies a read still takes about 0.6 s, and production's takes 0.2 s: the made-up rows hold 3,500 open questions in all, and production's hold about 220.
 
+## How large the issues are
+
+`seed-large` adds 20 issues to the seed, in a project of their own, with the sizes of the issues that production's readers open: 538 comments and 184 documents at the median, up to about 3,800 comments.
+Each has one document of up to about 2,600 blocks, sized as the documents that production edits, and three of their specs are edited too.
+`overload-mix` then writes a mix of its own for the runs, in which every read of an issue, every upload and comment on one, and every edit goes to these issues and their copies.
+A share of 5.8 % of the edits goes to the specs, so that specs take 2.6 % of all new versions.
+The page of each run ends with the texts that the server reads again for a new version; production read 688 for a spec, 19.6 for another document and 37.2 on average in hour 0 of 29 December 2026.
+All other issues stay small, so the tables are smaller than production's.
+`OVERLOAD_LARGE_ISSUES=off` leaves the large issues out.
+
 ## What the searches look for
 
 Without `OVERLOAD_SEARCH_PROFILE` each search is for two common words, which costs the database a fifth of production's search.

@@ -22,6 +22,8 @@
 #                          hour (default: mix-2026-11-30-routes.json, 22)
 #   OVERLOAD_SEARCH_PROFILE  what the searches look for: a search profile, a path or a name in
 #                          testdata/mix (default: none, two common words each)
+#   OVERLOAD_LARGE_ISSUES  on: the seed holds 20 issues of production's size, and the mix reads and edits
+#                          them; off: small issues alone (default on)
 #   OVERLOAD_MULTIPLE      copies of the made-up rows (default 14)
 #   OVERLOAD_INBOX_COPIES  how many copies' questions and threads one person's Inbox holds (default 1)
 #   OVERLOAD_BURST         the burst's multiple of the mean rate (default 4.6: production's busiest
@@ -60,6 +62,7 @@ RUNS=$OV/runs
 STATE=$OV/state.json
 MIX=${OVERLOAD_MIX:-mix-2026-11-30-routes.json}
 [[ $MIX == */* ]] || MIX=$here/testdata/mix/$MIX
+MIX_GIVEN=$MIX
 SEARCH_PROFILE=${OVERLOAD_SEARCH_PROFILE:-}
 [[ -z $SEARCH_PROFILE || $SEARCH_PROFILE == */* ]] || SEARCH_PROFILE=$here/testdata/mix/$SEARCH_PROFILE
 MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
@@ -233,7 +236,7 @@ prepare_builds() {
 prepare_seed() {
   start_parts
   printf '%s\n' DISPATCH_VERSION_PASS=off >"$OV/seed.env"
-  LOADTEST_DISPATCH_ENV=$OV/seed.env "$here/stack.sh" seed
+  LOADTEST_LARGE_ISSUES=${OVERLOAD_LARGE_ISSUES:-on} LOADTEST_DISPATCH_ENV=$OV/seed.env "$here/stack.sh" seed
 }
 
 prepare_copy() {
@@ -310,11 +313,12 @@ base_refusals() {
 prepare_record() {
   state_set --arg f "$(base_refusals)" '.base_refusals = $f'
   count_rows
+  name_large_issues
   "$LOADGEN" replay-plan -source mix -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple 1 -session-multiple 1 -duration 1m >"$OV/plan.json"
   {
     jq -r '.left_out[]?.name' "$OV/plan.json"
     tr ',' '\n' <<<"${OVERLOAD_LEFT_OUT:-}"
-    [ ! -f "${MIX%.json}.left-out.txt" ] || cat "${MIX%.json}.left-out.txt"
+    [ ! -f "${MIX_GIVEN%.json}.left-out.txt" ] || cat "${MIX_GIVEN%.json}.left-out.txt"
   } | awk 'NF' | sort -u >"$OV/left-out.txt"
   note "named before the first run as entries that the rig cannot send: $(wc -l <"$OV/left-out.txt")"
 }
@@ -325,7 +329,7 @@ cmd_prepare() {
   for name in stack builds seed copy credentials people processes schema template record; do
     stage "$name" "prepare_$name"
   done
-  state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
+  state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX_GIVEN")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
   note "prepared in $((SECONDS - started)) s"
 }
 
@@ -415,6 +419,13 @@ cmd_install() {
   wait_quiet "$build after the reset"
 }
 
+# name_large_issues: from here on the mix is one that names the large issues of the seed, where it has any.
+name_large_issues() {
+  [ -s "$ROOT/large.json" ] && [ "$MIX" != "$OV/mix.json" ] || return 0
+  "$LOADGEN" overload-mix -mix "$MIX" -large "$ROOT/large.json" -out "$OV/mix.json"
+  MIX=$OV/mix.json
+}
+
 prepare_searches() {
   [ -n "$SEARCH_PROFILE" ] || return 0
   searches=(-search-profile "$SEARCH_PROFILE" -search-pools "$OV/search-pools.json" -search-replace-missing)
@@ -424,16 +435,18 @@ prepare_searches() {
 }
 
 cmd_run() {
-  local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from shared="" warmup=${RUN_WARMUP:-$WARMUP} searches=()
+  local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from sent_from shared="" warmup=${RUN_WARMUP:-$WARMUP} searches=()
   shift 3
   build=$(state .installed) || die "no build is installed"
   dir=$RUNS/$name
   rm -rf "$dir"
   mkdir -p "$dir"
+  name_large_issues
   prepare_searches
   sampling
   worker_from=$(stat -c %s "$OV/servers-$build/worker.log")
   note "$name: $build at rate $rate, steps $steps ${*}"
+  sent_from=$(date -u +%FT%TZ)
   env -u LOADTEST_SERVER_CPUS taskset -c "${CPU_LIST[generator]}" "$LOADGEN" run -source mix -name "$name" -out "$dir" -events 0 -requests 0 -allow-foreign \
     -url "http://127.0.0.1:$(port dispatch)" -listener "http://127.0.0.1:$(port listener)" -nats "nats://127.0.0.1:$(port nats)" -nats-mon "http://127.0.0.1:$(port nats_monitor)" \
     -pprof "http://127.0.0.1:$(pprof_port 0)" -metrics "http://127.0.0.1:$(server_port 0)" -pg-file "$OV/secrets/pg" -token-file "$OV/secrets/token" -listener-token-file "$OV/secrets/listener-token" \
@@ -456,6 +469,7 @@ cmd_run() {
     0 | 3 | 4) ;;
     *) tail -n 15 "$dir/judge.log" >&2; die "$name: the judge ended with exit $rc" ;;
   esac
+  [ ! -s "$OV/mix.json" ] || "$LOADGEN" overload-texts -pg-file "$OV/secrets/pg" -from "$sent_from" -to "$(date -u +%FT%TZ)" >>"$dir/overload-judge.md"
   jq --arg b "$build" --arg r "$rate" '. + {build: $b, rate: ($r | tonumber)}' "$dir/overload-judge.json" >"$dir/verdict.json"
   note "$name: $(jq -r 'if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails: " + ([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) end' "$dir/verdict.json")"
   sed 's/^/  | /' "$dir/overload-judge.md" >&2
