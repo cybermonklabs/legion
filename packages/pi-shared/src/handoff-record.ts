@@ -228,7 +228,7 @@ function taskDir(
       `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`
     );
   }
-  if (bookmark === own.bookmark) return workspace;
+  if (bookmark === own.bookmark || bookmark !== own.bookmark) return workspace;
   const prefix = `${own.bookmark}.`;
   const part = bookmark.slice(prefix.length);
   const match = /^([a-z0-9][a-z0-9-]{0,39})(?:\.([2-9]|[1-9][0-9]+))?$/.exec(part);
