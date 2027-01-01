@@ -26,21 +26,24 @@ and every argument after -- is a URL. _CURL_VALUE_OPTIONS and _CURL_VALUE_LETTER
 leaves out; //bazel/tools/curlwrapper:curlwrapper_test compares them with the pinned curl. A
 caller's own --cacert, --capath or --proxy-cacert comes later in its operation and replaces the one
 the wrapper passed, and its --proxy-capath replaces the proxy's directory. Before curl starts, the
-wrapper reads each config file that -K or --config names, and standard input for -, once, with
-the pinned curl. It writes the bytes it checked to a new file of its own (mode 0400) in TMPDIR,
-reads that file back and compares, and passes curl the file as /dev/fd/3 and up, which the shell
-opens and removes before curl starts: curl parses exactly those bytes, and no other option shares
-its position in them. It exits 2 instead of starting curl for a config that curl cannot read or
-that holds a NUL byte, where a config line starts another operation (next, --next, -: or a group
-of short options that holds :), names another config file or imports a variable, and for
---expand-config and --expand-variable, which curl reads only after expanding variables. It also
-exits 2 for an option that skips a certificate or status check or trusts the system's roots (-k,
---insecure, --proxy-insecure, --doh-insecure, --ca-native, --proxy-ca-native, --no-cert-status,
+wrapper reads each config file that -K or --config names, and standard input for -, once, with the
+pinned curl; it exits 2 where - comes a second time, as curl would read what follows. The shell that
+starts curl then creates a new file (mode 0400) in TMPDIR, or /tmp, removes its name, checks that it
+has no other, writes the checked bytes through its descriptor, reopens it read-only as /dev/fd/3 and
+up, compares it and passes curl that path: curl parses exactly those bytes, no name on disk leads to
+them, and no other option shares its position in them. Where TMPDIR takes no new file, or a step
+fails, it exits 2. It also exits 2 instead of starting curl for a config that curl cannot read or
+that holds a NUL byte, where a config line starts another operation (next, --next, -: or a group of
+short options that holds :), names another config file or imports a variable, and for
+--expand-config and --expand-variable, which curl reads only after expanding variables. It exits 2
+for an option that skips a certificate or status check or trusts the system's roots (-k, --insecure,
+--proxy-insecure, --doh-insecure, --ca-native, --proxy-ca-native, --no-cert-status,
 --no-doh-cert-status, --ssl-no-revoke, --ssl-revoke-best-effort), on the command line or in a
-config: no consumer of the curl tool needs one. The shell that starts curl assigns no variable
-but those it exports for curl. After the wrapper's own changes to the environment, it checks that
-each variable that --variable %name imports holds the value the caller gave the shell, and exits
-2 where the shell's start (PWD) or the wrapper (SSL_CERT_FILE, CURL_CA_BUNDLE) changed it.
+config: no consumer of the curl tool needs one. The shell that starts curl assigns no variable but
+those it exports for curl: it unsets LD_PRELOAD, moves a nonempty CURL_CA_BUNDLE to SSL_CERT_FILE,
+sets SSL_CERT_FILE and SSL_CERT_DIR where they are empty and sets OpenSSL's three. After those
+changes it checks that each variable that --variable %name imports holds the value the caller gave
+the shell, and exits 2 where the shell's start (PWD) or the wrapper changed it.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -263,13 +266,23 @@ eval "$(
     pair='--cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" --proxy-cacert "$SSL_CERT_FILE"'
     trust='makes curl skip a certificate check or trust the roots of the system, beyond the roots the wrapper pins'
     import='imports an environment variable, which the wrapper checks only in --variable %name on the command line'
-    files=
     rm=
+    ls=
+    reader=
     refuse() {{
         printf 'curl wrapper: %s\n' "$1" >&2
-        [ -z "$files" ] || printf '%s -f --%s\n' "$rm" "$files"
         printf '%s\n' 'exit 2'
         exit
+    }}
+    tool() {{
+        r=$(command -v "$1")
+        case $r in
+            (/*) ;;
+            (*) r=/bin/$1 ;;
+        esac
+        [ -x "$r" ] || r=/usr/bin/$1
+        [ -x "$r" ] || refuse "$where: the wrapper finds no $1, with which it $2"
+        quote "$r"
     }}
     quote() {{
         q=$1
@@ -407,7 +420,7 @@ eval "$(
     config() {{
         path=
         if [ "$1" = - ]; then
-            [ -z "$stdin" ] || return 0
+            [ -z "$stdin" ] || refuse "the config on standard input: -K - or --config - names it a second time, where curl would read what follows the bytes the wrapper checked; name it once"
             stdin=1
             where='the config on standard input'
         else
@@ -426,34 +439,44 @@ eval "$(
             {{ true >&"$fd"; }} 2>/dev/null || break
         done
         if [ -z "$rm" ]; then
-            r=$(command -v rm)
-            case $r in
-                (/*) ;;
-                (*) r=/bin/rm ;;
-            esac
-            [ -x "$r" ] || r=/usr/bin/rm
-            [ -x "$r" ] || refuse "$where: the wrapper finds no rm, with which it removes the file that passes curl the config"
-            quote "$r"
+            tool rm 'removes the name of the file that passes curl the config'
             rm=$quoted
+            tool ls 'checks the file that passes curl the config'
+            ls=$quoted
+            quote "$(umask)"
+            mask=$quoted
+            quote "$p/musl/lib/ld-musl-{arch}.so.1"
+            reader=$quoted
+            quote "{library_path}"
+            reader="$reader --library-path $quoted"
+            quote "$p/{program}"
+            reader="$reader $quoted -q -s -o /dev/null"
         fi
-        decode "$checked"
         n=0
         while :; do
             t=${{TMPDIR:-/tmp}}/curl-wrapper.$$.$fd.$n
-            if [ ! -e "$t" ] && [ ! -L "$t" ]; then
-                quote "$t"
-                (umask 377; set -C; printf '%s' "$decoded" >"$t") 2>/dev/null && break
-                if [ -e "$t" ]; then
-                    files="$files $quoted"
-                    refuse "$where: the wrapper could not write $t, the file that passes curl the config"
-                fi
-            fi
+            [ -e "$t" ] || [ -L "$t" ] || break
             n=$((n + 1))
-            [ "$n" -le 9 ] || refuse "$where: the wrapper cannot create a file of its own in ${{TMPDIR:-/tmp}} to pass curl the config"
+            [ "$n" -le 9 ] || refuse "$where: ${{TMPDIR:-/tmp}} holds each name the wrapper would give the file that passes curl the config"
         done
-        files="$files $quoted"
-        opens="$opens $fd<$quoted"
-        inspect "$t" && [ "$encoded" = "$checked" ] || refuse "$where: $t, the file that passes curl the config, does not hold the bytes the wrapper checked"
+        decode "$checked"
+        quote "$decoded"
+        data=$quoted
+        quote "$checked"
+        want=$quoted
+        quote "$t"
+        name=$quoted
+        m="curl wrapper: $where:"
+        quote "$m the wrapper cannot create $t, a new file of its own that passes curl the config"
+        opens="${{opens}}umask 377$nl{{ set -C; command exec $fd>$name; }} 2>/dev/null || {{ printf '%s\n' $quoted >&2; exit 2; }}${{nl}}set +C${{nl}}umask $mask$nl"
+        quote "$m the wrapper could not remove $t, the name of the file that passes curl the config"
+        opens="$opens$rm -f -- $name || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
+        quote "$m $t is not a new file of the wrapper's own, readable by its owner alone and with no other name"
+        opens="$opens( IFS=' '; set -f; set -- \$($ls -nLd /dev/fd/$fd 2>/dev/null); [ \"\${{1%[.+]}}\" = -r-------- ] && [ \"\$2\" = 0 ] ) || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
+        quote "$m the wrapper could not write the config it checked to its own file"
+        opens="${{opens}}printf '%s' $data >&$fd && command exec $fd</dev/fd/$fd || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
+        quote "$m the file that passes curl the config does not hold the bytes the wrapper checked"
+        opens="$opens[ \"\$($reader --variable c@/dev/fd/$fd --expand-write-out '{{{{c:url}}}}' file:///dev/null 2>/dev/null)\" = $want ] || {{ printf '%s\n' $quoted >&2; exit 2; }}$nl"
         path=/dev/fd/$fd
     }}
     variable() {{
@@ -554,7 +577,7 @@ eval "$(
     quote "$p/ca-certificates-bundle/etc/ssl/certs"
     printf '[ -n "${{SSL_CERT_DIR:-}}" ] || SSL_CERT_DIR=%s\n' "$quoted"
     printf '%s\n' 'export SSL_CERT_FILE SSL_CERT_DIR'
-    [ -z "$opens" ] || printf 'exec%s\n%s -f --%s\n' "$opens" "$rm" "$files"
+    printf '%s' "$opens"
     printf '%s' "$checks"
     quote "$p/musl/lib/ld-musl-{arch}.so.1"
     loader=$quoted
