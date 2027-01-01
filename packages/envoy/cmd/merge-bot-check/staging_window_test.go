@@ -250,7 +250,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			ended := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
 			s.EndedAt = &ended
 			// The bot gave push 2 up for its ci job, which failed, and pushed the commit a third time.
-			s.Pushes[1].Cancel = &stagingPushCancel{Reason: "outside_cancel", Works: []stagingPushCancelWork{{Work: "ci", Run: 9003, ObservedAt: time.Date(2026, 12, 20, 12, 29, 55, 0, time.UTC)}}}
+			s.Pushes[1].Cancel = &stagingPushCancel{Reason: new("outside_cancel"), Works: []stagingPushCancelWork{{Work: "ci", Run: 9003, ObservedAt: time.Date(2026, 12, 20, 12, 29, 55, 0, time.UTC)}}}
 			s.Pushes = append(s.Pushes, stagingPushRead{N: 3, Ref: ref(windowS2, 3), Reason: "outside_cancel", Run: 9004,
 				IntendedAt: time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC), SentAt: new(time.Date(2026, 12, 20, 12, 30, 5, 0, time.UTC))})
 		}, 1, "staging " + windowS2 + " has not settled by the window's end: it pushed " + ref(windowS2, 3) + " at 2026-12-20T12:30:05Z, after 2026-12-20T12:00:00Z"},
@@ -419,7 +419,7 @@ func TestStagingWindowJudgesAPushAnotherFollowed(t *testing.T) {
 	// gaveUp gives push 1 a cancel of reason, each of whose works the bot stored at clock.
 	gaveUp := func(reason, clock string, works ...string) edit {
 		return func(t *testing.T, w *stagingWindowRecord) {
-			c := &stagingPushCancel{Reason: reason, Works: []stagingPushCancelWork{}}
+			c := &stagingPushCancel{Reason: &reason, Works: []stagingPushCancelWork{}}
 			for _, work := range works {
 				c.Works = append(c.Works, stagingPushCancelWork{Work: work, Run: 9002, ObservedAt: at(clock)})
 			}

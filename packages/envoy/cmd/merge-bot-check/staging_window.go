@@ -544,7 +544,9 @@ func checkWindowRepush(out *result, w *stagingWindowRecord, s *stagingRead, p st
 		since = r.sent
 	}
 	r.listed = w.listedAt(checks, s.SHA, checksScope{at: r.gaveUp, when: fmt.Sprintf("the time the bot gave up push %d", p.N), branch: p.Ref, since: since})
-	if c.Reason == mergebot.PushRunsAgain {
+	// A reason that an earlier build did not store (null) is no runs_again: the push is judged by
+	// its works, as the bot reads such lost work as an outside cancel's.
+	if c.Reason != nil && *c.Reason == mergebot.PushRunsAgain {
 		r.runsAgain()
 		return
 	}

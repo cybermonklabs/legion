@@ -227,9 +227,11 @@ type stagingPushRead struct {
 }
 
 // stagingPushCancel is the lost work of a push (Dispatch's MergeBotStagingPushCancelV2): the
-// reason of the push after it, the pull requests its departures name, and each lost work.
+// reason of the push after it, the pull requests its departures name, and each lost work. Reason
+// is as Dispatch stored it: nil where an earlier build stored the lost work with no reason, which
+// names no runs_again, and the record keeps that null.
 type stagingPushCancel struct {
-	Reason string                  `json:"reason"`
+	Reason *string                 `json:"reason"`
 	Named  []int                   `json:"named,omitempty"`
 	Works  []stagingPushCancelWork `json:"works"`
 }
