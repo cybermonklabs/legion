@@ -1,0 +1,87 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const carrySideQuestionsUsage = `usage: envoy-dispatch carry-side-questions
+Run after a way back to an earlier release, with the Dispatch API's DATABASE_URL and ENVOY_URL, and
+ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE. It sends each side question this release
+owes, whose send failed for want of the routine route, on the send route of the earlier release's
+listener before the question's intent day ends, to the writer and with the text this release kept, even
+where the earlier release's sweep settled it. It prints one line per question: delivered, kept, owed
+(no listener of an earlier release took it; it stays owed) or unsent (the listener refused it for good).
+Exit 0: every question it found was delivered. Exit 3: a question was kept, stays owed or was refused;
+run it again for an owed one. Exit 1: the database could not be read or written. Exit 2: usage.
+`
+
+func carrySideQuestions(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
+	const name = "carry-side-questions"
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(out, carrySideQuestionsUsage)
+		return 0
+	} else if err != nil || flags.NArg() != 0 {
+		fmt.Fprint(errOut, carrySideQuestionsUsage)
+		return 2
+	}
+	databaseURL := strings.TrimSpace(env.get(store.DSNSetting))
+	if databaseURL == "" {
+		fmt.Fprintln(errOut, name, "requires DATABASE_URL")
+		return 2
+	}
+	envoyURL, err := httpURLSetting("ENVOY_URL", "the Envoy listener's URL", cmp.Or(strings.TrimSpace(env.get("ENVOY_URL")), defaultEnvoyURL))
+	if err != nil {
+		fmt.Fprintln(errOut, name+":", err)
+		return 2
+	}
+	tokenFile, audience := strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")), strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE"))
+	var identity dispatchenvoy.Option
+	switch {
+	case tokenFile != "" && audience == "":
+		identity = dispatchenvoy.WithAccountTokenFile(tokenFile)
+	case audience != "" && tokenFile == "":
+		identity = dispatchenvoy.WithGoogleIdentity(audience)
+	default:
+		fmt.Fprintln(errOut, name, "requires one of ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
+		return 2
+	}
+	database, err := store.Open(ctx, databaseURL, store.WithPoolSizes(store.PoolSizes{Shared: new(3 + store.IndexBuildConnections)}))
+	if err != nil {
+		fmt.Fprintln(errOut, name, "could not open the Dispatch database")
+		return 1
+	}
+	defer database.Pool.Close()
+	server := &core.Server{Deps: core.Deps{Store: database, Envoy: dispatchenvoy.New(envoyURL, identity)}}
+	carried, err := server.CarryOwedSideQuestions(ctx)
+	answers := make(map[string]int)
+	for _, one := range carried {
+		answers[one.Answer]++
+		line := fmt.Sprintf("definition %s: session %s: %s", one.Definition, one.Session, one.Answer)
+		if one.Error != "" {
+			line += ": " + one.Error
+		}
+		fmt.Fprintln(out, line)
+	}
+	fmt.Fprintf(out, "%s: %d side questions owed after the way back: delivered %d, kept %d, owed %d, unsent %d\n", name,
+		len(carried), answers["delivered"], answers["kept"], answers["owed"], answers["unsent"])
+	if err != nil {
+		fmt.Fprintln(errOut, name+":", err)
+		return 1
+	}
+	if answers["delivered"] != len(carried) {
+		return 3
+	}
+	return 0
+}
