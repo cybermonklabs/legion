@@ -53,11 +53,11 @@ func (c Code) V1Status() int { return c.v1Status }
 // InV1 reports whether /api/v1 answers the code.
 func (c Code) InV1() bool { return c.v1Name != "" }
 
-// InV2 reports whether /api/v2 answers the code.
+// InV2 reports whether the code has a name in the form of an answer of /api/v2, which the calls under
+// /api/internal share. OnlyInternal tells the codes that only those calls answer.
 func (c Code) InV2() bool { return c.name != "" }
 
-// OnlyInternal reports whether only a call under /api/internal answers the code. Such a call answers
-// as /api/v2 does, so InV2 holds for the code too.
+// OnlyInternal reports whether only a call under /api/internal answers the code. InV2 holds for it too.
 func (c Code) OnlyInternal() bool { return c.internal }
 
 // StatusFromCall reports whether the code takes its status from the call that writes it.

@@ -27,7 +27,7 @@ func TestANoticeCountsOnceAtBothItsAddresses(t *testing.T) {
 			tour := testserver.NewRouteTour(t)
 			issue := tour.Issue(t)
 			daemon := daemonOfAStranger(t, tour, issue)
-			callers := newIssueCallers(t, tour, issue, daemon)
+			callers := newIssueCallers(tour, daemon)
 			notice := func(number int) map[string]any {
 				return map[string]any{
 					"body":  fmt.Sprintf("The build is red.\n\n<!-- legion-outbox:%d -->", number),

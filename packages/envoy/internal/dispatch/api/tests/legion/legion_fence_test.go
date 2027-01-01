@@ -1445,8 +1445,9 @@ type fenceRouteWrite struct {
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each write that the daemon's
 // documentedCalls lists in place (daemonClientWrites) has a row, and so has each address of a write
-// under /api/internal that is for the daemon. The row of a route with a second address is sent there
-// first, where it is refused too (withSecondAddresses). Each other write moves the request
+// under /api/internal that is for the daemon, other than the call that raises the fence. The row of a
+// route with a second address is sent there first, where it is refused too and stores nothing
+// (withSecondAddresses). Each other write moves the request
 // counter's passed by one, and the transaction counter's stale_epoch by one for each of its
 // transactions that wrote, refused at its step. The rows of a group share a server and a database
 // and run in order, so a row can rest on what the one before it stored: a row with an admitted check
@@ -1516,8 +1517,6 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	}
 }
 
-// withSecondAddresses puts before each row the same write at the internal address of its route, if it
-// has one. That write is refused and stores nothing, so the row goes on from what its before stored.
 func withSecondAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) []fenceRouteWrite {
 	var all []fenceRouteWrite
 	for _, write := range rows {

@@ -25,22 +25,12 @@ import (
 )
 
 type issueCallers struct {
-	tour                                          *testserver.RouteTour
-	daemon, otherDaemon, worker, person, stranger testserver.TourCaller
-	hidden                                        string
+	tour           *testserver.RouteTour
+	daemon, person testserver.TourCaller
 }
 
-func newIssueCallers(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, daemon testserver.TourCaller) issueCallers {
-	t.Helper()
-	hidden := tour.Issue(t).Key
-	makeSightProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
-	return issueCallers{
-		tour: tour, daemon: daemon, hidden: hidden,
-		otherDaemon: testserver.OutageByItsDaemon(t, tour, tour.Project(t), nil).As,
-		worker:      testserver.PeopleSession(t, tour, issue, "session-without-the-right"),
-		person:      testserver.TourPerson("alice"),
-		stranger:    testserver.TourPerson("mallory"),
-	}
+func newIssueCallers(tour *testserver.RouteTour, daemon testserver.TourCaller) issueCallers {
+	return issueCallers{tour: tour, daemon: daemon, person: testserver.TourPerson("alice")}
 }
 
 func (callers issueCallers) send(t *testing.T, public, internal string, caller testserver.TourCaller, body any, key string) func(string) *http.Request {
@@ -102,7 +92,7 @@ func TestTheTakeAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
-	callers := newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon)
+	callers := newIssueCallers(rig.RouteTour, rig.Daemon)
 	team := uuid.NewString()
 	take := func(caller testserver.TourCaller, task string) func(string) *http.Request {
 		return callers.send(t, http.MethodPost, http.MethodPost, caller, apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, task)), "")
@@ -126,7 +116,7 @@ func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
-	callers := newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon)
+	callers := newIssueCallers(rig.RouteTour, rig.Daemon)
 	team := uuid.NewString()
 	first, second := rig.Take(t, "one", team), rig.Take(t, "two", team)
 	confirm := func(caller testserver.TourCaller, attempt, session string) func(string) *http.Request {
@@ -152,11 +142,11 @@ func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
 	})
 }
 
-func TestTheMapReadsTheSameAtBothItsAddresses(t *testing.T) {
+func TestTheMapOfAMissingIssueIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
-	callers := newIssueCallers(t, tour, issue, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
+	callers := newIssueCallers(tour, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
 	callers.requireSame(t, issueTarget{missingIssueBeside(issue.Key), "/map", "/map", []addressedRequest{
 		{"a person, of an issue that does not exist", http.StatusNotFound, apicode.IssueNotFound.Name(),
 			callers.send(t, http.MethodGet, http.MethodGet, callers.person, nil, "")},
@@ -166,7 +156,7 @@ func TestTheMapReadsTheSameAtBothItsAddresses(t *testing.T) {
 func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewPeopleReviewFixture(t)
-	callers := newIssueCallers(t, f.Tour, f.Issue, f.Daemon)
+	callers := newIssueCallers(f.Tour, f.Daemon)
 	ask := f.Open(t)
 	body := map[string]any{"ask_id": ask.ID, "ask_revision": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq}
 	declare := func(caller testserver.TourCaller, body map[string]any, key string) func(string) *http.Request {
@@ -200,7 +190,7 @@ func TestTheRoleHoldersAreStoredTheSameAtBothTheirAddresses(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
-	callers := newIssueCallers(t, tour, issue, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
+	callers := newIssueCallers(tour, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
 	const public, internal = "/role-holder-session-set", "/role-holders"
 	set := func(tester string) map[string]any {
 		return map[string]any{
@@ -247,7 +237,7 @@ func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
-	callers := newIssueCallers(t, tour, issue, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
+	callers := newIssueCallers(tour, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
 	const address = "/role-failures"
 	record := func(caller testserver.TourCaller, role, key string) func(string) *http.Request {
 		failure := testserver.TourRoleFailure()
@@ -283,7 +273,7 @@ func TestAReportCountsOnceAtBothItsAddresses(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-			callers := newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon)
+			callers := newIssueCallers(rig.RouteTour, rig.Daemon)
 			team := uuid.NewString()
 			attempt := rig.Take(t, "work", team)
 			worker := rig.Worker(t, "session-reporting-worker")
@@ -341,7 +331,7 @@ func TestACorrectedReportCountsOnceAtBothItsAddresses(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
-			callers := newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon)
+			callers := newIssueCallers(rig.RouteTour, rig.Daemon)
 			run := uuid.NewString()
 			rig.WriteStep(t, rig.Issue, run, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key))))
 			worker := rig.Worker(t, "session-correcting-worker")
@@ -387,7 +377,7 @@ func TestAReportIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	callers := newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon)
+	callers := newIssueCallers(rig.RouteTour, rig.Daemon)
 	team := uuid.NewString()
 	attempt := rig.Take(t, "work", team)
 	worker := rig.Worker(t, "session-reporting-worker")
@@ -465,27 +455,22 @@ func TestAReceiptReadsTheSameAtItsInternalAddress(t *testing.T) {
 	get := f.reader(t)
 	of := func(run, receipt string) string { return "/runs/" + run + "/reports/" + receipt }
 	at, absent := of(f.attempt, f.receipt.ID), uuid.NewString()
+	hidden, stranger := f.hiddenIssue(t)
 	f.callers.requireSame(t,
-		issueTarget{f.rig.Issue.Key, at, at, []addressedRequest{
-			{"the worker", http.StatusOK, "", get(f.worker)},
-			{"the issue's daemon", http.StatusOK, "", get(f.callers.daemon)},
-			{"another project's daemon", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.otherDaemon)},
-			{"a person", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.person)},
-			{"a session that is not the receipt's worker", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.worker)},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), get(testserver.TourCaller{})},
-			{"a query key that the row does not declare", http.StatusBadRequest, apicode.QueryKeyUnknown.Name(), func(path string) *http.Request {
+		issueTarget{f.rig.Issue.Key, at, at, append(f.readers(t), addressedRequest{
+			"a query key that the row does not declare", http.StatusBadRequest, apicode.QueryKeyUnknown.Name(), func(path string) *http.Request {
 				return get(f.worker)(path + "?launch=1")
-			}},
-		}},
+			},
+		})},
 		issueTarget{f.rig.Issue.Key, of(f.attempt, absent), of(f.attempt, absent), []addressedRequest{
 			{"the worker, of a receipt that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), get(f.worker)},
 		}},
 		issueTarget{f.rig.Issue.Key, of(f.attempt, "newest"), of(f.attempt, "newest"), []addressedRequest{
 			{"the worker, of a receipt that is no UUID", http.StatusBadRequest, apicode.RunReportInput.Name(), get(f.worker)},
 		}},
-		issueTarget{f.callers.hidden, at, at, []addressedRequest{
+		issueTarget{hidden, at, at, []addressedRequest{
 			{"a worker, of a hidden issue", http.StatusNotFound, apicode.IssueNotFound.Name(), get(f.worker)},
-			{"a person who does not see the issue", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.stranger)},
+			{"a person who does not see the issue", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(stranger)},
 		}},
 		issueTarget{missingIssueBeside(f.rig.Issue.Key), at, at, []addressedRequest{
 			{"the worker, of an issue that does not exist", http.StatusNotFound, apicode.IssueNotFound.Name(), get(f.worker)},
@@ -499,20 +484,14 @@ func TestTheLatestReceiptIsTheRunsReport(t *testing.T) {
 	get := f.reader(t)
 	newest := func(run string) string { return "/runs/" + run + "/report" }
 	latest := func(run string) string { return "/runs/" + run + "/reports/latest" }
+	hidden, stranger := f.hiddenIssue(t)
 	f.callers.requireSame(t,
-		issueTarget{f.rig.Issue.Key, newest(f.attempt), latest(f.attempt), []addressedRequest{
-			{"the worker", http.StatusOK, "", get(f.worker)},
-			{"the issue's daemon", http.StatusOK, "", get(f.callers.daemon)},
-			{"another project's daemon", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.otherDaemon)},
-			{"a person", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.person)},
-			{"a session that is not the receipt's worker", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.worker)},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), get(testserver.TourCaller{})},
-		}},
+		issueTarget{f.rig.Issue.Key, newest(f.attempt), latest(f.attempt), f.readers(t)},
 		issueTarget{f.rig.Issue.Key, newest("x"), latest("x"), []addressedRequest{
 			{"the worker, of a run that is no UUID", http.StatusBadRequest, apicode.RunReportInput.Name(), get(f.worker)},
 		}},
-		issueTarget{f.callers.hidden, newest(f.attempt), latest(f.attempt), []addressedRequest{
-			{"a person who does not see the issue", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(f.callers.stranger)},
+		issueTarget{hidden, newest(f.attempt), latest(f.attempt), []addressedRequest{
+			{"a person who does not see the issue", http.StatusForbidden, apicode.RunReportForbidden.Name(), get(stranger)},
 		}},
 		issueTarget{missingIssueBeside(f.rig.Issue.Key), newest(f.attempt), latest(f.attempt), []addressedRequest{
 			{"the worker, of an issue that does not exist", http.StatusNotFound, apicode.IssueNotFound.Name(), get(f.worker)},
@@ -579,7 +558,7 @@ func newReportedRun(t *testing.T) reportedRun {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
 	team := uuid.NewString()
-	f := reportedRun{rig: rig, callers: newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon), worker: rig.Worker(t, "session-reporting-worker")}
+	f := reportedRun{rig: rig, callers: newIssueCallers(rig.RouteTour, rig.Daemon), worker: rig.Worker(t, "session-reporting-worker")}
 	f.attempt, f.unreported = rig.Take(t, "one", team), rig.Take(t, "two", team)
 	f.submission = report.Submission{Launch: 1, BindingID: rig.Confirm(t, f.attempt, team, f.worker),
 		Facts: report.Facts{Summary: "Implemented the task", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
@@ -592,4 +571,24 @@ func (f reportedRun) reader(t *testing.T) func(testserver.TourCaller) func(strin
 	return func(caller testserver.TourCaller) func(string) *http.Request {
 		return f.callers.send(t, http.MethodGet, http.MethodGet, caller, nil, "")
 	}
+}
+
+func (f reportedRun) readers(t *testing.T) []addressedRequest {
+	t.Helper()
+	tour, get, forbidden := f.rig.RouteTour, f.reader(t), apicode.RunReportForbidden.Name()
+	return []addressedRequest{
+		{"the worker", http.StatusOK, "", get(f.worker)},
+		{"the issue's daemon", http.StatusOK, "", get(f.callers.daemon)},
+		{"another project's daemon", http.StatusForbidden, forbidden, get(testserver.OutageByItsDaemon(t, tour, tour.Project(t), nil).As)},
+		{"a person", http.StatusForbidden, forbidden, get(f.callers.person)},
+		{"a session that is not the receipt's worker", http.StatusForbidden, forbidden, get(testserver.PeopleSession(t, tour, f.rig.Issue, "session-without-the-right"))},
+		{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), get(testserver.TourCaller{})},
+	}
+}
+
+func (f reportedRun) hiddenIssue(t *testing.T) (key string, stranger testserver.TourCaller) {
+	t.Helper()
+	key = f.rig.RouteTour.Issue(t).Key
+	makeSightProjectPrivate(t, f.rig.RouteTour, core.LegionProjectOfForTest(key))
+	return key, testserver.TourPerson("mallory")
 }

@@ -38,7 +38,7 @@ func TestAVerdictCountsOnceAtBothItsAddresses(t *testing.T) {
 			tour := testserver.NewRouteTour(t)
 			issue := tour.Issue(t)
 			daemon := daemonOfAStranger(t, tour, issue)
-			callers := newIssueCallers(t, tour, issue, daemon)
+			callers := newIssueCallers(tour, daemon)
 			verdict := func(word string) map[string]any {
 				return apitest.AttestationBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue.Key)), uuid.NewString(), word)
 			}

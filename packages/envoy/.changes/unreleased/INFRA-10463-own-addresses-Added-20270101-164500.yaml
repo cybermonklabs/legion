@@ -7,6 +7,9 @@ body: |-
   `GET /access/projects/{key}/repositories` as `GET /projects/{key}/repositories`, `GET /projects/{key}/privacy-state` as
   `GET /projects/{key}/privacy`, and `POST /issues/{key}/notice-comments` as `POST /issues/{key}/notices`. The old addresses
   still answer.
+
+  The document of `/api/v2` no longer lists the refusal codes `NO_TASK_READY` and `TASK_LAUNCH_TAKEN`, which no route there can
+  answer.
 time: 2027-01-01T16:45:00Z
 custom:
   Issue: INFRA-10463
