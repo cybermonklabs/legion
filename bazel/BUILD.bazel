@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files")  # keep
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":download_mirror_test.bzl", "mirror_base_refusal_tests", "mirrored_urls_test")
 
@@ -172,7 +173,8 @@ harness_test(
     data = ["full-suite.sh"],
 )
 
-mirrored_urls_test(
+command_rule_test(
+    mirrored_urls_test,
     name = "mirrored_urls_test",
     size = "small",
 )
