@@ -1558,24 +1558,26 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   }
 });
 
-test("the answers and their Agree marks that Dispatch refuses to read stand in lines without Retry", async () => {
+test("the Agree marks that Dispatch refuses to read, and then the answers themselves, each stand in a line without Retry", async () => {
   const refused = new ApiError(403, { error: "You may not read this" });
   doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]), marks: refused });
   const { queryClient, unmount } = renderInbox("/?show=done");
-  const lines = () => [
-    ...document.querySelectorAll<HTMLElement>(
-      "[data-done-answers-failed], [data-done-marks-failed]"
-    ),
-  ];
+  const refusedLine = async (list: "answers" | "marks") => {
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(`[data-done-${list}-failed]`);
+      if (found === null) throw new Error(`no line says that the ${list} could not be read`);
+      return found;
+    });
+    expect(line).toHaveTextContent("You may not read this");
+    expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
+  };
   try {
-    await waitFor(() => expect(lines()).toHaveLength(1));
+    await refusedLine("marks");
+    expect(rowIds()).toHaveLength(1);
     spyOn(api, "listMyAnswers").mockRejectedValue(refused);
     await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
-    await waitFor(() => expect(lines()).toHaveLength(2));
-    for (const line of lines()) {
-      expect(line).toHaveTextContent("You may not read this");
-      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
-    }
+    await refusedLine("answers");
+    expect(rowIds()).toEqual([]);
   } finally {
     unmount();
   }

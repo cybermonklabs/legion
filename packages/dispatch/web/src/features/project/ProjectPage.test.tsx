@@ -653,26 +653,30 @@ test.each([
   {
     after: () =>
       Response.json({ code: "UNAVAILABLE", error: "Access could not be read" }, { status: 503 }),
-    focused: () => screen.getByRole("button", { name: "Retry" }),
-    how: "fails and its error replaces the panel",
-    shows: () => screen.findByText("Access could not be read"),
+    focused: () => screen.getByRole("switch", { name: "Private project" }),
+    how: "gets no answer and the panel stays under one line",
+    keeps: true,
+    shows: () =>
+      screen.findByText("Could not refresh the project access. Showing what was last loaded."),
   },
   {
     after: () =>
       Response.json({ code: "READ_REFUSED", error: "Access is not for you" }, { status: 400 }),
-    focused: () => screen.getByRole("tab", { name: "Access" }),
+    focused: () => screen.getByRole("tabpanel", { name: "Access" }),
     how: "is refused and its error replaces the panel",
+    keeps: false,
     shows: () => screen.findByText("Access is not for you"),
   },
   {
     after: () => Response.json({ ...coreAccess, owner: "new@example.com", visibility: "private" }),
     focused: () => screen.getByRole("tab", { name: "Access" }),
     how: "shows another owner",
+    keeps: false,
     shows: () => screen.findByText("new@example.com"),
   },
 ])(
-  "the private switch hands the focus on when the read after its write $how",
-  async ({ after, focused, shows }) => {
+  "the private switch keeps the focus or hands it on when the read after its write $how",
+  async ({ after, focused, keeps, shows }) => {
     const saved = Promise.withResolvers<void>();
     let written = false;
     answerRequests(
@@ -695,7 +699,7 @@ test.each([
       expect(visibility).toHaveFocus();
       saved.resolve();
       expect(await shows()).toBeInTheDocument();
-      expect(visibility).not.toBeInTheDocument();
+      expect(visibility.isConnected).toBe(keeps);
       await waitFor(() => expect(focused()).toHaveFocus());
     } finally {
       saved.resolve();
@@ -2760,7 +2764,7 @@ function heldFinishedPage(
 ) {
   let reads = 0;
   const again = Promise.withResolvers<void>();
-  const failed = () => Response.json({ code: "BAD_REQUEST" }, { status: 400 });
+  const failed = () => Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
   answerRequests(
     http.get("/api/v2/projects/CORE/plans", async () => {
       const answer = earlier[reads];

@@ -2126,7 +2126,7 @@ test.each([
     text: true,
   },
 ])(
-  "an approval whose $name Dispatch refuses draws an error with Retry, which brings back the document and a live Approve and keeps the focus in the pane",
+  "an approval whose $name Dispatch refuses draws an error with no Retry until a read gets no answer, and Retry brings back the document and a live Approve and keeps the focus in the pane",
   async ({ ask, lands, name, reason, refused, seed, text }) => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
@@ -2144,8 +2144,13 @@ test.each([
       expect(drawn()).toBe(text);
       const pane = screen.getByRole("region", { name: "Question body" });
       const alert = within(pane).getByText(`Could not open ${name}.`).closest("[role=alert]");
-      const retry = within(alert as HTMLElement).getByRole("button", { name: "Retry" });
+      expect(within(alert as HTMLElement).queryByRole("button", { name: "Retry" })).toBeNull();
       const approve = screen.getByRole("button", { name: "Approve" });
+      expect(approve).toHaveAccessibleDescription(reason);
+      getArtifactWithVersions.mockRejectedValue(noAnswer());
+      await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", refused.id] }));
+      expect(drawn()).toBe(text);
+      const retry = within(alert as HTMLElement).getByRole("button", { name: "Retry" });
       expect(approve).toHaveAccessibleDescription(reason);
       await user.click(approve);
       expect(answerAsk).not.toHaveBeenCalled();
