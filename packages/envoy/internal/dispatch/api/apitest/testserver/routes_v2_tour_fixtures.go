@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -178,8 +180,10 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	documentsDown := &atomic.Bool{}
 	eventStore := NewSightEventStore(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		Store:                    database,
-		DocsTestOptions:          apitest.DocsTestOptions{LeavesOwedSettlements: true},
+		Store: database,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true, Persistence: func(database *store.Store) docs.VersionedStore {
+			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
+		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -204,10 +208,8 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
-		DocsTestOptions: apitest.DocsTestOptions{Persistence: func(database *store.Store) docs.VersionedStore {
-			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
-		}},
-		Files: filestest.NewMemory(),
+		Files:                    filestest.NewMemory(),
+		CheckInClock:             checkins.NewOffsetClock(clocktest.New(time.Now())),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
