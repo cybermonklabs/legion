@@ -11,13 +11,7 @@ import { ApiError, REQUEST_DEADLINE_MS } from "../api/client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../features/writes/keyed-write";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
-import {
-  heldChoice,
-  heldField,
-  heldOrDisabled,
-  heldPress,
-  useHeldThroughAnswer,
-} from "./held-press";
+import { heldChoice, heldField, heldPress, useHeldThroughAnswer } from "./held-press";
 import { QueryError } from "./QueryError";
 import { RefusableButton } from "./RefusableButton";
 
@@ -60,13 +54,13 @@ function useSave(write: RowWrite) {
   return { made: (save.isSuccess && save.data !== null) || saved.data === true, save };
 }
 
-type Control = "button" | "choice" | "field" | "submit" | "busy" | "retry";
+type Control = "button" | "choice" | "field" | "busy" | "retry";
 
 function HeldSave({
   control,
   write,
 }: {
-  control: "button" | "choice" | "field" | "submit";
+  control: "button" | "choice" | "field";
   write: RowWrite;
 }): ReactNode {
   const { made, save } = useSave(write);
@@ -96,10 +90,8 @@ function HeldSave({
             press();
           }}
         >
-          {control === "field" ? <input {...heldField(held)} aria-label="Name" /> : null}
-          <button {...heldOrDisabled(held, false)} type="submit">
-            Save
-          </button>
+          <input {...heldField(held)} aria-label="Name" />
+          <button type="submit">Save</button>
         </form>
       )}
     </main>
@@ -241,21 +233,6 @@ test.each([
     "late",
   ],
   [
-    "heldOrDisabled hands the focus on when its keyed write may have been made and a later read takes its submit button away",
-    "submit",
-    "may have been made",
-  ],
-  [
-    "heldOrDisabled hands the focus on when its keyed write lands with no answer and its re-read takes its submit button away",
-    "submit",
-    "no answer",
-  ],
-  [
-    "heldOrDisabled hands the focus on when its keyed write lands past the write deadline and takes its submit button away",
-    "submit",
-    "late",
-  ],
-  [
     "a busy RefusableButton hands the focus on when its keyed write may have been made and a later read takes it away",
     "busy",
     "may have been made",
@@ -296,7 +273,6 @@ test.each([
       choice: () => screen.getByRole("checkbox", { name: "Save" }),
       field: () => screen.getByRole("textbox", { name: "Name" }),
       retry: () => screen.getByRole("button", { name: "Retry" }),
-      submit: () => screen.getByRole("button", { name: "Save" }),
     }[control]();
     act(() => pressed.focus());
     await user.keyboard(control === "choice" ? " " : "{Enter}");

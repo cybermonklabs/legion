@@ -56,6 +56,7 @@ function routedPage(origin: string) {
         outcome = `${answer.status} ${answer.body ?? JSON.stringify(answer.json)}`;
       },
       request: () => ({
+        headers: () => ({}),
         headersArray: async () => [],
         isNavigationRequest: () => false,
         method: () => method,

@@ -17,6 +17,7 @@ go_library(
         "logins.go",
         "mail.go",
         "metrics.go",
+        "move_end.go",
         "operator.go",
         "owed.go",
         "receipt.go",
@@ -86,6 +87,8 @@ go_test(
         "mail_rig_test.go",
         "mail_rights_live_test.go",
         "mail_test.go",
+        "move_end_live_test.go",
+        "move_end_test.go",
         "move_live_test.go",
         "old_mail_live_test.go",
         "operator_live_test.go",
@@ -111,6 +114,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":catchup"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

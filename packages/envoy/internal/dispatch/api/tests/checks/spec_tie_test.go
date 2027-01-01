@@ -89,7 +89,7 @@ func requireShapedBacklinks(t *testing.T, handler http.Handler, what, reference 
 	}
 	var shaped []string
 	for _, edge := range apitest.DecodeBody[model.GraphReferences](t, response).Edges {
-		if edge.Kind != refs.TupleShaped {
+		if edge.Kind != graphstore.TupleShaped {
 			continue
 		}
 		near := edge.Node.Kind + ":" + edge.Node.ID
@@ -149,7 +149,7 @@ func textAtTheTie(t *testing.T, database *store.Store, document apitest.Decision
 
 func shapedHistory(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
-	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, refs.TupleShaped)
+	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, graphstore.TupleShaped)
 	if err != nil {
 		t.Fatalf("read the shaped history of %s: %v", address, err)
 	}
