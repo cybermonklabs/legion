@@ -22,5 +22,3 @@ func NewResolvedCheckForTest(f ResolvedCheckFieldsForTest) *ResolvedCheck {
 type ResolvedCheckFieldsForTest struct {
 	CheckBlockRef CheckBlockRef
 }
-
-const ResultRolesNamedMetricForTest = resultRolesNamedMetric

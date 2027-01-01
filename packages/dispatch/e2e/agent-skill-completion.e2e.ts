@@ -1,7 +1,7 @@
 /** @stack real completion reads the session's commands from the replay the live relay carries, and
  *  what Send hands over is read back from the fake Envoy */
-import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
-import { publishAgentStreamFrame } from "./api";
+import { type FakeSession, getSentMessages, seedCommands } from "./agents";
+import { setDefaultFont } from "./default-font";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -47,19 +47,6 @@ function completionSession(): FakeSession {
   };
 }
 
-async function seedCommands(): Promise<void> {
-  await setLiveSessions([completionSession()]);
-  await publishAgentStreamFrame(
-    COMPLETION_ID,
-    {
-      frames: [{ commands: COMMANDS, kind: "commands", seq: 1, v: 1 }],
-      session_id: COMPLETION_ID,
-      v: 1,
-    },
-    "replay"
-  );
-}
-
 function composer(page: Page): Locator {
   return frontLiveView(page).getByTestId("agent-composer").locator("textarea");
 }
@@ -81,7 +68,7 @@ async function openComposer(page: Page): Promise<Locator> {
 
 // SLOW(>=2s): a live view opened on the session's replay, then the menu driven from the
 test("Tab inside a sentence completes the skill as its bare name", async ({ browser }) => {
-  await seedCommands();
+  await seedCommands(completionSession(), COMMANDS);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -99,7 +86,7 @@ test("Tab inside a sentence completes the skill as its bare name", async ({ brow
 
 // SLOW(>=2s): a live view opened on the session's replay, then the menu driven from the
 test("Tab completes a skill named after a line break", async ({ browser }) => {
-  await seedCommands();
+  await seedCommands(completionSession(), COMMANDS);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -116,7 +103,7 @@ test("Tab completes a skill named after a line break", async ({ browser }) => {
 
 // SLOW(>=2s): a live view opened on the session's replay, then the box rewritten twice and the
 test("a slash inside a word opens no menu", async ({ browser }) => {
-  await seedCommands();
+  await seedCommands(completionSession(), COMMANDS);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -135,7 +122,7 @@ test("a slash inside a word opens no menu", async ({ browser }) => {
 test("Tab at the start of a message completes the command, and Send runs it as one", async ({
   browser,
 }) => {
-  await seedCommands();
+  await seedCommands(completionSession(), COMMANDS);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -171,7 +158,7 @@ test("Tab at the start of a message completes the command, and Send runs it as o
 test("the menu offers the same list at the start of a message and inside a sentence", async ({
   browser,
 }) => {
-  await seedCommands();
+  await seedCommands(completionSession(), COMMANDS);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -192,7 +179,7 @@ test("the menu offers the same list at the start of a message and inside a sente
 test("a description longer than its row is shown whole, on more than one line @phone", async ({
   browser,
 }) => {
-  await seedCommands();
+  await seedCommands(completionSession(), COMMANDS);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -203,7 +190,7 @@ test("a description longer than its row is shown whole, on more than one line @p
 
     const row = options.filter({ hasText: `/${SKILL}` });
     await expect(row).toHaveCount(1);
-    const description = row.locator(":scope > span").nth(1);
+    const description = row.getByText(LONG_DESCRIPTION, { exact: true });
     await expect(description).toHaveText(LONG_DESCRIPTION);
 
     const shown = await description.evaluate((span) => {
@@ -222,6 +209,37 @@ test("a description longer than its row is shown whole, on more than one line @p
     expect(shown.textOverflow).not.toBe("ellipsis");
     expect(shown.whiteSpace).not.toBe("nowrap");
     expect(shown.scrollWidth).toBeLessThanOrEqual(shown.clientWidth);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened on the session's replay, then the menu walked with large letters.
+test("with large letters the arrow keys show the name of a command that is higher than the list", async ({
+  browser,
+}) => {
+  await seedCommands(completionSession(), COMMANDS);
+  const context = await asUser(browser, "alice", { viewport: { height: 560, width: 390 } });
+  const page = await context.newPage();
+  try {
+    const input = await openComposer(page);
+    await setDefaultFont(page, 32);
+    await input.fill("/");
+    const menu = commandMenu(page);
+    const row = menu.getByRole("option").filter({ hasText: `/${SKILL}` });
+    const name = row.getByText(`/${SKILL}`, { exact: true });
+    for (const _ of [...MODES, "compact", "model", "effort"]) await input.press("ArrowDown");
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    const room = await menu.evaluate((list) => list.clientHeight);
+    expect((await row.boundingBox())?.height, "the height of the row").toBeGreaterThan(room);
+    await expect(name, "the name, reached from the row above").toBeInViewport({ ratio: 0.99 });
+
+    await input.press("ArrowDown");
+    await expect(row).toHaveAttribute("aria-selected", "false");
+    await expect(name).not.toBeInViewport();
+    await input.press("ArrowUp");
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await expect(name, "the name, reached from the row below").toBeInViewport({ ratio: 0.99 });
   } finally {
     await context.close();
   }

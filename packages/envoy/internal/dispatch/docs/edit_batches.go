@@ -63,7 +63,11 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	}
 	working := s.stillWorkingIn(ctx)
 	if !precondition.ChecksContent() {
-		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, working)
+		removal := model.RemovalNeedsNoToken
+		if precondition != nil {
+			removal = precondition.Removal
+		}
+		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, removal, working)
 	}
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
 		return EditOutcome{}, err
@@ -147,6 +151,7 @@ type batchWrite struct {
 	outcome      EditOutcome
 	reading      pmdoc.TextReading
 	precondition *model.EditPrecondition
+	removal      model.RemovalRule
 	prevalidated *prevalidatedBatch
 	working      stillWorking
 	asRead       *pmdoc.Node
@@ -304,7 +309,7 @@ func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error)
 	return w.outcome, nil
 }
 
-func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
+func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, removal model.RemovalRule, working stillWorking) (EditOutcome, error) {
 	if len(ops) == 0 {
 		token, err := s.currentToken(ctx, artifactID)
 		if err != nil {
@@ -312,7 +317,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	write := batchWrite{ops: ops, working: working}
+	write := batchWrite{ops: ops, removal: removal, working: working}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
@@ -322,7 +327,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		stamped := stampAskBlockIDs(tree)
-		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
+		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, write.removal, working); err != nil {
 			return err
 		}
 		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); err != nil {

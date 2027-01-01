@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -297,7 +298,7 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 				{"none", `grant dispatch_app to LOGIN with set true, inherit false`},
 				{"none", `grant LOGIN to current_user with set true, inherit false`},
 			}, login.stands) {
-				if err := run(made.as, made.sql); ReadSQLState(err).Is("42501") {
+				if err := run(made.as, made.sql); ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					testdb.SkipOutsideCI(t, "the test's login may not make a login: %v", err)
 				} else if err != nil {
 					t.Fatalf("%s: %v", made.sql, err)
@@ -308,7 +309,7 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 
 			err = run(service, release)
 			if login.steps != 0 {
-				if !ReadSQLState(err).Is("42501") || !strings.Contains(err.Error(), "stopped before it changed anything") {
+				if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(err.Error(), "stopped before it changed anything") {
 					t.Fatalf("the release returned %v, want it to stop with SQLSTATE 42501", err)
 				}
 				if after := readNames(t, tx, roles); !slices.Equal(after, before) {

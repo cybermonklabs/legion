@@ -1,12 +1,12 @@
-diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
---- a/packages/envoy/internal/fanout/logread/log.go
-+++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -201,7 +201,7 @@
- 		if r.batch == nil {
- 			fetchCtx, cancel := context.WithCancel(r.ctx)
- 			r.beforePull = r.js.Conn().LastError()
--			batch, err := r.handle.Fetch(min(r.window, pullBatchMessages), jetstream.FetchContext(fetchCtx), jetstream.FetchHeartbeat(time.Second), jetstream.FetchMaxBytes(pullBatchBytes))
-+			batch, err := r.handle.Fetch(min(r.window, pullBatchMessages), jetstream.FetchContext(fetchCtx), jetstream.FetchHeartbeat(time.Second))
- 			if err != nil {
- 				cancel()
- 				r.leaveConsumer()
+diff --git a/packages/envoy/internal/fanout/logread/pull.go b/packages/envoy/internal/fanout/logread/pull.go
+--- a/packages/envoy/internal/fanout/logread/pull.go
++++ b/packages/envoy/internal/fanout/logread/pull.go
+@@ -35,7 +35,7 @@
+ 
+ func (r *Reader) startPull() error {
+ 	size := r.pullSize()
+-	request, err := json.Marshal(pullRequest{Batch: size, MaxBytes: pullBatchBytes, Expires: pullExpiry, Heartbeat: pullHeartbeat})
++	request, err := json.Marshal(pullRequest{Batch: size, Expires: pullExpiry, Heartbeat: pullHeartbeat})
+ 	if err != nil {
+ 		return err
+ 	}

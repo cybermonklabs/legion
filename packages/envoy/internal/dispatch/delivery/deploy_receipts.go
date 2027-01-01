@@ -164,7 +164,7 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 	if err := tx.Commit(ctx); err != nil {
 		return StoredReceipt{}, err
 	}
-	publishAppended(broker, written)
+	broker.Publish(written...)
 	row.OrderOutcome = string(outcome)
 	return StoredReceipt{Deploy: row, Receipt: receipt, Status: ReceiptStored, Outcome: outcome}, nil
 }

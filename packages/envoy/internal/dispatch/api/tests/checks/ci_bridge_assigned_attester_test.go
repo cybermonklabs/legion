@@ -104,7 +104,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 			apitest.PutPlanRecordOK(t, handler, issue.Key, uuid.NewString(), body)
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"}))
+			response := testserver.RecordResultAsRole(t, handler, issue.Key, "reviewer", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("write the reviewer's result: %d %s", response.Code, response.Body.String())
 			}
@@ -290,7 +290,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 	record := func(child, block string) string {
 		t.Helper()
 		check := "dispatch://" + parent.Key + "/artifact/verification-md#b-" + block + "@v1"
-		response := testserver.RecordResult(t, handler, child, apitest.ResultBody(check, "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"}))
+		response := testserver.RecordResultAsRole(t, handler, child, "reviewer", apitest.ResultBody(check, "pass", apitest.HeadCommit, nil))
 		apitest.RequireTaken(t, "record "+child+"'s inherited "+block+" result", response, http.StatusCreated)
 		result := apitest.DecodeBody[apitest.RecordedResult](t, response).Result
 		if result.CheckArtifactID != verification || result.CheckIssueKey != parent.Key || result.CheckBlockID != block || result.Role != "reviewer" {

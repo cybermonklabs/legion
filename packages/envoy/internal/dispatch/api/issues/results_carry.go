@@ -19,6 +19,7 @@ import (
 )
 
 const resultCarryDescription = "Record a pass carried from an earlier commit. Send check, commit, carried_from, reason (one nonblank line of at most 300 characters), and optionally actor and screenshots. Other members and malformed carries are 400 RESULT_INPUT. " +
+	"Dispatch logs each refusal of a body that names role. " +
 	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). " +
 	"The earlier commit must have a standing pass that the caller sees at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
@@ -47,7 +48,11 @@ func (s *Server) dryRunResultCarry(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readResultCarry(w http.ResponseWriter, r *http.Request) (checkkit.ResultWrite, bool) {
 	input := core.V2Body[checkkit.CarryCheckResultInput](r)
-	write, err := input.ResultWrite(core.V2BodyBytes(r))
+	body := core.V2BodyBytes(r)
+	if s.RefuseResultRole(w, r, body, input.Actor, "issue") {
+		return checkkit.ResultWrite{}, false
+	}
+	write, err := input.ResultWrite(body)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return checkkit.ResultWrite{}, false

@@ -452,8 +452,14 @@ export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
 
-export function getIssueLegion(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
+export async function getIssueLegion(key: string, options: ApiOptions = {}) {
+  const { legion } = await get(
+    "/api/v2/issues/{key}",
+    { params: { key }, query: { exclude: ["artifacts"], include: ["legion"] } },
+    options
+  );
+  if (legion === undefined) throw new Error(`${key}'s read carries no Legion state`);
+  return legion;
 }
 
 export function getIssueEvents(
@@ -1234,6 +1240,15 @@ export function replyToMessageDelivery(
     "/api/v1/messages/{id}/reply",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
     { actor, as: "agent" }
+  );
+}
+
+export function reportHeldMessages(actor: Actor, count: number, reason?: string) {
+  return request(
+    `/api/v2/agents/${encodeURIComponent(actor.id)}`,
+    "PATCH",
+    { held_messages: { count, ...(reason === undefined ? {} : { reason }) } },
+    { actor, as: "agent", idempotencyKey: crypto.randomUUID() }
   );
 }
 

@@ -116,7 +116,7 @@ func TestMain(m *testing.M) {
 func TestServiceBootSignalChild(t *testing.T) {
 	mode := os.Getenv(signalChild)
 	if mode == "" {
-		t.Skip("subprocess helper")
+		t.Fatal(signalChild + " is unset: the parent sets it when it starts this child")
 	}
 	ctx, stop := SignalContext(context.Background())
 	defer stop()

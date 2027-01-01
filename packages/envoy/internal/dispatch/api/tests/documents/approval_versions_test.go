@@ -880,7 +880,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			t.Fatalf("ask.edited events = %#v, want one move to each of versions 2 to 5", deliveries)
 		}
 		issueTopics := map[string]int{
-			contracts.LegacyDispatchIssueSubject(doc.issueKey, "ask.edited"):        1,
 			contracts.DispatchIssueSubject(doc.project, doc.issueKey, "ask.edited"): 1,
 		}
 		askerTopic := contracts.LegacyAgentSubject(asker.ID)
@@ -899,7 +898,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 				reached[topic]++
 			}
 			if !maps.Equal(reached, want) {
-				t.Fatalf("move %d reached %v, want %v and nothing else: the issue's own topic once in each of its two subjects, "+
+				t.Fatalf("move %d reached %v, want %v and nothing else: the issue's own topic once, "+
 					"and the asking session's own topic once on moves %v only", move, delivery.Destinations, want, wakingMoves)
 			}
 		}

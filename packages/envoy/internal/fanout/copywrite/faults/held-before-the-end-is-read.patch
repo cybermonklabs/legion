@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -512,7 +512,7 @@
+@@ -528,7 +528,7 @@
  			return covered, pos
  		}
  		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })

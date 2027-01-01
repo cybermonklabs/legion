@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -73,6 +74,17 @@ func TestOneQuestionNamesAHundredNumbersAndTheLostOnesFirst(t *testing.T) {
 	require.Equal(t, lost, asks(), "the late ones wait for a minute")
 	clock.Advance(lateEvery)
 	require.NotEqual(t, first, asks(), "each question takes others")
+}
+
+func TestTheSessionsReadAgainInTurn(t *testing.T) {
+	t.Parallel()
+	turns := 0
+	for i := range 1000 {
+		if inTurn(fmt.Sprintf("ses_%d", i), lossNow) {
+			turns++
+		}
+	}
+	require.InDelta(t, 150, turns, 30, "a turn is 90 seconds in ten minutes")
 }
 
 func TestALateCopyWaitsUntilAReceiptHasMadeRoom(t *testing.T) {

@@ -1,4 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
+import type {
+  Actor,
+  Agent,
+  CommentWithTrees,
+  IssueAskRow,
+  IssueCollaboratorAgent,
+  IssueDetails,
+  MessageRead,
+} from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a pasted file has no form in user-event
@@ -20,15 +29,6 @@ import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Actor,
-  Agent,
-  CommentWithTrees,
-  IssueAskRow,
-  IssueCollaboratorAgent,
-  IssueDetails,
-  MessageRead,
-} from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";

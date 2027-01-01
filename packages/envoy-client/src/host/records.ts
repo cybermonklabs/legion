@@ -233,7 +233,10 @@ export type HostRecordPayloads = {
     readonly stoppedAt?: number | undefined;
     readonly takenAt?: number | undefined;
   };
-  readonly "hand-over": { readonly identity: HandledIdentity };
+  readonly "hand-over": {
+    readonly identity: HandledIdentity;
+    readonly takenBack?: true | undefined;
+  };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
     | { readonly attribution: PersonRowAttribution }
@@ -826,7 +829,9 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
       .object({
         ...envelope,
         kind: z.literal("hand-over"),
-        payload: z.object({ identity: HandledIdentitySchema }).passthrough(),
+        payload: z
+          .object({ identity: HandledIdentitySchema, takenBack: z.literal(true).optional() })
+          .passthrough(),
       })
       .passthrough()
   ),
@@ -1283,9 +1288,16 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         if (!attempts.has(key) || record.payload.stoppedAt !== undefined) attempts.set(key, record);
         break;
       }
-      case "hand-over":
-        handOvers.push(record.payload.identity);
+      case "hand-over": {
+        const { identity, takenBack } = record.payload;
+        if (takenBack !== true) {
+          handOvers.push(identity);
+          break;
+        }
+        const at = handOvers.map((begun) => isSameMessage(begun, identity)).lastIndexOf(true);
+        if (at !== -1) handOvers.splice(at, 1);
         break;
+      }
       case "command-state":
         setCommand(record.payload);
         break;

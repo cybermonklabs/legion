@@ -124,12 +124,12 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 			p.private.Projects = []string{"SECRET"}
 			p.holds(linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", 2, 1), directTo(replacer, 3, 2))
 			p.stands[1], p.stands[4], p.stands[5] = single{found: chains.Below}, single{found: chains.Absent}, single{found: chains.NoAnswer}
-			p.stands[6], p.stands[7] = single{found: chains.Nowhere}, single{found: chains.Below}
-			record, row := recordAt(8), rowOn(0, upTo(8)...)
-			record.Late = lateAt(upTo(7)...)
+			p.stands[6], p.stands[7], p.stands[8] = single{found: chains.Nowhere}, single{found: chains.Below}, single{found: chains.Unread}
+			record, row := recordAt(9), rowOn(0, upTo(9)...)
+			record.Late = lateAt(upTo(8)...)
 			box := p.lists(replacer, record, row, ofReplica())
 			require.Equal(t, []string{"ses_a 3 of 103"}, givenOf(p.reads()), name)
-			require.ElementsMatch(t, upTo(7), p.late)
+			require.ElementsMatch(t, upTo(8), p.late)
 			require.Equal(t, []uint64{1, 2, 3, 4, 5, 7}, lateIn(box.numbers), "%s: only the word of all three servers ends a young one, and a later reader can have other rights", name)
 
 			p.now += 105

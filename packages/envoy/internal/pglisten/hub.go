@@ -105,20 +105,14 @@ func (h *Hub) Run(ctx context.Context) {
 		Clock:       h.Clock,
 		OnConnected: h.onConnected,
 		OnNotify:    h.onNotify,
-		Backoff: func(attempt int) time.Duration {
-			h.testHooks.lost()
-			if h.backoff != nil {
-				return h.backoff(attempt)
-			}
-			return RedialBackoff(attempt)
-		},
+		Backoff:     h.backoff,
 	}
+	h.testHooks.beforeRun(listener)
 	listener.Run(ctx)
-	h.testHooks.lost()
+	h.testHooks.afterRun()
 }
 
 func (h *Hub) onConnected() {
-	h.testHooks.connected()
 	for _, callback := range h.connected {
 		callback()
 	}

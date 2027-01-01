@@ -1,5 +1,20 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
+import {
+  type Actor,
+  type ArchitectureSource,
+  type CommentWithTrees,
+  type DispatchEvent,
+  type DisplayTree,
+  type GraphEdge,
+  type GraphReferences,
+  type Issue,
+  type IssueDetails,
+  MAX_ISSUE_ADVANCES,
+  MAX_ISSUE_BLOCKERS,
+  type MessageWithTrees,
+  type ReferenceTargets,
+  type UserState,
+} from "@legion/contracts";
 import {
   type InfiniteData,
   QueryClient,
@@ -30,20 +45,6 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
-import type {
-  Actor,
-  ArchitectureSource,
-  CommentWithTrees,
-  DispatchEvent,
-  DisplayTree,
-  GraphEdge,
-  GraphReferences,
-  Issue,
-  IssueDetails,
-  MessageWithTrees,
-  ReferenceTargets,
-  UserState,
-} from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
@@ -797,6 +798,8 @@ test("closing Development hides its rows and keeps the repository box's refused 
     await user.paste("acme");
 
     const development = screen.getByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    expect(development.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    expect(development.closest("h2")?.textContent).toBe(MARGIN_SECTION_NAMES.development);
     await user.click(development);
     expect(development).toHaveAttribute("aria-expanded", "false");
     expect(box(), "a closed Development still shows the repository's box").toBeNull();

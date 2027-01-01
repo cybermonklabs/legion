@@ -193,7 +193,7 @@ const SearchStepWordsReadForTest = SearchStepWordsRead
 var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true})
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true}, false)
 }
 
 func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {
@@ -601,10 +601,6 @@ func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results 
 	}
 	read.leaveOut(ctx, results, asks, trees)
 	return nil
-}
-
-var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters, embedding *QueryEmbedding) (SearchPageForTest, error) {
-	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
 }
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement

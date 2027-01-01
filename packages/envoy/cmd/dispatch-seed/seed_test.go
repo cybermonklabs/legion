@@ -631,12 +631,14 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger search_text_versions_end_kept on search_text_versions;
+		drop function search_text_versions_end_kept();
 		drop trigger search_text_versions_inserted on search_text_versions;
 		drop function search_text_versions_inserted();
 		drop function search_text_versions_beside(text, text, integer, timestamptz);
 		alter table search_text_versions drop column ended_at;
 		alter table search_text_versions_fill drop column ends_written`); err != nil {
-		t.Fatalf("drop what 20261230191500 made: %v", err)
+		t.Fatalf("drop what 20261230191500 and 20270101105524 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var stored int

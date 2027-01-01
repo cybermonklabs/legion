@@ -182,7 +182,7 @@ func (a guardedAnswer) String() string {
 	if a.tree == nil {
 		return fmt.Sprintf("the refusal %q, unguarded removals %v", a.refusal, a.removed)
 	}
-	tree, _ := a.tree.JSON()
+	tree, _ := wholeTree(a.tree)
 	return fmt.Sprintf("unguarded blocks %v and the tree %s", a.unguarded, tree)
 }
 

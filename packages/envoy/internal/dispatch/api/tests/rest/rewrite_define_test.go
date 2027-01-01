@@ -1058,7 +1058,7 @@ func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 
 // A rewrite's ask.rewriting and ask.rewrite_failed notify nobody: each is stored with notify
 // false, the broker holds each quiet (events.Quiet), the outbox beside the server publishes each
-// on its issue's topics alone, which carry it to an open page and to no session as a card, and no
+// on its issue's topic alone, which carries it to an open page and to no session as a card, and no
 // session is sent either.
 func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	t.Parallel()
@@ -1068,6 +1068,9 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteFailed)
+	testwait.Eventually(t, "the outbox to publish the issue's events", func() bool {
+		return apitest.UnpublishedEvents(t, rig.Database, rig.Issue) == 0
+	})
 	rows, err := rig.Database.Pool.Query(context.Background(), `
 		select type, notify, payload, published_destinations from event_delivery
 		where type in ('ask.rewriting', 'ask.rewrite_failed') and payload->>'id' = $1 order by id`, id)
@@ -1090,11 +1093,9 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 		if err := json.Unmarshal(payload, &decoded); err != nil {
 			t.Fatal(err)
 		}
-		onIssueTopics := !slices.ContainsFunc(destinations, func(subject string) bool {
-			return !strings.HasPrefix(subject, "notifications.dispatch.issue.") || !strings.HasSuffix(subject, "."+eventType)
-		})
-		if notify || !onIssueTopics || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
-			t.Errorf("%s: notify %v, published to %q, quiet %v; want a quiet event published on its issue's topics alone",
+		onIssueTopic := slices.Equal(destinations, []string{contracts.DispatchIssueSubject("RWD", rig.Issue, eventType)})
+		if notify || !onIssueTopic || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
+			t.Errorf("%s: notify %v, published to %q, quiet %v; want a quiet event published on its issue's topic alone",
 				eventType, notify, destinations, events.Quiet(model.Event{Type: eventType, Payload: decoded}))
 		}
 		types = append(types, eventType)

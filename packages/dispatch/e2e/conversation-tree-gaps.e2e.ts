@@ -1,6 +1,7 @@
 /** @stack real the Conversation outline: a question the reader asked draws no answer field and
  *  never waits on the reader, a child issue with an empty tree keeps today's Conversation, the
- *  outline takes the full width, and "you are here" shows on the selected row in both themes */
+ *  outline takes the full width, "you are here" shows on the selected row in both themes, and
+ *  while that row is folded away the drawn rows above it carry a lighter mark */
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
@@ -217,3 +218,51 @@ test("tree-here-mark: the mark for 'you are here' stands out from the selected r
     expect(marked.ground, `${scheme}: the entry's ground marks it`).not.toBe(other.ground);
   }
 });
+
+for (const device of [
+  { name: "at 1440 px", touch: false, use: { viewport: { height: 900, width: 1440 } } },
+  {
+    name: "on a phone by touch",
+    touch: true,
+    use: { hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } },
+  },
+]) {
+  test.describe(device.name, () => {
+    test.use(device.use);
+
+    // SLOW(>=2s): one issue with a question under a post, a page load, a fold and an unfold.
+    test("tree-here-folded: the row where the conversation stands is named the current place, and while it is folded away the row above it carries a lighter mark", async ({
+      page,
+    }) => {
+      const key = await newIssue("See where the conversation stands");
+      const post = await comment(key, `dispatch://${key}`, "A store that keeps its order.");
+      const question = await ask(
+        key,
+        `dispatch://${key}/comment/${post}`,
+        "Which store keeps it?",
+        "session"
+      );
+      await comment(key, `dispatch://${key}`, "Another thought.");
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const tree = page.getByRole("tree", { name: "Conversation tree" });
+      const point = tree.locator('[aria-current="location"]');
+      const above = rowOf(page, `comment/${post}`);
+      const ring = above.locator("[data-tree-here-mark]");
+      const fold = above.locator("[data-fold-mark]");
+      await expect(point).toHaveCount(1);
+      await expect(point).toHaveAttribute("data-tree-row", `ask/${question}`);
+      await expect(ring, "the row above is unmarked while the point is drawn").toHaveCount(0);
+
+      await (device.touch ? fold.tap() : fold.click());
+      await expect(rowOf(page, `ask/${question}`)).toHaveCount(0);
+      await expect(point, "a row that is not the point is not named so").toHaveCount(0);
+      await expect(ring).toHaveCount(1);
+      await expect(ring, "the mark above is drawn").not.toHaveCSS("box-shadow", "none");
+      await expect(tree.locator("[data-tree-here-mark]")).toHaveCount(1);
+
+      await (device.touch ? fold.tap() : fold.click());
+      await expect(point).toHaveAttribute("data-tree-row", `ask/${question}`);
+      await expect(ring).toHaveCount(0);
+    });
+  });
+}

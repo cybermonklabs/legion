@@ -74,9 +74,7 @@ func (b *Bus) Run(ctx context.Context, receiver Receiver) error {
 	counts := clock.NewTicker(b.clock, dropCountPeriod, false)
 	defer counts.Stop()
 	for {
-		if err := r.applyOwnerFault(ctx); err != nil {
-			return err
-		}
+		r.applyOwnerFault(ctx)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -159,10 +157,7 @@ func (r *reception) handlers(ctx context.Context, kind Kind) (handle, dropped fu
 }
 
 func (b *Bus) decode(kind Kind, m envoybus.RoomMessage, into any) bool {
-	if b.faults.dropsReceived(kind) {
-		return false
-	}
-	if err := json.Unmarshal(m.Data, into); err != nil {
+	if err := b.faults.afterReceive(kind, json.Unmarshal(m.Data, into)); err != nil {
 		b.logger.Debug("dispatch: ignore a room bus message that does not parse", "kind", kind, "error", err)
 		return false
 	}

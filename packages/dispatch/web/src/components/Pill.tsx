@@ -1,3 +1,4 @@
+import type { ArtifactApproval } from "@legion/contracts";
 import {
   type HTMLAttributes,
   type ReactNode,
@@ -6,8 +7,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { ArtifactApproval } from "../api/types";
 import {
   approvalPill,
   pageHairBorder,

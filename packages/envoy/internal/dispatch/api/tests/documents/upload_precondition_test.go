@@ -271,13 +271,9 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 					if strings.Count(logged, "\n") != 1 {
 						t.Fatalf("the refusal logged %q, want one line", logged)
 					}
-					for _, want := range []string{"level=INFO", "artifact=" + owner.document, "caller_kind=user", "caller=bob"} {
-						if !strings.Contains(logged, want) {
-							t.Errorf("the refusal logged %q, want it to hold %s", logged, want)
-						}
-					}
-					if strings.Contains(logged, "notes-md") {
-						t.Errorf("the refusal logged %q, want the document by its id alone", logged)
+					want := fmt.Sprintf("level=INFO msg=%q artifact=%s caller_kind=user caller=bob\n", refusalLine, owner.document)
+					if _, line, _ := strings.Cut(logged, " "); line != want {
+						t.Errorf("the refusal logged %q, want after its time %q alone: the document by its id, and who sent it", logged, want)
 					}
 
 					taken := shape.send("alice", target, content, apitest.UploadBase(t, handler, owner.document))

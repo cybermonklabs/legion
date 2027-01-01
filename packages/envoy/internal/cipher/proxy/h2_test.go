@@ -759,9 +759,9 @@ func TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn(t *test
 	r.grants.refuseValues(requests.ErrGrantNotLive)
 	fake.AwaitArmedAt(t, "the watch of the carried call", read.Add(tenMinutes))
 	fake.Set(read.Add(tenMinutes))
-	testwait.Until(t, "the watch's check or values read at ten minutes, or its next arm", func() (int, bool) {
+	testwait.Until(t, "the watch's check or values read at ten minutes", func() (int, bool) {
 		checks := r.grants.checkReads(testGrantID)
-		return checks, checks >= 1 || r.grants.valueReads(testGrantID) >= 2 || armedAt(fake, read.Add(2*tenMinutes)) > 0
+		return checks, checks >= 1 || r.grants.valueReads(testGrantID) >= 2
 	})
 	if checks, reads := r.grants.checkReads(testGrantID), r.grants.valueReads(testGrantID); checks != 1 || reads != 1 {
 		t.Fatalf("at ten minutes the watch checked the grant %d times and AirlockValues ran %d times; want one check and the initial read alone", checks, reads)

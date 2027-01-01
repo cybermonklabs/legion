@@ -23,7 +23,7 @@ var undeliveredCommentQuery = `
 	       ),
 	       exists (
 	           select 1 from comment_deliveries d
-	           where d.comment_id = c.id and d.target = $2 and d.attempt <> all($3::int[]) and ` + saysPossiblyDeliveredSQL("d.error") + `
+	           where d.comment_id = c.id and d.target = $2 and d.attempt <> all($3::int[]) and ` + mayHaveReachedSQL("d") + `
 	       )
 	from comments c left join artifacts ar on ar.id = c.artifact_id
 	where c.id = $1`
@@ -37,7 +37,7 @@ var undeliveredMessageQuery = `
 	       ),
 	       exists (
 	           select 1 from message_deliveries d
-	           where d.message_id = m.id and d.attempt <> all($3::int[]) and ` + saysPossiblyDeliveredSQL("d.error") + `
+	           where d.message_id = m.id and d.attempt <> all($3::int[]) and ` + mayHaveReachedSQL("d") + `
 	       )
 	from messages m
 	where m.id = $1 and m.target = $2`
@@ -71,6 +71,10 @@ var undeliveredTriesQuery = `
 
 func saysPossiblyDeliveredSQL(text string) string {
 	return `coalesce(` + text + ` like '%` + rolesend.PossiblyDeliveredWords + `%', false)`
+}
+
+func mayHaveReachedSQL(row string) string {
+	return `(` + saysPossiblyDeliveredSQL(row+".error") + ` or coalesce(` + row + `.error_author ->> 'kind' = 'session', false))`
 }
 
 func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent undeliveredSend, owed bool, err error) {

@@ -298,14 +298,15 @@ func ResolveEventStore(args *EventStoreArgs) error {
 	return err
 }
 
-// ClusteredHubChartTransform is the transform of a hub without accounts.
+// ClusteredHubChartTransform is the transform of a hub without accounts in the namespace envoy.
 func ClusteredHubChartTransform(release string) pulumi.ResourceTransform {
-	return clusteredHubChartTransform(clusteredHubSettings{name: release})
+	return clusteredHubChartTransform(clusteredHubSettings{name: release, namespace: "envoy"})
 }
 
-// ClusteredHubChartTransformWithFile is the transform of a hub with accounts whose file is authConf.
+// ClusteredHubChartTransformWithFile is the transform of a hub with accounts in the namespace envoy whose
+// file is authConf.
 func ClusteredHubChartTransformWithFile(release, authConf string) pulumi.ResourceTransform {
-	return clusteredHubChartTransform(clusteredHubSettings{name: release, fileConfigMap: release + "-config-example", authConf: authConf})
+	return clusteredHubChartTransform(clusteredHubSettings{name: release, namespace: "envoy", fileConfigMap: release + "-config-example", authConf: authConf})
 }
 
 // ClusteredHubChartTransformOf is the transform of the hub that args describe.

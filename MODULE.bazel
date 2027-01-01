@@ -530,6 +530,21 @@ change_base(
     ],
 )
 
+# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
+# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+change_base(
+    name = "dispatch_ratchets_base",
+    archive = True,
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+        "lint/biome-limits/",
+        "packages/dispatch/",
+        "packages/proof-editor/",
+        "tools/moves/registry/",
+    ],
+)
+
 change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
@@ -669,7 +684,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_recipient_order_previous_source",
-    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+    commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
 )
 dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",

@@ -23,7 +23,6 @@ import (
 
 type (
 	TaskSlot         = report.TaskSlot
-	TaskChild        = report.TaskChild
 	TaskArchive      = report.TaskArchive
 	AttemptInput     = report.AttemptInput
 	AttemptLaunch    = report.AttemptLaunch
@@ -1869,7 +1868,7 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt, usePublishedScope bo
 	if slot.ClosedAt != nil {
 		return false
 	}
-	return fix.Previous == input.ID && fix.FixCheck != "" && fix.Report != nil &&
+	return w.reportedBefore(fix) == input && fix.FixCheck != "" && fix.Report != nil &&
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
 }
 
@@ -1884,6 +1883,32 @@ func (w *TaskWorkflow) testPassBeforeScopeSettlement(a *TaskAttempt) bool {
 	}
 	decision, serial, _ := w.testingDecision(a, launch.Placement, testedHead(a, launch.Placement), true)
 	return decision == report.TaskPass && serial >= a.CheckSerial
+}
+
+// reportedBefore returns the nearest attempt before a, of a's task, that has a report, or the first
+// attempt of another task on the way. It returns nil when no such attempt precedes a.
+func (w *TaskWorkflow) reportedBefore(a *TaskAttempt) *TaskAttempt {
+	for previous := range w.earlierAttempts(a) {
+		if previous.Report != nil || previous.TaskKey != a.TaskKey {
+			return previous
+		}
+	}
+	return nil
+}
+
+// earlierAttempts yields the attempts that a follows through Previous, nearest first. An import
+// can store attempts that name each other as their previous attempt, as it checks only that both
+// are attempts of one task, so the walk ends at an attempt it has already passed.
+func (w *TaskWorkflow) earlierAttempts(a *TaskAttempt) iter.Seq[*TaskAttempt] {
+	return func(yield func(*TaskAttempt) bool) {
+		passed := map[string]bool{a.ID: true}
+		for previous := w.Attempt(a.Previous); previous != nil && !passed[previous.ID]; previous = w.Attempt(previous.Previous) {
+			passed[previous.ID] = true
+			if !yield(previous) {
+				return
+			}
+		}
+	}
 }
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
@@ -2206,6 +2231,17 @@ func (w *TaskWorkflow) derive() {
 			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if a.Definition.Role != "merger" && !GeneratedMerger(a.TaskKey) {
+			continue
+		}
+		held := ""
+		if work := w.HeldWork(a); work != nil {
+			held = work.ID
+		}
+		a.HeldWork = &held
 	}
 }
 

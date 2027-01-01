@@ -36,6 +36,7 @@ type Ledger struct {
 	stepping        bool
 	staged          stagedWrites
 	events          []model.Event
+	committedAt     time.Time
 	afterPublish    []func()
 	live            map[string]*liveWrite
 	order           []string

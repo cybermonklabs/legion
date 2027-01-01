@@ -46,7 +46,7 @@ func (*Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration {
 
 func (*Client) orbitAckTimeoutForTest(timeout time.Duration) time.Duration { return timeout }
 
-func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
+func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, time.Time, error)) (StoredAck, time.Time, error) {
 	return acknowledged(future)
 }
 
@@ -152,9 +152,11 @@ type requeueHooks struct{}
 
 func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} }
 
-func (requeueHooks) faulted() bool { return false }
+func (requeueHooks) afterShortAckWait(short, _ time.Duration) time.Duration { return short }
 
-func (requeueHooks) held(context.Context) (held bool, err error) { return false, nil }
+func (requeueHooks) afterShortUpdate(_ context.Context, err error) error { return err }
+
+func (requeueHooks) aroundWait(_ context.Context, wait func() error) func() error { return wait }
 
 type pullTestHooks struct{}
 

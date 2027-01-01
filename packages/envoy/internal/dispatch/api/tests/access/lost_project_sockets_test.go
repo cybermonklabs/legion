@@ -12,8 +12,9 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -33,7 +34,7 @@ func TestAnOpenSocketClosesOnceItsWorkflowsTokenLostItsProject(t *testing.T) {
 func TestAnOpenSocketClosesOnceItsPersonsTokenLostOneOfTwoProjects(t *testing.T) {
 	t.Parallel()
 	holdOpenSocketsToALoss(t, projectLoss{
-		answer: personsToken(apitest.ListedPerson, ciphertoken.ProjectScopePerson),
+		answer: personsToken(apitest.ListedPerson, cipheroauth.ProjectScopePerson),
 		listed: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}, lost: []string{apitest.PrivateTestProject},
 	})
 }
