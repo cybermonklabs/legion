@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run on approval in a clean, detached build checkout at MAIN_BASE, with HEAD staged.
 
-Usage: python3 -I .github/scripts/train-medium-pr.py PR HEAD MAIN_BASE
+Usage: python3 -I .github/scripts/train-medium-pr.py [--reverse-dependents] PR HEAD MAIN_BASE
+With --reverse-dependents, the squash's selection also takes the medium tests of any package that Bazel's graph
+shows reading a changed file, as the train's batch on main asks.
 Standard output is one JSON record. Exit 0 means PASS, 1 means BLOCK, and 2 means
 UNKNOWN. Only BLOCK stops the squash; UNKNOWN is not a block. A label that fails on
 the squash is never PASS, because a failure that main already has can hide a test
@@ -420,7 +422,7 @@ def compare_main(runner, base, work, labels, pending):
                               'hide a test that the pull request changed, so the label cannot pass')
 
 
-def examine(record, work):
+def examine(record, work, reverse_dependents=False):
     base, head = record['main_base'], record['head']
     require_clean_checkout(base)
     branch = subprocess.run(['git', 'symbolic-ref', '-q', 'HEAD'], capture_output=True)
@@ -433,7 +435,8 @@ def examine(record, work):
     git('worktree', 'add', '--quiet', '--detach', str(checkout), record['squash_commit'])
     try:
         output = work / 'squash'
-        run = BazelRun(runner, base, '--record', output, (), cwd=checkout)
+        flags = ('--reverse-dependents',) if reverse_dependents else ()
+        run = BazelRun(runner, base, '--record', output, flags, cwd=checkout)
         labels = record['selected_labels'] = read_labels(output / 'labels')
         record['unsupported_labels'] = (output / 'skipped').read_text().splitlines()
         if not labels:
@@ -485,6 +488,8 @@ def examine(record, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reverse-dependents', action='store_true',
+                        help='also select the medium tests of any package that reads a changed file')
     parser.add_argument('pr', type=int)
     parser.add_argument('head')
     parser.add_argument('main_base')
@@ -495,7 +500,7 @@ def main():
         if args.pr < 1 or not all(SHA.fullmatch(commit) for commit in (args.head, args.main_base)):
             raise ValueError('expected a positive pull request number and full head and main commit IDs')
         with tempfile.TemporaryDirectory(prefix='train-medium-pr.', dir=os.environ.get('RUNNER_TEMP')) as temp:
-            verdict, reason = examine(record, Path(temp))
+            verdict, reason = examine(record, Path(temp), args.reverse_dependents)
     except (*INVALID_EVIDENCE, subprocess.SubprocessError) as error:
         verdict, reason = 'UNKNOWN', str(error)
     print(json.dumps(record | dict(verdict=verdict, reason=reason), sort_keys=True))

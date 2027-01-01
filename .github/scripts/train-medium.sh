@@ -2,8 +2,9 @@
 set -euo pipefail
 
 if [[ ! ${1-} =~ ^[0-9a-f]{40}$ ]] ||
-  ! { [[ $# == 1 ]] || [[ $# == 3 && $2 == --record ]] || [[ $# -ge 4 && $2 == --replay ]]; }; then
-  printf 'Usage: %s BASE_SHA [--record DIR | --replay DIR LABEL...]\n' "$0" >&2
+  ! { [[ $# == 1 ]] || [[ $# == 3 && $2 == --record ]] || [[ $# == 4 && $2 == --record && $4 == --reverse-dependents ]] ||
+    [[ $# -ge 4 && $2 == --replay ]]; }; then
+  printf 'Usage: %s BASE_SHA [--record DIR [--reverse-dependents] | --replay DIR LABEL...]\n' "$0" >&2
   exit 2
 fi
 base=$1
@@ -54,7 +55,11 @@ if [[ $mode == --replay ]]; then
   printf '%s\n' "${@:4}" > "$work/labels"
 else
   code=0
-  BAZEL="$bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" "$base" "$head" medium \
+  selection=(medium)
+  if [[ $mode == --record && ${4-} == --reverse-dependents ]]; then
+    selection+=(--reverse-dependents)
+  fi
+  BAZEL="$bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" "$base" "$head" "${selection[@]}" \
     > "$work/labels" 2> "$work/selector.log" || code=$?
   cat "$work/selector.log" >&2
   sed -n 's/^Not run in train pod: //p' "$work/selector.log" > "$work/skipped"
