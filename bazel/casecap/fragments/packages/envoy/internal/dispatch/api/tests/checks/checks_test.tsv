@@ -220,8 +220,6 @@
 ["TestArchitectureSourceRePutRefusesAMissingBranch"]	300
 ["TestArchitectureSourceRePutReprojectsAnIdenticalTree"]	300
 ["TestArchitectureSourceRePutRevalidatesBeforeWriting"]	300
-["TestArchitectureSourceSingularReadForOlderClients"]	300
-["TestArchitectureSourceSingularSyncForOlderClients"]	300
 ["TestArchitectureSourceSyncRoute"]	300
 ["TestArchitectureSourceWithoutAppKeyAnswers409"]	300
 ["TestArchitectureSourcesListAddAndChangeBranch"]	300

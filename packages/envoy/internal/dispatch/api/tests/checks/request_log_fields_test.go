@@ -30,7 +30,6 @@ const (
 //
 //nolint:paralleltest // it swaps the default logger (CaptureDebugLog).
 func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T) {
-	const unreadDefaultRepository = "dispatch: read a project's default repository from GitHub"
 	snippet := apitest.SnippetTarget(failedReadRepo, apitest.SnippetCommit, "main.go", 1, 1)
 	for _, row := range []struct {
 		name, logs   string
@@ -53,17 +52,13 @@ func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T
 			linkAnExpiredGitHubToken, failGitHub(tokenRoute, http.StatusServiceUnavailable),
 			http.MethodGet, snippet, nil,
 			http.StatusOK, `"lines":["line 1"]`},
-		{"a project's default repository on /api/v1", unreadDefaultRepository,
-			createBareProject, failGitHub(repositoryRoute, http.StatusInternalServerError),
-			http.MethodPut, "/api/v1/projects/BARE/default-repository", map[string]any{"repo": failedReadRepo},
-			http.StatusOK, `"repo":"` + failedReadRepo + `"`},
-		{"a project's default repository on /api/v2", unreadDefaultRepository,
+		{"a project's default repository", "dispatch: read a project's default repository from GitHub",
 			createBareProject, failGitHub(repositoryRoute, http.StatusInternalServerError),
 			http.MethodPatch, "/api/v2/projects/BARE", map[string]any{"default_repository": failedReadRepo},
 			http.StatusOK, `"default_repository":"` + failedReadRepo + `"`},
 		{"the default branch that the CI checks map is read at", "dispatch: read no default branch for the CI checks map",
 			addArchitectureSource, failGitHub(repositoryRoute, http.StatusServiceUnavailable),
-			http.MethodPost, apitest.SourceSyncPath("LOGR", failedReadRepo), nil,
+			http.MethodPost, apitest.SourcesSyncPath("LOGR"), apitest.SyncOf(failedReadRepo),
 			http.StatusOK, `"last_commit":"` + apitest.ShaArch + `"`},
 		{"the pull requests of a recorded result's commit", "dispatch: GitHub named no pull request for a recorded result's commit",
 			writeVerification, failGitHub(commitPullsRoute, http.StatusInternalServerError),

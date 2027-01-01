@@ -1,0 +1,25 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves eleven old routes of a project's settings and architecture sources. Each
+  answers `410 API_V1_ENDED`.
+  `PATCH /api/v2/projects/{key}` writes `default_assignee`, `default_repository` and
+  `proven_sessions`, in place of `PUT /api/v1/projects/{key}/default-assignee`,
+  `PUT /api/v1/projects/{key}/default-repository`, and `PUT` and
+  `DELETE /api/v1/projects/{key}/proven-sessions`.
+  `PUT` and `DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}` have the same path
+  under `/api/v2`.
+  `GET /api/v2/projects/{key}/architecture-sources` lists the sources of one project, in place of
+  `GET /api/v1/projects/{key}/architecture-source` and `GET /api/v1/settings/architecture-sources`; no
+  route lists those of every project.
+  `POST /api/v2/projects/{key}/architecture-syncs` imports every source of a project, or the ones its
+  `repos` names, in place of `POST /api/v1/projects/{key}/architecture-source/sync`,
+  `POST /api/v1/projects/{key}/architecture-sources/sync` and
+  `POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`. Where GitHub refuses a
+  source, it answers 200 with the reason in that source's `last_error`, and not `409 SOURCE_ACCESS`.
+  A `dispatch config set` or `unset` of these settings and a `dispatch architecture-sync` from an
+  earlier release still call the old routes and get `410 API_V1_ENDED`, so update the `dispatch`
+  command before the server. A Settings page that was open before the update calls the old paths too,
+  so reload it.
+time: 2026-12-31T10:45:00Z
+custom:
+  Issue: INFRA-10470

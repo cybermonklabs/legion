@@ -45,7 +45,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
 	{name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)", ready: readyRoleHolders},
-	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee},
+	{name: "the project default assignee route", route: "PATCH /api/v2/projects/{key} of default_assignee (patchProjectV2)", ready: readyProjectDefaultAssignee},
 	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps},
 	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn},
 	{name: "the project proven sessions off route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOff},
@@ -383,8 +383,8 @@ func readyProjectDefaultAssignee(t *testing.T, base testserver.RouteFixture) api
 	fixture := base.Issue(t, "Default assignee")
 	write := fixture.RouteWrite(t, "the project's default assignee",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/default-assignee",
-				map[string]any{"assignee": "alice"}, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/LOCK",
+				map[string]any{"default_assignee": "alice"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {

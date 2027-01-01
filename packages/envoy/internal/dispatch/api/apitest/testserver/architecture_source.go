@@ -33,7 +33,7 @@ type ArchitectureSourceWrite struct {
 	core.WriteRecipientFieldsForTest
 }
 
-type architectureSyncWrite struct {
+type ArchitectureSyncWrite struct {
 	core.Page[apitest.ArchitectureSourceResponse]
 	core.WriteRecipientFieldsForTest
 }
@@ -49,11 +49,11 @@ func PutSource(t *testing.T, handler http.Handler, project, repo, branch string)
 
 func SyncSource(t *testing.T, handler http.Handler, project, repo string) apitest.ArchitectureSourceResponse {
 	t.Helper()
-	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", map[string]any{"repos": []string{repo}}, "alice")
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath(project), apitest.SyncOf(repo), "alice")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s source %s: status=%d body=%s", project, repo, synced.Code, synced.Body.String())
 	}
-	sources := apitest.DecodeStrict[architectureSyncWrite](t, synced).Items
+	sources := apitest.DecodeStrict[ArchitectureSyncWrite](t, synced).Items
 	if len(sources) != 1 {
 		t.Fatalf("sync %s source %s answered %q, want that source alone", project, repo, apitest.SourceStrings(sources))
 	}

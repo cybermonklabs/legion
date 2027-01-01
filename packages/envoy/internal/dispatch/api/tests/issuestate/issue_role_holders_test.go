@@ -408,7 +408,7 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	issue := testserver.CreateAdviceIssue(t, rig.Handler, apitest.BrokerTestProject, "Role holders on a proven project", nil).Key
 	daemon := core.LegionDaemonSessionOfForTest(issue)
 	path := "/api/v1/issues/" + issue + "/role-holders"
-	provenSessions := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
+	project := "/api/v2/projects/" + apitest.BrokerTestProject
 	published := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "tester", Session: "ses-tester"}}
 	next := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-reviewer"}}
 	shared := func(holders []issues.IssueRoleHolderForTest) *httptest.ResponseRecorder {
@@ -421,7 +421,7 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 		}
 	}
 	apitest.RequireTaken(t, "the shared token's publication before the setting is on", shared(published), http.StatusOK)
-	apitest.RequireTaken(t, "a person turns the proven-sessions setting on", rig.AsPerson(t, http.MethodPut, provenSessions, map[string]any{}), http.StatusOK)
+	apitest.RequireTaken(t, "a person turns the proven-sessions setting on", rig.AsPerson(t, http.MethodPatch, project, map[string]any{"proven_sessions": true}), http.StatusOK)
 
 	refused := shared(next)
 	if code, message := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != "ROLE_HOLDER_NOT_PROVEN" {
@@ -452,7 +452,7 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	}
 	requireHolders("after the publication on a broker token that proves ses-tester", next)
 
-	apitest.RequireTaken(t, "a person turns the proven-sessions setting off", rig.AsPerson(t, http.MethodDelete, provenSessions, nil), http.StatusOK)
+	apitest.RequireTaken(t, "a person turns the proven-sessions setting off", rig.AsPerson(t, http.MethodPatch, project, map[string]any{"proven_sessions": false}), http.StatusOK)
 	apitest.RequireTaken(t, "the shared token's publication with the setting off", shared(published), http.StatusOK)
 	requireHolders("after the shared token's publication with the setting off", published)
 }

@@ -200,11 +200,12 @@ func (p sightPlanter) plantSettings() {
 		{"/api/v2/projects/" + apitest.SightHidden + "/architecture-sources/" + repo, map[string]any{"branch": "main"}},
 		{"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo, map[string]any{"branch": "main"}},
 		{hidden + "/legion/daemon", map[string]any{"state_url": daemon}},
-		{hidden + "/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}},
 		{"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}},
 	} {
 		apitest.RequireTaken(t, "write "+setting.path, apitest.DispatchRequest(t, tour.Handler, http.MethodPut, setting.path, setting.body, "alice"), http.StatusOK)
 	}
+	apitest.RequireTaken(t, "name HIDDEN's default assignee", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+apitest.SightHidden,
+		map[string]any{"default_assignee": "planted55guest@example.com"}, "alice"), http.StatusOK)
 	apitest.SeedExec(t, tour.Database, "name HIDDEN's controller", `insert into project_controllers
 		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
 		apitest.SightHidden, apitest.SightHiddenSession)

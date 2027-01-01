@@ -309,9 +309,6 @@ func scanOneSource(row pgx.Row, name string, extra ...any) (model.ArchitectureSo
 	return source, nil
 }
 
-// resolve finds the installation that reads the source's repository and mints its token. importErr is
-// a failure of the source's name or of GitHub, which the source's row records, and err one of the
-// database, which it does not.
 func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, importErr, err error) {
 	owner, name, importErr = refs.SplitGitHubRepo(source.Repo)
 	if importErr != nil {
@@ -417,7 +414,6 @@ func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.Archi
 	return updated, errSourceMoved
 }
 
-// heldComponentsError names each component id of a source's notes that another source holds.
 type heldComponentsError struct{ error }
 
 func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource, repos map[int64]string, parsed notes.Model) error {
@@ -783,10 +779,6 @@ func AccessWords(err error) string {
 		return "the branch does not exist"
 	}
 	return ""
-}
-
-func IsAccessFailure(err error) bool {
-	return AccessWords(err) != ""
 }
 
 func snapshotFiles(files map[string][]byte) map[string]string {

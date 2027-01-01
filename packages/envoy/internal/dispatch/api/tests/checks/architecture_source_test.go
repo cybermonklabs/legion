@@ -41,11 +41,11 @@ const (
 
 func syncSources(t *testing.T, handler http.Handler, project string) []apitest.ArchitectureSourceResponse {
 	t.Helper()
-	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/sync", nil, "alice")
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath(project), nil, "alice")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s sources: status=%d body=%s", project, synced.Code, synced.Body.String())
 	}
-	return apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, synced)
+	return apitest.DecodeStrict[testserver.ArchitectureSyncWrite](t, synced).Items
 }
 
 func sourceID(t *testing.T, database *store.Store, project, repo string) int64 {
@@ -123,16 +123,10 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("CORE sources = %q, want %q", got, want)
 	}
-	settings := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/architecture-sources", nil, "alice")
-	if settings.Code != http.StatusOK {
-		t.Fatalf("list every source: status=%d body=%s", settings.Code, settings.Body.String())
-	}
-	if got, want := apitest.SourceStrings(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, settings)), []string{
+	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "APP")), []string{
 		"APP acme/infra@main enabled=true commit=- error=- components=0",
-		"CORE legion/arch@main enabled=true commit=- error=- components=0",
-		"CORE acme/infra@main enabled=true commit=- error=- components=0",
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("every source = %q, want %q", got, want)
+		t.Fatalf("APP sources = %q, want %q", got, want)
 	}
 
 	if got, want := apitest.SourceStrings(syncSources(t, handler, "CORE")), []string{
@@ -182,10 +176,8 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 		}
 	}
 	requireSourceEvent(t, database, "settings.architecture_source.updated-writer.json", listedSource(t, handler, "CORE", "architecture-sources", "acme/infra"), false)
-	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "alice")
-	apitest.RequireTaken(t, "sync CORE's sources", synced, http.StatusOK)
-	if sources := apitest.DecodeStrict[[]model.ArchitectureSource](t, synced); len(sources) != 2 {
-		t.Fatalf("the sync answered the sources %+v, want CORE's two", sources)
+	if sources := syncSources(t, handler, "CORE"); len(sources) != 2 {
+		t.Fatalf("the sync answered the sources %q, want CORE's two", apitest.SourceStrings(sources))
 	}
 	issue := apitest.CreateComponentIssue(t, handler, "Both sources", nil, map[string]any{"mode": "explicit", "ids": []string{"api", "deploy"}})
 
@@ -293,24 +285,24 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 		t.Fatalf("source authors = %q (err %v)", authors, err)
 	}
 
-	for _, target := range []string{"/api/v1/settings/architecture-sources", "/api/v1/projects/CORE/architecture-sources"} {
-		listed := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
-		if listed.Code != http.StatusOK || len(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, listed)) != 2 {
-			t.Fatalf("agent GET %s: status=%d body=%s", target, listed.Code, listed.Body.String())
-		}
+	listed := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture-sources", nil, "agent-token")
+	if listed.Code != http.StatusOK || len(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, listed)) != 2 {
+		t.Fatalf("agent list of CORE's sources: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	one := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "agent-token")
+	one := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), apitest.SyncOf("legion/arch"), "agent-token")
 	if one.Code != http.StatusOK {
 		t.Fatalf("agent sync legion/arch: status=%d body=%s", one.Code, one.Body.String())
 	}
-	if got, want := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, one).String(), "CORE legion/arch@main enabled=true commit="+apitest.ShaArch+" error=- components=2"; got != want {
-		t.Fatalf("agent synced legion/arch = %s, want %s", got, want)
+	if got, want := apitest.SourceStrings(apitest.DecodeStrict[testserver.ArchitectureSyncWrite](t, one).Items), []string{
+		"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("agent synced legion/arch = %q, want %q", got, want)
 	}
-	every := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "agent-token")
+	every := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), nil, "agent-token")
 	if every.Code != http.StatusOK {
 		t.Fatalf("agent sync every source: status=%d body=%s", every.Code, every.Body.String())
 	}
-	if got, want := apitest.SourceStrings(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, every)), []string{
+	if got, want := apitest.SourceStrings(apitest.DecodeStrict[testserver.ArchitectureSyncWrite](t, every).Items), []string{
 		"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
 		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
 	}; !reflect.DeepEqual(got, want) {
@@ -403,11 +395,14 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 			}
 		})
 	}
-	for _, request := range []struct{ method, target string }{
-		{http.MethodDelete, apitest.SourcePath("CORE", "leg!on/arch")},
-		{http.MethodPost, apitest.SourceSyncPath("CORE", "leg!on/arch")},
+	for _, request := range []struct {
+		method, target string
+		body           any
+	}{
+		{http.MethodDelete, apitest.SourcePath("CORE", "leg!on/arch"), nil},
+		{http.MethodPost, apitest.SourcesSyncPath("CORE"), apitest.SyncOf("leg!on/arch")},
 	} {
-		response := apitest.DispatchRequest(t, handler, request.method, request.target, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, request.method, request.target, request.body, "alice")
 		if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "SOURCE_INPUT" {
 			t.Fatalf("%s %s: status=%d body=%s", request.method, request.target, response.Code, response.Body.String())
 		}
@@ -573,12 +568,9 @@ func TestTheSyncRouteRecordsARefusalOfTheNotesUnderTheServersBuild(t *testing.T)
 	}
 }
 
-// A sync of one source imports that source alone, sent to /api/v1's one-source route (which
-// `dispatch architecture-sync --repo` calls) or to POST /api/v2/projects/{key}/architecture-syncs
-// with that repository alone in repos. A happy import answers the updated row. A rejected model, or
-// a read that GitHub fails, still answers 200 with the reason on the row, because the HTTP call
-// itself succeeded and the previous projection stays up. A missing branch is 409 on the /api/v1
-// route alone: TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow holds /api/v2's answer.
+// A sync that names one repository in repos imports that source alone. A happy import answers the
+// updated row. A rejected model, a read that GitHub fails or a missing branch still answers 200 with
+// the reason on the row, because the HTTP call itself succeeded and the previous projection stays up.
 func TestArchitectureSourceSyncRoute(t *testing.T) {
 	t.Parallel()
 	fake := apitest.TwoSourceFake()
@@ -587,7 +579,7 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	arch := fake.Repos["legion/arch"]
 	arch.Commit = apitest.ShaOne
 
-	if missing := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "agent-token"); missing.Code != http.StatusNotFound ||
+	if missing := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), apitest.SyncOf("legion/arch"), "agent-token"); missing.Code != http.StatusNotFound ||
 		apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "SOURCE_NOT_FOUND" {
 		t.Fatalf("sync without a source: status=%d body=%s", missing.Code, missing.Body.String())
 	}
@@ -597,16 +589,24 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("head reads of the saves = %q, want %q", fake.HeadReads, want)
 	}
 	fake.HeadReads = nil
-	if other := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "other/repo"), nil, "alice"); other.Code != http.StatusNotFound ||
+	if other := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), apitest.SyncOf("other/repo"), "alice"); other.Code != http.StatusNotFound ||
 		apitest.DecodeBody[apitest.RefusalAnswer](t, other).Code != "SOURCE_NOT_FOUND" {
 		t.Fatalf("sync of a repository that is not a source: status=%d body=%s", other.Code, other.Body.String())
 	}
 
-	synced := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "agent-token")
+	alone := func(answer *httptest.ResponseRecorder) apitest.ArchitectureSourceResponse {
+		t.Helper()
+		sources := apitest.DecodeStrict[testserver.ArchitectureSyncWrite](t, answer).Items
+		if len(sources) != 1 {
+			t.Fatalf("the one-source sync answered %q, want that source alone", apitest.SourceStrings(sources))
+		}
+		return sources[0]
+	}
+	synced := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), apitest.SyncOf("legion/arch"), "agent-token")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync: status=%d body=%s", synced.Code, synced.Body.String())
 	}
-	if got := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, synced); got.String() != "CORE legion/arch@main enabled=true commit="+apitest.ShaOne+" error=- components=2" || got.LastSyncAt == nil {
+	if got := alone(synced); got.String() != "CORE legion/arch@main enabled=true commit="+apitest.ShaOne+" error=- components=2" || got.LastSyncAt == nil {
 		t.Fatalf("sync response: %s (last_sync_at %v)", got, got.LastSyncAt)
 	}
 	components := func() string {
@@ -652,25 +652,25 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 
 	arch.TreeStatus = http.StatusInternalServerError
 	syncUnderAKey := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "sync-while-github-fails")
+		return apitest.KeyedRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), apitest.SyncOf("legion/arch"), "alice", "sync-while-github-fails")
 	}
 	unread := syncUnderAKey()
 	if unread.Code != http.StatusOK {
 		t.Fatalf("sync while GitHub fails: status=%d body=%s", unread.Code, unread.Body.String())
 	}
-	failed := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, unread)
+	failed := alone(unread)
 	if failed.LastError == nil || !strings.Contains(*failed.LastError, "status 500") || failed.LastCommit == nil || *failed.LastCommit != apitest.ShaOne {
 		t.Fatalf("sync while GitHub fails: %s; want GitHub's failure on the row", failed)
 	}
 	arch.TreeStatus = 0
-	if again := syncUnderAKey(); again.Code != http.StatusOK || !apitest.Replayed(again) || apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, again).String() != failed.String() {
+	if again := syncUnderAKey(); again.Code != http.StatusOK || !apitest.Replayed(again) || alone(again).String() != failed.String() {
 		t.Fatalf("the same sync sent again under its key: status=%d replayed=%t body=%s; want %s replayed", again.Code, apitest.Replayed(again), again.Body.String(), failed)
 	}
 
 	arch.BranchMissing = true
-	blocked := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice")
-	if blocked.Code != http.StatusConflict || apitest.DecodeBody[apitest.RefusalAnswer](t, blocked).Code != "SOURCE_ACCESS" {
-		t.Fatalf("missing branch: status=%d body=%s", blocked.Code, blocked.Body.String())
+	if got, want := testserver.SyncSource(t, handler, "CORE", "legion/arch").String(),
+		"CORE legion/arch@main enabled=true commit="+apitest.ShaOne+" error=the branch does not exist: main on legion/arch components=2"; got != want {
+		t.Fatalf("missing branch: %s, want %s", got, want)
 	}
 
 	for _, read := range fake.HeadReads {
@@ -720,15 +720,15 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 	}
 
 	holding.Store(true)
-	target := apitest.SourceSyncPath("CORE", "legion/arch")
-	keyed := asPerson(http.MethodPost, target, nil)
+	target, body := apitest.SourcesSyncPath("CORE"), apitest.SyncOf("legion/arch")
+	keyed := asPerson(http.MethodPost, target, body)
 	keyed.Header.Set(contracts.IdempotencyKeyHeader, "shared-import")
 	first := apitest.StartResultRequest(handler, keyed)
 	testwait.Receive(t, "the first caller's import to read GitHub", asked)
 	goroutines, second := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		goroutines <- goroutinetest.ID()
-		second <- apitest.AgentRequest(t, handler, http.MethodPost, target, nil, "agent-token")
+		second <- apitest.AgentRequest(t, handler, http.MethodPost, target, body, "agent-token")
 	}()
 	joining := testwait.Receive(t, "the second caller's goroutine to start", goroutines)
 	apitest.AwaitParked(t, "the second caller's goroutine", joining, "select", "architecture.(*Importer).syncAfter", func() string {
@@ -753,8 +753,10 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 	testwait.Receive(t, "the first caller's answer", first)
 	if answer.Code != http.StatusOK {
 		t.Errorf("the second caller, whose credential stands: status=%d body=%s, want 200", answer.Code, answer.Body)
-	} else if got, want := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, answer).String(), "CORE legion/arch@main enabled=true commit="+apitest.ShaArch+" error=- components=2"; got != want {
-		t.Errorf("the second caller was answered %s, want %s", got, want)
+	} else if got, want := apitest.SourceStrings(apitest.DecodeStrict[testserver.ArchitectureSyncWrite](t, answer).Items), []string{
+		"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the second caller was answered %q, want %q", got, want)
 	}
 	var stored string
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -777,24 +779,22 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 
 func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	t.Parallel()
-	const v2 = "/api/v2/projects/CORE/architecture-syncs"
 	both := []string{"legion/arch", "acme/infra"}
-	for _, route := range []struct {
-		name, target string
-		body         any
-		imports      []string
+	for _, sync := range []struct {
+		name    string
+		body    any
+		imports []string
 	}{
-		{"one source", apitest.SourceSyncPath("CORE", "acme/infra"), nil, []string{"acme/infra"}},
-		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil, both},
-		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil, both},
-		{"every source at v2", v2, map[string]any{}, both},
-		{"named sources at v2", v2, map[string]any{"repos": both}, both},
+		{"one source", apitest.SyncOf("acme/infra"), []string{"acme/infra"}},
+		{"every source with no body", nil, both},
+		{"every source", map[string]any{}, both},
+		{"named sources", apitest.SyncOf(both...), both},
 	} {
 		for _, commit := range []struct{ name, wrote string }{
 			{"of the installation", `select installation_id = 77 from architecture_sources where repo = 'acme/infra'`},
 			{"of the import", `select exists (select from components where id = 'deploy')`},
 		} {
-			t.Run(route.name+", the commit "+commit.name, func(t *testing.T) {
+			t.Run(sync.name+", the commit "+commit.name, func(t *testing.T) {
 				t.Parallel()
 				handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
 				apitest.CreateTestProject(t, handler, "CORE")
@@ -802,7 +802,7 @@ func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 				testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
 				apitest.SeedExec(t, database, "installations that GitHub has replaced", `update architecture_sources set installation_id = 1`)
 				send := func(ctx context.Context) *httptest.ResponseRecorder {
-					request := apitest.NewDispatchRequest(t, http.MethodPost, route.target, route.body, "alice").WithContext(ctx)
+					request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.SourcesSyncPath("CORE"), sync.body, "alice").WithContext(ctx)
 					request.Header.Set(contracts.IdempotencyKeyHeader, "sync-after-a-failed-commit")
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
@@ -840,7 +840,7 @@ func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 					"CORE legion/arch@main enabled=true commit=- error=- components=0",
 					"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
 				}
-				if len(route.imports) == 2 {
+				if len(sync.imports) == 2 {
 					want[0] = "CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2"
 				}
 				if got := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")); !reflect.DeepEqual(got, want) {
@@ -855,8 +855,8 @@ func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the events of the imports: %v", err)
 				}
-				synced := make([]string, len(route.imports))
-				for index, repo := range route.imports {
+				synced := make([]string, len(sync.imports))
+				for index, repo := range sync.imports {
 					synced[index] = "architecture.synced " + repo
 				}
 				if !reflect.DeepEqual(events, synced) {
@@ -874,10 +874,10 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
-	for _, target := range []string{"/api/v1/projects/CORE/architecture-sources/sync", "/api/v1/projects/NOPE/architecture-sources/sync"} {
-		missing := apitest.DispatchRequest(t, handler, http.MethodPost, target, nil, "alice")
-		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "SOURCE_NOT_FOUND" {
-			t.Fatalf("POST %s without a source: status=%d body=%s", target, missing.Code, missing.Body.String())
+	for project, code := range map[string]string{"CORE": "SOURCE_NOT_FOUND", "NOPE": "PROJECT_NOT_FOUND"} {
+		missing := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath(project), nil, "alice")
+		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != code {
+			t.Fatalf("sync %s without a source: status=%d body=%s, want 404 %s", project, missing.Code, missing.Body.String(), code)
 		}
 	}
 
@@ -918,10 +918,7 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 				failing.Files = map[string]string{"broken.md": "---\ntitle: Broken\nparent: nowhere\n---\nBroken.\n"}
 			}
 			fake.HeadReads = nil
-			synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "alice")
-			if synced.Code != http.StatusOK {
-				t.Fatalf("sync every source: status=%d body=%s", synced.Code, synced.Body.String())
-			}
+			rows := syncSources(t, handler, "CORE")
 			if want := []string{"legion/arch@main", "acme/infra@main"}; !reflect.DeepEqual(fake.HeadReads, want) {
 				t.Fatalf("head reads = %q, want both sources attempted: %q", fake.HeadReads, want)
 			}
@@ -931,7 +928,6 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 			} else {
 				want[1] = tc.want
 			}
-			rows := apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, synced)
 			if got := apitest.SourceStrings(rows); !reflect.DeepEqual(got, want) {
 				t.Fatalf("sync every source = %q, want %q", got, want)
 			}
@@ -986,8 +982,8 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 	}
 }
 
-// A source's access refusal, on a put and on a sync, answers 409 SOURCE_ACCESS, and its one log
-// line names the code, the route that met the refusal and one site in the handler's file.
+// A source's access refusal answers 409 SOURCE_ACCESS, and its one log line names the code, the
+// route that met the refusal and one site in the handler's file.
 func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 	t.Parallel()
 	fake := &apitest.FakeGitHubApp{
@@ -1001,40 +997,23 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
 	fake.Repos["legion/arch"].BranchMissing = true
-	sites := map[string]string{}
-	for _, refused := range []struct {
-		name, operation string
-		response        *httptest.ResponseRecorder
-	}{
-		{"a put", `operation="PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}"`,
-			apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")},
-		{"a sync", `operation="POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"`,
-			apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice")},
-	} {
-		if code, _ := testserver.RefusalOf(t, refused.response); refused.response.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
-			t.Errorf("%s on a missing branch answered %d %s, want 409 SOURCE_ACCESS", refused.name, refused.response.Code, refused.response.Body.String())
-		}
-		var lines []string
-		for _, entry := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(entry, "access check") && strings.Contains(entry, refused.operation) {
-				lines = append(lines, entry)
-			}
-		}
-		if len(lines) != 1 {
-			t.Errorf("%s: %d access-check log lines name %s, want one:\n%s", refused.name, len(lines), refused.operation, logged.String())
-			continue
-		}
-		line := lines[0]
-		if !strings.Contains(line, " code=SOURCE_ACCESS ") || strings.Count(line, " site=") != 1 ||
-			!strings.Contains(line, "architecture_source.go:") {
-			t.Errorf("%s: the access-check log line names no code=SOURCE_ACCESS or not one site in the handler's file: %s", refused.name, line)
-			continue
-		}
-		site, _, _ := strings.Cut(line[strings.Index(line, " site=")+len(" site="):], " ")
-		sites[refused.name] = site
+	refused := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
+		t.Errorf("a put on a missing branch answered %d %s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
 	}
-	if sites["a put"] == sites["a sync"] {
-		t.Errorf("the put and the sync log the same site %q, not each its handler's", sites["a put"])
+	const operation = `operation="PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}"`
+	var lines []string
+	for _, entry := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(entry, "access check") && strings.Contains(entry, operation) {
+			lines = append(lines, entry)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("%d access-check log lines name %s, want one:\n%s", len(lines), operation, logged.String())
+	}
+	if line := lines[0]; !strings.Contains(line, " code=SOURCE_ACCESS ") || strings.Count(line, " site=") != 1 ||
+		!strings.Contains(line, "architecture_source.go:") {
+		t.Errorf("the access-check log line names no code=SOURCE_ACCESS or not one site in the handler's file: %s", line)
 	}
 }
 
@@ -1047,33 +1026,29 @@ func TestASyncShowsNoAgentOfAHiddenProject(t *testing.T) {
 		map[string]string{"branch": "main"}, "alice"), http.StatusOK)
 	apitest.SeedExec(t, database, "HIDDEN's agent added it", `update architecture_sources
 		set created_by = '{"kind":"session","id":"session-of-hidden","project":"HIDDEN","origin":{"session_title":"At work in HIDDEN"}}'`)
-	const v2 = "/api/v2/projects/CORE/architecture-syncs"
 	syncs := []struct {
-		name, target string
-		body         any
+		name string
+		body any
 	}{
-		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil},
-		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil},
-		{"one source", apitest.SourceSyncPath("CORE", "legion/arch"), nil},
-		{"every source at v2", v2, map[string]any{}},
-		{"a named source at v2", v2, map[string]any{"repos": []string{"legion/arch"}}},
+		{"every source", map[string]any{}},
+		{"a named source", apitest.SyncOf("legion/arch")},
 	}
-	names := func(name, target string, body any) bool {
+	names := func(name string, body any) bool {
 		t.Helper()
-		synced := apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
+		synced := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), body, "alice")
 		if synced.Code != http.StatusOK || !strings.Contains(synced.Body.String(), "legion/arch") {
 			t.Fatalf("a sync of %s: %d %s", name, synced.Code, synced.Body.String())
 		}
 		return strings.Contains(synced.Body.String(), "At work in HIDDEN") || strings.Contains(synced.Body.String(), "session-of-hidden")
 	}
 	for _, sync := range syncs {
-		if !names(sync.name, sync.target, sync.body) {
+		if !names(sync.name, sync.body) {
 			t.Errorf("a sync of %s hides who added it while every project is public", sync.name)
 		}
 	}
 	apitest.SeedExec(t, database, "HIDDEN is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private' where key = 'HIDDEN'`)
 	for _, sync := range syncs {
-		if names(sync.name, sync.target, sync.body) {
+		if names(sync.name, sync.body) {
 			t.Errorf("a sync of %s names HIDDEN's agent to somebody who doesn't see HIDDEN", sync.name)
 		}
 	}

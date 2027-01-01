@@ -570,18 +570,17 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	apitest.CreateTestProject(t, architecture, "CORE")
 	rows.Record(t, "v2/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
-	testserver.PutSource(t, architecture, "CORE", "legion/arch", "main")
 	sources.Repos["legion/arch"].BranchMissing = true
-	rows.Record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice"))
-	syncKept := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "fixed-kept-source-sync")
+	rows.Record(t, "v1/spec-source-access", "SOURCE_ACCESS", http.StatusConflict,
+		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v1/projects/CORE/spec-sources/legion/arch", map[string]string{"branch": "main"}, "alice"))
+	putKept := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice", "fixed-kept-source")
 	}
-	first, again := syncKept(), syncKept()
+	first, again := putKept(), putKept()
 	if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 		t.Errorf("the kept SOURCE_ACCESS was answered %q, then %q", first.Body, again.Body)
 	}
-	rows.Record(t, "v1/kept-source-sync-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
+	rows.Record(t, "v2/kept-architecture-source-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
 	rows.Record(t, "v2/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",

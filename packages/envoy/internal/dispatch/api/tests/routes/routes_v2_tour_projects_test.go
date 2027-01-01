@@ -109,18 +109,15 @@ func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 
 // TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow holds the route map's J15: POST
 // /api/v2/projects/{key}/architecture-syncs naming one source whose branch GitHub does
-// not answer imports it and answers 200 with the failure on that row's last_error, where /api/v1's
-// sync of that one source answers 409 SOURCE_ACCESS; a repos list naming a source the project does
-// not have is 404 SOURCE_NOT_FOUND, and the named source beside it is not imported.
+// not answer imports it and answers 200 with the failure on that row's last_error; a repos list
+// naming a source the project does not have is 404 SOURCE_NOT_FOUND, and the named source beside it
+// is not imported.
 func TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	route := tour.RequireMounted(t, http.MethodPost, "/projects/{key}/architecture-syncs")
 	project, repo := tour.ArchitectureSource(t)
 	alice := testserver.TourPerson("alice")
-	if v1 := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/"+repo+"/sync", nil, "alice"); v1.Code != http.StatusConflict {
-		t.Fatalf("/api/v1's sync of the one source answered %d %s, want its 409 SOURCE_ACCESS", v1.Code, v1.Body.String())
-	}
 	var lastSync *time.Time
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select last_sync_at from architecture_sources where project_key = $1`, project).Scan(&lastSync); err != nil {
 		t.Fatalf("read the source's last sync: %v", err)

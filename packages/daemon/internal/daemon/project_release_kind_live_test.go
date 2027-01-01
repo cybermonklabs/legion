@@ -159,7 +159,7 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 	t.Cleanup(w.writeEvidence)
 	w.model = serveReleaseModel(t, filepath.Join(r.evidence, "model-requests"))
 	r.cfg.AdmissionCap = 12
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": firstMessagePodRepository.name}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": firstMessagePodRepository.name}, nil)
 
 	w.addCase("E1", "Amber lighthouse keeps a finished task and unpublished commits", releaseCommitWork)
 	w.addCase("E2", "Basalt quarry pod whose agent stopped", releaseCommitWork)

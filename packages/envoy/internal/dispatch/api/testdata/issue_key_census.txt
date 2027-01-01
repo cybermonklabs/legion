@@ -1500,27 +1500,6 @@ core.ProjectControllerInput actor.service none
 core.ProjectControllerInput revision none decoded as an integer of 0 or more, else refused with 400 INVALID_PROJECT; holds no issue key
 core.ProjectControllerInput session none decoded as null or a session ID, else refused; holds no issue key
 core.ProjectControllerInput status_session none decoded as null or a session ID equal to session when both are set, else refused; holds no issue key
-access.projectDefaultAssigneeInput assignee none
-access.ProjectDefaultRepositoryInput actor.act.agent none
-access.ProjectDefaultRepositoryInput actor.act.run none
-access.ProjectDefaultRepositoryInput actor.act.scopes[] none
-access.ProjectDefaultRepositoryInput actor.act.session none
-access.ProjectDefaultRepositoryInput actor.act.session_proven none
-access.ProjectDefaultRepositoryInput actor.act.token_id none
-access.ProjectDefaultRepositoryInput actor.act.token_name none
-access.ProjectDefaultRepositoryInput actor.id none
-access.ProjectDefaultRepositoryInput actor.kind none
-access.ProjectDefaultRepositoryInput actor.origin.cwd none
-access.ProjectDefaultRepositoryInput actor.origin.host none
-access.ProjectDefaultRepositoryInput actor.origin.machine none
-access.ProjectDefaultRepositoryInput actor.origin.pane none
-access.ProjectDefaultRepositoryInput actor.origin.session_title none
-access.ProjectDefaultRepositoryInput actor.origin.tmux none
-access.ProjectDefaultRepositoryInput actor.owner none
-access.ProjectDefaultRepositoryInput actor.project none
-access.ProjectDefaultRepositoryInput actor.proven none
-access.ProjectDefaultRepositoryInput actor.service none
-access.ProjectDefaultRepositoryInput repo none decoded as null or an owner/name GitHub repository, else refused; holds no issue key
 access.projectGatedStepsInput actor.act.agent none
 access.projectGatedStepsInput actor.act.run none
 access.projectGatedStepsInput actor.act.scopes[] none

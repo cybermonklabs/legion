@@ -38,7 +38,6 @@ import {
   pointerBody,
   premortemReportBody,
   prioritiesBody,
-  projectBody,
   proposedBody,
   reviewBody,
   riskBody,
@@ -488,7 +487,6 @@ function answerFor(
       return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
     if (segments[1] === "v2" && rest === "plans") return page(finishedIssueBody());
-    if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
   }
   throw new Error(`unexpected request: ${route}`);
 }

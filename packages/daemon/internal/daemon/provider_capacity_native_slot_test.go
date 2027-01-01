@@ -81,7 +81,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 	board.acceptProofsAt(front.URL)
 	cfg.DispatchURL = front.URL
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Native issue slots"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project, map[string]string{"default_repository": liveRepo}, nil)
 	client := typedPlanDispatchClient(t, cfg)
 	parent := createBlockersIssue(t, board.base, cfg.Project, "Parent with a native task wait", "", nil)
 	contender := createBlockersIssue(t, board.base, cfg.Project, "Independent candidate for the slot", "", nil)
