@@ -37,6 +37,10 @@ var newTokenSource = idtoken.NewTokenSource
 type grpcClient struct{ control ateapi.ControlClient }
 
 // New adapts a connection to Agent Substrate's Control service. The caller keeps and closes conn.
+// The client's promise that it never sends again a call that the server may have acted on holds
+// only when conn has no retry policy, from its dial options or from a service config. A retry
+// could send again a create that the server made, and answer ErrExists for the actor that the
+// first attempt made. DialControl makes a connection with no retry policy.
 func New(conn grpc.ClientConnInterface) Client {
 	return &grpcClient{control: ateapi.NewControlClient(conn)}
 }

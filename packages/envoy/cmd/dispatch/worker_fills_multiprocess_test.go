@@ -40,7 +40,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	dispatchSlots.reserve(t, 3)
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	options := keywordFillFailoverOptions()
+	options := keywordFillFailoverOptions(t)
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	a := startTaggedRole(t, database, "past-a", "api,rooms", options)
 	c := startTaggedRole(t, database, "past-c", "worker", options)
@@ -526,10 +526,15 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 //nolint:paralleltest // the SIGKILL takeover is held to keywordFillTakeOverWithin.
 func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
-	options := keywordFillFailoverOptions()
-	options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
-	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+	takeoverOptions := func(t *testing.T) dispatchOptions {
+		t.Helper()
+		options := keywordFillFailoverOptions(t)
+		options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
+		options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+		return options
+	}
 	t.Run("keyword", func(t *testing.T) {
+		options := takeoverOptions(t)
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		ids := writeKeywordFillComments(t, database, 4000)
@@ -556,6 +561,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		stopRepairBoot(t, d)
 	})
 	t.Run("BM25 counts", func(t *testing.T) {
+		options := takeoverOptions(t)
 		database := storetest.Open(t)
 		seedWorkerFills(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `

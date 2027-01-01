@@ -41,6 +41,7 @@ export interface VersionViewProps {
   changeBaseline?: ChangeBaseline;
   createdAt: string | undefined;
   definePlace: DefinitionPlace | undefined;
+  factsInHeader?: boolean;
   highlight: Highlight | undefined;
   issueKey: string | null;
   keepsDrawnOnRefusal?: boolean;
@@ -57,6 +58,7 @@ export function VersionView({
   changeBaseline,
   createdAt,
   definePlace,
+  factsInHeader = false,
   highlight,
   issueKey,
   keepsDrawnOnRefusal = false,
@@ -233,15 +235,17 @@ export function VersionView({
 
   return (
     <section aria-label={`Document version ${version}`} className="space-y-3">
-      <h2>
-        Version {version}
-        {createdAt === undefined ? null : (
-          <span>
-            {" · "}
-            <Timestamp at={createdAt} />
-          </span>
-        )}
-      </h2>
+      {factsInHeader ? null : (
+        <h2>
+          Version {version}
+          {createdAt === undefined ? null : (
+            <span>
+              {" · "}
+              <Timestamp at={createdAt} />
+            </span>
+          )}
+        </h2>
+      )}
       {highlightMissing ? <p role="status">{CHANGED_TEXT_SENTENCE}</p> : null}
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>

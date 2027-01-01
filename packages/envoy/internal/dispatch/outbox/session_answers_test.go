@@ -72,7 +72,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	destinations := func(event model.Event) []string {
 		t.Helper()
 		var topics []string
-		if err := database.Pool.QueryRow(ctx, `select published_destinations from events where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select published_destinations from event_delivery where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
 			t.Fatalf("read event %d destinations: %v", event.ID, err)
 		}
 		return topics

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The states, the waiting_on values and the types a Request names.
@@ -26,7 +27,6 @@ const (
 	TypeQuestion = "question"
 	TypeDecision = "decision"
 	TypeApproval = "approval"
-	TypeThread   = "thread"
 )
 
 // The kinds of entry: an ask that waits on somebody, a thread the reader takes part in
@@ -62,7 +62,8 @@ type Request struct {
 	// total; otherwise the read answers every entry the request keeps and their total.
 	CountsOnly bool
 	// Trees reads the stored display trees of the page's texts.
-	Trees bool
+	Trees  bool
+	Schema pmdoc.Schema
 	// RewriteBound is how long an ask's rewrite reads as running (package api's
 	// askRewriteBound), which an ask's rewrite is read under.
 	RewriteBound time.Duration

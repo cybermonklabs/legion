@@ -129,9 +129,9 @@ func (w *world) nextEpoch() uint64 {
 	return w.lastEpoch
 }
 
-func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses func(*stored) bool) []byte {
+func (w *world) serve(c call, env Env, rights string, misses func(*stored) bool) []byte {
 	if w.real != nil {
-		return w.askReal(c, env.Session, rights, sentAt)
+		return w.askReal(c, env.Session, rights)
 	}
 	now, l := time.Now(), c.l
 	x := w.of[l].lease
@@ -162,7 +162,6 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses f
 		case !w.noneHolds(x) && !same && (forced && c.ifEpoch != nil && *c.ifEpoch != x.epoch || !forced && w.keeps(x, c.previous, c.process)):
 			a.Holder = holder()
 		default:
-			w.judgeForce(c, x, sentAt)
 			x = &lease{session: env.Session, process: c.process, epoch: w.nextEpoch(), rights: rights, at: now}
 			w.writes(l, x)
 			a = native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: x.epoch}

@@ -1723,9 +1723,9 @@ test("a token that another person revoked is one line of a table the column hold
   await section.screenshot({ path: testInfo.outputPath("revoked-by-another-table.png") });
 
   const card = tokenCard(page, NAME_40);
-  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.setViewportSize({ height: 900, width: 1360 });
   await expect(card).toHaveCount(1);
-  for (const width of [1440, 896]) {
+  for (const width of [1360, 896]) {
     if (width === 896) await setSettingsColumn(page, width);
     else await framesPassed(page);
     expect(await drawnLinesOf(card), `the lines of the card at ${width} px`).toBe(3);

@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -974,7 +976,7 @@ func TestARepeatedCloseNamesNoChildThatItsPersonOrAgentLost(t *testing.T) {
 		testserver.SeedMember(t, f.rig.Database, f.rig.Deps, apitest.UnlistedPerson, "full", "")
 		architect := f.rig.BrokerCredential(t, "the architect's token", func(answer *ciphertoken.Introspection) {
 			answer.Session, answer.Person = apitest.ChildStatusArchitect, apitest.UnlistedPerson
-			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+			answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 		})
 		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, f.rig.Database, f.child),
 			"reason": "The parent cancels the unfinished checks; the work is no longer wanted."}
@@ -1030,6 +1032,9 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			state.Blockers[0].Count != 2 || !slices.Equal(state.Blockers[0].Keys, []string{apitest.CloseRepo + "#1358", apitest.CloseRepo + "#1359"}) {
 			t.Fatalf("the restricted reader got blockers %+v, want the two input pulls and no private joiner", state.Blockers)
 		}
+		if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+			t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+		}
 	})
 	apitest.FinishJoinedPull(t, rig.Database)
 	t.Run("after the joiner delivers", func(t *testing.T) {
@@ -1039,14 +1044,12 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			t.Fatalf("the delivered joiner's inputs still block the close: %+v", state.Blockers)
 		}
 	})
-	if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
-		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
-	}
 	t.Run("before Dispatch stored the joiner's project", func(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "use the earlier refusal storage", `update issue_close_requests set children = '[]' where issue_key = $1 and request_id = $2`,
 			rig.Issue, requestID)
 		wantRestrictedReason(t, rig.CloseState(t, rig.Daemon))
 	})
+	testserver.WantClosed(t, rig.Close(t, actor, requestID, revision), core.CloseOutcomeClosedForTest)
 }
 
 func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
@@ -1461,7 +1464,8 @@ func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
 				if test.provedHead != "" {
 					apitest.SeedExec(t, rig.Database, "record repository evidence at the specified head", `
 						update pull_request_heads set verified_head_repository = repo,
-							verified_repository_head_sha = $3, verified_repository_event_at = event_at
+							verified_repository_head_sha = $3, verified_repository_event_at = event_at,
+							verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
 						where repo = $1 and number = $2`, apitest.CloseRepo, 70, test.provedHead)
 				}
 			}
@@ -2051,6 +2055,44 @@ func TestARepeatOfACheckRefusalThatCannotBeJudgedAgainReturnsItsFirstAnswer(t *t
 	}
 	if records, status := rig.CloseRecords(t), rig.Status(t); records != 1 || status == "done" {
 		t.Fatalf("the requests left %d close records and status %s, want the one refusal and the issue open", records, status)
+	}
+}
+
+func TestARepeatOfACheckRefusalThatMeetsAnotherWriteRunsAgain(t *testing.T) {
+	t.Parallel()
+	for _, conflict := range []struct {
+		name         string
+		attempt, ran int
+	}{{"in its first run", 1, 2}, {"in each of its runs", 0, core.MaxWriteAttempts}} {
+		t.Run(conflict.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, "VCLGC")
+			(*api.ServerConflictHookForTest(rig.Served)) = &core.WriteConflictHookForTest{}
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+			rig.Verification(t, gatedAfterMergeCheck)
+			rig.ProtectedMerge(t, 70)
+			request, revision := uuid.NewString(), rig.Revision(t)
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, request, revision), apicode.CloseCheckPending, "k1")
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+
+			attempts := testserver.MeetConflict(rig.Served, http.MethodPost+" /api/v2/issues/"+rig.Issue+"/close", conflict.attempt,
+				store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1})
+			answer := rig.Close(t, rig.Daemon, request, revision)
+			if ran := attempts(); len(ran) != conflict.ran {
+				t.Errorf("the repeat ran %d times and answered %d %s, want %d runs: %+v", len(ran), answer.Code, answer.Body, conflict.ran, ran)
+			}
+			if conflict.attempt == 0 {
+				testserver.RequireWriteConflict(t, answer, "")
+				if records, status := rig.CloseRecords(t), rig.Status(t); records != 1 || status == "done" {
+					t.Fatalf("the repeat that met a conflict in each run left %d close records and status %s, want the one refusal and the issue open", records, status)
+				}
+				answer = rig.Close(t, rig.Daemon, request, revision)
+			}
+			testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
+			if events, records := rig.Events(t, "issue.closed"), rig.CloseRecords(t); events != 1 || records != 1 {
+				t.Fatalf("the repeat left %d issue.closed events and %d close records, want one of each", events, records)
+			}
+		})
 	}
 }
 

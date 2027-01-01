@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"net/http"
 )
 
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
@@ -35,6 +36,8 @@ func (*serverTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
+
+func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
 
 func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
 

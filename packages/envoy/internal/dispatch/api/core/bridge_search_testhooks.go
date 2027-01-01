@@ -33,33 +33,6 @@ type RelatedExclusionFieldsForTest struct {
 	IssueKey   string
 }
 
-type SearchKeywordListDepthsForTest struct {
-	Rows, Scan, KindRows, KindScan int
-	Again                          bool
-}
-
-func (d SearchKeywordListDepthsForTest) Depths() SearchKeywordListDepths {
-	return SearchKeywordListDepths{Rows: d.Rows, Scan: d.Scan, KindRows: d.KindRows, KindScan: d.KindScan, Again: d.Again}
-}
-
-var SearchKeywordListCountedForTest = SearchKeywordListCounted(SearchKeywordListItemText)
-
-var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
-
-const SearchKeywordListLengthsForTest = searchKeywordListLengths
-
-var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
-
-const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
-
-const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
-
-const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
-
-var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
-
-const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
-
 type SearchBM25ReadFieldsForTest struct {
 	Matched *int64
 }
@@ -67,6 +40,10 @@ type SearchBM25ReadFieldsForTest struct {
 type SearchEngineFieldsForTest struct {
 	Ranked string
 }
+
+const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
+
+const SearchOutcomeFailedForTest = SearchOutcomeFailed
 
 const SearchOutcomeOKForTest = SearchOutcomeOK
 
@@ -79,10 +56,6 @@ type SearchStatementsFieldsForTest struct {
 	MeaningScoped string
 }
 
-const SearchStepSecondConnForTest = SearchStepSecondConn
-
-const SearchStepWordsReadForTest = SearchStepWordsRead
-
 type SearchStepClockFieldsForTest struct {
 	Name    string
 	Started time.Time
@@ -94,8 +67,6 @@ type ServerSearchStateFieldsForTest struct {
 	SearchCutKeywordBudget time.Duration
 	SearchFallbackBudget   time.Duration
 }
-
-const ServiceLoginPrefixForTest = ServiceLoginPrefix
 
 func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
 
@@ -217,8 +188,6 @@ type MeaningItemSeenForTest = MeaningItemSeen
 type MeaningRoleForTest = MeaningRole
 
 type MeaningSettingForTest = MeaningSetting
-
-var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

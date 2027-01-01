@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -80,7 +81,8 @@ type ReferencesAccessRead struct {
 // Send sends the read and answers its status, whether the answer carries an ETag, and its body. The list a read by windows pages is in the
 // order of ids a server assigned, so the row at one offset differs between two databases that hold
 // the same rows. Its body is therefore every window's rows together, beside each window's number of
-// rows and total, from the first offset to the one past the last row.
+// rows, its total and whether it carries an ETag, from the first offset to the one past the last
+// row, and tagged is false.
 func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, tagged bool, body []byte) {
 	t.Helper()
 	if !r.Windows {
@@ -782,7 +784,7 @@ func (s *referencesAccessSeeder) lens(label string, hidden bool, issue string, i
 		key := s.world.keys[issue]
 		body := map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}
 		maps.Copy(body, input)
-		invoked := s.send("invoke "+label, http.MethodPost, "/api/v1/issues/"+key+"/lenses", body, http.StatusCreated)
+		invoked := s.send("invoke "+label, http.MethodPost, "/api/v2/issues/"+key+"/lenses", body, http.StatusCreated)
 		s.holdStored(label, graphstore.KindLens, stringField(s.t, invoked, "id"))
 		findings, _ := invoked["findings"].([]any)
 		if wrote, _ := body["findings"].([]string); len(findings) != len(wrote) || len(findings) > 1 {
@@ -816,17 +818,18 @@ func (s *referencesAccessSeeder) readStored(kind, id string) referencesAccessSto
 	held := referencesAccessStored{node: node}
 	for rows.Next() {
 		tuple := graphstore.Tuple{FromKind: kind, FromID: id}
+		var name string
 		var who []byte
-		if err := rows.Scan(&tuple.Kind, &tuple.ToKind, &tuple.ToID, &who, &tuple.Asserted); err != nil {
+		if err := rows.Scan(&name, &tuple.ToKind, &tuple.ToID, &who, &tuple.Asserted); err != nil {
 			s.t.Fatalf("read a fact of the %s %s: %v", kind, id, err)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
 			s.t.Fatalf("decode the writer of a fact of the %s %s: %v", kind, id, err)
 		}
-		if graphstore.IsBaseAttribute(tuple.Kind) {
+		if graphstore.IsBaseAttribute(name) {
 			continue
 		}
-		held.tuples = append(held.tuples, tuple)
+		held.tuples = append(held.tuples, graphseedtest.Named(name, tuple))
 	}
 	if err := rows.Err(); err != nil {
 		s.t.Fatalf("read the facts of the %s %s: %v", kind, id, err)
@@ -931,8 +934,8 @@ type referencesAccessNode struct {
 // address the full seed's database holds it at, which names no row here. The second reader and the
 // agent send every form of each. The first sends one form for each node and issue, which shows that
 // the seed holds it and that a comparison can fail. The third, whose whole read the route refuses before it
-// looks for a node, sends every backlinks read, the whole reads of one readable and one hidden
-// node, and one page.
+// looks for a node, sends every backlinks read, each question map, each block-links read, the whole
+// reads of one readable and one hidden node, and one page.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
@@ -1048,7 +1051,9 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				route{name: "GET /api/v1/issues/{key}/references direction=in by windows", path: v1 + "?direction=in", windows: true},
 				route{name: "GET /api/v1/issues/{key}/references direction=out by windows", path: v1 + "?direction=out", windows: true})
 		}
-		routes = append(routes, route{name: "GET /api/v2/issues/{key}/reference-summary", path: "/api/v2/issues/" + key + "/reference-summary"})
+		for _, query := range []string{"", "?mentions=false"} {
+			routes = append(routes, route{name: "GET /api/v2/issues/{key}/reference-summary" + query, path: "/api/v2/issues/" + key + "/reference-summary" + query})
+		}
 		for _, relation := range []string{"links", "linked_from", "members", "members,links,linked_from", "mentions_out", "mentions_in"} {
 			routes = append(routes, route{
 				name: "GET /api/v2/issues/{key}/references relation=" + relation, path: "/api/v2/issues/" + key + "/references?relation=" + relation,

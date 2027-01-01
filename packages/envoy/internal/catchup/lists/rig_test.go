@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -42,11 +41,13 @@ type rig struct {
 	clock   *clocktest.Fake
 	log     nats.StreamConfig
 	losses  map[string]native.FanoutLoss
+	strides testnats.Strides
 	service
 }
 
 type service struct {
 	*Keeper
+	conn  *nats.Conn
 	store *stores.Store
 	heard *heard
 }
@@ -124,7 +125,7 @@ func (r *rig) replica(url string) service {
 	conn, err := testnats.AwaitConnectSeed(r.t, url, "", nats.UserInfo("store", "store"), nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox), nats.ReconnectBufSize(-1))
 	require.NoError(r.t, err)
 	r.t.Cleanup(conn.Close)
-	store, err := stores.New(conn, stores.NewPlaces(), stores.List, new(bus.LeaderAsks))
+	store, err := stores.New(stores.Conns{Log: conn, Native: conn}, stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(r.t, err)
 	h := new(heard)
 	return service{store: store, heard: h, Keeper: NewKeeper(Settings{
@@ -132,7 +133,20 @@ func (r *rig) replica(url string) service {
 		Found:  func(c Case, _ string) { h.mu.Lock(); h.cases = append(h.cases, c); h.mu.Unlock() },
 		Done:   func(d Did) { h.mu.Lock(); h.did = append(h.did, d); h.mu.Unlock() },
 		Wanted: func(string) { h.mu.Lock(); h.wanted++; h.mu.Unlock() },
-	})}
+	}), conn: conn}
+}
+
+func (r *rig) livesByItsClock() {
+	r.t.Helper()
+	relay := testnats.StartUnansweredRelayOn(r.t, r.cluster.URLs()[0], "unused")
+	relay.ShiftAllTimes(r.strides.At)
+	r.service = r.replica(relay.URL())
+}
+
+func (r *rig) passes(d time.Duration) {
+	r.clock.Advance(d)
+	now := testwait.Now()
+	r.strides.Take(now, r.clock.Now().Sub(now))
 }
 
 func (r *rig) losing(subject string, pass int) service {
@@ -145,9 +159,9 @@ func (r *rig) losing(subject string, pass int) service {
 
 func (r *rig) put(subject string, body []byte) uint64 {
 	r.t.Helper()
-	seq, err := kvpublish.Put(r.ctx(), r.admin, subject, body)
+	ack, err := r.js.Publish(subject, body, nats.Context(r.ctx()))
 	require.NoError(r.t, err)
-	return seq
+	return ack.Sequence
 }
 
 func (r *rig) logID() string {

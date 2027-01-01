@@ -6,8 +6,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -41,7 +43,11 @@ func newAgentActivityFixture(t *testing.T) *store.Store {
 func TestTheAgentsOpenAsksAreReadThroughTheirAuthorsIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentOpenAsksQueryForTest, agentActivitySessions)
+	credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}})
+	if err != nil {
+		t.Fatalf("write the reader's argument: %v", err)
+	}
+	plan := apitest.PlanWithoutSeqScans(t, database, apiaccess.AgentOpenAsksQueryForTest, agentActivitySessions, credential)
 	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "asks_session_author_created_at_id_idx", "the open asks", explaintest.CondRequired)
 }
 
@@ -49,14 +55,18 @@ func TestTheAgentsOpenAsksAreReadThroughTheirAuthorsIndex(t *testing.T) {
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
+	if _, err := database.Pool.Exec(context.Background(), `insert into events (seq, type, actor, payload, notify, created_at) values
+		(0, 'check_in.reminded', '{"kind":"session","id":"planner"}', '{"issue":"TEST-1"}', false, '2026-09-13T17:00:00Z')`); err != nil {
+		t.Fatalf("write the reminder: %v", err)
+	}
+	plan := apitest.PlanWithoutSeqScans(t, database, apiaccess.AgentLastActivityQueryForTest, agentActivitySessions)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
 	const index = "events_session_actor_created_at_idx"
 	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, "the last activity", explaintest.CondRequired)
 
-	root, raw := apitest.AnalyzePlan(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
+	root, raw := apitest.AnalyzePlan(t, database, apiaccess.AgentLastActivityQueryForTest, agentActivitySessions)
 	read := 0
 	for _, node := range root.EveryNode() {
 		if node.IndexName != index {

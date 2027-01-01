@@ -4,6 +4,7 @@ package native_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -54,7 +55,7 @@ func readTransferVectors(t *testing.T) transferVectors {
 }
 
 func transferFields(t native.Transfer) map[string]any {
-	m := map[string]any{"v": float64(native.TransferVersion), "state": string(t.State), "session": t.SessionID}
+	m := map[string]any{"v": float64(t.Version()), "state": string(t.State), "session": t.SessionID}
 	if t.State == native.TransferUnknown {
 		return m
 	}
@@ -72,18 +73,117 @@ func transferFields(t native.Transfer) map[string]any {
 	if t.Kept {
 		m["kept"] = true
 	}
-	if c := t.Change; c != nil {
-		change := map[string]any{"transfer": c.TransferID, "place": float64(c.Place), "link": c.Link, "at": at(c.At), "side": string(c.Side)}
-		if s := c.Start; s != nil {
-			change["start"], change["source"], change["log"] = float64(s.Seq), string(s.Source), s.Log
-			change["floor_unknown"], change["topics"] = s.Reason != "", texts(s.Topics)
-			if s.Reason != "" {
-				change["reason"] = string(s.Reason)
-			}
-		}
-		m["change"] = change
+	if t.Change != nil {
+		m["change"] = changeFields(*t.Change)
+	}
+	if t.Before != nil {
+		m["before"] = changeFields(*t.Before)
 	}
 	return m
+}
+
+func changeFields(c native.TransferChange) map[string]any {
+	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+	change := map[string]any{"transfer": c.TransferID, "place": float64(c.Place), "link": c.Link, "at": at(c.At), "side": string(c.Side)}
+	s := c.Start
+	if s == nil {
+		return change
+	}
+	change["start"], change["source"], change["log"] = float64(s.Seq), string(s.Source), s.Log
+	change["floor_unknown"], change["topics"] = s.Reason != "", texts(s.Topics)
+	if c.Continues != 0 {
+		change["continues"] = float64(c.Continues)
+	}
+	if !s.At.IsZero() {
+		change["start_at"] = at(s.At)
+	}
+	if s.Reason != "" {
+		change["reason"] = string(s.Reason)
+	}
+	if len(s.Lost) > 0 {
+		change["lost"] = losses(s.Lost)
+	}
+	if s.Back != nil {
+		change["back"] = backFields(*s.Back)
+	}
+	return change
+}
+
+func backFields(b native.TransferBack) map[string]any {
+	back := map[string]any{}
+	set := func(m map[string]any, key string, value any) {
+		switch v := value.(type) {
+		case time.Time:
+			if !v.IsZero() {
+				m[key] = v.UTC().Format(time.RFC3339Nano)
+			}
+		case uint64:
+			if v != 0 {
+				m[key] = float64(v)
+			}
+		case []string:
+			if v != nil {
+				m[key] = texts(v)
+			}
+		case string:
+			if v != "" {
+				m[key] = v
+			}
+		}
+	}
+	if owed := b.EndOwed; owed != nil {
+		end := map[string]any{"stay": float64(owed.Stay)}
+		set(end, "log_id", owed.LogID)
+		set(end, "log_seq", owed.LogSeq)
+		back["end_owed"] = end
+	}
+	set(back, "unread_since", b.UnreadSince)
+	if l := b.Left; l != nil {
+		left := map[string]any{"known": l.Known}
+		if l.Known {
+			left["messages"] = float64(l.Messages)
+		}
+		if l.MoreSenders {
+			left["more_senders"] = true
+		}
+		set(left, "oldest_at", l.OldestAt)
+		set(left, "sessions", l.Sessions)
+		set(left, "more_sessions", l.MoreSessions)
+		set(left, "senders", l.Senders)
+		set(left, "subagents", l.Subagents)
+		set(left, "more_subagents", l.MoreSubagents)
+		back["left"] = left
+	}
+	if w := b.WentTo; w != nil {
+		back["went_to"] = map[string]any{"session": w.SessionID}
+		set(back["went_to"].(map[string]any), "since", w.Since)
+	}
+	if p := b.Places; p != nil {
+		places := map[string]any{}
+		set(places, "since", p.Since)
+		set(places, "until", p.Until)
+		back["places"] = places
+	}
+	return back
+}
+
+func losses(lost []native.TransferLoss) []any {
+	var all []any
+	for _, loss := range lost {
+		each := map[string]any{"since": loss.Since.UTC().Format(time.RFC3339Nano)}
+		if loss.OpenStart {
+			each["open_start"] = true
+		}
+		if loss.AccessFacts != nil {
+			var facts any
+			if err := json.Unmarshal(loss.AccessFacts, &facts); err != nil {
+				facts = err
+			}
+			each["access_facts"] = facts
+		}
+		all = append(all, each)
+	}
+	return all
 }
 
 func TestTransferVectors(t *testing.T) {
@@ -100,6 +200,21 @@ func TestTransferVectors(t *testing.T) {
 		}
 		if raw, err := native.EncodeTransfer(transfer); err != nil || string(raw) != row.encoding() {
 			t.Errorf("%s: EncodeTransfer = %s, %v; want %s", row.Name, raw, err, row.encoding())
+		}
+	}
+	for _, row := range vectors.Valid {
+		version := native.TransferVersion
+		if strings.HasPrefix(row.Value, `{"v":3,`) {
+			version = native.TransferBackVersion
+		}
+		other := native.TransferVersion + native.TransferBackVersion - version
+		refusal := fmt.Sprintf("version %d of a record that takes version %d", other, version)
+		if row.ReadsAsUnknown || strings.Contains(row.Value, `"state":"unknown"`) {
+			refusal = fmt.Sprintf("in version %d", other)
+		}
+		body := strings.Replace(row.Value, fmt.Sprintf(`{"v":%d,`, version), fmt.Sprintf(`{"v":%d,`, other), 1)
+		if transfer, err := native.DecodeTransfer([]byte(body)); !refusedFor(err, refusal) {
+			t.Errorf("%s: in the other version DecodeTransfer = %+v, %v; want a refusal %s", row.Name, transfer, err, refusal)
 		}
 	}
 	const readsInRandomMapOrder = 64
@@ -161,7 +276,7 @@ func closedWith(topics []string) native.Transfer {
 func topicsOf(size int) []string {
 	const long = 258
 	var topics []string
-	for left := size; left > 0; {
+	for left := size - 1; left > 0; {
 		next := left
 		if left >= 2*long {
 			next = long
@@ -194,6 +309,106 @@ func TestTheSizeOfListedTopicsIsTheirJSONTexts(t *testing.T) {
 	}
 }
 
+func lossesOf(size int, at time.Time) []native.TransferLoss {
+	facts := func(room int) json.RawMessage {
+		return json.RawMessage(`{"projects":["` + strings.Repeat("x", room) + `"]}`)
+	}
+	others := len(`{"since":"","access_facts":},`) + len(at.Format(time.RFC3339Nano)) + len(facts(0))
+	return []native.TransferLoss{{Since: at, AccessFacts: facts(size - others)}}
+}
+
+func leftOf(size int, at time.Time) *native.TransferLeft {
+	named := func() []string {
+		names := make([]string, native.LeftNamesMax)
+		for i := range names {
+			names[i] = strings.Repeat("x", native.LeftNameMaxBytes)
+		}
+		return names
+	}
+	left := &native.TransferLeft{
+		Known: true, Messages: native.JSONSequenceMax, OldestAt: at, Sessions: named(), MoreSessions: native.JSONSequenceMax,
+		Senders: named(), MoreSenders: true, Subagents: named(), MoreSubagents: native.JSONSequenceMax,
+	}
+	text, _ := json.Marshal(map[string]any{
+		"known": true, "messages": left.Messages, "oldest_at": at, "sessions": left.Sessions, "more_sessions": left.MoreSessions,
+		"senders": left.Senders, "more_senders": true, "subagents": left.Subagents, "more_subagents": left.MoreSubagents,
+	})
+	for i, over := 0, size-len(text); over > 0; i++ {
+		quotes := min(over, native.LeftNameMaxBytes)
+		left.Senders[i] = strings.Repeat(`"`, quotes) + strings.Repeat("x", native.LeftNameMaxBytes-quotes)
+		over -= quotes
+	}
+	return left
+}
+
+func TestTheLargestRecordOfEachKindFits(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
+	own, other, link, log := strings.Repeat("f", 32), strings.Repeat("e", 32), strings.Repeat("f", 64), strings.Repeat("l", 64)
+	change := func(id string, side native.Side, start *native.TransferStart) *native.TransferChange {
+		return &native.TransferChange{TransferID: id, Place: native.JSONSequenceMax, Link: link, At: at, Side: side, Start: start}
+	}
+	start := func(lost []native.TransferLoss, back *native.TransferBack) *native.TransferStart {
+		return &native.TransferStart{
+			Seq: native.JSONSequenceMax, At: at, Source: native.StartSourceNone, Log: log, Reason: native.FloorUnknownConsumerMissing,
+			Topics: topicsOf(native.ListedTopicsMaxBytes), Lost: lost, Back: back,
+		}
+	}
+	back := func(size int, until time.Time) *native.TransferBack {
+		return &native.TransferBack{
+			EndOwed:     &native.TransferEndOwed{Stay: native.JSONSequenceMax, LogID: strings.Repeat("l", native.SessionStoreIDMaxBytes), LogSeq: native.JSONSequenceMax},
+			UnreadSince: at, Left: leftOf(size, at), Places: &native.TransferPlaces{Since: at, Until: until},
+			WentTo: &native.TransferWentTo{SessionID: strings.Repeat("s", native.NativeSessionIDMaxBytes), Since: at},
+		}
+	}
+	someLost := []native.TransferLoss{{Since: at, OpenStart: true}}
+	open := func(to native.Side, step native.TransferStep, c, before *native.TransferChange) native.Transfer {
+		return native.Transfer{
+			State: native.TransferOpen, SessionID: strings.Repeat("s", native.NativeSessionIDMaxBytes), TransferID: own, To: to,
+			OpenedAt: at, Run: own, Log: log, Step: step, StepSince: at, Request: &native.TransferRequest{To: to, After: link},
+			PathLink: link, Delete: step == native.TransferStepDelete, Change: c, Before: before,
+		}
+	}
+	if size := native.LostSize(append(lossesOf(100, at), lossesOf(200, at)...)); size != 300 {
+		t.Errorf("LostSize of two losses of 100 and 200 bytes = %d", size)
+	}
+	for _, row := range []struct {
+		name    string
+		most    int
+		refusal string
+		record  func(size int) native.Transfer
+	}{
+		{"to the new side", native.LostMaxBytes, "lost of more than 16384 bytes", func(size int) native.Transfer {
+			return open(native.SideNative, native.TransferStepDelete, change(own, native.SideNative, start(lossesOf(size, at), nil)), nil)
+		}},
+		{"a way back before its start", native.LostMaxBytes, "lost of more than 16384 bytes", func(size int) native.Transfer {
+			return open(native.SideLegacy, native.TransferStepLogins, change(own, native.SideLegacy, nil), change(other, native.SideNative, start(lossesOf(size, at), nil)))
+		}},
+		{"a way back with its start", native.LeftMaxBytes, "left of more than 16384 bytes", func(size int) native.Transfer {
+			return open(native.SideLegacy, native.TransferStepEnd, change(own, native.SideLegacy, start(someLost, back(size, time.Time{}))), nil)
+		}},
+		{"to the new side after a way back", native.LeftMaxBytes, "left of more than 16384 bytes", func(size int) native.Transfer {
+			before := change(other, native.SideLegacy, start(someLost, back(size, at)))
+			before.Continues = before.Place - 1
+			return open(native.SideNative, native.TransferStepLogins, change(own, native.SideNative, nil), before)
+		}},
+	} {
+		want := row.record(row.most)
+		raw, err := native.EncodeTransfer(want)
+		if err != nil || len(raw) < 80_000 {
+			t.Errorf("%s: EncodeTransfer = %d bytes, %v; want the largest record", row.name, len(raw), err)
+			continue
+		}
+		t.Logf("%s: %d of %d bytes", row.name, len(raw), native.TransferMaxBytes)
+		if got, err := native.DecodeTransfer(raw); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: DecodeTransfer does not read the record back: %v", row.name, err)
+		}
+		if _, err := native.EncodeTransfer(row.record(row.most + 1)); err == nil || !strings.HasSuffix(err.Error(), row.refusal) {
+			t.Errorf("%s: one byte more = %v, want the refusal %q", row.name, err, row.refusal)
+		}
+	}
+}
+
 func TestAListIsBoundedByItsBytesAndNotByItsTopics(t *testing.T) {
 	t.Parallel()
 	topics := make([]string, 257)
@@ -218,7 +433,15 @@ func TestATransferThatCannotBeReadBackDoesNotEncode(t *testing.T) {
 		"an unknown record with more fields":       func(tr *native.Transfer) { tr.State = native.TransferUnknown },
 		"a topic that is not UTF-8":                func(tr *native.Transfer) { tr.Change.Start.Topics = []string{"notifications.example.\xff"} },
 		"a change of the new side without a start": func(tr *native.Transfer) { tr.Change.Start = nil },
-		"no opening time":                          func(tr *native.Transfer) { tr.OpenedAt = time.Time{} },
+		"a sender that is not UTF-8": func(tr *native.Transfer) {
+			tr.Change.Side, tr.To = native.SideLegacy, native.SideLegacy
+			tr.Change.Start.Back = &native.TransferBack{Left: &native.TransferLeft{Known: true, Messages: 1, OldestAt: tr.OpenedAt, Senders: []string{"\xff"}}}
+		},
+		"an unknown count with messages": func(tr *native.Transfer) {
+			tr.Change.Side, tr.To = native.SideLegacy, native.SideLegacy
+			tr.Change.Start.Back = &native.TransferBack{Left: &native.TransferLeft{Messages: 1}}
+		},
+		"no opening time": func(tr *native.Transfer) { tr.OpenedAt = time.Time{} },
 	} {
 		transfer := closedWith(nil)
 		mutate(&transfer)

@@ -128,7 +128,6 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"GitHub bulk GraphQL":     {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
 		"GitHub targeted GraphQL": {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
 		"listener: hub":           {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
-		"listener: event relay":   {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
 		"listener: outbox LISTEN": {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
 	}
 	for _, listed := range store.PoolTable() {

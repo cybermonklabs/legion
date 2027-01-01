@@ -24,11 +24,11 @@ type mailWatch struct {
 	still           bool
 	hostStill       bool
 	next            time.Time
-	answeredMovedAt time.Time
+	answeredMovedAt map[string]time.Time
 }
 
 func newMailWatch() mailWatch {
-	return mailWatch{silent: map[string]time.Time{}, delayed: map[string]time.Time{}, opened: map[string]time.Time{}, unfit: map[string]bool{}, topics: map[string]bool{}, reached: map[string]uint64{}}
+	return mailWatch{silent: map[string]time.Time{}, delayed: map[string]time.Time{}, opened: map[string]time.Time{}, unfit: map[string]bool{}, topics: map[string]bool{}, reached: map[string]uint64{}, answeredMovedAt: map[string]time.Time{}}
 }
 
 func (w *mailWatch) waits(what string, now time.Time) {
@@ -53,6 +53,8 @@ func (w *mailWatch) ends(key string) {
 	delete(w.delayed, key)
 }
 
+func (w *mailWatch) hasMoved(m *mailbox) bool { return m.number.Seq > w.reached[m.store] }
+
 func oldest(times map[string]time.Time) (what string, since time.Time) {
 	for key, at := range times {
 		if since.IsZero() || at.Before(since) || at.Equal(since) && key < what {
@@ -71,13 +73,18 @@ func (m *ownMail) given(rights bool) {
 
 func (m *ownMail) watch(now time.Time) {
 	w, b := &m.watched, m.core.box
-	w.reached[b.store] = max(w.reached[b.store], b.number.Seq)
+	for box := range b.boxes() {
+		w.reached[box.store] = max(w.reached[box.store], box.number.Seq)
+	}
 	w.next = time.Time{}
 	if m.ending || w.noRights {
 		return
 	}
-	isMoreKnown := b.reach > b.number.Seq || b.gapHeard
-	if b.reading != readingStands || !m.core.list.mail().reads || b.read.number != 0 || isMoreKnown && now.Before(b.until) {
+	isMoreKnown := b.gapHeard || b.anyBox(func(box *mailbox) bool { return box.reach > box.number.Seq })
+	isWithHost := b.isBehind() && !b.isFree(now)
+	if isWithHost {
+		w.moves(native.SessionCallVerbMail)
+	} else if b.reading != readingStands || !m.core.list.mail().reads || b.read.number != 0 || isMoreKnown && now.Before(b.until) {
 		w.waits(native.SessionCallVerbMail, now)
 	} else if !isMoreKnown && !b.more && !b.readWanted && !b.otherStore {
 		w.moves(native.SessionCallVerbMail)
@@ -85,11 +92,11 @@ func (m *ownMail) watch(now time.Time) {
 	switch _, owes := b.confirms(); {
 	case owes && b.receipt.number != 0:
 		w.waits(native.SessionCallVerbReceipt, now)
-	case !owes && b.reading == readingStands:
+	case !owes && b.isAnyRead():
 		w.moves(native.SessionCallVerbReceipt)
 	}
 	for id, r := range b.refusals {
-		switch isAwaited := b.numberOf(id) != 0; {
+		switch isAwaited := b.anyBox(func(box *mailbox) bool { return box.numberOf(id) != 0 }); {
 		case isAwaited && r.number != 0:
 			w.waits(refusalOf+id, now)
 		case !isAwaited && b.reading == readingStands:
@@ -101,9 +108,7 @@ func (m *ownMail) watch(now time.Time) {
 		return isRefusal && b.refusals[id] == nil
 	})
 	if b.reading == readingStands && !b.isMore() {
-		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool {
-			return !slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.key == key })
-		})
+		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool { return b.itemAt(key) == nil })
 	}
 
 	what, since := oldest(w.silent)
@@ -155,6 +160,8 @@ func (m *ownMail) waitsFor(what string, now time.Time) (string, slog.Level) {
 		switch {
 		case m.link == nil:
 			return "a connection", slog.LevelError
+		case m.core.list.awaitsIDs:
+			return "what the session before this one has handled", slog.LevelError
 		case m.core.list.tokenAsked && !m.core.list.mail().reads:
 			return "new rights", slog.LevelError
 		case !m.core.list.mail().reads:
@@ -218,30 +225,51 @@ func (m *ownMail) topicsAnswered() {
 
 type mailReport struct {
 	store     string
-	atHost    uint64
+	atHost    map[string]uint64
 	beat      mailBeat
 	confirmed time.Time
-	nothing   time.Time
-	box       MailboxStatus
+	nothing   map[string]time.Time
+	boxes     map[string]MailboxStatus
 	reads     readCounts
 	dropped   uint64
 }
 
 func (m *ownMail) publish() {
 	b, list := m.core.box, m.core.list
-	_, openSince := oldest(m.watched.opened)
 	r := mailReport{
-		store: b.store, atHost: b.atHost(), beat: mailBeat{list.answers, list.saves, b.receipts}, confirmed: list.confirmedAt(), nothing: b.nothingMissing,
-		box: MailboxStatus{
-			Number: b.number.Seq, Reach: max(b.reach, b.number.Seq), Answered: b.stands.Seq, AnsweredMovedAt: m.watched.answeredMovedAt,
-			OldestOpenSince: openSince, CameLive: b.came[1], CameByPage: b.came[0],
-		},
-		reads: b.readsGone, dropped: m.dropped,
+		store: b.store, atHost: map[string]uint64{}, beat: mailBeat{list.answers, list.saves, b.receipts, b.words}, confirmed: list.confirmedAt(),
+		nothing: map[string]time.Time{}, boxes: map[string]MailboxStatus{}, reads: b.readsGone, dropped: m.dropped,
 	}
-	for id, k := range b.known {
-		if k.end != endNone && b.numberOf(id) > b.stands.Seq {
-			r.box.HandledAbove++
+	openSince := map[string]time.Time{}
+	for _, i := range b.items {
+		at, isOpen := m.watched.opened[i.key]
+		if was := openSince[i.session()]; isOpen && (was.IsZero() || at.Before(was)) {
+			openSince[i.session()] = at
 		}
+	}
+	for _, i := range b.regiven.items {
+		at, isOpen := m.watched.opened[i.key]
+		if was := openSince[i.copy.Session]; isOpen && (was.IsZero() || at.Before(was)) {
+			openSince[i.copy.Session] = at
+		}
+	}
+	for box := range b.boxes() {
+		if n := box.atHost(); n != 0 && len(r.atHost) <= mostOtherBoxes {
+			r.atHost[box.session] = n
+		}
+		if !box.nothingMissing.IsZero() {
+			r.nothing[box.session] = box.nothingMissing
+		}
+		s := MailboxStatus{
+			Number: box.number.Seq, Reach: max(box.reach, box.number.Seq), Answered: box.stands.Seq, AnsweredMovedAt: m.watched.answeredMovedAt[box.session],
+			OldestOpenSince: openSince[box.session], CameLive: box.came[1], CameByPage: box.came[0],
+		}
+		for id, k := range b.known {
+			if k.end != endNone && box.numberOf(id) > box.stands.Seq {
+				s.HandledAbove++
+			}
+		}
+		r.boxes[box.session] = s
 	}
 	m.mu.Lock()
 	m.report = r
@@ -252,16 +280,16 @@ func (m *ownMail) status() SessionMailStatus {
 	m.mu.Lock()
 	r := m.report
 	m.mu.Unlock()
-	s := SessionMailStatus{ListConfirmedAt: r.confirmed, DroppedLive: r.dropped, NothingMissingAt: map[string]time.Time{}}
-	if !r.nothing.IsZero() {
-		s.NothingMissingAt[m.s.cfg.Session] = r.nothing
-	}
-	r.box.Reads = map[ReadReason]uint64{}
-	for why, name := range []ReadReason{ReadFirstPage, ReadHigherNumber, ReadMore, ReadGap, ReadPutOff, ReadAgain} {
+	s := SessionMailStatus{ListConfirmedAt: r.confirmed, DroppedLive: r.dropped, NothingMissingAt: map[string]time.Time{}, Mailboxes: map[string]MailboxStatus{}}
+	maps.Copy(s.NothingMissingAt, r.nothing)
+	maps.Copy(s.Mailboxes, r.boxes)
+	own := s.Mailboxes[m.s.cfg.Session]
+	own.Reads = map[ReadReason]uint64{}
+	for why, name := range []ReadReason{ReadFirstPage, ReadHigherNumber, ReadMore, ReadGap, ReadPutOff, ReadGivenAgain, ReadAgain} {
 		if n := r.reads[why]; n != 0 {
-			r.box.Reads[name] = n
+			own.Reads[name] = n
 		}
 	}
-	s.Mailboxes = map[string]MailboxStatus{m.s.cfg.Session: r.box}
+	s.Mailboxes[m.s.cfg.Session] = own
 	return s
 }

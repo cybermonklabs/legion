@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from ci_concurrency_test import Expression, interpolate, text as expression_text, truthy
 
 ROOT = Path(__file__).absolute().parents[2]
 # A step that runs a script of .github/scripts/ci-steps runs that script in place of a run: block.
@@ -368,6 +369,54 @@ class PackagePartsStepTest(BuildAndTestStep):
                             planned = "skipped" if alone else "success"
                             expected = plan == planned and workers == ("success" if parts else "skipped")
                             self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
+
+    def test_each_step_that_runs_after_a_failed_checkout_passes_in_an_empty_workspace(self):
+        """On a staging push whose checkout fails, each later step whose `if` still holds runs in a workspace with no
+        files. It must pass: the merge bot reads a later failed step as the tested change's failure, not the setup's.
+        Each `if` is read as GitHub reads it, with an implied success() where it calls no status function."""
+        job = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]
+        steps = job["steps"]
+        checkout = next(index for index, step in enumerate(steps) if step.get("uses", "").startswith("actions/checkout@"))
+        context = {"github": {"event_name": "push", "job": "ci", "workflow": "CI", "event": {"after": HEAD},
+                              "ref": "refs/heads/automation/merge-bot/1/1"},
+                   "inputs": {}, "steps": {}, "needs": {need: {"result": "skipped", "outputs": {}} for need in job["needs"]}}
+        context["env"] = {name: expression_text(interpolate(value, context)) for name, value in job["env"].items()}
+
+        def holds(step, earlier_failed):
+            condition = str(step.get("if", "success()")).strip().removeprefix("${{").removesuffix("}}")
+            if not re.search(r"\b(?:success|failure|cancelled|always)\(", condition):
+                condition = f"success() && ({condition})"
+            state = {"needs": ["failure"] if earlier_failed else [], "cancelled": False}
+            return truthy(Expression(condition, dict(context, status=state)).evaluate())
+
+        for index, step in enumerate(steps[:checkout + 1]):
+            outcome = "failure" if index == checkout else "success" if holds(step, False) else "skipped"
+            if step.get("id"):
+                context["steps"][step["id"]] = {"outcome": outcome, "conclusion": outcome}
+        workspace, runner = (Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp))) for _ in range(2))
+        commands = runner / "_runner_file_commands"
+        commands.mkdir()
+        given = dict(PATH=os.environ["PATH"], HOME=self.environment["HOME"], GITHUB_WORKSPACE=str(workspace),
+                     RUNNER_TEMP=str(runner), GITHUB_EVENT_NAME="push", GITHUB_JOB="ci", GITHUB_REF=context["github"]["ref"],
+                     GITHUB_SHA=HEAD, GITHUB_REPOSITORY="owner/repository", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
+                     **{name: str(commands / name.lower()) for name in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")},
+                     **context["env"])
+        ran, failed = [], []
+        for step in steps[checkout + 1:]:
+            if "run" not in step or not holds(step, True):
+                continue
+            ran.append(step["name"])
+            directory = workspace / interpolate(step.get("working-directory", job["defaults"]["run"]["working-directory"]), context)
+            if not directory.is_dir():
+                failed.append(f"{step['name']}: GitHub cannot start it in the missing directory {directory}")
+                continue
+            env = dict(given, **{name: expression_text(interpolate(value, context)) for name, value in step.get("env", {}).items()})
+            result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=directory, env=env, capture_output=True, text=True,
+                                    timeout=STEP_SECONDS)
+            if result.returncode:
+                failed.append(f"{step['name']}: exit {result.returncode}: {result.stderr.strip()}")
+        self.assertTrue(ran, "no step runs after a failed checkout, so this test checks none")
+        self.assertEqual([], failed, f"steps that ran: {ran}")
 
     def test_every_job_of_a_planned_run_needs_the_plans_build_service_switch(self):
         # GitHub drops a job output that a mask would change. Without the plan's switch a job would

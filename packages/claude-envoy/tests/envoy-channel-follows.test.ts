@@ -4,7 +4,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
 import type { DispatchClient, UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
-import { type HostRecord, hostRecord } from "@legion/envoy-client/host/records"
+import { type HostRecord, hostRecord, type Unavailable } from "@legion/envoy-client/host/records"
 import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -262,18 +262,17 @@ function unsubscribing(
   return { directory, registry, reports, lists, options, open, isSavedAs, reported }
 }
 
-const SAVES_END_FIRST = { savesAtStopMs: 30_000 }
-
 function heldFollowSaves(configDir: string) {
-  const held: PromiseWithResolvers<void>[] = []
+  const refused: Unavailable = { kind: "unavailable", reason: "the store refuses the held save" }
+  const held: PromiseWithResolvers<Unavailable | undefined>[] = []
   let isHolding = false
   let isOpen = false
-  const turnOf = async (batch: readonly HostRecord[]): Promise<void> => {
+  const turnOf = async (batch: readonly HostRecord[]): Promise<Unavailable | undefined> => {
     isHolding ||= batch.some(({ kind }) => kind === "removal")
     if (!isHolding || isOpen || !batch.some(({ kind }) => kind === "follow-change")) return
-    const turn = Promise.withResolvers<void>()
+    const turn = Promise.withResolvers<Unavailable | undefined>()
     held.push(turn)
-    await turn.promise
+    return await turn.promise
   }
   const open: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
     const records = createClaudeHostRecords({ binding, configDir, steps })
@@ -287,12 +286,10 @@ function heldFollowSaves(configDir: string) {
     const heldRecords: typeof records = {
       ...records,
       async append(address, batch) {
-        await turnOf(batch)
-        return await records.append(address, batch)
+        return (await turnOf(batch)) ?? (await records.append(address, batch))
       },
       async appendIf(address, batch, may) {
-        await turnOf(batch)
-        return await records.appendIf(address, batch, may)
+        return (await turnOf(batch)) ?? (await records.appendIf(address, batch, may))
       },
     }
     return { kind: "found", value: { records: heldRecords, view: view.value } }
@@ -306,22 +303,26 @@ function heldFollowSaves(configDir: string) {
       isHolding = true
     },
     reached: (save: string) => waitFor(async () => held.length > 0, save),
-    letThrough: () => held.shift()?.resolve(),
+    letThrough: () => held.shift()?.resolve(undefined),
+    refuse: () => {
+      for (const turn of held.splice(0)) turn.resolve(refused)
+    },
     open: () => {
       isOpen = true
-      for (const turn of held.splice(0)) turn.resolve()
+      for (const turn of held.splice(0)) turn.resolve(undefined)
     },
   }
 }
 
-async function listBehindTheClaim() {
+const UNTIL_SAVED = { savesAtStopMs: 600_000 } as const
+
+async function listBehindTheClaim(extra: Parameters<typeof sessionOptions>[2] = {}) {
   const { directory, registry, options, open } = unsubscribing(async () => [])
   registry.releasable(false)
   const saves = heldFollowSaves(directory)
   const nats = new FakeNats()
   const session = await startChannelSession({
-    ...options(nats),
-    ...SAVES_END_FIRST,
+    ...options(nats, extra),
     hostRecords: saves.hostRecords,
   })
   const end = async () => {
@@ -367,7 +368,7 @@ const CHANGES = ["follow", "unfollow"] as const
 
 async function changeBehindASave(
   change: (typeof CHANGES)[number],
-  atStop: Partial<typeof SAVES_END_FIRST> = {},
+  ending: Parameters<typeof sessionOptions>[2] = {},
 ) {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 7704)
@@ -387,12 +388,13 @@ async function changeBehindASave(
         ...extra,
       }),
     )
-  const session = await start(listener(), {
+  const first = listener()
+  const session = await start(first, {
     connection: nats,
     handoffPid: 7704,
     heartbeatMs: 25,
     startSignal: stopping.signal,
-    ...atStop,
+    ...ending,
   })
   const stop = async (): Promise<void> => {
     stopping.abort()
@@ -409,7 +411,14 @@ async function changeBehindASave(
       stop,
       waiting,
       async clear() {
+        if (change === "unfollow") {
+          await waitFor(
+            async () => first.releases.some((topics) => topics.includes(TEAM)),
+            "the release of the unfollow at the listener",
+          )
+        }
         await writeSessionHandoff(handoff, NEXT)
+        if (change === "unfollow") saves.refuse()
         await waitFor(
           async () => nats.subscriptions.has(deliverSubject(NEXT)),
           "the relay of the next session",
@@ -436,7 +445,7 @@ test.each(
   async ({ change, end }) => {
     const { saves, clear, stop, topicsAtTheNextStart } = await changeBehindASave(
       change,
-      SAVES_END_FIRST,
+      UNTIL_SAVED,
     )
     try {
       if (end === "/clear") await clear()
@@ -684,7 +693,7 @@ test("a list of follows that waited behind the save of an unsubscribe brings the
 })
 
 test("a list of follows that a stop saves behind the save of an unsubscribe brings the topic back at no later start", async () => {
-  const { topicsAtTheNextStart, end } = await listBehindTheClaim()
+  const { topicsAtTheNextStart, end } = await listBehindTheClaim(UNTIL_SAVED)
   await end()
   const topics = await topicsAtTheNextStart()
   expect(topics).toContain(TEAM)

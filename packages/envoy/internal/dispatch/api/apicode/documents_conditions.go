@@ -1,12 +1,12 @@
 package apicode
 
 var (
-	DocumentMissing = Condition{"document missing"}
+	DocumentMissing = shared("document missing", ArtifactNotFound)
 )
 
 var (
-	BlockMissing   = Condition{"block missing"}
-	VersionMissing = Condition{"version missing"}
+	BlockMissing   = shared("block missing", BlockNotFound)
+	VersionMissing = shared("version missing", VersionNotFound)
 )
 
 var (
@@ -34,7 +34,7 @@ var (
 var (
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
 	// marked, or that writes under the name or the slug such a document holds.
-	DocumentDeleted = Condition{"document deleted"}
+	DocumentDeleted = shared("document deleted", ArtifactDeleted)
 	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
 	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
 	// is no document.
@@ -63,6 +63,9 @@ var (
 	// ApprovalWaitsOnPerson is a renewed approval request that would rewrite the card of a request
 	// that waits on its person.
 	ApprovalWaitsOnPerson = Condition{"approval request rewritten while it waits on its person"}
+	// ApproverReadsNoProject is an approval request that would wait on a person who does not read the
+	// document's project.
+	ApproverReadsNoProject = Condition{"approver does not read the project"}
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
@@ -118,9 +121,6 @@ var (
 )
 
 var (
-	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
-	// one on a first upload of a name, which replaces no version.
-	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
 	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
 	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
@@ -133,17 +133,17 @@ var (
 	// TargetMissing is a quote, a heading or a block that an edit or an anchor names and the
 	// document does not hold, or a quote a reply names that its block does not hold at the
 	// occurrence it names.
-	TargetMissing = Condition{"target missing"}
+	TargetMissing = shared("target missing", TargetNotFound)
 )
 
 var (
 	// AnchorMarkMissing is an anchor's mark_id that its document does not hold when the wait for
 	// it ends.
-	AnchorMarkMissing = Condition{"anchor mark missing"}
-	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
-	// issue the write is on, or the stored anchor of a comment whose document has no row left.
-	AnchorDocumentMissing = Condition{"anchor document missing"}
-	AnchorBlockChanged    = Condition{"anchor block range no longer holds its quote"}
+	AnchorMarkMissing  = Condition{"anchor mark missing"}
+	AnchorBlockChanged = Condition{"anchor block range no longer holds its quote"}
+	// CommentDocumentMissing is the document of the anchor a comment stores, which has no row left,
+	// under a write that names the comment alone.
+	CommentDocumentMissing = Condition{"document of the comment's anchor missing"}
 )
 
 var (
@@ -151,12 +151,6 @@ var (
 	// repeats a block id, or that leaves an open anchor's quote nowhere its mark may stand, or a
 	// block pointer it introduces that names a block the pointer may not name.
 	MarkdownRefused = Condition{"markdown refused"}
-)
-
-var (
-	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
-	// text larger than the server stores.
-	DocumentPastSizeBound = Condition{"document past its size bound"}
 )
 
 var (
@@ -208,10 +202,6 @@ var (
 )
 
 var (
-	// QueryVersionMissing is a version a request's query names that the document holds no version
-	// of: GET /api/v2/artifacts/{id}/changes's version_from and version_to, each answered as GET
-	// /api/v1/artifacts/{id}/changes answers its from and to, since the path names no version.
-	QueryVersionMissing = Condition{"query version missing"}
 	// QueryVersionStoresFile is a version a request's query names that stores a file's bytes and
 	// no Markdown, one a document holds from before a Markdown upload made the file or the image
 	// it was that document: GET /api/v2/artifacts/{id}/changes's version_from and version_to,
@@ -233,9 +223,5 @@ var (
 	DefinitionInvalid = Condition{"definition input invalid"}
 	// DefinitionMissing is a definition's {id} (GET /api/v2/definitions/{id}) that names none of
 	// the caller's own definitions: another person's reads as none.
-	DefinitionMissing = Condition{"definition missing"}
-	// DefinedAskMissing and DefinedDocumentMissing are the ask or the document a Define body
-	// names (ask_id, document) that Dispatch does not hold.
-	DefinedAskMissing      = Condition{"ask of a definition missing"}
-	DefinedDocumentMissing = Condition{"document of a definition missing"}
+	DefinitionMissing = shared("definition missing", DefinitionNotFound)
 )

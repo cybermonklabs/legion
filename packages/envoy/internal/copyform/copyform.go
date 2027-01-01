@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -127,7 +126,11 @@ func (f Form) Whole() (Copy, error) {
 // from that reader. Whether it is too large goes by text alone, and so do the keys of mentions and the
 // word in place of the text, its number of bytes too: the reader learns from none of them that something
 // is hidden, nor how long it is.
-func (f Form) Cut(text []byte) (Copy, error) {
+//
+// sources are the projects that the text speaks of and does not name (visible.Verdict.SourceProjects). A copy
+// holds them beside its text, for whoever judges it again. It holds none where they are too many, and none
+// beside a word.
+func (f Form) Cut(text []byte, sources []string) (Copy, error) {
 	text, err := withoutGithubBody(text)
 	if err != nil {
 		return Copy{}, err
@@ -135,6 +138,9 @@ func (f Form) Cut(text []byte) (Copy, error) {
 	envelope, err := decodeEnvelope(text)
 	if err != nil {
 		return Copy{}, err
+	}
+	if len(sources) <= native.CopySourceProjectsMax {
+		f.common.SourceProjects = sources
 	}
 	return f.copyOf(text, envelope)
 }
@@ -151,6 +157,7 @@ func decodeEnvelope(text []byte) (contracts.Envelope, error) {
 func (f Form) copyOf(text []byte, envelope contracts.Envelope) (Copy, error) {
 	size, tooLarge := copyrules.FinishedText(text)
 	if tooLarge {
+		f.common.SourceProjects = nil
 		return f.word(text, size, envelope)
 	}
 	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)
@@ -170,15 +177,22 @@ func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error
 	return Copy{Kind: kind, Body: body, Encoded: encoded}, nil
 }
 
+// publishersWithLanes is in the order in which publisherOf asks: legion-daemon stands before dispatch,
+// which may use the lane of GitHub's rate reports too, and the first of the two gets that lane.
+var publishersWithLanes = [...]string{
+	native.CopyPublisherLegionDaemon,
+	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
+	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+}
+
 func publisherOf(subject string) string {
 	subject = contracts.PublicForm(subject)
+	for _, publisher := range publishersWithLanes {
+		if native.PublisherSourceAllowed(publisher, subject) {
+			return publisher
+		}
+	}
 	switch {
-	case strings.HasPrefix(subject, contracts.GithubRateTopicPrefix):
-		return native.CopyPublisherLegionDaemon
-	case native.PublisherSourceAllowed(native.CopyPublisherDispatch, subject):
-		return native.CopyPublisherDispatch
-	case native.PublisherSourceAllowed(native.CopyPublisherGithub, subject):
-		return native.CopyPublisherGithub
 	case copyrules.OnEnvoyLane(subject):
 		return native.CopyPublisherEnvoy
 	case native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside:

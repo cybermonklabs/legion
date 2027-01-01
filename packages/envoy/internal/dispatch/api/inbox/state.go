@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,7 +65,7 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 type userIssueStateInput struct {
@@ -112,7 +114,7 @@ func (s *Server) putUserState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, value)
+	routing.WriteJSON(w, http.StatusOK, value)
 }
 
 func lastReadSeqRefusal(seq *int) error {
@@ -129,15 +131,16 @@ type userStateStale struct {
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
 func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, error) {
-	tx, err := s.Begin(ctx)
+	var value model.UserIssueState
+	var event model.Event
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		value, event, err = s.writeUserIssueStateIn(ctx, tx, actor, key, input)
+		return err
+	})
 	if err != nil {
 		return model.UserIssueState{}, err
 	}
 	defer tx.Rollback(ctx)
-	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input)
-	if err != nil {
-		return model.UserIssueState{}, err
-	}
 	if event, err = s.AppendEvent(ctx, tx, event); err != nil {
 		return model.UserIssueState{}, err
 	}
@@ -149,8 +152,7 @@ func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 }
 
 func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
-	var project string
-	err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
+	project, err := issues.ProjectOf(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !core.ProjectSeen(ctx)(project) {
 		return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
 	}
@@ -228,7 +230,7 @@ func (s *Server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, states)
+	routing.WriteJSON(w, http.StatusOK, states)
 }
 
 func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
@@ -276,7 +278,7 @@ func (s *Server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (UserAgentState, error) {
@@ -361,7 +363,7 @@ func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID strin
 	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
 		return nil
 	}
-	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
+	_, sees, err := core.ReadSightRow(ctx, q, routing.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
 	if err != nil || sees {
 		return err
 	}

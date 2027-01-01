@@ -133,8 +133,9 @@ func (s *edgeScope) hidesNamed(sessions *session.SessionRegistry, known *session
 	if notGone(state) && s.shows(entry) {
 		return false, nil
 	}
-	record, recorded := known.Get(sessionID)
-	scopes, held, err := stoppedScopes(known, entry, record, recorded)
+	records := known.Look()
+	record, recorded, _ := records.Lookup(sessionID)
+	scopes, held, err := stoppedScopes(records, entry, record, recorded)
 	return err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) })), err
 }
 
@@ -167,6 +168,17 @@ func (s *edgeScope) hidesConfirmed(ctx context.Context, sessions *session.Sessio
 		return false, confErr
 	}
 	return !shown, nil
+}
+
+func (s *edgeScope) hidesRecipient(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, err error, away nativeRecipient) (bool, error) {
+	if s != nil && away.entry.SessionID != "" {
+		return !s.shows(away.entry), nil
+	}
+	hidden, confErr := s.hidesConfirmed(ctx, sessions, sessionID, entry, err)
+	if hidden && away.path == pathNotKnown {
+		return false, away.err
+	}
+	return hidden, confErr
 }
 
 func (s *edgeScope) roles(roles []string) []string {
@@ -375,6 +387,11 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	w.Header().Set("Retry-After", "1")
 	refusals.writeJSON(w, r, refusal.EdgeReleaseFailed, http.StatusServiceUnavailable,
 		listenerwire.APIError{Code: listenerwire.CodeEdgeReleaseFailed, Error: fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err)})
+}
+
+func (d *listenerDeps) roleRuleOf(r *http.Request) store.RoleRule {
+	projects, edge := heldProjects(r)
+	return requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
 }
 
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {

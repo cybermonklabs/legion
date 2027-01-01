@@ -271,12 +271,11 @@ func FileVersionToken(sha string) string {
 // KeptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
 // under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
 // keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
-// counted only where the artifact has no row there: one whose versions were all written before
-// the triggers and that the release's fill (store.FillVersionCounts) has not reached, or one with no
-// version written since its creation. Postgres reads the count's subquery only for such an
-// artifact, so a kept count reads no version. At a cut the table answers no row (asof's
-// noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
-// newest version's number: an import that keeps the numbers its events name can skip one.
+// counted only where the artifact has no row there: one with no version written since its creation.
+// Postgres reads the count's subquery only for such an artifact, so a kept count reads no version.
+// At a cut the table answers no row (asof's noRowAtAnyCut), so the count is of the versions made at
+// or before the cut. It is never the newest version's number: an import that keeps the numbers its
+// events name can skip one.
 const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id))`
 
 // AskApprovalApproved is the approval a request follows: the version holding it, the
@@ -322,13 +321,38 @@ type EditPrecondition struct {
 	Document    string                  `json:"document,omitempty"`
 	Blocks      []EditBlockPrecondition `json:"blocks,omitempty"`
 	DeleteCount *int64                  `json:"-"`
+	Removal     RemovalRule             `json:"-"`
+}
+
+// RemovalRule says whether an edit without a token may remove text that it does not quote.
+type RemovalRule int
+
+const (
+	// RemovalNeedsNoToken applies such an edit.
+	RemovalNeedsNoToken RemovalRule = iota
+	// RemovalNeedsToken refuses it, since its caller may not have read that text.
+	RemovalNeedsToken
+)
+
+// WithRemoval returns p with its edit held to rule: p itself, which may be nil, under
+// RemovalNeedsNoToken, and else a copy.
+func (p *EditPrecondition) WithRemoval(rule RemovalRule) *EditPrecondition {
+	if rule == RemovalNeedsNoToken {
+		return p
+	}
+	var held EditPrecondition
+	if p != nil {
+		held = *p
+	}
+	held.Removal = rule
+	return &held
 }
 
 // ChecksContent reports whether p holds a write to the content its caller read: a document token
-// or block tokens. A precondition that names only DeleteCount does not, nor does nil. One that
-// names nothing at all does, so the write refuses it for naming neither token.
+// or block tokens. A precondition that names only DeleteCount or RemovalNeedsToken does not, nor
+// does nil. One that names nothing at all does, so the write refuses it for naming neither token.
 func (p *EditPrecondition) ChecksContent() bool {
-	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil)
+	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil && p.Removal == RemovalNeedsNoToken)
 }
 
 // EditBlockPrecondition identifies one stable block and its canonical-content token.

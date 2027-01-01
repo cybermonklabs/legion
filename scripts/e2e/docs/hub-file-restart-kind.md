@@ -14,6 +14,7 @@ The cluster has three workers, each in a zone of its own, since the hub puts one
 The servers run NATS's own image.
 `HUB_FILE_RESTART_NATS_IMAGE` names another one, by digest.
 `HUB_FILE_RESTART_NATS_LAYOUT` names the directory of an OCI image layout that Bazel built, which the script imports into each node instead; this also needs `jq`.
+A run that sets both variables is refused.
 It gives the image a name in the import itself: with containerd 2.3, a node does not start an unnamed image that `kind load image-archive` loaded.
 
 The workflow `.github/workflows/hub-file-restart-kind.yaml` runs it with the image `//bazel/images/nats-hub` of the same commit, the one that a release publishes for a hub.
@@ -26,23 +27,15 @@ The driver is `TestHubFileOnKubernetes` in `packages/envoy/infra/gcp/clusteredhu
 The script builds it with `go test -c`.
 Each deploy runs a preview first, and leaves the StatefulSet with one volume for the file.
 Each step compares what `cat` prints in each pod with what `infra/hubfile` finds, and reads the server's start time, its last reload and its accounts from `/varz` and `/accountz`.
-The first roll is the first change of the StatefulSet since its creation.
+A step that says that a server stayed as it was waits for a signal and for no time: the StatefulSet's controller has ended its roll, and each server's pod still mounts the file that the server shows, so nothing is left to reach it.
 
 | step | what it holds |
 | :--- | :--- |
-| a hub without accounts reloads a changed file | the control: the config reloader works on this cluster, and no server restarts |
-| the first roll is held after one server | the two held servers neither restart nor reload, and keep their accounts; `<release>-config` is as it was; `dropSharedAuthConf` is refused, also with the key `layout` of the new file, and changes nothing |
-| each server that restarts in the held first roll keeps its file | the container of each server is killed, and then its pod is deleted |
-| the way back from the middle of the first roll | only the server that had the new file restarts |
-| the first roll | all three servers run the file with accounts |
-| the old place loses the file after the comparison | refused without the key `layout`, and taken with it; no server restarts for it, and a deleted pod starts again |
-| a later roll is held after one server | as in the first roll, from one file with accounts to another, and with another `nats.conf` |
-| the way back from the middle of a later roll | only the server that had the new file restarts |
+| a hub without accounts reloads a changed file | the control, on a hub of its own: the config reloader works on this cluster, and no server restarts |
+| a hub starts with accounts | all three servers run the file, and `<release>-config` has no `auth.conf` |
+| a roll is held after one server | the two held servers neither restart nor reload, and keep their accounts; the file has another `nats.conf` too |
+| each server that restarts in the held roll keeps its file | the container of each server is killed, and then its pod is deleted |
+| the way back from the middle of the roll | only the server that had the new file restarts |
 | a held roll is let go | the held servers restart with the new file, and the server that has it does not |
 | back to a file whose object is gone, and forward again | each by an ordinary deploy |
 | a renewed certificate reaches each server by the reloader | the Secret of the WebSocket listener gets another certificate; each server then presents it, and none restarts |
-| the way back to a file without accounts | `<release>-config` has the file again, and each server runs it |
-| a new hub that began with accounts goes back before anything updates it | the preview and the update pass, where the provider still creates and previews under two field managers, and each server then runs the file of its deploy |
-
-The driver writes the key `layout` itself.
-The comparison that writes it has its own tests, `packages/envoy/natsproof`.

@@ -10,6 +10,7 @@ _KILLED_AND_PLACED = [
 ]
 
 _OTHER_MOVES = [
+    "TestNothingIsServedWhileAMoveIsOpen",
     "TestAMoveGoesBackThoughNobodyFinishesACreate",
     "TestAMoveEndsThoughTheAnswerToTheDeleteIsLost",
     "TestARestartThatHangsDuringAMoveMakesNoConsumer",
@@ -81,6 +82,7 @@ go_test(
             ("envoy-listener", _LISTENER),
         ]
     ])},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         ":live",

@@ -1,5 +1,5 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -16,18 +16,18 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
-import { useReadPress } from "../../components/held-press";
 import { JumpToLatest } from "../../components/JumpToLatest";
+import { PanelShown } from "../../components/KeptPanel";
+import { LoadingLine } from "../../components/LoadingLine";
 import {
   compactInboxRowAge,
   HostedRowContext,
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
+import { byNearness } from "../../components/list-pane/kept-rows";
 import { PaneDivider } from "../../components/list-pane/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
@@ -46,6 +46,8 @@ import {
   useListWidth,
 } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
+import { ListMoreControl } from "../../components/ShowMore";
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
@@ -59,6 +61,7 @@ import { focusAnswerField } from "../inbox/answer-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { useAskCardKeys } from "../inbox/ask-card-keys";
 import { InAskRowContext } from "../inbox/ask-writes";
+import { useBackToTheRow } from "../inbox/back-to-the-row";
 import { inboxEntryState } from "../inbox/entry-state";
 import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
@@ -72,20 +75,21 @@ import {
 } from "../inbox/option-digits";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
-import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { stateForIssue } from "../issue/pins";
+import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
-import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
+import { ListedAskContext } from "../writes/read-hold";
+import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../writes/second-press";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
@@ -115,7 +119,9 @@ function useBox(): [
   const [width, setWidth] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
-    const measure = () => setWidth(box.clientWidth);
+    const measure = () => {
+      if (box.clientWidth > 0) setWidth(box.clientWidth);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(box);
@@ -129,6 +135,8 @@ const LIST_SCROLLER = "[data-issue-threads-scroller]";
 const LIST = "[data-issue-threads-list]";
 
 const PANE = "[data-issue-threads-pane]";
+
+const SHOW_MORE_MARK = Object.freeze({ "data-issue-threads-more": "" });
 
 const AWAY_PX = 48;
 
@@ -185,10 +193,7 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): st
     const id = focused.current;
     if (box === null || id === undefined || ids.includes(id) || !focusFell()) return;
     focused.current = undefined;
-    const place = was.indexOf(id);
-    const next = [...was.slice(place + 1), ...was.slice(0, Math.max(place, 0)).reverse()].find(
-      (each) => ids.includes(each)
-    );
+    const next = byNearness(was, was.indexOf(id)).find((each) => ids.includes(each));
     const row =
       next === undefined
         ? null
@@ -883,6 +888,7 @@ export default function ThreadsTab({
     if (record === undefined || openAt >= 0) stoodAt.current = openAt;
   }, [openAt, record]);
   const tabShown = use(PanelShown);
+  useBackToTheRow(() => (box === null ? null : listOf(box)), tabShown);
   const automatic = named !== undefined && mark.inboxDefaultPick === true;
   const rowsRead =
     !list.pending &&
@@ -1032,7 +1038,7 @@ export default function ThreadsTab({
     focusedRow,
     hand: () => (reading ? openPane() : focusedRow()),
     hasRows: () => shown.length > 0,
-    navigate: (address) => navigate(address),
+    navigate: (address, state) => navigate(address, { state }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (_event, target) => {
       const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
@@ -1191,22 +1197,34 @@ export default function ThreadsTab({
     selecting.current = (selectId) => open(recordOf(selectId));
   });
   const select = useCallback((selectId: string) => selecting.current(selectId), []);
-  const morePress = useReadPress(list.loadingMore, () => list.more?.());
+  const firstNew = useFirstNewRow<HTMLUListElement>({
+    busy: list.loadingMore,
+    onShow: () => void list.more?.(),
+    rows: shown.map(threadsRowId),
+    stays: lastRowOf,
+    stopOf: (row) => row,
+  });
+  const firstNewList = firstNew.list;
+  const listRef = useCallback(
+    (element: HTMLUListElement | null) => {
+      setListElement(element);
+      firstNewList.current = element;
+    },
+    [firstNewList]
+  );
   const showMore =
     list.more === undefined && !list.loadingMore ? null : (
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          data-issue-threads-more=""
-          onClick={morePress.onClick}
-          pending={list.loadingMore}
-          variant="link"
-        >
-          {list.loadingMore
-            ? "Loading more threads…"
-            : list.left === undefined
-              ? "Show more"
-              : `Show more (${list.left} left)`}
-        </Button>
+      <div className="flex flex-col gap-2">
+        <ListMoreControl
+          marks={SHOW_MORE_MARK}
+          more={{
+            held: firstNew.control.busy,
+            left: list.left,
+            onMore: firstNew.control.onShow,
+            words: SHOW_MORE_WORDS,
+          }}
+          ref={firstNew.control.ref}
+        />
         {list.moreFailed ? (
           <span className={`text-sm ${dangerText}`} role="alert">
             Could not load more threads.
@@ -1215,7 +1233,7 @@ export default function ThreadsTab({
       </div>
     );
   const rows = (
-    <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
+    <ul aria-label="Threads" className="flex flex-col gap-3" ref={listRef} tabIndex={-1}>
       <HeldHeightOf value={heightOf}>
         {shown.map((row, index) => {
           const id = threadsRowId(row);
@@ -1246,7 +1264,7 @@ export default function ThreadsTab({
       {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
     </ul>
   );
-  const loadingLine = <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>;
+  const loadingLine = <LoadingLine className="text-sm">Loading threads…</LoadingLine>;
   const listRows = (
     <div data-issue-threads-list="" tabIndex={-1}>
       {shown.length === 0 && list.handoffsWaiting ? (
@@ -1271,6 +1289,7 @@ export default function ThreadsTab({
     loadingLine
   ) : list.error ? (
     <QueryError
+      error={list.failure}
       message="Couldn't load this issue's threads."
       onRetry={list.retry}
       retrying={list.retrying}
@@ -1280,6 +1299,7 @@ export default function ThreadsTab({
       {list.partFailed || list.refreshFailed || list.detailFailed ? (
         <div className="mb-3">
           <QueryError
+            error={list.failure}
             message={
               list.partFailed
                 ? "Couldn't load some of this issue's threads."
@@ -1354,12 +1374,14 @@ export default function ThreadsTab({
     paneNote(opened, looped)
   ) : (
     <HeadActsContext value={headActs}>
-      <ThreadPane
-        key={openedRow.thread_id}
-        thread={openedRow}
-        turnActions={turnActions}
-        withinIssue={issueKey}
-      />
+      <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
+        <ThreadPane
+          key={openedRow.thread_id}
+          thread={openedRow}
+          turnActions={turnActions}
+          withinIssue={issueKey}
+        />
+      </ListedAskContext>
     </HeadActsContext>
   );
   const readingRow: InboxListRow | ReadingItem | undefined = composing

@@ -169,8 +169,6 @@ type StoreReport struct {
 	// (storeOnlyRead). An unresolved far end refuses the census; a count does not, and neither does
 	// a far end left out.
 	StoreOnly []StoreOnlyReport
-	// Sizing is what the sizing pass found, or nil when it was not asked for.
-	Sizing *SizingReport
 	// ReadSeq is the read sequence the census saw: the highest graph_tuples.seq its snapshot
 	// holds, which is graph_tuples.seq at the commit the census read, and 0 for a store that
 	// holds no tuple or is Absent. R29 of the parent change's specification has a query, a census
@@ -255,22 +253,16 @@ func (r *StoreReport) Unpopulated() []string {
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
 // them still reads the count.
 //
-// A database whose store this build cannot census (Absent) has no kind to read. The sizing can be
-// taken there where the database has the view document_block_history, and a sizing that was taken
-// refuses nothing (SizingReport), so there a census with the sizing passes on the sizing alone, and
-// a census asked for without it refuses, since it read nothing.
+// A database whose store this build cannot census (Absent) has no kind to read, so a census of it
+// refuses, since it read nothing.
 func (r *StoreReport) Refused() bool {
-	if r.Absent {
-		return r.Sizing == nil
-	}
-	return len(r.Unpopulated()) > 0 || r.Differences() > 0 || r.ProjectFindings() > 0 || r.Unresolved() > 0
+	return r.Absent || len(r.Unpopulated()) > 0 || r.Differences() > 0 || r.ProjectFindings() > 0 || r.Unresolved() > 0
 }
 
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the settings it opens
-// with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle)
-// and the savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
+// with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle).
 // Each kind is one statement of a few dozen subplans that runs once, and a Postgres built with JIT
 // spends seconds compiling it as soon as a table's statistics count its rows.
 //
@@ -285,13 +277,7 @@ func (r *StoreReport) Refused() bool {
 // before either names its node each append a tuple stating the same fact. The current read takes
 // the newest asserting tuple per far end, which is that same fact, and this census counts nodes
 // and projection rows rather than tuples.
-//
-// sizing adds the growth pass (SizingReport), which reads the same snapshot. The growth pass
-// reads no table of the store but its type nodes, and those only where the store holds them. So
-// where a migration later than document_block_history's is not applied, the census reads no kind
-// and says the store is absent (storeAbsence), and the growth pass runs. Where the database holds
-// no such view, the growth pass ends in errNoBlockHistory.
-func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreReport, error) {
+func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) {
 	conn, err := store.ConnectSnapshots(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
@@ -314,7 +300,7 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreRe
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
 		// (ReadSeq).
-		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
+		if report.ReadSeq, err = highestSeq(ctx, tx); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
 		if report.Kinds, err = censusOfKinds(ctx, tx); err != nil {
@@ -333,20 +319,13 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreRe
 			}
 		}
 	}
-	if sizing {
-		sized, err := readSizing(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		report.Sizing = sized
-	}
 	return report, nil
 }
 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
 // census reads the store only over a database that records every migration this binary
-// embeds (store.UnappliedMigrations): an earlier build may hold a store of
+// embeds or its baseline covers (store.UnappliedMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -813,22 +792,17 @@ func (r *StoreReport) Write(w io.Writer) {
 		fmt.Fprintf(w, "census: store rows_checked=%s differences=%s read_seq=%d\n",
 			pgmigrate.Thousands(r.Rows()), pgmigrate.Thousands(r.Differences()), r.ReadSeq)
 	}
-	if r.Sizing != nil {
-		r.Sizing.Write(w)
-	}
 	empty := r.Unpopulated()
 	switch {
-	case r.Absent && r.Sizing == nil:
-		fmt.Fprintln(w, "census: store REFUSED (the database holds no store of this build, so the census read nothing)")
 	case r.Absent:
-		fmt.Fprintln(w, "census: store absent, sizing ok")
+		fmt.Fprintln(w, "census: store REFUSED (the database holds no store of this build, so the census read nothing)")
 	case r.Differences() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s difference(s))\n", pgmigrate.Thousands(r.Differences()))
 	case r.ProjectFindings() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s row(s) whose node names no project or the wrong one, or node(s) no row stands behind;"+
 			" run envoy-dispatch backfill-graph-store for the missing, gone and unscoped ones but those naming a party the store"+
 			" refuses, and compare each differs row with its node; an orphaned node has no in-band cure, unless an older build's removal made it during a two-build roll,"+
-			" which this build's block-index tick then states gone)\n",
+			" which this build's object pass then states gone)\n",
 			pgmigrate.Thousands(r.ProjectFindings()))
 	case r.Unresolved() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s far end(s) of a kind no table projects do not resolve)\n",

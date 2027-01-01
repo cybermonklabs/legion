@@ -245,19 +245,17 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				}
 				return apitest.OwnWrite{Person: "alice", RootID: id}
 			}},
-		{Name: "plan dependency notice", Site: "api/plan_dependencies.go#queuePlanTaskNotice queueCommentRow",
+		{Name: "plan dependency notice", Site: "api/issues/plan_dependencies.go#queuePlanTaskNotice QueueCommentRow",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
 			Reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
-		{Name: "task workflow notice", Site: "api/task_dependent_notices.go#appendTaskNoticeMessages insert messages",
+		{Name: "task workflow notice", Site: "api/core/legionkit/task_dependent_notices.go#AppendTaskNoticeMessages insert messages",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/reports, or check-state settlement",
 			Reason: "Dispatch starts a message thread addressed to the affected session as a system actor"},
 		{Name: "system message", Site: apitest.SystemMessageSite, Route: "no HTTP route",
 			Reason: "the internal system-message publisher starts a thread as a system actor"},
-		{Name: "rewrite's side question", Site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
-			Route:  "POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
+		{Name: "rewrite's side question", Site: "api/asks/ask_rewrite.go#sendRewriteSideQuestion CreateStoredMessage",
+			Route:  "PUT /api/v2/asks/{id}/rewrite, in the background run the route starts",
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
-		{Name: "previous release's Send", Site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", Route: "no HTTP route (storetest)",
-			Reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},

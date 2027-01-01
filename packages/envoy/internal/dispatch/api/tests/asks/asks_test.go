@@ -167,7 +167,7 @@ func TestCreateAskRefusesUnsupportedKinds(t *testing.T) {
 
 	for _, kind := range []string{"unknown-kind", "approval", "action"} {
 		t.Run(kind, func(t *testing.T) {
-			apitest.ExpectRefusal(t, kind, post(kind), http.StatusBadRequest, "ASK_KIND_INPUT")
+			apitest.RequireRefused(t, post(kind), http.StatusBadRequest, "ASK_KIND_INPUT")
 			if rows := listIssueAskRows(t, handler, issue.Key, ""); len(rows) != 0 {
 				t.Fatalf("refused kind left %d asks, want none", len(rows))
 			}

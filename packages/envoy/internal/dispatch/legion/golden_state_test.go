@@ -13,10 +13,8 @@ import (
 // daemon's own tests write: internal/daemon's state_fixtures_test.go builds the daemon's state
 // source over a seeded database and writes state.json from what the state route serves from it
 // (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), and internal/api's goldens write
-// their views of it, so its bytes are the daemon's wire shape rather than a reading of it.
-// dispatch://INFRA-1077's acceptance A4 asks for a test on this side that reads such a document,
-// because a Dispatch-side decoder held only to hand-written literals cannot tell when the
-// daemon's own shape moves.
+// their views of it, so its bytes are the daemon's wire shape rather than a reading of it: a
+// decoder held only to hand-written literals cannot tell when the daemon's own shape moves.
 func daemonAPIFixture(name string) string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "daemon-api", name)
 }
@@ -52,20 +50,14 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 // composes over a seeded database and which a daemon of an earlier build serves to a whole read,
 // and observed-state.json, the observed view (`?view=observed`) a whole read asks for
 // (stateView), which `packages/daemon/internal/api`'s TestObservedStateGolden writes from
-// state.json. dispatch://INFRA-1077's acceptance A4 asks for a test
-// on this side that reads such a document, because a Dispatch-side decoder held only to
-// hand-written literals cannot tell when the daemon's own shape moves. Of each golden, every field
-// the Legion board and the four metrics take from a read survives the decode — the settings the
-// board carries, the admission block its header and queue are drawn from, the number of P0
-// holders its header copies, and each issue's phase and claims — and so does every field a whole
-// read needs to be a good read: daemon.project, which must name the setting's project,
-// daemon.stateSeq, the cursor's starting point, and the dispatch_url of the settings
+// state.json. Of each golden, every field the Legion board takes from a read survives the decode —
+// the settings the board carries, the admission block its header and queue are drawn from, the
+// number of P0 holders its header copies, and each issue's phase and claims — and so does every
+// field a whole read needs to be a good read: daemon.project, which must name the setting's
+// project, daemon.stateSeq, the cursor's starting point, and the dispatch_url of the settings
 // (fetchWhole); so does daemon.stateRun, which a good read takes as the cursor's run
-// (recordWhole). Of the pull request the decode keeps nothing, though state.json carries one:
-// cybermonklabs/legion#2539 (main's contract 86) took the CI verdict out of the daemon's state
-// and deleted the record its required-check mark was read from, so metric 2's CI-wait segment is
-// not measured, a board card carries no CI verdict, and no reader is left for the pull request's
-// state.
+// (recordWhole). Of the pull request the decode keeps nothing, though state.json carries one: no
+// reader takes it.
 func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 	t.Parallel()
 	for _, golden := range []string{"state.json", "observed-state.json"} {
@@ -144,14 +136,13 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			}
 			for field := range fields {
 				if strings.HasPrefix(field, "pull_request") || field == "status" {
-					t.Errorf("a read of the golden observes %s, want nothing of the issue's status or its pull request: neither the board nor the metrics reads either", field)
+					t.Errorf("a read of the golden observes %s, want nothing of the issue's status or its pull request: no reader takes either from here", field)
 				}
 			}
 
-			// The role of the running step of an issue at step, a role the issue's plan defines, which
-			// metric 2 puts that step's hours on: each golden's LEGION-240 stands at the checker's
-			// step, and LEGION-241 is held from it, its step's role kept. An issue at no such step
-			// observes none.
+			// The role of the running step of an issue at step, a role the issue's plan defines: each
+			// golden's LEGION-240 stands at the checker's step, and LEGION-241 is held from it, its
+			// step's role kept. An issue at no such step observes none.
 			roles := map[string]string{}
 			for _, observation := range state.Observations() {
 				if observation.Field == FieldStepRole {

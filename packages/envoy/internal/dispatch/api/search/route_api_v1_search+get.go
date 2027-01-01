@@ -10,13 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightFilteredForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightFiltered,
 	Describe: func(s *core.Server) string {
 		slots := s.MeaningSlotCount()
 		return searchDescription(searchDeclaresFour) +
@@ -42,8 +43,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			"because q travels in the URL. A malformed project key returns 400 INVALID_PROJECT. If no project is " +
 			"given, search spans the projects the caller can read. Invalid paging values return 400 INVALID_LIMIT " +
 			"or 400 INVALID_OFFSET. " + searchTimingDescription() +
-			"For present-time searches, " +
-			"DISPATCH_SEARCH_HEDGE_AFTER can start the keyword query beside the meaning query. A nonempty keyword " +
+			"A nonempty keyword " +
 			"fallback page after a meaning timeout carries degraded: \"meaning_timeout\". Otherwise the statement " +
 			"timeout returns 503 SEARCH_TIMEOUT. The web app and CLI do not automatically retry that refusal. The " +
 			"web app does not repeat a search just because the answer says meaning_timeout. " +
@@ -59,11 +59,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			"send these filters here. If indexed text would exceed the PostgreSQL search-vector size limit, the " +
 			"keyword index uses the opening part of the text."
 	},
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).search(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).search(arg0, arg1)
 	},
 	Successor:    core.DeletedFor(http.MethodGet, "/search-results"),
-	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
+	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
 	AbsentFields: asof.SearchFields(),
 })

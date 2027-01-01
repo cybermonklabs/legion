@@ -1,9 +1,12 @@
+import type { Project } from "@legion/contracts";
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,9 +23,7 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -215,7 +216,7 @@ function ResultOption({
             wholeText
           />
         ) : (
-          <DeletedBody className="mt-1 block text-sm" deleted={deleted} onGrey />
+          <DeletedBody className="mt-1 block" deleted={deleted} onGrey />
         )}
         {result.ask === undefined ? null : (
           <AskHitStatus
@@ -489,6 +490,7 @@ function PaletteDialog({
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
+  const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
@@ -871,6 +873,7 @@ function PaletteDialog({
           ) : search.isError && search.data === undefined ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={search.error}
                 message="Search failed."
                 onRetry={() => search.refetch()}
                 retrying={search.isFetching}
@@ -889,6 +892,7 @@ function PaletteDialog({
           ) : projects.isError && needle !== "" ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={projects.error}
                 message="Could not load projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
@@ -921,6 +925,15 @@ function PaletteDialog({
               role="status"
             >
               {SEARCH_BROADENED_NOTICE}
+            </p>
+          ) : null}
+          {wordsLeftOut > 0 ? (
+            <p
+              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              data-testid="search-words-left-out"
+              role="status"
+            >
+              {searchWordsLeftOutNotice(wordsLeftOut)}
             </p>
           ) : null}
           <div

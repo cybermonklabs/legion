@@ -211,6 +211,31 @@ func TestThePassesReadEachCopyOnce(t *testing.T) {
 	}
 }
 
+func TestAPassPushesACopyOnlyIfTheHoldersLoginNamesAProjectThatItAsksFor(t *testing.T) {
+	s := newPassScene(t)
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	for _, row := range []struct {
+		login  native.LoginEntry
+		pushes int
+	}{{"login:", 0}, {"login:CORE", 0}, {"login:ACME,CORE", 1}} {
+		id := string(row.login)
+		record, err := rolelease.DecodeCopy([]byte(s.recordOf("reviewer", id)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Login = row.login
+		text, err := rolelease.EncodeCopy(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.storesAs(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, id, acme("reviewer")), string(text))
+		s.pass()
+		if got := len(s.world.Pushes()); got != row.pushes {
+			t.Errorf("%d pushes to a holder whose login names ACME after a copy that asks %q, want %d", got, row.login, row.pushes)
+		}
+	}
+}
+
 func TestALaterMessageMakesNoSecondWakeInTheSameHour(t *testing.T) {
 	s := newPassScene(t)
 	for i := range 10 {

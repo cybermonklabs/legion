@@ -4,7 +4,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,33 +23,37 @@ import (
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	err := run(log)
-	if err != nil && !errors.Is(err, beside.ErrSessionEnded) {
-		log.Error("envoy-agent ends", "error", err)
+	role := flag.String("role", "", "the role that Legion gave this agent, as Envoy names it")
+	flag.Parse()
+	s, err := settings(log, *role)
+	if err != nil {
+		log.Error("envoy-agent does not start", "error", err)
 		os.Exit(1)
 	}
+	os.Exit(beside.Main(context.Background(), s))
 }
 
-func run(log *slog.Logger) error {
-	settings := beside.Settings{
-		Socket: os.Getenv(legionacp.SocketVariable), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
-		Title: os.Getenv("ENVOY_SESSION_TITLE"), StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log,
+func settings(log *slog.Logger, role string) (beside.Settings, error) {
+	s := beside.Settings{
+		Socket: os.Getenv(legionacp.SocketVariable), AgentSocket: os.Getenv("ENVOY_AGENT_SOCKET"), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
+		Title: os.Getenv("ENVOY_SESSION_TITLE"), StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log, Role: role,
+		Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
 	}
 	hub := os.Getenv("ENVOY_NATS_URL")
-	for name, value := range map[string]string{legionacp.SocketVariable: settings.Socket, "ENVOY_URL": settings.ListenerURL, "ENVOY_NATS_URL": hub} {
+	for name, value := range map[string]string{legionacp.SocketVariable: s.Socket, "ENVOY_URL": s.ListenerURL, "ENVOY_NATS_URL": hub} {
 		if value == "" {
-			return fmt.Errorf("%s is not set", name)
+			return s, fmt.Errorf("%s is not set", name)
 		}
 	}
-	settings.NATSURLs = strings.Split(hub, ",")
+	s.NATSURLs = strings.Split(hub, ",")
 	var err error
-	if settings.Dir, err = os.Getwd(); err != nil {
-		return err
+	if s.Dir, err = os.Getwd(); err != nil {
+		return s, err
 	}
-	if settings.Title == "" {
-		settings.Title = filepath.Base(settings.Dir)
+	if s.Title == "" {
+		s.Title = filepath.Base(s.Dir)
 	}
-	return beside.Run(context.Background(), settings)
+	return s, nil
 }
 
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }

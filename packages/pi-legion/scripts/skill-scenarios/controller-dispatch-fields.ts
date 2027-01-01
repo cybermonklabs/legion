@@ -37,7 +37,7 @@ function importedAttempt(attempt: string): (readonly [fields: string, reason: st
     [under(attempt, "launches.[].agent_key model role type"), "agent, model and role selectors"],
     [under(attempt, "launches.[].session report.session"), "attribution or recipients"],
     [under(`${attempt}.report.write_recipients.items.[]`, RECIPIENT_MEMBERS), "write recipients"],
-    [under(attempt, "started_at"), "timestamps and cursors"],
+    [under(attempt, "report.received_at started_at"), "timestamps and cursors"],
   ];
 }
 
@@ -183,10 +183,6 @@ const SCOPED_BODY = [
     match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
-      [
-        "PUT",
-        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-      ],
       [
         "PUT",
         "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
@@ -342,10 +338,7 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/status-writes"],
-      ["POST", "/api/v2/issues/{key}/status-writes"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/status-writes"]]),
     fields: exclusions([
       "write_id",
       "the marked status write's machine UUID, not person-written prose",
@@ -375,14 +368,17 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/deploys"],
-      ["POST", "/api/v2/deploys"],
-    ]),
-    fields: exclusions([
-      "config_fingerprint image_digest",
-      "the deployed build's image and configuration identifiers",
-    ]),
+    match: routes([["POST", "/api/v2/deploys"]]),
+    fields: exclusions(
+      [
+        "config_fingerprint image_digest",
+        "the deployed build's image and configuration identifiers",
+      ],
+      [
+        "apply_receipt.adopts apply_receipt.archive_digest apply_receipt.origin_repository_id apply_receipt.record_key apply_receipt.run_attempt apply_receipt.run_id",
+        "the Apply receipt's workflow run identifiers, record key, archive digest and adopted deploy id, not person-written prose",
+      ]
+    ),
   },
   {
     match: routes([["PATCH", "/api/v2/me/marks"]]),
@@ -420,10 +416,7 @@ const SCOPED_BODY = [
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/lenses"],
-      ["POST", "/api/v2/issues/{key}/lenses"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/lenses"]]),
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
@@ -448,7 +441,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/markdown/round-trip"],
       ["POST", "/api/v2/markdown-round-trips"],
     ]),
-    fields: exclusions(["markdown", "read-only markdown preview"]),
+    fields: exclusions(
+      ["markdown", "read-only markdown preview"],
+      ["file", "read-only markdown file preview"]
+    ),
   },
   {
     match: routes([
@@ -509,14 +505,6 @@ const SCOPED_BODY = [
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
-    match: routes([["POST", "/api/v2/me/capability-checks"]]),
-    fields: exclusions(["command", "the command a read-only capability check judges"]),
-    maps: exclusions([
-      "targets policy",
-      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
-    ]),
-  },
-  {
     match: routes([
       ["PUT", "/api/v1/settings/new-issue"],
       ["PUT", "/api/v2/settings/new-issue"],
@@ -560,6 +548,20 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/writes/_test/conflicts"],
+      ["POST", "/api/v2/_test/writes/conflicts"],
+    ]),
+    fields: exclusions(["method path place sqlstate statement", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/_test/recovery-holds"],
+      ["POST", "/api/v2/_test/artifacts/recovery-holds"],
+    ]),
+    fields: exclusions(["artifact_id", "test-only control input"]),
   },
   {
     match: routes([
@@ -619,6 +621,24 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
+    fields: exclusions(
+      [
+        "check_in.session_id",
+        "attribution or recipients (the agent session that the check-in reminds)",
+      ],
+      [
+        "check_in.thread_id",
+        "references to other records (a comment of the thread the check-in takes)",
+      ],
+      ["check_in.state", "state or routing tags (active or paused)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reminders"]]),
+    fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       [
@@ -653,6 +673,10 @@ const SCOPED_BODY = [
         "current-page context hint, only presence affects answer validation, not stored or displayed prose",
       ]
     ),
+  },
+  {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
+    fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
   },
   {
     match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
@@ -707,10 +731,7 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
-      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
-    ]),
+    match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
 ];
@@ -789,9 +810,8 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields, maps } of SCOPED_BODY) {
-    const reason =
-      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
+  for (const { match, fields } of SCOPED_BODY) {
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

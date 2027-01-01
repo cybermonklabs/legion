@@ -1,4 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AgentStateRow,
+  AnswerAskInput,
+  Ask,
+  Comment,
+  CreateCommentInput,
+  InboxRow,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import {
   onlineManager,
   QueryClient,
@@ -9,7 +18,6 @@ import {
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -31,17 +39,9 @@ import {
   myInboxCountQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  AgentStateRow,
-  AnswerAskInput,
-  Ask,
-  Comment,
-  CreateCommentInput,
-  InboxRow,
-  MyRepliesResponse,
-} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
 import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -61,7 +61,6 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { useInboxOwnSend } from "./own-send-landing";
 import { InboxOwnSendContext } from "./send-form-landing";
 import { threadSendKey } from "./ThreadBody";
 
@@ -86,8 +85,9 @@ function OwnSendHold({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,
@@ -1184,8 +1184,9 @@ function KeptHostInbox({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,

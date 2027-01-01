@@ -95,15 +95,10 @@ func projectRuns(st State) runView {
 }
 
 func observedRuns(st State, current []projectedRun) []projectedRun {
-	runs, _ := observedAndLoose(st, current)
-	return runs
-}
-
-func observedAndLoose(st State, current []projectedRun) (runs []projectedRun, loose bool) {
 	if len(looseRuns(st)) == 0 {
-		return current, false
+		return current
 	}
-	return projectedOf(st, storedRuns(st)).runs, true
+	return projectedOf(st, storedRuns(st)).runs
 }
 
 func projectedOf(st State, all []*Check) runView {
@@ -602,7 +597,7 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 		starts[id] = startsOf(runs, members)
 	}
 	replaced := make([]bool, len(runs))
-	for _, id := range replacedSuites(suites, starts) {
+	for _, id := range replacedSuites(suites, starts, new(searchLooks)) {
 		for _, i := range groups[id] {
 			replaced[i] = true
 		}
@@ -618,11 +613,12 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 	return current, superseded
 }
 
-func replacedSuites(suites map[string]actionsSuite, starts map[string]groupStarts) (replaced []string) {
+func replacedSuites(suites map[string]actionsSuite, starts map[string]groupStarts, looks *searchLooks) (replaced []string) {
 	type workflow struct{ path, event string }
 	type replacement struct{ began, latestFirst time.Time }
 	replacements := map[workflow][]replacement{}
 	for id, start := range starts {
+		looks.look()
 		if suite := suites[id]; suite.whole && !suite.lacks && suite.sourced() && start.told && start.named && !start.skips {
 			of := workflow{suite.path, suite.event}
 			replacements[of] = append(replacements[of], replacement{suite.began, start.first})
@@ -631,18 +627,23 @@ func replacedSuites(suites map[string]actionsSuite, starts map[string]groupStart
 	for _, next := range replacements {
 		slices.SortFunc(next, func(a, b replacement) int { return b.began.Compare(a.began) })
 		for i := 1; i < len(next); i++ {
+			looks.look()
 			if next[i-1].latestFirst.After(next[i].latestFirst) {
 				next[i].latestFirst = next[i-1].latestFirst
 			}
 		}
 	}
 	for id, start := range starts {
+		looks.look()
 		suite := suites[id]
 		if !start.told || !(suite.whole || suite.empty) || suite.lacks || suite.began.IsZero() {
 			continue
 		}
 		next := replacements[workflow{suite.path, suite.event}]
-		later, _ := slices.BinarySearchFunc(next, suite.began, func(run replacement, began time.Time) int { return began.Compare(run.began) })
+		later, _ := slices.BinarySearchFunc(next, suite.began, func(run replacement, began time.Time) int {
+			looks.look()
+			return began.Compare(run.began)
+		})
 		if later > 0 && next[later-1].latestFirst.After(start.last) {
 			replaced = append(replaced, id)
 		}

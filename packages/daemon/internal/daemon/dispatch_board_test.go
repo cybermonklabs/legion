@@ -575,6 +575,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.takeCloseRequest(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/close":
 		b.showCloseState(key, req, w)
+	case req.Method == http.MethodPost && path == "/legion/v1/claims/activity":
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -712,7 +714,7 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 // TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to the parent filter of
 // Dispatch's GET /api/v2/issues, the route the daemon's client lists through: the handler trims the parent
 // (packages/envoy/internal/dispatch/api/issues/v2_issues.go) and keeps an issue when the query names no parent or when
-// the issue's parent_key is that parent's key (issueListParentFilterV2 in issues/issue_list_v2.go). So ListChildren
+// the issue's parent_key is that parent's key (issueListParentFilterV2 in issues/lists/issue_list_v2.go). So ListChildren
 // answers the parent's direct children, with or without the Legion label, and no grandchild; a listing that names
 // no parent answers every issue as before.
 func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {
@@ -1790,7 +1792,7 @@ func (b *liveDispatch) openHistory(key string) {
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
-// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
+// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (bindReportLaunch in Envoy's api/issues); a
 // DELETE of the same path retires it.
 type liveRunLaunch struct {
 	number    uint64
@@ -1840,7 +1842,7 @@ func liveUUID(value string) bool {
 }
 
 // bindRunLaunch answers the daemon's binding of a launch of a step run as Dispatch does: 200 and an empty
-// report.Confirmation (workflow_reports.go:190), the same answer to the same binding again, 409 RUN_REPORT_CONFLICT
+// report.Confirmation, the same answer to the same binding again, 409 RUN_REPORT_CONFLICT
 // to another binding of a number already bound, 409 ISSUE_CLOSED for a closed issue, and 400 RUN_REPORT_INPUT for
 // a binding Dispatch refuses (bindReportLaunch: a binding_id that is no UUID, no session, a start below 1). The
 // board holds no task attempt, so a task launch (team_run) answers 404 RUN_REPORT_NOT_FOUND, as Dispatch does for
@@ -1949,7 +1951,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 }
 
 // answerWorkflow answers GET /api/v2/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's
-// getIssueWorkflow answers a project daemon (envoy api/workflow_tasks.go), from what the board holds:
+// getIssueWorkflow answers a project daemon (envoy api/legion/workflow_tasks.go), from what the board holds:
 //
 //   - 404 ISSUE_NOT_FOUND for an issue the board does not hold.
 //   - issue, project, repository, open and revision from the issue: open is a status other than done; the revision,
@@ -1968,7 +1970,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     seedRoot) and does not publish its plan; Dispatch would hold that plan.
 //   - plan_task as the planning slot each workflow holds (workflowstore.PlanCustody: "@plan", planner, readiness 1,
 //     ready while the issue is open), and tasks empty: the board holds no task slot.
-//   - attempts as readTaskWorkflowFacts answers a plan without roles (task_snapshot.go:212): one per step record
+//   - attempts as readTaskWorkflowFacts answers a plan without roles: one per step record
 //     the daemon wrote, in the order it wrote them, each with the record and the launches the daemon bound to that
 //     run (readEvidence).
 //   - approval as readWorkflowApproval: no gate line on the board names a step, so it is not required, approved,

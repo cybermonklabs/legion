@@ -284,8 +284,8 @@
 # --issue-topic-form old|new names the form of the issue topic each session is told to follow: old
 # (the default) is notifications.dispatch.issue.<KEY>.>, new is the form that names the key's
 # project first, notifications.dispatch.issue.<PROJECT>.<KEY>.>. Dispatch
-# publishes in the old form until its producers move, so the new form's run is the proof that a
-# session following the new form receives what is published in the old one.
+# publishes in the new form alone, so the old form's run is the proof that a session following the
+# old form receives what is published in the new one.
 #
 # Inputs (required ones refuse to start without them):
 #   LEGION_TEST_PG_DSN            required: a loopback Postgres with pgvector, as
@@ -1284,10 +1284,10 @@ answer_body() { printf '%s' "${1%$'\n'*}"; }
 
 answer=$(dispatch_user POST /api/v2/projects '{"key":"LIVE","name":"Live delivery"}')
 answer_ok "$answer" || fail "Dispatch refused the project: $answer"
-answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The followed issue"}')
+answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"The followed issue"}')
 answer_ok "$answer" || fail "Dispatch refused the followed issue: $answer"
 followed_issue=$(answer_body "$answer" | jq -r .key)
-answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"Direct messages"}')
+answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"Direct messages"}')
 answer_ok "$answer" || fail "Dispatch refused the messages issue: $answer"
 message_issue=$(answer_body "$answer" | jq -r .key)
 issue_topic_of() {
@@ -1302,7 +1302,7 @@ note "Dispatch issues: ${followed_issue} (followed, ${issue_topic}) and ${messag
 second_topic=""
 second_issue=""
 if [[ -n "$second_followed_issue" ]]; then
-  answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The second followed issue","force":true}')
+  answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"The second followed issue","force":true}')
   answer_ok "$answer" || fail "Dispatch refused the second followed issue: $answer"
   second_issue=$(answer_body "$answer" | jq -r .key)
   second_topic=$(issue_topic_of "$second_issue")
@@ -1899,7 +1899,7 @@ await nc.close();
 '
 stored_comments() {
   (cd -- "$repo_root/scripts" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
-    LIVE_SUBJECT="notifications.dispatch.issue.${followed_issue}.>" -- bun -e "$stored_js") 2>>"$work/logs/stored-comments.log"
+    LIVE_SUBJECT="notifications.dispatch.issue.${followed_issue%%-*}.${followed_issue}.>" -- bun -e "$stored_js") 2>>"$work/logs/stored-comments.log"
 }
 
 publish_dispatch() {

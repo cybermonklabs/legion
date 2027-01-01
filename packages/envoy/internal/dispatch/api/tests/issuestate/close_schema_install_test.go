@@ -109,7 +109,7 @@ func TestAStatusCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 			checks := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "check", "when", apitest.HideFromMarkdown))
 			response := write.close(t, rig)
 			docs.OnTransactionSchemaCheckForTest(nil)
-			apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "d1")
+			apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "d1")
 			if checks.Load() == 0 {
 				t.Fatal("the close reached no commit, so no install overtook it")
 			}

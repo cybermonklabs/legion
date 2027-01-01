@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/nats-io/nats.go"
@@ -19,6 +20,9 @@ const (
 	writer        = "session-move"
 	recordStream  = "KV_" + native.TransfersBucket
 	recordSubject = "$KV." + native.TransfersBucket + "."
+	noStream      = "no-stream-has-this-name"
+
+	otherStreamExpected jetstream.ErrorCode = 10060
 )
 
 // Records is the records of moves at the hub, read and written at their stream's leader.
@@ -61,9 +65,35 @@ func (r records) Write(ctx context.Context, record native.Transfer, revision uin
 	return stored, recordError(err)
 }
 
+// Writable sends a write that no server stores: it names another stream than the one it goes to, and a
+// number that the record never has.
+func (r records) Writable(ctx context.Context, sessionID string) error {
+	key, err := native.TransferKey(sessionID)
+	if err != nil {
+		return err
+	}
+	msg := recordWrite(recordSubject+key, nil, math.MaxInt64)
+	msg.Header.Set(jetstream.ExpectedStreamHeader, noStream)
+	switch _, err = r.send(ctx, msg); {
+	case hasCode(err, otherStreamExpected), hasCode(err, jetstream.JSErrCodeStreamWrongLastSequence):
+		return nil
+	case err == nil:
+		return errors.New("the hub stored a write that it has to refuse")
+	}
+	return recordError(err)
+}
+
 func (r records) publish(ctx context.Context, subject string, raw []byte, expected uint64) (uint64, error) {
+	return r.send(ctx, recordWrite(subject, raw, expected))
+}
+
+func recordWrite(subject string, raw []byte, expected uint64) *nats.Msg {
 	msg := &nats.Msg{Subject: subject, Data: raw, Header: nats.Header{}}
 	msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(expected, 10))
+	return msg
+}
+
+func (r records) send(ctx context.Context, msg *nats.Msg) (uint64, error) {
 	answer, err := r.hub.Request(ctx, msg)
 	if err != nil {
 		return 0, fmt.Errorf("write the record: %w", err)

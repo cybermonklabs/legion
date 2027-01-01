@@ -58,6 +58,7 @@ type serverTestHooks struct {
 	SlowWrites       sync.Map                         `json:"-" dispatch:"private"`
 	SlowWritesArming sync.Mutex                       `json:"-" dispatch:"private"`
 	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
+	ConflictHook     *WriteConflictHook               `json:"-" dispatch:"private"`
 
 	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
 	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
@@ -65,6 +66,7 @@ type serverTestHooks struct {
 	AfterIssueLoad          func(ctx context.Context, key string) `json:"-" dispatch:"private"`
 	AfterControllerAdmitted func(ctx context.Context)             `json:"-" dispatch:"private"`
 	RepeatFoundInFlight     func()                                `json:"-" dispatch:"private"`
+	KeptSuccessWithheld     func(*http.Request)                   `json:"-" dispatch:"private"`
 	StatusChangeAfterStep   func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
 
 	LiveChecksAwaitingUpgrade atomic.Int64 `json:"-" dispatch:"private"`
@@ -119,6 +121,12 @@ func (h *serverTestHooks) RunAfterControllerAdmitted(ctx context.Context) {
 func (h *serverTestHooks) RunAfterRepeatFoundInFlight() {
 	if h.RepeatFoundInFlight != nil {
 		h.RepeatFoundInFlight()
+	}
+}
+
+func (h *serverTestHooks) RunAfterKeptSuccessWithheld(r *http.Request) {
+	if h.KeptSuccessWithheld != nil {
+		h.KeptSuccessWithheld(r)
 	}
 }
 

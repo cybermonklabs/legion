@@ -35,6 +35,9 @@ type V2IssueListTestPage struct {
 func DecodeV2IssueListPage(t testing.TB, resp *httptest.ResponseRecorder) V2IssueListTestPage {
 	t.Helper()
 	page := DecodeBody[V2IssueListTestPage](t, resp)
+	if page.Items == nil {
+		t.Fatalf("the page answers no items: %s", resp.Body.String())
+	}
 	RequireStatedEventIDs(t, resp, len(page.Items))
 	return page
 }
@@ -197,6 +200,9 @@ func FetchAllV2IssuePages(
 		var p V2IssueListTestPage
 		if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil {
 			t.Fatalf("GET %s: decode %s: %v", target, resp.Body.String(), err)
+		}
+		if p.Items == nil {
+			t.Fatalf("GET %s: the page answers no items: %s", target, resp.Body.String())
 		}
 		RequireStatedEventIDs(t, resp, len(p.Items))
 		if p.Total == nil {

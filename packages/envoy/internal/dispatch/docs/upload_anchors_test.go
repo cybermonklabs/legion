@@ -126,7 +126,7 @@ func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) boo
 	t.Helper()
 	encoded := func(attrs pmdoc.MarkAttrs) string {
 		node := pmdoc.Node{Type: "text", Marks: []pmdoc.Mark{{Type: markType, Attrs: attrs}}}
-		raw, err := node.JSON()
+		raw, err := wholeTree(&node)
 		if err != nil {
 			t.Fatalf("encode mark attributes: %v", err)
 		}
@@ -1348,9 +1348,10 @@ func TestAnUploadsVersionHoldsTheTokenOfTheDocumentItWrote(t *testing.T) {
 			service, artifactID := newResidentReadService(t, seed)
 			placeUploadAnchors(t, service, artifactID, test.anchors)
 			alice := model.Actor{Kind: "user", ID: "alice"}
+			base := liveDocumentToken(t, service, artifactID)
 			var written WrittenText
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
-				written, err = WriteDocumentText(ctx, service, artifactID, test.upload, alice, nil, false, nil)
+				written, err = WriteDocumentText(ctx, service, artifactID, test.upload, alice, nil, false, base)
 				return err
 			}); err != nil {
 				t.Fatalf("upload: %v", err)
@@ -1388,7 +1389,11 @@ func TestEachStoredVersionHoldsTheTokenOfItsDocument(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writeText := func(markdown string, created bool) func(ctx context.Context) error {
 		return func(ctx context.Context) error {
-			_, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, created, nil)
+			var base *model.EditPrecondition
+			if !created {
+				base = liveDocumentToken(t, service, artifactID)
+			}
+			_, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, created, base)
 			return err
 		}
 	}

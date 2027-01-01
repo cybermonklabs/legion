@@ -32,7 +32,14 @@
   }
 }
 
-@theme {
+@custom-variant row-tight {
+  @container inbox-row (width < 14rem) {
+    @slot;
+  }
+}
+
+/* Container queries inline the breakpoint, but browser tests also read its computed value. */
+@theme static {
   --container-ask-block-line: 36rem;
 }
 
@@ -46,6 +53,15 @@
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
+}
+
+/* An open question's answer field stands where the words of its answer will stand: one level
+   deeper than the question (TreeRow's answerShift), and under the choices by the room the
+   question's row keeps below and the answer's row keeps above (TreeRow's ROW_SPACE). Its
+   choices stay under the question's words. */
+[data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+  margin-top: calc(2 * var(--tree-row-space));
+  margin-left: var(--tree-answer-shift, 0px);
 }
 
 [data-foot-clearance="after"]::after {
@@ -339,7 +355,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
-  [data-head-assign] button,
+  :is([data-head-assign], [data-head-dismiss]) button,
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
   [data-design-dense] {
@@ -371,7 +387,10 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
+  .ds-press-below
+    :is(.ds-control, [data-head-assign] button, [data-head-dismiss] button):not(
+      [role="menu"] *
+    )::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -383,7 +402,7 @@ html[data-issue-page-drawn] {
   .ds-press-down [data-byline-badge] > button::after {
     content: "";
     position: absolute;
-    inset: 100% 0 auto;
+    inset: calc(100% + 1px) -1px auto;
     height: 8px;
   }
 
@@ -399,7 +418,7 @@ html[data-issue-page-drawn] {
 }
 
 :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-  --bar-control-height: 28px;
+  --bar-control-height: 1.75rem;
   --bar-control-target: var(--bar-control-height);
   height: var(--bar-control-height);
   min-height: 0;
@@ -443,7 +462,7 @@ html[data-issue-page-drawn] {
 
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-height: 36px;
+    --bar-control-height: 2.25rem;
   }
 }
 
@@ -601,8 +620,13 @@ html[data-issue-page-drawn] {
     inset: -9px -3px;
   }
 
-  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+  [data-conversation-tree]
+    :is([data-tree-words], [data-tree-fields], [data-tree-label], [data-tree-label-room]) {
     margin-left: 8px;
+  }
+
+  [data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+    margin-left: calc(var(--tree-answer-shift, 0px) + 8px);
   }
 
   [data-conversation-tree] li[data-selected] {
@@ -650,6 +674,11 @@ html[data-issue-page-drawn]
 
 .dispatch-markdown pre {
   border-radius: 6px;
+  font-size: var(--text-xs);
+}
+
+.dispatch-markdown pre code {
+  font-size: inherit;
 }
 
 [data-node-words] .dispatch-markdown pre {
@@ -945,7 +974,7 @@ html[data-issue-page-drawn]
     cursor: auto;
   }
 
-  .ds-press-down + * a {
+  [data-ask-byline] + * a {
     position: relative;
   }
 }
@@ -1054,13 +1083,17 @@ html[data-issue-page-drawn]
 }
 
 @media (width < 80rem) {
+  html .dispatch-action-bar[data-touch="true"] {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--margin-sheet-height, 0px)) + 12px);
+  }
+
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
-    transform: translateX(-50%);
+    transform: translate(-50%, max(0px, 100% + var(--margin-sheet-height, 0px) + 16px - 100dvh));
     max-width: calc(100vw - 24px);
   }
 }
@@ -1153,10 +1186,6 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
-}
-
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
 }
 
 [data-node-words] a[data-row-chip] {
@@ -1464,9 +1493,17 @@ html[data-issue-page-drawn]
   > [data-dispatch-ask-question]
   > :not([data-ask-saved-question])
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  :is(p, ul, ol, blockquote):not(:where(th > p, td > p)) {
   font-size: inherit;
   line-height: inherit;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   margin-top: var(--block-text-gap-before, 0);
   margin-bottom: var(--block-text-gap, 16px);
 }

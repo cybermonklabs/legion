@@ -1,4 +1,5 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
+import { Count } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -12,8 +13,6 @@ import {
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
 import { floatLayer } from "../../components/float-layer";
 import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
@@ -43,14 +42,16 @@ import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-pre
 import { ReferenceHostIs } from "./reference-host";
 import {
   artifactTextQuery,
+  REFERENCE_READ,
+  useBlockDocument,
+  useReferenceQuery,
+} from "./reference-queries";
+import {
   blockText,
   blockTextTree,
   prefetchReference,
-  REFERENCE_READ,
-  useBlockDocument,
   useReferenceData,
   useReferenceHref,
-  useReferenceQuery,
 } from "./reference-target";
 import {
   type DispatchReferenceRoute,
@@ -440,7 +441,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
           <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
-            <AttentionBadge count={(issue.open_asks ?? []).length} />
+            <Count attention value={(issue.open_asks ?? []).length} />
             open {(issue.open_asks ?? []).length === 1 ? "ask" : "asks"}
           </span>
         )}

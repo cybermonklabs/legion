@@ -67,7 +67,7 @@ var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 
 const (
 	TaskLaunchReadRow        = "GET /api/v2/issues/{key}/runs/{run}/launches/{number}"
-	TaskTextReadRow          = "POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text"
+	AgentTaskReadRow         = "GET /api/internal/agents/{session_id}/task"
 	RunReportReadRow         = LatestReportReadRow
 	ReceiptReadRow           = ReceiptReportReadRow
 	OutsideTaskGrantsReadRow = "GET /api/v2/projects/{key}/outside-task-grants"
@@ -80,17 +80,7 @@ const ReportReadIssueScope = `\bfrom\s+workflow_run_reports\s+r\b.*\bwhere\s+r\.
 var CommentMentionsAtCutRead = StatementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+and\s+` +
 	regexp.QuoteMeta(inboxsql.CommentMentionAtCut) + `\s+union\s+all\s+select\s+ids\.id::text\b`)
 
-var GetWriteDrives = map[string]RowDrive{
-	"GET /api/v1/agents/pods": {
-		Target:    "/api/v1/agents/pods?id=" + DriveSession,
-		Statement: StatementOf(`\binsert\s+into\s+podview_metric_cache\b`),
-		Stored:    "select count(*) from podview_metric_cache where session_id = '" + DriveSession + "'",
-	},
-	"GET /api/v2/going-requests/{id}/stream": {
-		Target: "/api/v2/going-requests/$going/stream",
-		Stored: "select count(*) from going_events where request_id = '$going'::uuid",
-	},
-}
+var GetWriteDrives = map[string]RowDrive{}
 
 func HoldsReadAndNotApprove(answer map[string]any) string {
 	scopes, _ := answer["scopes"].([]any)

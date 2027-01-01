@@ -33,8 +33,9 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
-import { isLive, writesOf } from "../writes/write-store";
 import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
@@ -230,7 +231,7 @@ async function openDocument(): Promise<OpenPlace> {
   const client = pageClient();
   const reads = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
-    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(DOCUMENT),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       token: "sha256:design-notes",

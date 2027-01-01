@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch drops four tables that no release from `legion-envoy-v59.8.0` on reads:
+  `pull_request_attribution_moves`, `pull_request_reads_owed`, `search_builtin_ranking` and
+  `word_records_cursor`.
+  A write of a pull request's row no longer writes `pull_request_reads_owed`.
+  No release before `legion-envoy-v59.8.0` starts on the new schema, so do not roll back to an earlier one.
+  Saved SQL or your own database tools that name one of these tables break.
+time: 2027-01-01T01:00:00Z
+custom:
+    Issue: INFRA-10502

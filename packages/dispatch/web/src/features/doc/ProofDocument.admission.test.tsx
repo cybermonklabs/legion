@@ -18,7 +18,6 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
@@ -28,6 +27,7 @@ import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerRequests } from "../../__tests__/network";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
@@ -38,7 +38,6 @@ import {
   flushLoadFailure,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -1807,40 +1806,45 @@ test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async 
   }
 });
 
-test("a rebuild the reader stopped says it may have been made, not a message's words", async () => {
-  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(409, {
-      code: "DOCUMENT_UNLOADABLE",
-      error: "the document's stored history cannot load; rebuild it from its latest saved version",
-    })
-  );
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/rebuild", new TypeError("Failed to fetch"))
-  );
-  const confirm = spyOn(window, "confirm").mockReturnValue(true);
-  const queryClient = createQueryClient();
-  const { view } = renderProofDocument({ queryClient });
-  try {
-    await screen.findByRole("button", { name: "Rebuild this document" });
-    jest.useFakeTimers();
-    await userOnFakeClock().click(screen.getByRole("button", { name: "Rebuild this document" }));
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-          anew: "Rebuilding again sends a new rebuild.",
-        })
-      )
-    ).not.toBeNull();
-  } finally {
-    realClock();
-    view.unmount();
-    queryClient.clear();
-    confirm.mockRestore();
-    rebuildArtifact.mockRestore();
-    getArtifactText.mockRestore();
+test.each(lateEndings)(
+  "a rebuild %s says it may have been made, not a message's words",
+  async (_ending, { end, stopped }) => {
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, {
+        code: "DOCUMENT_UNLOADABLE",
+        error:
+          "the document's stored history cannot load; rebuild it from its latest saved version",
+      })
+    );
+    const rebuildArtifact = spyOn(api, "rebuildArtifact").mockRejectedValue(
+      new NetworkError("/api/v2/artifacts/artifact-1/rebuilds", new TypeError("Failed to fetch"))
+    );
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const queryClient = createQueryClient();
+    const { view } = renderProofDocument({ queryClient });
+    try {
+      await screen.findByRole("button", { name: "Rebuild this document" });
+      jest.useFakeTimers();
+      await userOnFakeClock().click(screen.getByRole("button", { name: "Rebuild this document" }));
+      await end(queryClient, rebuildArtifact);
+      expect(
+        screen.getByText(
+          stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
+            anew: "Rebuilding again sends a new rebuild.",
+            stopped,
+          })
+        )
+      ).not.toBeNull();
+    } finally {
+      realClock();
+      view.unmount();
+      queryClient.clear();
+      confirm.mockRestore();
+      rebuildArtifact.mockRestore();
+      getArtifactText.mockRestore();
+    }
   }
-});
+);
 
 test("ProofDocument offers no rebuild for a document service that is unavailable", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(

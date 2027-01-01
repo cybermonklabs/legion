@@ -37,6 +37,10 @@ const (
 	// runs: the ID under which the program saves the message. The program's answer to initialize has true
 	// under it in its _meta when the program reads it.
 	KeyMessageID = Namespace + "/messageId"
+	// KeyMessageKey is the dedupe_key of the envelope that brought the message. Envoy's program sends it
+	// beside KeyDeliveryID. In a copy for the holder of a role, Envoy can put another key than the sender's.
+	// The key does not say who wrote the message. A message without an envelope or without a key has none.
+	KeyMessageKey = Namespace + "/key"
 	// KeyAgent, KeyAgentDefinition, KeyWorkspace and KeyTools are read from session/new, whose
 	// KeyDeliveryID makes a repeated session/new answer the first session. KeyAgent names an
 	// agent definition and KeyAgentDefinition carries one (an AgentDefinition); a session/new
@@ -365,7 +369,7 @@ type SteeringMeta struct {
 // OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
 // no turn ran and the client asked to send the prompt itself. With another Reason the client must not
 // send the prompt yet, and asks again when a turn begins or ends: with ReasonStopped a person's stop
-// holds the message, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
+// holds the message, or it is a command and an earlier message waits for the next turn, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
 // command of the program, or one that a turn before did not take.
 type SteeringResult struct {
 	Outcome string `json:"outcome"`

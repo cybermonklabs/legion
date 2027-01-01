@@ -1,17 +1,17 @@
-import type { InboxThreadKind } from "@legion/contracts";
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-
 import type {
   ApprovalGateLine,
   Artifact,
   Ask,
   AskUrgency,
   InboxRow,
+  InboxThreadKind,
   InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
-} from "../../api/types";
+} from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
@@ -67,6 +67,14 @@ export function rowPriority(row: InboxListRow): PriorityView {
   }
   const thread = inboxThreadRow(row.thread);
   return issuePriority(thread.kind === "agent" ? { priority: null } : thread);
+}
+
+export function rowStatus(row: InboxListRow): string | undefined {
+  if (row.kind === "ask") return row.ask.issue?.status;
+  const listed = row.kind === "answered" ? row.answered.thread : row.thread;
+  if (listed === undefined) return undefined;
+  const thread = inboxThreadRow(listed);
+  return thread.kind === "agent" ? undefined : thread.issue_status;
 }
 
 export function rowUrgency(row: InboxListRow): AskUrgency | null {
@@ -224,4 +232,14 @@ export function rowDocumentAddress(
       ? commentInDocument({ anchor: thread.anchor, id: thread.thread_id })
       : undefined;
   return item === undefined ? undefined : (documentAddress(item, artifacts) ?? thread.ref);
+}
+
+export function isInboxRow<Row extends { readonly kind: string }>(
+  row: Row
+): row is Row & InboxListRow {
+  return row.kind === "answered" || row.kind === "ask" || row.kind === "thread";
+}
+
+export function inboxRowOf(row: { readonly kind: string } | undefined): InboxListRow | undefined {
+  return row !== undefined && isInboxRow(row) ? row : undefined;
 }

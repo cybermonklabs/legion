@@ -5,10 +5,18 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "conflicts",
     srcs = [
+        "ancestry.go",
         "client.go",
+        "conflict_questions.go",
+        "diff_trees.go",
         "file_list_bases.go",
+        "forward_merges.go",
+        "git_runner.go",
         "gitcommand.go",
         "gitrepo.go",
+        "maintenance.go",
+        "memo_cache.go",
+        "merge_tree.go",
         "method.go",
         "nohooks.go",
         "packs.go",
@@ -18,6 +26,8 @@ go_library(
         "staging_refs.go",
         "stats.go",
         "testhooks.go",
+        "tree_comparison.go",
+        "unlabelled_blobs.go",
         "worker.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
@@ -28,8 +38,10 @@ go_library(
 go_test(
     name = "conflicts_test",
     srcs = [
+        "ancestry_test.go",
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
+        "client_unanswered_test.go",
         "commit_id_forms_test.go",
         "compare_batch_test.go",
         "export_hooks_test.go",
@@ -60,6 +72,7 @@ go_test(
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
     ],
 )

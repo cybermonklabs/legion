@@ -2,12 +2,14 @@ package workflowstore
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 // The kinds of MissingEvidence. Each kind is the word that the merge gate's Failing list uses for it.
@@ -24,6 +26,7 @@ const (
 )
 
 // MissingEvidence is one item of evidence that the merge of a task's pull request does not have (R24).
+// Detail explains a known cause in the merge refusal. It leaves the Failing word unchanged.
 // Task is the stable key of the task that the item names. Input is the key of the task whose work
 // an independent_pass or joined_input item is about. Slug is the plan id that the Failing word
 // names. Expected is the revision that the evidence must be for. Found is the revision of the
@@ -55,6 +58,7 @@ type MissingEvidence struct {
 	Expected string
 	Found    string
 	Invalid  string
+	Detail   string
 }
 
 // NewMissingBinding is the task_pull_request_binding item. task is the bound task, or "" when no
@@ -432,35 +436,209 @@ func (w *TaskWorkflow) NeedsIndependentPass(task PlanTask) bool {
 // MergeProducer returns the one current attempt whose result binds the pull request and that
 // merges separately. It returns nil when no attempt binds the pull request or when more than one does.
 func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
-	var producer *TaskAttempt
-	var separatelyMerges bool
+	producer := w.pullProducer(repo, number)
+	if producer == nil || !w.SeparatelyMerges(w.resultMergeTask(producer, w.Plan.TaskByKey(producer.TaskKey))) {
+		return nil
+	}
+	return producer
+}
+
+// OwnsMergeDuty reports whether the attempt's selected result is the sole merge binding for this pull.
+func (w *TaskWorkflow) OwnsMergeDuty(attempt *TaskAttempt, pull *TaskPull) bool {
+	if attempt == nil || pull == nil {
+		return false
+	}
+	result := ResultPullRequest(attempt)
+	if result == nil || w.MergeProducer(pull.Repository, pull.Number) != attempt {
+		return false
+	}
+	facts := w.pullFacts(pull)
+	if identity := w.savedResultPullIdentity(attempt); identity.Known() {
+		return identity.RepositoryID == facts.repositoryID && identity.PullID == facts.pullRequestID
+	}
+	return resultNamesPull(attempt, pull.Repository, pull.Number) && result.MatchesIdentity(facts.repositoryID, facts.pullRequestID)
+}
+
+// OwedJoinedMergeSource returns the one report whose recorded joined approval still needs landing evidence.
+func (w *TaskWorkflow) OwedJoinedMergeSource(pull *TaskPull) *TaskAttempt {
+	facts := w.pullFacts(pull)
+	var source *TaskAttempt
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		slot := w.Slot(a.TaskKey)
-		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a {
+		if !w.JoinedDeliveryOwed(pull, a.Report) {
 			continue
 		}
-		pull := ResultPullRequest(a)
-		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
+		identity := w.savedResultPullIdentity(a)
+		if identity.Known() && (identity.RepositoryID != facts.repositoryID || identity.PullID != facts.pullRequestID) {
 			continue
 		}
-		selected := w.Plan.TaskByKey(a.TaskKey)
-		if selected == nil || !PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
-			continue
+		if source != nil {
+			return nil
 		}
-		merges := w.SeparatelyMerges(*selected)
-		if !merges && a.Report.PullRequest == nil {
+		source = a
+	}
+	return source
+}
+
+func (w *TaskWorkflow) attesterOwnsOutput(attempt *TaskAttempt, pull *TaskPull) bool {
+	if attempt == nil || attempt.Report == nil || attempt.Report.PullRequest == nil ||
+		len(attempt.Definition.Attests) == 0 || !w.OwnsMergeDuty(attempt, pull) {
+		return false
+	}
+	output := w.savedResultPullIdentity(attempt)
+	if !output.Known() {
+		return false
+	}
+	return !slices.ContainsFunc(attempt.Inputs, func(edge AttemptInput) bool {
+		input := w.Attempt(edge.Attempt)
+		if !edge.Attests || input == nil {
+			return false
+		}
+		identity := w.savedResultPullIdentity(input)
+		return identity == output ||
+			resultNamesPull(input, pull.Repository, pull.Number)
+	})
+}
+
+func (w *TaskWorkflow) suppliesPullOutput(attempt *TaskAttempt, pull *TaskPull) bool {
+	return attempt != nil && (w.TaskForAttempt(attempt).ProducesWork() || w.attesterOwnsOutput(attempt, pull))
+}
+
+func (w *TaskWorkflow) pullProducer(repo string, number int) *TaskAttempt {
+	facts := w.pullFacts(w.Pull(repo, number))
+	identity := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
+	var producer *TaskAttempt
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if !w.currentResultBindsPullIdentity(a, repo, number, identity) {
 			continue
 		}
 		if producer != nil {
 			return nil
 		}
-		producer, separatelyMerges = a, merges
-	}
-	if !separatelyMerges {
-		return nil
+		producer = a
 	}
 	return producer
+}
+
+func (w *TaskWorkflow) currentResultBindsPull(attempt *TaskAttempt, repository string, number int) bool {
+	return w.TaskResultAttempt(w.Slot(attempt.TaskKey)) == attempt && w.resultBindsPull(attempt, repository, number)
+}
+
+func (w *TaskWorkflow) currentResultBindsPullIdentity(attempt *TaskAttempt, repository string, number int, identity ReportPullIdentity) bool {
+	if w.currentResultBindsPull(attempt, repository, number) {
+		return true
+	}
+	result := ResultPullRequest(attempt)
+	return result != nil && identity.Known() && w.savedResultPullIdentity(attempt) == identity &&
+		w.currentResultBindsPull(attempt, result.Repository, result.Number)
+}
+
+func (w *TaskWorkflow) competingPullBindingDetail(repository string, number int, head string) string {
+	pull := w.Pull(repository, number)
+	if w.Plan == nil || pull == nil || pull.Head != head {
+		return ""
+	}
+	target := ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
+	if !target.Known() {
+		return ""
+	}
+	var names []string
+	for _, task := range w.Plan.Tasks {
+		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		if attempt != nil && w.currentResultBindsPullIdentity(attempt, repository, number, target) && w.savedResultPullIdentity(attempt) == target {
+			names = append(names, task.ID)
+		}
+	}
+	if len(names) < 2 {
+		return ""
+	}
+	slices.Sort(names)
+	return fmt.Sprintf("Tasks %s bind the same pull request %s#%d. %s", strings.Join(names, ", "), repository, number, singleTaskMergeRemedy)
+}
+
+// MergeBindingRefusals reports definite competing bindings on this issue's current open pulls.
+func (w *TaskWorkflow) MergeBindingRefusals() []string {
+	var refusals []string
+	for i := range w.PullRequests {
+		pull := &w.PullRequests[i]
+		if pull.State != "open" || w.Pull(pull.Repository, pull.Number) != pull {
+			continue
+		}
+		if detail := w.competingPullBindingDetail(pull.Repository, pull.Number, pull.Head); detail != "" {
+			refusals = append(refusals, detail)
+		}
+	}
+	slices.Sort(refusals)
+	return refusals
+}
+
+func (w *TaskWorkflow) savedResultPullIdentity(attempt *TaskAttempt) ReportPullIdentity {
+	state := w.byAttempt[attempt.ID]
+	identity := ReportPullIdentity{RepositoryID: state.pullRepositoryID, PullID: state.pullRequestID}
+	if identity.Known() {
+		return identity
+	}
+	launch := reportingTaskLaunch(attempt)
+	if launch != nil && resultPullMatchesPlacement(ResultPullRequest(attempt), launch.Placement) {
+		return ReportPullIdentity{RepositoryID: launch.Placement.RepositoryID, PullID: launch.Placement.PullID}
+	}
+	return ReportPullIdentity{}
+}
+
+func resultPullMatchesPlacement(pull *report.ResultPullRequest, placement *report.Placement) bool {
+	return pull != nil && placement != nil && pull.Number == placement.PullRequest &&
+		strings.EqualFold(pull.Repository, placement.Repository) && pull.MatchesIdentity(placement.RepositoryID, placement.PullID)
+}
+
+func (w *TaskWorkflow) resultBindsPull(a *TaskAttempt, repo string, number int) bool {
+	if !resultNamesPull(a, repo, number) {
+		return false
+	}
+	slot, selected := w.Slot(a.TaskKey), w.Plan.TaskByKey(a.TaskKey)
+	if slot == nil || slot.Serves != nil || selected == nil {
+		return false
+	}
+	definition := w.resultMergeTask(a, selected)
+	if !definition.canBindResultPull() {
+		return false
+	}
+	return w.SeparatelyMerges(definition) || a.Report.PullRequest != nil
+}
+
+func (task PlanTask) canBindResultPull() bool {
+	return task.ProducesWork() || task.Merges != nil && *task.Merges
+}
+
+func resultNamesPull(a *TaskAttempt, repo string, number int) bool {
+	if a == nil {
+		return false
+	}
+	pull := ResultPullRequest(a)
+	return pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo)
+}
+
+func mergeResultMatchesPlacement(a *TaskAttempt, pull *report.ResultPullRequest) bool {
+	launch := reportingTaskLaunch(a)
+	if launch == nil || !resultPullMatchesPlacement(pull, launch.Placement) {
+		return false
+	}
+	return a.Report.PullRequest != nil ||
+		launch.RoleType != "testing" && !report.IsReviewTaskRole("", launch.RoleType)
+}
+
+func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {
+	definition := w.TaskForAttempt(a)
+	definition.Merges = selected.Merges
+	if len(definition.Attests) != 0 && definition.Merges != nil && *definition.Merges {
+		pull := ResultPullRequest(a)
+		if pull == nil || !mergeResultMatchesPlacement(a, pull) && !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
+			return input.Attests && resultNamesPull(w.Attempt(input.Attempt), pull.Repository, pull.Number)
+		}) {
+			definition.Merges = nil
+		}
+	}
+	return definition
 }
 
 // MergeEvidence decides whether the task evidence lets the pull request merge at head (R24). It
@@ -479,6 +657,9 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			task = producer.TaskKey
 		}
 		decided.Missing = []MissingEvidence{NewMissingBinding(task)}
+		if producer == nil {
+			decided.Missing[0].Detail = w.competingPullBindingDetail(repo, number, head)
+		}
 		return decided, nil
 	}
 	contributors := w.MergeContributors(producer)
@@ -551,8 +732,13 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	}
 	passed := make(map[string]bool, len(contributors))
 	unproved := make(map[string]string)
+	unidentified := make(map[string]*TaskAttempt)
 	var missing []MissingEvidence
-	plannedChecks := w.MergePlanChecks(PlanTask(producer.Definition))
+	plannedChecks := w.MergePlanChecks(*w.Plan.TaskByKey(producer.TaskKey))
+	contributed := make(map[string]bool, len(contributors))
+	for _, task := range w.Plan.Tasks {
+		contributed[task.ID] = contributors[task.TaskKey()] != nil
+	}
 	for _, task := range w.Plan.Tasks {
 		if !task.Checking() {
 			continue
@@ -565,7 +751,8 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		if task.Role == RoleAcceptance {
 			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
 				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) {
+				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
+				!acceptanceNeedsMerge(w.Plan, task, contributed) {
 				continue
 			}
 			pass, err := carries(a, false)
@@ -606,11 +793,20 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 				unproved[key] = checkedCommit(a)
 			}
 		}
+		for _, edge := range a.Inputs {
+			input := w.Attempt(edge.Attempt)
+			if !edge.Attests || input == nil || contributors[input.TaskKey] == nil || slices.Contains(a.Independent, input.TaskKey) {
+				continue
+			}
+			if _, missing := w.independentOf(a, input); missing != nil {
+				unidentified[input.TaskKey] = missing
+			}
+		}
 	}
 	for _, task := range w.Plan.Tasks {
 		key := task.TaskKey()
-		if input := contributors[key]; input != nil && PlanTask(input.Definition).ProducesWork() {
-			if w.NeedsIndependentPass(PlanTask(input.Definition)) && !passed[key] {
+		if input := contributors[key]; w.suppliesPullOutput(input, w.Pull(repo, number)) {
+			if w.Plan.Group != "owner-alone" && !passed[key] {
 				expected := head
 				if input != producer {
 					expected = ""
@@ -618,7 +814,15 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 						expected = input.Report.Commit
 					}
 				}
-				missing = append(missing, NewMissingIndependentPass(producer.TaskKey, key, task.ID, expected, unproved[key]))
+				item := NewMissingIndependentPass(producer.TaskKey, key, task.ID, expected, unproved[key])
+				if unknown := unidentified[key]; unknown != nil {
+					missingFact := "the reporting launch has no saved agent key"
+					if reportingTaskLaunch(unknown) == nil {
+						missingFact = "the report's launch is missing"
+					}
+					item.Detail = fmt.Sprintf("Dispatch cannot establish the agent identity of task %s (attempt %s) because %s.", unknown.Task, unknown.ID, missingFact)
+				}
+				missing = append(missing, item)
 			} else if input != producer && !componentPass[key] {
 				var expected string
 				if input.Report != nil {

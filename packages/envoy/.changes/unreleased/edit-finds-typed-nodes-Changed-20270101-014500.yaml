@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An edit of a document with many links holds its issue's lock for less time. Each edit of a text looks for the decisions and readings of its document. It now starts from the decisions and readings of the store, which are few, and no longer reads every block and every link of the document to find them.
+time: 2027-01-01T01:45:00Z
+custom:
+  Issue: INFRA-7364

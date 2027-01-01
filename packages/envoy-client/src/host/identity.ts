@@ -263,12 +263,17 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
     };
 
 export const MAY_BE_A_REPEAT =
-  "This may be a repeat: the session ended before it could tell whether you had this message.";
+  "This may be a repeat: you or another session may have handled this message already.";
+/** Every line that says so, this release's own first. A saved text keeps the line of the release that wrote it. */
+export const REPEAT_LINES: readonly string[] = [
+  MAY_BE_A_REPEAT,
+  "This may be a repeat: the session ended before it could tell whether you had this message.",
+];
 export const SHOWN_BEFORE_UPDATE_REFUSAL =
   "This message reached the agent's session before its plugin was updated, so it was not shown again. If the agent did not act on it, or you want it to act once more, send the words as a new message.";
 
 export const sayingRepeat = (text: string): string =>
-  text.endsWith(`\n${MAY_BE_A_REPEAT}`) ? text : `${text}\n${MAY_BE_A_REPEAT}`;
+  REPEAT_LINES.some((line) => text.endsWith(`\n${line}`)) ? text : `${text}\n${MAY_BE_A_REPEAT}`;
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,

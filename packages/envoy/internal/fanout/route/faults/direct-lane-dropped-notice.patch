@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
-@@ -92,7 +92,7 @@
+@@ -134,7 +134,7 @@
  		return true
  	}
  	if contracts.UnderPerSessionFormPrefix(m.Subject) {

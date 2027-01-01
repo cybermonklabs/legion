@@ -5,16 +5,19 @@ import (
 
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func ReadsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
-	return of == core.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
+func ReadsDocumentByID(route core.ApiRoute, of routing.ProjectPath) bool {
+	return of == routing.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
 func (s *Server) MissingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
@@ -42,16 +45,19 @@ func (s *Server) RoomReadBy(w http.ResponseWriter, r *http.Request, reader model
 func (s *Server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	project, _, err := artifactProject(ctx, s.Deps.Store.Pool, room)
-	if err != nil || project == "" {
-		return err == nil, err
+	if err != nil {
+		return false, err
 	}
-	return s.callerReads(ctx, caller, project)
-}
-
-func (s *Server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
-	return viewer.Reads(project), nil
+	if project != "" {
+		return viewer.Reads(project), nil
+	}
+	if access.SeesEveryRow(viewer) {
+		return true, nil
+	}
+	_, reads, err := core.ReadSightRow(ctx, s.Deps.Store.Pool, core.ProjectPathArtifact, core.StepPath{"id": room}, viewer)
+	return reads, err
 }

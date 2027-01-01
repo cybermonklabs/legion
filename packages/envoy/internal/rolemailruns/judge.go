@@ -163,6 +163,12 @@ func (w *world) judgeClaim(c call, repeats bool) {
 	if !r.wanted && !repeats && !r.twiceAt.Equal(time.Now()) {
 		w.fail("the end", "a claim of %s goes out, and the host does not want the role", c.l)
 	}
+	if c.mode == native.RoleClaimModeSoft && r.askMode == native.RoleClaimModeHard && r.foundNone {
+		r.askMode = native.RoleClaimModeSoft
+	}
+	if c.mode == native.RoleClaimModeHard && c.ifEpoch == nil {
+		w.fail("epoch", "a claim of %s goes out by force without an epoch", c.l)
+	}
 	if c.mode == native.RoleClaimModeHard && r.askMode != native.RoleClaimModeHard && !(repeats && r.claimMode == native.RoleClaimModeHard && !w.lastSent[c.key()].Before(r.wordAt)) {
 		w.fail("epoch", "a claim of %s goes out by force, and the host has not asked for that", c.l)
 	}
@@ -369,12 +375,6 @@ func (w *world) judgeStop() {
 			w.fail("the end", "no end has gone out %v after the program was told to end", w.bound+soonWithin)
 		}
 	})
-}
-
-func (w *world) judgeForce(c call, x *lease, sentAt time.Time) {
-	if c.mode == native.RoleClaimModeHard && x != nil && !x.released && x.session == otherSession && c.ifEpoch == nil && w.live(x) && x.at.After(sentAt) {
-		w.fail("epoch", "a repeated claim by force takes role %s from a holder that came after the host's word", c.l)
-	}
 }
 
 func (w *world) judgeResent(l string) {
@@ -993,15 +993,26 @@ func (w *world) judgeHolder(c call, a answer, stands bool) {
 			return slices.ContainsFunc(r.claimsOut, func(at time.Time) bool { return c.at.Sub(at) < margin })
 		}
 		waits := !out && !isOutFor(canWinFor) && time.Now().Before(w.mayWait[claim])
-		soft := r.askMode == native.RoleClaimModeSoft && r.claimMode == native.RoleClaimModeSoft
-		over := r.askMode == native.RoleClaimModeHard && r.claimMode == native.RoleClaimModeHard && r.ifEpoch != nil && a.epoch > *r.ifEpoch
-		r.keeperRead = r.askSent && (soft || over) && !w.lastSent[c.key()].Before(r.askAt) && w.keepsRole(a.holder)
+		foundNobody := r.askMode == native.RoleClaimModeHard && r.isFound && r.found == nil
+		mode, epoch, isKnown := r.claimMode, r.ifEpoch, true
+		if !r.askSent && (waits || foundNobody) {
+			mode, epoch, isKnown = r.askMode, r.found, r.isFound
+		}
+		soft := r.askMode == native.RoleClaimModeSoft && mode == native.RoleClaimModeSoft
+		over := r.askMode == native.RoleClaimModeHard && mode == native.RoleClaimModeHard && isKnown && (epoch == nil || a.epoch > *epoch)
+		r.keeperRead = (r.askSent || waits || foundNobody) && (soft || over) && !w.lastSent[c.key()].Before(r.askAt) && w.keepsRole(a.holder)
 		if r.keptOpen && r.keeperRead && len(r.unsettled) == 0 {
 			r.keeper = true
 			w.wantsToHear(c.l, ToldLost)
-		} else if r.keeper = waits && r.keeperRead; r.keeper && !isOutFor(mayWaitFor) && soft && time.Now().Before(w.notUntil[claim]) && time.Since(w.lastSent[c.key()]) < firstWait {
+		} else if r.keeper = (waits || len(r.unsettled) == 0) && r.keeperRead; r.keeper && waits && !isOutFor(mayWaitFor) && soft && time.Now().Before(w.notUntil[claim]) && time.Since(w.lastSent[c.key()]) < firstWait {
 			w.wantsToHear(c.l, ToldLost)
 		}
+	}
+	if isRead := asked || c.verb == native.RoleCallVerbRead && a.word == string(native.LeaseResultNoLease); isRead && stands && !w.lastSent[c.key()].Before(r.askAt) {
+		if r.foundNone = !asked; !r.isFound && asked {
+			r.found = &a.epoch
+		}
+		r.isFound = true
 	}
 	if other := a.holder != nil && (a.holder.Session != env.Session || a.holder.ClientInstanceID != env.Process); other && stands && (asked || refused) && (a.epoch == 0 || a.epoch > r.heard) {
 		r.otherAt = time.Now()
@@ -1082,7 +1093,7 @@ func (w *world) asks(l, mode string) {
 	w.of[l].lost, w.of[l].askUnclear, w.of[l].mayHearAgain = false, false, true
 	w.of[l].toldToClaim, w.of[l].isGranted = false, false
 	w.of[l].keeper, w.of[l].keeperRead = false, false
-	w.of[l].askAt = time.Now()
+	w.of[l].askAt, w.of[l].isFound, w.of[l].foundNone, w.of[l].found = time.Now(), false, false, nil
 }
 
 func (w *world) judgeWish(l string) {

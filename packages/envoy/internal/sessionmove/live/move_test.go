@@ -1,7 +1,9 @@
 package live_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -61,6 +63,47 @@ func TestAMoveTakesThePlaceAndTheTopics(t *testing.T) {
 				t.Errorf("the consumer of a session that stayed was %+v and is %+v", before, after)
 			}
 			stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "after the others moved"))
+		})
+	}
+}
+
+func TestNothingIsServedWhileAMoveIsOpen(t *testing.T) {
+	t.Parallel()
+	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(names), func(t *testing.T) {
+			t.Parallel()
+			s := newStand(t, names, nil)
+			stays, m := s.mover(t, "stays"), s.mover(t, "is open for long")
+			stays.isServed(t, listenertest.Done, stays.Follows)
+			m.isServed(t, listenertest.Done, m.Follows)
+			first := m.mail(t, m.Follows, "first")
+			m.awaitConfirmed(t, first)
+			m.service.OldLogins = 12 * time.Minute
+			run := m.start(t)
+			testwait.Until(t, "the record to wait for the old logins", func() (int, bool) {
+				writes := m.writes()
+				return len(writes), len(writes) > 0 && writes[len(writes)-1].Step == native.TransferStepLogins
+			})
+			m.hasTheListenerAsk(t)
+			heard := m.client.Frames()
+			during := m.mail(t, m.Follows, "while the move is open")
+			for range 3 {
+				m.isRefused(t, "while the move is open")
+				stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "while the other one moves"))
+			}
+			if now := m.client.Frames(); now != heard {
+				t.Errorf("the old side delivered %d messages while the move was open", now-heard)
+			}
+			m.service.Lock()
+			m.service.OldLogins = 0
+			m.service.Unlock()
+			if result, code := run.end(t); code != sessionmove.ExitDone {
+				t.Fatalf("the move ended with %d and\n%s", code, result)
+			}
+			m.requireStart(t, started{source: native.StartSourceServer, from: first, below: during, topics: []string{m.Follows}})
+			if now := m.client.Frames(); now != heard {
+				t.Errorf("the old side delivered %d messages in all", now-heard)
+			}
 		})
 	}
 }
@@ -190,19 +233,54 @@ func movesAfterThreeDaysWithoutMail(t *testing.T, s *stand) {
 	old.isServed(t, listenertest.Done, old.Follows)
 	confirmed := old.mail(t, old.Follows, "first")
 	old.awaitConfirmed(t, confirmed)
-	var newer uint64
+	old.endByAge(t, old.mail(t, "notifications.team.other", "of another session"))
 	for range 3 {
-		newer = old.mail(t, "notifications.team.other", "of another session")
+		old.mail(t, "notifications.team.other", "newer, of another session")
 	}
-	if err := old.JS.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: newer}); err != nil {
-		t.Fatal(err)
-	}
-	if first, _ := s.lastNumber(t); first <= confirmed+1 {
-		t.Fatalf("the log begins at %d, and the session has confirmed %d", first, confirmed)
+	first, _ := s.lastNumber(t)
+	if stands := old.consumer(t); stands.AckFloor.Stream != confirmed || first <= confirmed+1 {
+		t.Fatalf("the log begins at %d, and the consumer has confirmed %d, want it at %d and the log to begin later", first, stands.AckFloor.Stream, confirmed)
 	}
 	old.requireMoved(t, moveCase{set: func(*testing.T, *mover) started {
 		return started{source: native.StartSourceLogEnd, topics: []string{old.Follows}}
 	}})
+}
+
+func (m *mover) endByAge(t *testing.T, through uint64) {
+	t.Helper()
+	kept := m.logSettings(t, "INFO", nil)
+	short := maps.Clone(kept)
+	short["max_age"], short["duplicate_window"] = time.Second, time.Second/2
+	m.logSettings(t, "UPDATE", short)
+	testwait.Until(t, "the log to drop what is old", func() (uint64, bool) {
+		first, _ := m.lastNumber(t)
+		return first, first > through
+	})
+	m.logSettings(t, "UPDATE", kept)
+}
+
+func (m *mover) logSettings(t *testing.T, call string, settings map[string]any) map[string]any {
+	t.Helper()
+	var body []byte
+	if settings != nil {
+		raw, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = raw
+	}
+	answer, err := m.Admin.RequestWithContext(testwait.Context(t), "$JS.API.STREAM."+call+"."+bus.Stream, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told struct {
+		Config map[string]any `json:"config"`
+		Error  any            `json:"error"`
+	}
+	if err := json.Unmarshal(answer.Data, &told); err != nil || told.Error != nil {
+		t.Fatalf("the log's settings, asked by %s: %v, %s", call, err, answer.Data)
+	}
+	return told.Config
 }
 
 func TestAMoveSkipsNoMessageThatAServersCopyLacks(t *testing.T) {
@@ -440,7 +518,7 @@ func moveCases() []moveCase {
 			return started{}
 		}, run: func(t *testing.T, m *mover, _ started) string {
 			result, code := m.start(t).end(t)
-			want := "refused: legacy serves " + m.ID + ". Nothing was written.\n  old_side_unread: the session's stored topics: the stored value does not decode\n"
+			want := "refused: legacy serves " + m.ID + ". Nothing was written.\n  old_side_unread: the session's row of topics in envoy_interests: the stored value does not decode\n"
 			if result != want || code != sessionmove.ExitRefused || len(m.writes()) != 0 || m.requests != 0 || m.consumer(t) == nil {
 				t.Errorf("the move ended with %d, %d writes, %d requests, the consumer %v and\n%swant\n%s", code, len(m.writes()), m.requests, m.consumer(t), result, want)
 			}
@@ -563,9 +641,9 @@ func topicsOf(m *mover, count, length int) []string {
 func upTo(t *testing.T, m *mover, length int) []string {
 	t.Helper()
 	topics := topicsOf(m, native.ListedTopicsMaxBytes/length*2, length)
-	fits, size := 0, 0
-	for fits < len(topics) && size+native.ListedTopicsSize(topics[fits:fits+1]) <= native.ListedTopicsMaxBytes {
-		size += native.ListedTopicsSize(topics[fits : fits+1])
+	fits, size := 0, len("[")
+	for fits < len(topics) && size+native.ListedTopicSize(topics[fits]) <= native.ListedTopicsMaxBytes {
+		size += native.ListedTopicSize(topics[fits])
 		fits++
 	}
 	if fits == len(topics) || size < native.ListedTopicsMaxBytes-length-3 {
@@ -575,5 +653,5 @@ func upTo(t *testing.T, m *mover, length int) []string {
 }
 
 func inPieces(m *mover, topics []string) store.Interest {
-	return store.Interest{SessionID: m.ID, MachineID: "moves-a", Dir: "/" + strings.Repeat("d", 70_000), UpdatedAt: 1, Topics: topics}
+	return store.Interest{SessionID: m.ID, MachineID: livetest.Machine, Dir: "/" + strings.Repeat("d", 70_000), UpdatedAt: 1, Topics: topics}
 }

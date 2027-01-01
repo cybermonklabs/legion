@@ -19,11 +19,11 @@ interface Told {
   readonly routes?: readonly { readonly remote_name?: string }[];
 }
 
-function freePorts(hostname: string): number[] {
+function freeAddresses(hostname: string): string[] {
   const held = SERVERS.map(() => Bun.listen({ hostname, port: 0, socket: { data() {} } }));
-  const ports = held.map(({ port }) => port);
+  const addresses = held.map(({ port }) => `${hostname}:${port}`);
   for (const one of held) one.stop(true);
-  return ports;
+  return addresses;
 }
 
 export class NatsCluster {
@@ -32,7 +32,7 @@ export class NatsCluster {
   readonly #binary: string;
   readonly #hasStore: boolean;
   readonly #host = loopbackHost();
-  readonly #routes = freePorts(this.#host).map((port) => `${this.#host}:${port}`);
+  readonly #routes = freeAddresses(loopbackHost());
   readonly #members = new Map<ServerIndex, Member>();
   readonly #journals: string[] = [];
 
@@ -41,7 +41,7 @@ export class NatsCluster {
     authorization: string,
     { hasStore = false }: { readonly hasStore?: boolean } = {}
   ) {
-    const binary = process.env.TESTNATS_SERVER_2_15_4;
+    const binary = process.env["TESTNATS_SERVER_2_15_4"];
     if (!binary) throw new Error("TESTNATS_SERVER_2_15_4 names no nats-server for the cluster");
     this.#directory = directory;
     this.#authorization = authorization;

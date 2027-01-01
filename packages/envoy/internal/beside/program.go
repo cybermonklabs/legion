@@ -12,14 +12,17 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -34,21 +37,51 @@ var abilities = []string{"aside", "steer"}
 
 // Settings is what the program knows before it joins the agent. StateDir keeps what must outlive the program, and
 // an empty one keeps nothing. Login is the session's login at Envoy's listener and Dispatch, and at the hub.
+// AgentSocket is where the envoy command of the agent asks, and an empty one offers nothing. Role is the one that
+// Legion gave this agent; without it, the agent can take one itself. Resumed is the start after an end that gave
+// everything back, beside the same agent.
 type Settings struct {
 	Socket      string
+	AgentSocket string
 	ListenerURL string
 	NATSURLs    []string
 	DispatchURL string
 	Title       string
 	Dir         string
+	Role        string
 	StateDir    string
 	Version     string
 	Login       func(session string) (http.RoundTripper, []bus.DialOption, error)
+	Resumed     bool
 	Log         *slog.Logger
+}
+
+var firstTurnWait = 30 * time.Second
+
+// Main is Run, and answers the program's status. Status 0 tells the launcher that everything is given
+// back (legionacp.ResumedVariable), so the end of the agent's session has another one.
+func Main(ctx context.Context, s Settings) int {
+	err := Run(ctx, s)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrSessionEnded):
+		s.Log.Info("envoy-agent ends", "reason", err)
+	default:
+		s.Log.Error("envoy-agent ends", "error", err)
+	}
+	return 1
 }
 
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
 func Run(ctx context.Context, s Settings) error {
+	if s.Role != "" {
+		name, err := contracts.RoleClaimOf(s.Role)
+		if err != nil {
+			return fmt.Errorf("the role %q from Legion: %w", s.Role, err)
+		}
+		s.Role = name.Key
+	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	conversation := NewConversation(func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -59,6 +92,14 @@ func Run(ctx context.Context, s Settings) error {
 		ended <- conversation.Run(ctx)
 		stop()
 	}()
+	agent := &local{joined: make(chan struct{})}
+	if s.AgentSocket != "" {
+		go func() {
+			if err := agent.serve(ctx, s.AgentSocket); ctx.Err() == nil {
+				s.Log.Error("the envoy command of the agent gets no answer", "error", err)
+			}
+		}()
+	}
 	session, err := conversation.Session(ctx)
 	if err != nil {
 		return <-ended
@@ -68,11 +109,12 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, instance: id.New(), changed: make(chan struct{}, 1),
+		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+	l.begin()
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
@@ -90,9 +132,33 @@ func Run(ctx context.Context, s Settings) error {
 	if _, err := l.hub.Subscribe(bus.DeliverSubject(session), l.mail.Receive); err != nil {
 		return err
 	}
+	for _, one := range l.asked.News {
+		if one.ID != l.asked.CutOff {
+			l.say(one)
+		}
+	}
 	go l.mail.Run(ctx)
+	if s.Role != "" && !s.Resumed {
+		l.early.Store(true)
+		go func() {
+			first, stop := context.WithTimeout(ctx, firstTurnWait)
+			defer stop()
+			_ = conversation.FirstTurn(first)
+			l.early.Store(false)
+			l.again()
+		}()
+	}
 	go l.keepRegistered(ctx)
-	return <-ended
+	agent.link = l
+	close(agent.joined)
+	leave := make(chan os.Signal, 1)
+	signal.Notify(leave, syscall.SIGTERM)
+	select {
+	case err := <-ended:
+		return err
+	case <-leave:
+		return l.giveBack(ctx)
+	}
 }
 
 func environment(name string) (string, bool) {
@@ -112,12 +178,23 @@ func (s Settings) namesFile(session string) string {
 type link struct {
 	Settings
 	session  string
-	instance string
 	hub      *nats.Conn
 	http     *http.Client
 	mail     *Mail
 	sources  func() json.RawMessage
+	put      func(Message, func(refused string))
+	takeBack func(message string) bool
+	forget   func(message string) bool
 	changed  chan struct{}
+
+	early atomic.Bool
+
+	changing  sync.Mutex
+	wanting   time.Time
+	elsewhere time.Time
+	mu        sync.Mutex
+	asked     asked
+	trouble   error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -126,6 +203,10 @@ func (l *link) connection(up bool, err error) {
 		return
 	}
 	l.mail.Reconnected()
+	l.again()
+}
+
+func (l *link) again() {
 	select {
 	case l.changed <- struct{}{}:
 	default:
@@ -144,7 +225,7 @@ func (l *link) keepRegistered(ctx context.Context) {
 		wait := contracts.SessionHeartbeat
 		if err := l.register(ctx); err != nil {
 			wait = 20*time.Second + rand.N(20*time.Second)
-			l.Log.Warn("the session is not registered", "error", err, "again_after", wait)
+			l.Log.Warn("the session or its role is not registered", "error", err, "again_after", wait)
 		}
 		next = time.After(wait)
 	}
@@ -156,24 +237,65 @@ type registration struct {
 }
 
 func (l *link) register(ctx context.Context) error {
+	l.changing.Lock()
+	defer l.changing.Unlock()
+	own := l.wants()
+	if _, err := l.registerNow(ctx, nil); err != nil {
+		if l.cutOff(err) {
+			return nil
+		}
+		return err
+	}
+	if err := l.keepRole(ctx, own); err != nil {
+		return fmt.Errorf("the session's role: %w", err)
+	}
+	return nil
+}
+
+func (l *link) registerAsked(ctx context.Context, asking []string) (listenerwire.SubscribeResponse, error) {
+	defer l.again()
+	return l.registerNow(ctx, asking)
+}
+
+func (l *link) fault() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.trouble == nil {
+		return ""
+	}
+	return l.trouble.Error()
+}
+
+func (l *link) registerNow(ctx context.Context, asking []string) (answer listenerwire.SubscribeResponse, err error) {
+	defer func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.trouble = err
+	}()
+	if !l.hub.IsConnected() {
+		return answer, errNotConnected
+	}
 	flushed, stop := context.WithTimeout(ctx, callTimeout)
 	defer stop()
 	if err := l.hub.FlushWithContext(flushed); err != nil {
-		return err
+		return answer, err
 	}
-	var answer listenerwire.SubscribeResponse
-	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
-		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: []string{}, Capabilities: abilities,
-		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.instance, Delivery: l.mail.Registration(),
+	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: abilities,
+		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.wants().Instance, Delivery: l.mail.Registration(),
 	}}, &answer)
+	if err != nil && l.refusedTopics(err, asking) {
+		return l.registerNow(ctx, asking)
+	}
 	if err != nil {
-		return err
+		return answer, err
 	}
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
-		return errors.New("the listener gives the session no consumer")
+		return answer, errors.New("the listener gives the session no consumer")
 	}
-	l.mail.Registered(answer.Delivery, answer.Topics)
-	return nil
+	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
+	l.served()
+	return answer, l.leave(ctx)
 }
 
 func refusedText(reason string) string {
@@ -216,7 +338,7 @@ type refusal struct {
 	body   string
 }
 
-func (r *refusal) Error() string { return fmt.Sprintf("status %d: %s", r.status, r.body) }
+func (r *refusal) Error() string { return fmt.Sprintf("status %d: %.500s", r.status, r.body) }
 
 func (r *refusal) final() bool {
 	switch r.status {
@@ -260,7 +382,7 @@ func (l *link) fetch(ctx context.Context, method, address string, body any) ([]b
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, &refusal{status: response.StatusCode, body: string(raw[:min(len(raw), 500)])}
+		return nil, &refusal{status: response.StatusCode, body: string(raw)}
 	}
 	return raw, nil
 }

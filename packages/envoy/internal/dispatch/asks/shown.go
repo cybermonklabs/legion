@@ -65,7 +65,8 @@ func (r *Reads) In(tx refs.BatchQueryer) *Reads {
 	return &Reads{db: tx, pool: r.pool, sends: sends, ends: sends, Settings: r.Settings}
 }
 
-// InRead returns the reads of a transaction of the pool that writes nothing.
+// InRead returns the reads of a transaction that writes nothing. In one of the request pool they read two facts as the tables' owner:
+// which event opened an ask, since a reader of an ask may see a later event of it and not that one, and how many things refer to it.
 func (r *Reads) InRead(tx store.Tx) *Reads {
 	sends := func(ctx context.Context, b *pgx.Batch) error { return r.pool.SendTxBatchInOneTrip(ctx, tx, b).Close() }
 	return &Reads{db: tx, pool: r.pool, tx: tx, sends: sends, ends: sends, Settings: r.Settings}
@@ -78,10 +79,11 @@ func (r *Reads) Tx() store.Tx { return r.tx }
 // take two round trips, so they are of one snapshot of the database: a page draws an ask's words
 // beside the Rewrite that wrote them, and both must be of one time. The first batch opens the snapshot
 // and the second ends it, each in its own round trip. more says that read reads beyond the case: then
-// the snapshot ends after read, in a round trip of its own. A read at a past time takes no snapshot:
-// its cut holds each statement to one time.
+// the snapshot ends after read, in a round trip of its own. Asks that a case names take one round trip,
+// and a snapshot only where the case is Judged. A read at a past time takes no snapshot: its cut holds
+// each statement to one time.
 func (r *Reads) OverSnapshot(ctx context.Context, c Case, more bool, read func(reads *Reads) error) error {
-	if _, past := asof.CutFrom(ctx); past || !r.pooled || c.ids != nil {
+	if _, past := asof.CutFrom(ctx); past || !r.pooled || c.ids != nil && !c.judged {
 		return read(r)
 	}
 	var snapshot *store.ReadSnapshot
@@ -105,7 +107,7 @@ func (r *Reads) OverSnapshot(ctx context.Context, c Case, more bool, read func(r
 		return snapshot.Commit(ctx, b)
 	}
 	over.ends = end
-	if more {
+	if more || c.ids != nil {
 		over.ends = over.sends
 	}
 	if err := read(over); err != nil || snapshot == nil || ended {
@@ -184,8 +186,8 @@ type Answer struct {
 	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
 	// and for the other cases.
 	Viewer *model.Viewer
-	// Undecoded are the asks that OpenQuestions leaves out, since a stored value of each cannot be
-	// read. Every other case fails on such an ask.
+	// Undecoded are the asks that OpenQuestions and OpenInDocument leave out, since a stored value of
+	// each cannot be read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
 
 	ids     []string
@@ -203,13 +205,22 @@ type Case struct {
 	hangs hanging
 	// ids are the asks of a case that names them, so that what hangs on them goes in the same round
 	// trip as their rows.
-	ids      []string
+	ids []string
+	// judged says that the same batch judges the request. A case that names its asks then takes a
+	// snapshot too, so that the judgement holds for every row.
+	judged   bool
 	one      bool
 	unscoped bool
 	lenient  bool
 	planned  bool
 	// waits narrows by whom an ask waits on, which a read at a past time may not know.
 	waits bool
+}
+
+// Judged returns the case for a request that is judged in the same batch.
+func (c Case) Judged() Case {
+	c.judged = true
+	return c
 }
 
 // IsOne says that the case is of One.
@@ -283,9 +294,10 @@ func OfDocument(id, state string, page *Page) Case {
 	}}
 }
 
-// OpenInDocument reads the open asks on an issue whose blocks a document holds.
+// OpenInDocument reads the open asks on an issue whose blocks a document holds. It leaves out an ask
+// with a stored value that cannot be read, and names it in Undecoded.
 func OpenInDocument(key, document string) Case {
-	return Case{hangs: reworded, write: func(s *statement) {
+	return Case{hangs: reworded, lenient: true, write: func(s *statement) {
 		s.where(`a.issue_key = ` + s.arg(key))
 		s.inState(rows.StateOpen)
 		s.where(`a.block_artifact_id = ` + s.arg(document) + `::uuid`)

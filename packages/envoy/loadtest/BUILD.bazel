@@ -237,6 +237,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/meaningwork",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
@@ -254,6 +255,7 @@ go_library(
         "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -289,6 +291,7 @@ go_test(
     ],
     data = ["routes-polls.txt"],  # keep
     embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/roundtrip"],
 )
 
 # gazelle:exclude main_test.go
@@ -305,6 +308,7 @@ go_test(
 )
 
 # gazelle:exclude mentions_test.go
+# gazelle:exclude metrics_acquire_test.go
 # gazelle:exclude metrics_test.go
 # gazelle:exclude schedule_test.go
 # keep
@@ -313,10 +317,15 @@ go_test(
     size = "small",
     srcs = [
         "mentions_test.go",
+        "metrics_acquire_test.go",
         "metrics_test.go",
         "schedule_test.go",
     ],
     embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/metrics",
+    ],
 )
 
 go_binary(
@@ -428,7 +437,6 @@ CONTINUATION_REST = [
     "TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt",
     "TestTheCopysRestrictedReaderGetsItsTokenOnACopyMeasuredBefore",
     "TestTheIssueListSeedsPlanIsRefusedWithNoDatabase",
-    "TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration",
 ]
 
 SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
@@ -513,7 +521,6 @@ go_test(
         "run_test.go",
         "seed_asks_test.go",
         "seed_routes_test.go",
-        "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
         "stubmodel_test.go",
@@ -557,6 +564,7 @@ go_test(
     embed = [":loadtest_lib"],
     env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,
     tools = [
         "tar",
@@ -610,6 +618,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
@@ -952,6 +961,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/relaywire",
+        "//packages/envoy/roundtrip",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -1153,6 +1163,7 @@ go_test(
     size = "small",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/roundtrip"],
 )
 
 # gazelle:exclude fence_cases_test.go

@@ -58,7 +58,8 @@ func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 }
 
 // mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (500) write themselves. The
-// edit comes once below 2,000 blocks and once above them: a row that only moves counts for none, and there all of them do.
+// edit comes once below 2,000 blocks and once above them, where no gap is left: a row that only takes a new number counts
+// for none, and there all of them do.
 func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 	for _, written := range []struct {
 		slug, what string
@@ -97,6 +98,13 @@ func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 			{"above", "above 2,000 blocks", model.EditOp{Op: "insert", Before: "start"}, deferBlockIndexBlocks},
 		} {
 			document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%s-%d", written.slug, place.slug, run), blocks(deferBlockIndexBlocks/written.rows, "Old"))
+			if _, err := h.database.Pool.Exec(context.Background(), `
+				update document_blocks b set position = placed.place - 1
+				from (select block_id, row_number() over (order by position) as place from document_blocks where artifact_id = $1::uuid) placed
+				where b.artifact_id = $1::uuid and b.block_id = placed.block_id
+			`, document); err != nil {
+				t.Fatalf("take the gaps between the blocks: %v", err)
+			}
 			stood := h.positions(t, document)
 			place.edit.Markdown = blocks(deferBlockIndexBlocks/8, "More")
 			what := fmt.Sprintf("an agent's edit that writes the largest index itself %s, %s", written.what, place.what)

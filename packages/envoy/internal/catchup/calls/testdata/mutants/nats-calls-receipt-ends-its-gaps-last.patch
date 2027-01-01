@@ -1,0 +1,23 @@
+# nats-calls-receipt-ends-its-gaps-last: a receipt ends the gaps that it names only once the rest of it is stored, so a receipt whose places are refused ends none of its gaps.
+# package: ./internal/catchup/calls/
+# must fail: TestAReceiptEndsItsGapsAlsoWhereNothingElseOfItCounts
+--- a/packages/envoy/internal/catchup/calls/receipt.go
++++ b/packages/envoy/internal/catchup/calls/receipt.go
+@@ -47,12 +47,11 @@
+ 		return native.SessionPlaces{}, err
+ 	}
+ 	call := &receiptCall{Calls: c, store: store, session: caller.Session, said: saidBy(caller, request)}
+-	if len(call.said.Gaps) != 0 {
+-		if _, err := readAnew(func() (struct{}, error) { return struct{}{}, call.endGaps(ctx) }); err != nil {
+-			return native.SessionPlaces{}, err
+-		}
+-	}
+-	return readAnew(func() (native.SessionPlaces, error) { return call.try(ctx) })
++	places, err := readAnew(func() (native.SessionPlaces, error) { return call.try(ctx) })
++	if err == nil && len(call.said.Gaps) != 0 {
++		_, err = readAnew(func() (struct{}, error) { return struct{}{}, call.endGaps(ctx) })
++	}
++	return places, err
+ }
+ 
+ func saidBy(caller Caller, request native.SessionReceiptRequest) mailrules.Receipt {

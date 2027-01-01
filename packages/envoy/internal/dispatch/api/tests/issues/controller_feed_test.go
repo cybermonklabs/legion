@@ -25,6 +25,7 @@ import (
 
 type controllerFeed struct {
 	id      int64
+	raw     []byte
 	payload model.ControllerFeedEventPayload
 }
 
@@ -42,11 +43,10 @@ func feedsSince(t *testing.T, database *store.Store, since int64) map[string][]c
 		var feed controllerFeed
 		var project string
 		var notify bool
-		var raw []byte
-		if err := rows.Scan(&feed.id, &project, &notify, &raw); err != nil {
+		if err := rows.Scan(&feed.id, &project, &notify, &feed.raw); err != nil {
 			t.Fatalf("read a controller feed: %v", err)
 		}
-		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder := json.NewDecoder(bytes.NewReader(feed.raw))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&feed.payload); err != nil {
 			t.Fatalf("decode controller feed %d: %v", feed.id, err)
@@ -119,35 +119,37 @@ func requireOneFeedEach(t *testing.T, database *store.Store, what string, since 
 	return one
 }
 
-// requirePriorityChange holds that each feed names the one priority change of field on board,
-// from before to after.
-func requirePriorityChange(t *testing.T, what string, feeds map[string]controllerFeed, field, before, after string) {
+// requireNoPriorityNamed holds that each feed names in line only the issues of its changes of kind, that each of those
+// changes holds an issue alone, and that nothing in the stored payload names board or a title it has had.
+func requireNoPriorityNamed(t *testing.T, what string, feeds map[string]controllerFeed, kind, line string) {
 	t.Helper()
 	for project, feed := range feeds {
-		var got []model.ControllerFeedChange
+		want := fmt.Sprintf(line, strings.Join(feedIssues(feed, kind), ", "))
+		if !slices.Contains(strings.Split(feed.payload.Text, "\n"), want) {
+			t.Errorf("%s: %s's feed says %q, want the line %q", what, project, feed.payload.Text, want)
+		}
 		for _, change := range feed.payload.Changes {
-			if change.Kind == "priority" {
-				got = append(got, change)
+			if change.Kind == kind && change != (model.ControllerFeedChange{Kind: kind, Issue: change.Issue}) {
+				t.Errorf("%s: %s's feed holds the %s change %+v, want an issue alone", what, project, kind, change)
 			}
 		}
-		if len(got) != 1 || got[0].Priority != "board" || got[0].Field != field ||
-			got[0].Before == nil || *got[0].Before != before || got[0].After == nil || *got[0].After != after {
-			t.Errorf("%s: %s's feed names priority changes %+v, want board's %s from %q to %q", what, project, got, field, before, after)
+		if bytes.Contains(feed.raw, []byte("board")) {
+			t.Errorf("%s: %s's feed names the priority: %s", what, project, feed.raw)
 		}
 	}
 }
 
-// requireChange holds that feed names issue's change of kind once, with field and after.
-func requireChange(t *testing.T, what string, feed controllerFeed, kind, issue, field, after string) {
+// requireLevel holds that feed names issue's change of level once, with field and after.
+func requireLevel(t *testing.T, what string, feed controllerFeed, issue, field, after string) {
 	t.Helper()
 	var got []model.ControllerFeedChange
 	for _, change := range feed.payload.Changes {
-		if change.Kind == kind && change.Issue == issue {
+		if change.Kind == "level" && change.Issue == issue {
 			got = append(got, change)
 		}
 	}
 	if len(got) != 1 || got[0].Field != field || got[0].After == nil || *got[0].After != after {
-		t.Errorf("%s: %s's feed names the %s changes %+v of %s, want one with field %q and after %q", what, feed.payload.Project, kind, got, issue, field, after)
+		t.Errorf("%s: %s's feed names the level changes %+v of %s, want one with field %q and after %q", what, feed.payload.Project, got, issue, field, after)
 	}
 }
 
@@ -177,10 +179,11 @@ func requireForeignWriteHidden(t *testing.T, what string, feed controllerFeed, h
 // a move and a deletion of a priority that open issues serve each write exactly one
 // controller.feed to each project they touch whose controller a daemon published, naming the
 // write's event. A feed of another project names only that project's issues, and the writer as
-// the feed's system actor. The process that made the write counts each feed once. A title edit, an
-// edit of a priority's description, a rename to the title a priority has, a project whose issues
-// serve the priority already, a project nobody touched and a project with no published controller
-// get none.
+// the feed's system actor. No feed names a priority: for a change of one, or of those an issue
+// serves, it names the issues of its project that the change touches. The process that made the
+// write counts each feed once. A title edit, an edit of a priority's description, a rename to the
+// title a priority has, a project whose issues serve the priority already, a project nobody
+// touched and a project with no published controller get none.
 //
 // Negative controls: without the migration's trigger, every step that wants a feed fails on the
 // projects it reaches; with its WHEN letting a quiet issue.updated through, the own-priority step
@@ -240,9 +243,9 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	patch("a change of the root's own priority", root.Key, map[string]any{"priority": 1})
 	leveled := requireOneFeedEach(t, database, "an own priority change", since, "issue.updated", sourceEventID(t, database, root.Key, "issue.updated"), "level",
 		map[string][]string{"ACME": {root.Key, sameChild.Key}, "OTHER": {otherChild.Key}})
-	requireChange(t, "an own priority change", leveled["ACME"], "level", root.Key, "priority", "P1")
-	requireChange(t, "an own priority change", leveled["ACME"], "level", sameChild.Key, "resolved_priority", "P1")
-	requireChange(t, "an own priority change", leveled["OTHER"], "level", otherChild.Key, "resolved_priority", "P1")
+	requireLevel(t, "an own priority change", leveled["ACME"], root.Key, "priority", "P1")
+	requireLevel(t, "an own priority change", leveled["ACME"], sameChild.Key, "resolved_priority", "P1")
+	requireLevel(t, "an own priority change", leveled["OTHER"], otherChild.Key, "resolved_priority", "P1")
 	if actor := leveled["ACME"].payload.Write.Actor; actor.Kind != alice.Kind || actor.ID != alice.ID {
 		t.Errorf("an own priority change: ACME's feed names the writer %+v, want %+v", leveled["ACME"].payload.Write.Actor, alice)
 	}
@@ -253,16 +256,14 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	requireOneFeedEach(t, database, "an inherited priority change", since, "issue.updated", sourceEventID(t, database, loose.Key, "issue.updated"), "level",
 		map[string][]string{"OTHER": {loose.Key}})
 
-	priority("create a priority", http.MethodPost, "/api/v1/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
+	priority("create a priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
 	serve("the serving child serves the board", servingChild.Key, "board")
 	since = newestEventID(t, database)
 	serve("the root serves the board", root.Key, "board")
 	served := requireOneFeedEach(t, database, "a membership change", since, "issue.updated", sourceEventID(t, database, root.Key, "issue.updated"), "membership",
 		map[string][]string{"ACME": {root.Key}, "OTHER": {otherChild.Key, ownChild.Key, loose.Key}})
 	requireForeignWriteHidden(t, "a membership change", served["OTHER"], root.Key)
-	for _, key := range []string{otherChild.Key, ownChild.Key, loose.Key} {
-		requireChange(t, "a membership change", served["OTHER"], "membership", key, "", "serves")
-	}
+	requireNoPriorityNamed(t, "a membership change", served, "membership", "The strategic priorities of %s changed")
 
 	wanderer := create(map[string]any{"project": "ACME", "title": "An issue that moves under the board"})
 	wandererChild := create(map[string]any{"project": "UNRELATED", "title": "A child that moves with it", "parent": wanderer.Key, "priority": 3})
@@ -271,7 +272,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	moved := requireOneFeedEach(t, database, "a move under a serving parent", since, "issue.updated", sourceEventID(t, database, wanderer.Key, "issue.updated"), "membership",
 		map[string][]string{"ACME": {wanderer.Key}, "UNRELATED": {wandererChild.Key}})
 	requireForeignWriteHidden(t, "a move under a serving parent", moved["UNRELATED"], wanderer.Key, root.Key)
-	requireChange(t, "a move under a serving parent", moved["UNRELATED"], "membership", wandererChild.Key, "", "serves")
+	requireNoPriorityNamed(t, "a move under a serving parent", moved, "membership", "The strategic priorities of %s changed")
 
 	since = newestEventID(t, database)
 	priority("a description edit", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"description": "Ship the board."}, http.StatusOK)
@@ -283,11 +284,14 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 		t.Helper()
 		return apitest.CountRows(t, database, `select id from events where type = 'priority.updated' and payload->>'id' = 'board' order by id desc limit 1`)
 	}
-	servingProjects := map[string][]string{"ACME": {""}, "OTHER": {""}, "SERVES": {""}, "UNRELATED": {""}}
+	serving := map[string][]string{
+		"ACME": {root.Key, sameChild.Key, wanderer.Key}, "OTHER": {otherChild.Key, ownChild.Key, loose.Key},
+		"SERVES": {servingChild.Key}, "UNRELATED": {wandererChild.Key},
+	}
 	since = newestEventID(t, database)
 	priority("a rename", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK)
-	renamed := requireOneFeedEach(t, database, "a priority rename", since, "priority.updated", priorityWrite(), "priority", servingProjects)
-	requirePriorityChange(t, "a priority rename", renamed, "title", "The board", "The release board")
+	renamed := requireOneFeedEach(t, database, "a priority rename", since, "priority.updated", priorityWrite(), "priority", serving)
+	requireNoPriorityNamed(t, "a priority rename", renamed, "priority", "A strategic priority of %s changed")
 
 	since = newestEventID(t, database)
 	priority("a rename to the title it has", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK)
@@ -295,21 +299,23 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 		t.Fatalf("a rename to the title the priority has wrote feeds %+v, want none", feeds)
 	}
 
-	priority("create a second priority", http.MethodPost, "/api/v1/priorities", map[string]any{"id": "later", "title": "Later"}, http.StatusCreated)
+	priority("create a second priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "later", "title": "Later"}, http.StatusCreated)
 	since = newestEventID(t, database)
 	priority("a move", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"rank": map[string]any{"after": "later"}}, http.StatusOK)
-	reordered := requireOneFeedEach(t, database, "a priority move", since, "priority.updated", priorityWrite(), "priority", servingProjects)
-	for project, feed := range reordered {
-		if changes := feed.payload.Changes; len(changes) != 1 || changes[0].Field != "rank" || changes[0].Before == nil ||
-			changes[0].After == nil || *changes[0].Before == *changes[0].After {
-			t.Errorf("a priority move: %s's feed names changes %+v, want board's rank from its old to its new value", project, changes)
-		}
-	}
+	reordered := requireOneFeedEach(t, database, "a priority move", since, "priority.updated", priorityWrite(), "priority", serving)
+	requireNoPriorityNamed(t, "a priority move", reordered, "priority", "A strategic priority of %s changed")
 
 	since = newestEventID(t, database)
-	priority("a deletion", http.MethodDelete, "/api/v1/priorities/board", nil, http.StatusNoContent)
-	deleted := requireOneFeedEach(t, database, "a priority deletion", since, "priority.updated", priorityWrite(), "priority", servingProjects)
-	requirePriorityChange(t, "a priority deletion", deleted, "deleted", "false", "true")
+	priority("a deletion", http.MethodDelete, "/api/v2/priorities/board", nil, http.StatusNoContent)
+	deleted := requireOneFeedEach(t, database, "a priority deletion", since, "priority.updated", priorityWrite(), "priority", serving)
+	requireNoPriorityNamed(t, "a priority deletion", deleted, "priority", "A strategic priority of %s changed")
+
+	serve("the root serves the second priority", root.Key, "later")
+	serve("the wanderer's child serves it too", wandererChild.Key, "later")
+	since = newestEventID(t, database)
+	patch("a move out from under the root", wanderer.Key, map[string]any{"parent": nil})
+	requireOneFeedEach(t, database, "a move away from a live and a deleted priority", since, "issue.updated", sourceEventID(t, database, wanderer.Key, "issue.updated"), "membership",
+		map[string][]string{"ACME": {wanderer.Key}})
 
 	since = newestEventID(t, database)
 	patch("a close", sameChild.Key, map[string]any{"status": "done"})
@@ -347,7 +353,7 @@ func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 	}
 	parent := create(map[string]any{"project": "SECRET", "title": "A parent in one project"})
 	child := create(map[string]any{"project": "TEAM", "title": "A child in another project", "parent": parent.Key})
-	apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "board", "title": "The board"}, "alice"), http.StatusCreated)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	since := newestEventID(t, database)

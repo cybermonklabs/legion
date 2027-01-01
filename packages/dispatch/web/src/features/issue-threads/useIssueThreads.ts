@@ -1,3 +1,11 @@
+import type {
+  AskRead,
+  CommentRead,
+  Handoff,
+  InboxRow,
+  MessageRead,
+  MyReplyRow,
+} from "@legion/contracts";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -10,8 +18,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-
-import { api, isMissingOrForbidden } from "../../api/client";
+import { api, errorWorthRetry, isMissingOrForbidden } from "../../api/client";
 import {
   handoffQuery,
   handoffsQuery,
@@ -21,21 +28,15 @@ import {
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import type {
-  AskRead,
-  CommentRead,
-  Handoff,
-  InboxRow,
-  MessageRead,
-  MyReplyRow,
-} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
+import { isDecisionAsk } from "../inbox/ask-decision";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
-import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
@@ -59,28 +60,32 @@ export const ISSUE_THREADS_PAGE = 20;
 
 const TAB_READ = "issue-threads";
 
-interface MessageNarrowing {
+interface ThreadNarrowing {
   readonly author?: string;
   readonly person: "in" | "none";
 }
 
-export const issueCommentThreadsQuery = (key: string, author?: string) =>
+export const issueCommentThreadsQuery = (
+  key: string,
+  author?: string,
+  person: ThreadNarrowing["person"] = "in"
+) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
-    queryKey: ["comments", key, "threads", TAB_READ, { author: author ?? null, person: "in" }],
+    queryKey: ["comments", key, "threads", TAB_READ, { author: author ?? null, person }],
     queryFn: ({ pageParam }) =>
       api.listCommentThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
-        person: "in",
+        person,
       }),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
   });
 
-export const issueMessageThreadsQuery = (key: string, narrowing: MessageNarrowing) =>
+export const issueMessageThreadsQuery = (key: string, narrowing: ThreadNarrowing) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
@@ -152,7 +157,9 @@ export interface IssueThreadList {
   readonly detailFailed: boolean;
   readonly partFailed: boolean;
   readonly error: boolean;
+  readonly failure: unknown;
   readonly left: number | undefined;
+  readonly listed: ReadonlyMap<string, AskRead>;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => Promise<unknown>) | undefined;
@@ -219,13 +226,13 @@ export function useIssueThreads(
   const project = issueProject(key);
   const mine = section === "mine" ? viewer : undefined;
   const posts = section === "all" || mine !== undefined;
-  const commentRead = issueCommentThreadsQuery(key, mine);
+  const commentRead = issueCommentThreadsQuery(key, mine, section === "agents" ? "none" : "in");
   const messageRead = issueMessageThreadsQuery(
     key,
     section === "agents" ? { person: "none" } : { author: mine, person: "in" }
   );
   const askRead = issueAskThreadsQuery(key, mine);
-  const comments = useInfiniteQuery({ ...commentRead, enabled: posts });
+  const comments = useInfiniteQuery({ ...commentRead, enabled: posts || section === "agents" });
   const messages = useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" });
   const asks = useInfiniteQuery({ ...askRead, enabled: posts });
   const lostFirstPages = useLostFirstPages();
@@ -272,7 +279,11 @@ export function useIssueThreads(
   type PostRead = typeof comments | typeof messages | typeof asks;
   type PostReadName = "asks" | "comments" | "messages";
   const reads: readonly PostRead[] =
-    section === "waiting" ? [] : section === "agents" ? [messages] : [comments, messages, asks];
+    section === "waiting"
+      ? []
+      : section === "agents"
+        ? [comments, messages]
+        : [comments, messages, asks];
   const commentSources = useMemo(
     (): IssueThreadSource[] | undefined =>
       comments.data?.pages.flatMap((page) =>
@@ -293,7 +304,7 @@ export function useIssueThreads(
       return undefined;
     }
     const drawn: { from: PostReadName; stream: IssueThreadStream }[] = [];
-    if (section !== "agents" && commentSources !== undefined) {
+    if (commentSources !== undefined) {
       drawn.push({
         from: "comments",
         stream: {
@@ -353,6 +364,24 @@ export function useIssueThreads(
               .map((ask) => [ask.id, issueAskRow(issue, ask)] as const)
       ),
     [asks.data, issue, section]
+  );
+  const listed = useMemo(
+    () =>
+      new Map(
+        (asks.data?.pages ?? []).flatMap((page) =>
+          (page.threads ?? []).flatMap((row) => {
+            const { last_activity_at: _activity, last_reply: _reply, thread, ...ask } = row;
+            return thread === undefined ||
+              thread === null ||
+              ask.kind === "approval" ||
+              (ask.approval !== undefined && ask.approval !== null) ||
+              isDecisionAsk(ask)
+              ? []
+              : [[ask.id, { ...thread, ask }] as const];
+          })
+        )
+      ),
+    [asks.data]
   );
   const waiting = useMemo(
     () =>
@@ -431,15 +460,17 @@ export function useIssueThreads(
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const lost = reads.filter(lostRead).length + (handoffsLost ? 1 : 0);
-  const readKeys = new Map<PostRead, QueryKey>([
+  const readKeys = new Map<unknown, QueryKey>([
     [comments, commentRead.queryKey],
     [messages, messageRead.queryKey],
     [asks, askRead.queryKey],
   ]);
-  const firstPageLost = (read: PostRead) => {
+  const firstPageError = (read: unknown) => {
     const queryKey = readKeys.get(read);
-    return read.isRefetchError || (queryKey !== undefined && lostFirstPages.has(hashKey(queryKey)));
+    return queryKey === undefined ? undefined : lostFirstPages.get(hashKey(queryKey));
   };
+  const firstPageLost = (read: PostRead) =>
+    read.isRefetchError || firstPageError(read) !== undefined;
   const stale =
     reads.some(firstPageLost) ||
     (section === "agents" && handoffs.isRefetchError) ||
@@ -487,11 +518,18 @@ export function useIssueThreads(
   const olderUnread = streamReads.some((read) => read.hasNextPage);
   const drawnLeft = steady.length - paged.rows.length + (merged?.unreached ?? 0);
   const closed = useSteadyClosed(commentSources, closedRootKey, holding, open);
+  const failedReads = [
+    ...(section === "waiting" ? [replies, inbox, ...rootReads].filter((read) => read.isError) : []),
+    ...reads.filter((read) => read.isError || firstPageLost(read)),
+    ...(section === "agents" && handoffs.isError ? [handoffs] : []),
+  ];
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
+    failure: errorWorthRetry(failedReads.map((read) => firstPageError(read) ?? read.error)),
     left: olderUnread ? undefined : drawnLeft,
+    listed,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
     more:
@@ -500,16 +538,7 @@ export function useIssueThreads(
     refreshFailed: !failed && lost === 0 && stale,
     handoffsWaiting,
     pending: merged === undefined && !failed,
-    retry: () =>
-      Promise.all(
-        [
-          ...(section === "waiting"
-            ? [replies, inbox, ...rootReads].filter((read) => read.isError)
-            : []),
-          ...reads.filter((read) => read.isError || firstPageLost(read)),
-          ...(section === "agents" && handoffs.isError ? [handoffs] : []),
-        ].map((read) => read.refetch())
-      ),
+    retry: () => Promise.all(failedReads.map((read) => read.refetch())),
     retrying,
     rows: paged.rows,
     settled: !reads.some((read) => read.isError || read.isFetching || firstPageLost(read)),
@@ -517,9 +546,9 @@ export function useIssueThreads(
   };
 }
 
-const NO_HASHES: ReadonlySet<string> = new Set();
+const NO_HASHES: ReadonlyMap<string, Error> = new Map();
 
-function useLostFirstPages(): ReadonlySet<string> {
+function useLostFirstPages(): ReadonlyMap<string, Error> {
   const client = useQueryClient();
   const [lost, setLost] = useState(NO_HASHES);
   useEffect(
@@ -534,10 +563,12 @@ function useLostFirstPages(): ReadonlySet<string> {
           return;
         }
         if (action.type === "error" && query.state.data !== undefined) {
-          setLost((was) => (was.has(hash) ? was : new Set([...was, hash])));
+          setLost((was) =>
+            was.get(hash) === action.error ? was : new Map(was).set(hash, action.error)
+          );
         } else if (action.type === "success" && action.manual !== true) {
           setLost((was) =>
-            was.has(hash) ? new Set([...was].filter((each) => each !== hash)) : was
+            was.has(hash) ? new Map([...was].filter(([each]) => each !== hash)) : was
           );
         }
       }),

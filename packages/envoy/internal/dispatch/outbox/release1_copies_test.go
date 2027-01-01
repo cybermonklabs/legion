@@ -228,7 +228,7 @@ func TestTheOutboxSendsNoMentionOfALaterReleasesAnswer(t *testing.T) {
 			ID: answer, IssueKey: new(relayIssue), Author: answerer, Body: "An answer of the later release.", ReplyTo: &thread,
 		}},
 	})
-	laterExec(t, db, "the answer's event, published", `update events set published_at = now() where id = $1`, answered.ID)
+	laterExec(t, db, "the answer's event, published", `update event_delivery_state set published_at = now() where id = $1`, answered.ID)
 	_, edit := seedLaterRoleEditBy(t, db, rig, answer, laterHeldRole, answerer)
 	reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
 	before := storetest.LaterReleaseRows(t, db, []string{answer}, reads...)

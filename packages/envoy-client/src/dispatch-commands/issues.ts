@@ -10,8 +10,10 @@ import type {
   IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
-import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
+import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -25,12 +27,15 @@ import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owne
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
+import { overCountMessage, ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
 
 import {
   type CommandContext,
   type DispatchToolResult,
+  type DryRunContext,
+  type DryRunVerdict,
   defined,
   optionalBoolean,
   optionalComponents,
@@ -49,6 +54,7 @@ import {
   dispatchAnswered,
   refusalWithCode,
   searchNotRun,
+  unansweredDryRun,
   unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
@@ -63,15 +69,92 @@ import {
 } from "./older-server";
 import {
   claimText,
-  holdsSession,
   type LiveAgents,
   liveAgents,
   priorityText,
   progressText,
   routeText,
+  sessionsOf,
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
 import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
+
+const REPO_LABEL = "repo:";
+const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/[0-9]+$/;
+
+const labelKey = (label: string) => goTrimSpace(label).toLowerCase();
+
+function ownRepoLabel(issue: Pick<IssueDetails, "labels" | "external_links">): string | undefined {
+  const linked = (issue.external_links ?? []).flatMap(({ url }) => {
+    const repo = GITHUB_ISSUE_URL.exec(url)?.[1];
+    return repo === undefined ? [] : [`${REPO_LABEL}${repo.toLowerCase()}`];
+  });
+  return (issue.labels ?? []).map(labelKey).find((label) => linked.includes(label));
+}
+
+const isRepoLabel = (key: string) => key.startsWith(REPO_LABEL);
+
+function labelProblems(labels: readonly string[], isExempt: (key: string) => boolean): string[] {
+  const flag = fieldFlag("dispatch_issue_update", "labels");
+  const others = labels.flatMap((label, index) =>
+    isExempt(labelKey(label)) ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
+  );
+  return [
+    ...others.flatMap(({ text, item }) => {
+      if (text === "") return [`${item} must not be blank`];
+      if (text.length <= ISSUE_LABEL_MAX) return [];
+      return [`${item} ${overCapMessage(text.length, ISSUE_LABEL_MAX)}`];
+    }),
+    ...(others.length > MAX_ISSUE_LABELS
+      ? [overCountMessage(flag, others.length, MAX_ISSUE_LABELS)]
+      : []),
+  ];
+}
+
+function unreadIssueVerdict(
+  context: DryRunContext,
+  labels: readonly string[],
+  error: unknown
+): DryRunVerdict {
+  const unread = (then: string) =>
+    unansweredDryRun(context, `read ${stringArg(context.args, "issue")}`, messageFor(error), then);
+  const refused = (problems: readonly string[]): DryRunVerdict => ({
+    kind: "refused",
+    refusal: new ToolInputError(context.tool, problems),
+  });
+  const certain = labelProblems(labels, isRepoLabel);
+  if (certain.length > 0) {
+    return refused([
+      ...certain,
+      unread("It checked no repo: label, since the issue's own is exempt from the limits."),
+    ]);
+  }
+  const fitsAsOwn = labels
+    .map(labelKey)
+    .find((own) => isRepoLabel(own) && labelProblems(labels, (key) => key === own).length === 0);
+  return fitsAsOwn === undefined
+    ? refused([unread("The call refuses these labels, since it exempts one repo: label at most.")])
+    : {
+        kind: "passed",
+        warning: `dispatch: warning: ${unread(`The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`)}`,
+      };
+}
+
+export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunVerdict> {
+  const { tool, args, client } = context;
+  const labels = optionalStringArray(args, "labels") ?? [];
+  if (labelProblems(labels, () => false).length === 0) return { kind: "passed" };
+  let own: string | undefined;
+  try {
+    own = ownRepoLabel(await client().getIssue(stringArg(args, "issue")));
+  } catch (error) {
+    return unreadIssueVerdict(context, labels, error);
+  }
+  const problems = labelProblems(labels, (key) => key === own);
+  return problems.length === 0
+    ? { kind: "passed" }
+    : { kind: "refused", refusal: new ToolInputError(tool, problems) };
+}
 
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
   switch (input.mode) {
@@ -328,6 +411,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
     );
   }
+  const own = ownRepoLabel(before);
+  const problems = labelProblems(labels ?? [], (key) => key === own);
+  if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
   const linked = existingLinks.map((link) => link.url);
@@ -792,10 +878,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   if (printsJson(args)) {
     return { text: JSON.stringify(listing), details: listing };
   }
-  const agents = await liveAgents(
-    client,
-    issues.some((row) => holdsSession(row.claim))
-  );
+  const agents = await liveAgents(client, sessionsOf(issues.map((row) => row.claim?.actor)));
   const isPartial = offset !== 0 || issues.length !== total;
   const showing = !isPartial
     ? ""
