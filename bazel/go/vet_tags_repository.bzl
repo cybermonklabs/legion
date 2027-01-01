@@ -149,6 +149,7 @@ def _vet_tags_repository_impl(ctx):
     }
     ctx.file("request.json", json.encode(request))
     scanner = ctx.path(Label("//bazel/go:vet_tag_matrix.py"))
+    ctx.watch(scanner)
     result = ctx.execute(["python3", str(scanner), "request.json"], quiet = True)
     if result.return_code != 0:
         fail("bazel/go/vet_tag_matrix.py exited %d: %s" % (result.return_code, result.stderr))

@@ -7,7 +7,7 @@ Usage:
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: the rc files used by CI,
-.bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
+.bazelversion, .bazelignore, .bazeliskrc on Bazelisk, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
 MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
 their steps run in place of a run: block (.github/scripts/ci-steps), and the files their steps read
 outside Bazel: the setup-bazel action, the CI tool pins' reader, the platform identity, the isolated
@@ -51,6 +51,7 @@ SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
     'tools/bazel',
+    '.bazelignore',
     # MODULE.bazel counts where a statement changes (module_statements), its includes whole.
     'MODULE.bazel.lock',
     'REPO.bazel',
@@ -285,8 +286,26 @@ def loaded_rc_paths(trace, workspace, ci_rc, sandbox):
     return paths
 
 
+def workspace_configuration_aliases(workspace, bazelisk):
+    files = {workspace / path for path in SHARED_FILES}
+    if bazelisk:
+        files.add(workspace / '.bazeliskrc')
+    pending, modules = [workspace / 'MODULE.bazel'], set()
+    while pending:
+        module = pending.pop()
+        if module not in modules and module.is_file():
+            modules.add(module)
+            pending.extend(workspace / path for path in module_includes(module.read_text(encoding='utf-8')))
+    return {
+        name.relative_to(workspace).as_posix()
+        for path in files | modules if path.is_file()
+        for name in rc_file_inputs(path)
+        if name != path and name.is_relative_to(workspace)
+    }
+
+
 @cache
-def rc_configuration(revision):
+def rc_configuration(revision, bazelisk):
     commit = git('rev-parse', '--verify', '--end-of-options', f'{revision}^{{commit}}').decode().strip()
     roots = declared_ci_rcs(commit)
     with tempfile.TemporaryDirectory(prefix='ci-bazel-rc-') as directory:
@@ -320,15 +339,17 @@ def rc_configuration(revision):
             ):
                 errors = ' '.join(line for line in result.stderr.splitlines() if line.startswith('ERROR:'))
                 raise ValueError(f'Bazel test configuration failed at {commit} ({result.returncode}): {errors}')
-            return loaded_rc_paths(result.stderr, workspace, ci_rc, roots[:1])
+            return (loaded_rc_paths(result.stderr, workspace, ci_rc, roots[:1])
+                    | workspace_configuration_aliases(workspace, bazelisk))
 
 
-def configured_test_query(bazel, startup, workspace, mode, *arguments):
+def test_query_options(mode, *, configured=True):
     config = ['--config=ci']
     oidc = ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+    # The remote stanza applies to build and test, and plain query cannot use it.
     # build-service.sh skips only when the secret or OIDC request is missing.
     # A failed sign-in exits before Build and test invokes Bazel.
-    if mode != 'medium' and os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+    if configured and mode != 'medium' and os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
             os.environ.get(name) for name in oidc):
         config.append('--config=remote')
     names = ('LEGION_BASE_SHA', 'LEGION_BASE_KIND')
@@ -340,6 +361,11 @@ def configured_test_query(bazel, startup, workspace, mode, *arguments):
     env = os.environ.copy()
     for name in ('BUILD_SERVICE', *oidc):
         env.pop(name, None)
+    return config, env
+
+
+def configured_test_query(bazel, startup, workspace, mode, *arguments):
+    config, env = test_query_options(mode)
     return subprocess.check_output([
         bazel, *startup, 'cquery', *config, '--package_path=%workspace%', '--nokeep_going', *arguments,
     ], cwd=workspace, env=env, text=True)
@@ -440,7 +466,7 @@ def ci_tools_step_pins(commit, names):
     return repr((manifest, [row for row in tools if row['name'] in names]))
 
 
-def shared(base, head, *, whole_module=False):
+def shared(base, head, *, proof_mode=None):
     paths = changed(base, head)
     if CI_TOOLS in paths:
         # A change to the files that name the rows selects every target by itself, so HEAD's do.
@@ -449,11 +475,14 @@ def shared(base, head, *, whole_module=False):
             paths.remove(CI_TOOLS)
     named = SHARED_FILES.copy()
     module = 'MODULE.bazel'
-    if whole_module:
+    if proof_mode:
         named.add(module)
+    bazelisk = proof_mode != 'medium'
+    if bazelisk:
+        named.add('.bazeliskrc')
     if not (pending := {path for path in paths if path not in named and not path.startswith(SHARED_DIRECTORIES)}):
         return sorted(paths)
-    named |= rc_configuration(base) | rc_configuration(head)
+    named |= rc_configuration(base, bazelisk) | rc_configuration(head, bazelisk)
     if any(path == module or path.endswith('.MODULE.bazel') for path in pending):
         before, after = module_files(base), module_files(head)
         if (module in pending and module not in named and module in before and module in after

@@ -64,6 +64,17 @@ if [ -n "${BAZEL_REJECT_PACKAGE:-}" ]; then
 fi
 case " $* " in
     *" info output_base "*) printf '%s\n' "$PWD/.git/bazel-output"; exit 0 ;;
+    *" dump "*)
+        fixture=$(git rev-parse --git-common-dir)
+        if [ -f "$fixture/repository-dump" ]; then cat "$fixture/repository-dump"; fi
+        exit 0
+        ;;
+    *' query '*' --config=remote '*)
+        if [ "${BAZEL_BUILD_ONLY_REMOTE:-}" = 1 ]; then
+            printf '%s\n' "ERROR: Config value 'remote' is not defined in any .rc file" >&2
+            exit 2
+        fi
+        ;;
 esac
 config=ci
 case " $* " in *" --config=remote "*) config=remote ;; esac
@@ -116,7 +127,8 @@ if [ -f broken-sibling ]; then
 fi
 if [ -f broken-load ]; then
     case "$*" in
-        *'"//pkg:*"'*|*'//scripts:child_adoption_test'*'rdeps($graph,'*)
+        *'"//pkg:*"'*|*'//scripts:child_adoption_test'*'rdeps($graph,'*|\
+        *'kind("source file", deps(set("//scripts:child_adoption_test")))'*)
             cat broken-load >&2
             case "$*" in *--keep_going*) status=3 ;; *) exit 7 ;; esac
             ;;
@@ -129,6 +141,7 @@ if [ -f broken-requested-package ]; then
 fi
 case "$*" in
     *'rdeps($graph,'*) output=proof-query ;;
+    *'deps(set("//scripts:'*|*'loadfiles('*) output=dependency-query ;;
     *'set(//scripts:*)'*|*'set("//scripts:*")'*) output=${SCRIPT_PACKAGE_QUERY_LOG:-query} ;;
     *) output=query ;;
 esac
@@ -143,6 +156,13 @@ case "$*" in
             *'set(//scripts:*)'*|*'set("//scripts:*")'*)
                 if [ -f .git/proof-targets ]; then
                     emit .git/proof-targets
+                    exit "${STATUS:-0}"
+                fi
+                ;;
+            *'set("//...:*")'*)
+                fixture=$(git rev-parse --git-common-dir)
+                if [ -f "$fixture/shadowed-build-candidates" ]; then
+                    emit "$fixture/shadowed-build-candidates"
                     exit "${STATUS:-0}"
                 fi
                 ;;
@@ -213,7 +233,7 @@ case "$*" in
             *'//pkg:configured_active\.txt'*|*' query '*'//pkg:configured_inactive\.txt'*)
                 case "$*" in *'//scripts:child_adoption_test'*) printf '%s\n' '//scripts:child_adoption_test' ;; esac
                 ;;
-            *'//pkg:declared_test'*'//pkg:BUILD'*)
+            *'//pkg:declared_test'*'//pkg:BUILD'*|*'//scripts:ordinary_cross_package_test'*'//pkg:BUILD'*)
                 if [ -f "$fixture/shadowed-build-users" ]; then cat "$fixture/shadowed-build-users"; fi
                 ;;
             *)
@@ -242,8 +262,17 @@ case "$*" in
         ;;
     *'loadfiles(set("//scripts:composed_workflows_test"))'*)
         ;;
+    *'kind("source file", deps(set("//scripts:child_adoption_test")))'*)
+        fixture=$(git rev-parse --git-common-dir)
+        if [ -f "$fixture/child-proof-sources" ]; then emit "$fixture/child-proof-sources"; fi
+        ;;
+    *'kind("source file", deps(set("//scripts:composed_workflows_test")))'*)
+        ;;
     *'deps(set("//scripts:child_adoption_test"))'*)
         printf '%s\n' '//scripts:child_adoption_test'
+        fixture=$(git rev-parse --git-common-dir)
+        if [ -f "$fixture/child-proof-sources" ]; then emit "$fixture/child-proof-sources"; fi
+        if [ -f "$fixture/child-proof-deps" ]; then emit "$fixture/child-proof-deps"; fi
         ;;
     *'deps(set("//scripts:composed_workflows_test"))'*)
         printf '%s\n' '//scripts:composed_workflows_test'
@@ -1292,6 +1321,7 @@ esac
         self.write('pkg/BUILD', '# Shadowed by BUILD.bazel.\n')
         self.base = self.commit('pkg/BUILD')
         self.comparison(rows)
+        self.results(rows, path='.git/shadowed-build-candidates')
         self.write('pkg/BUILD', '# Edited source file.\n')
         head = self.commit('pkg/BUILD')
         for mode in ('medium', 'larger'):
@@ -1300,6 +1330,158 @@ esac
                 self.assertEqual([declared], self.select(head, rows, mode=(mode,)).stdout.splitlines())
                 self.write('.git/shadowed-build-users', '')
                 self.assertEqual([], self.select(head, rows, mode=(mode,)).stdout.splitlines())
+
+    def test_a_shadowed_build_selects_its_user_in_another_package(self):
+        declared = '//scripts:ordinary_cross_package_test'
+        owner = 'source file //pkg:BUILD.bazel'
+        elsewhere = f'source file //scripts:BUILD\nsh_test rule {declared}'
+        self.write('pkg/BUILD', 'shadowed\n')
+        self.base = self.commit('pkg/BUILD')
+        self.comparison(owner)
+        self.results(owner + '\n' + elsewhere, path='.git/shadowed-build-candidates')
+        self.write('pkg/BUILD', 'updated source\n')
+        head = self.commit('pkg/BUILD')
+        for has_data in (True, False):
+            self.write('.git/shadowed-build-users', declared + '\n' if has_data else '')
+            for mode in ('medium', 'larger'):
+                with self.subTest(has_data=has_data, mode=mode):
+                    expected = [declared] if has_data else []
+                    self.assertEqual(expected, self.select(head, owner, mode=(mode,)).stdout.splitlines())
+
+    def test_a_proof_follows_the_tracked_target_of_its_source_symlink(self):
+        self.write('private-data/input.txt', 'original\n')
+        self.write('private-data/unrelated.txt', 'original\n')
+        (self.root / 'link.txt').symlink_to('private-data/input.txt')
+        self.base = self.commit('private-data', 'link.txt')
+        self.comparison('')
+        self.results('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test',
+                     path='.git/proof-targets')
+        self.write('.git/child-proof-sources', '//:link.txt\n')
+        rows = 'source file //:BUILD.bazel'
+        for path, expected in (
+            ('private-data/input.txt', ['//scripts:child_adoption_test']),
+            ('private-data/unrelated.txt', []),
+        ):
+            self.git('reset', '--hard', self.base)
+            self.write(path, 'changed\n')
+            head = self.commit(path)
+            for mode in ('medium', 'larger'):
+                with self.subTest(path=path, mode=mode):
+                    self.assertEqual(expected, self.select(head, rows, mode=(mode,)).stdout.splitlines())
+
+    def test_a_proof_follows_the_tracked_target_of_its_starlark_load(self):
+        self.write('private-data/config.txt', 'enabled = False\n')
+        (self.root / 'config.bzl').symlink_to('private-data/config.txt')
+        self.base = self.commit('private-data/config.txt', 'config.bzl')
+        self.comparison('')
+        child = '//scripts:child_adoption_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}', path='.git/proof-targets')
+        self.write('.git/proof-loads', '//:config.bzl\n')
+        self.write('private-data/config.txt', 'enabled = True\n')
+        result = self.select(self.commit('private-data/config.txt'), 'source file //:BUILD.bazel', mode=('larger',))
+        self.assertEqual([child], result.stdout.splitlines())
+
+    def test_a_proof_follows_a_starlark_symlink_created_by_a_repository_rule(self):
+        path = 'pkg/definition.txt'
+        self.write(path, 'content = "before"\n')
+        self.base = self.commit(path)
+        self.comparison('')
+        child = '//scripts:child_adoption_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}', path='.git/proof-targets')
+        repository = '+_repo_rules+generated'
+        load = self.root / f'.git/bazel-output/external/{repository}/definition.bzl'
+        load.parent.mkdir(parents=True)
+        load.symlink_to(self.root / path)
+        self.write('.git/proof-loads', f'@@{repository}//:definition.bzl\n')
+        self.write(path, 'content = "after"\n')
+        with patch.dict(self.env, LEGION_TESTED_BUILD_SERVICE='true', BAZEL_BUILD_ONLY_REMOTE='1',
+                        ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc.example.test',
+                        ACTIONS_ID_TOKEN_REQUEST_TOKEN='fixture-token'):
+            result = self.select(self.commit(path), 'source file //pkg:BUILD.bazel', mode=('larger',))
+        self.assertEqual([child], result.stdout.splitlines())
+
+    def test_a_declared_source_symlink_outside_the_workspace_selects_both_proofs(self):
+        (self.root / 'link.txt').symlink_to(os.devnull)
+        self.base = self.commit('link.txt')
+        self.comparison('')
+        child, composed = '//scripts:child_adoption_test', '//scripts:composed_workflows_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}\nsh_test rule {composed}',
+                     path='.git/proof-targets')
+        self.write('.git/child-proof-sources', '//:link.txt\n')
+        self.write('unrelated.txt', 'changed\n')
+        result = self.select(self.commit('unrelated.txt'), 'source file //:BUILD.bazel', mode=('larger',))
+        self.assertEqual([child, composed], result.stdout.splitlines())
+
+    def test_a_proof_follows_a_recorded_input_to_its_external_repository(self):
+        self.write('pkg/seed.txt', 'original\n')
+        self.write('pkg/unrelated.txt', 'original\n')
+        self.base = self.commit('pkg/seed.txt', 'pkg/unrelated.txt')
+        self.comparison('')
+        self.results('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test',
+                     path='.git/proof-targets')
+        repository = '+_repo_rules+generated'
+        self.write(f'.git/bazel-output/external/@{repository}.marker', 'rule-digest\nFILE:@@//pkg/seed.txt source-digest\n')
+        self.write('.git/child-proof-deps', f'@@{repository}//:payload.txt\n')
+        rows = 'source file //pkg:BUILD.bazel'
+        for path, expected in (('pkg/seed.txt', ['//scripts:child_adoption_test']), ('pkg/unrelated.txt', [])):
+            self.git('reset', '--hard', self.base)
+            self.write(path, 'changed\n')
+            head = self.commit(path)
+            for mode in ('medium', 'larger'):
+                with self.subTest(path=path, mode=mode):
+                    self.assertEqual(expected, self.select(head, rows, mode=(mode,)).stdout.splitlines())
+
+    def test_a_proof_follows_a_module_extensions_recorded_file(self):
+        repository = '+data_extension+generated'
+        self.write('pkg/extension seed.txt', 'original\n')
+        self.base = self.commit('pkg/extension seed.txt')
+        self.comparison('')
+        self.results('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test',
+                     path='.git/proof-targets')
+        self.write('.git/child-proof-deps', f'@@{repository}//:payload.txt\n')
+        self.write('.git/repository-dump', 'BZLMOD_REPO_RULE:@@+data_extension+generated\n'
+                   '  Group 1:\n    SINGLE_EXTENSION:@@//:extensions.bzl%data_extension\n')
+        self.write('.git/bazel-output/MODULE.bazel.lock', json.dumps({
+            'lockFileVersion': 28,
+            'moduleExtensions': {'//:extensions.bzl%data_extension': {'general': {
+                'recordedInputs': [r'FILE:@@//pkg/extension\sseed.txt source-digest'],
+                'generatedRepoSpecs': {'generated': {}},
+            }}},
+        }))
+        self.write('pkg/extension seed.txt', 'changed\n')
+        head = self.commit('pkg/extension seed.txt')
+        result = self.select(head, 'source file //pkg:BUILD.bazel', mode=('larger',))
+        self.assertEqual(['//scripts:child_adoption_test'], result.stdout.splitlines())
+
+    def test_a_bazelignore_change_selects_both_proofs(self):
+        child, composed = '//scripts:child_adoption_test', '//scripts:composed_workflows_test'
+        self.comparison('')
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}\nsh_test rule {composed}\n',
+                     path='.git/proof-targets')
+        self.write('.bazelignore', 'excluded\n')
+        result = self.select(self.commit('.bazelignore'), 'source file //:BUILD.bazel', mode=('larger',))
+        self.assertEqual([child, composed], result.stdout.splitlines())
+
+    def test_bazelignore_referent_selects_both_proofs(self):
+        path = 'config/ignore-patterns.txt'
+        self.write(path, 'initial\n')
+        (self.root / '.bazelignore').symlink_to(path)
+        self.base = self.commit('.bazelignore', path)
+        self.comparison('')
+        self.write(path, 'excluded\n')
+        self.assert_larger_keeps_both_proofs(self.commit(path), 'source file //:BUILD.bazel')
+
+    def test_only_larger_selects_proofs_for_a_workspace_bazelisk_config(self):
+        child, composed = '//scripts:child_adoption_test', '//scripts:composed_workflows_test'
+        self.comparison('')
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}\nsh_test rule {composed}',
+                     path='.git/proof-targets')
+        self.write('.bazeliskrc', 'BAZELISK_HOME_LINUX=/dev/null\n')
+        head = self.commit('.bazeliskrc')
+        for mode, expected in (('larger', [child, composed]), ('medium', [])):
+            with self.subTest(mode=mode):
+                result = self.select(head, 'source file //:BUILD.bazel', mode=(mode,))
+                self.assertEqual(expected, result.stdout.splitlines())
 
     def test_larger_queries_a_declared_shadowed_build_as_source(self):
         child = '//scripts:child_adoption_test'

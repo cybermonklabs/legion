@@ -297,11 +297,14 @@ def _pinned_go_module_proxy_impl(rctx):
         srcs = [rctx.path(src) for src in rctx.attr.srcs]
 
     archiver = rctx.path(rctx.attr._archiver)
+    rctx.watch(archiver)
     environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
     if srcs:
         sdk = rctx.path(rctx.attr._sdk_root).dirname
         downloader = rctx.path(rctx.attr._downloader)
         pinned = rctx.path(rctx.attr._pinned)
+        rctx.watch(downloader)
+        rctx.watch(pinned)
         for src in srcs:
             rctx.file("input/" + src.basename, rctx.read(src), executable = False)
         result = rctx.execute([

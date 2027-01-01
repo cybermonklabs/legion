@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from functools import cache
 from pathlib import Path, PurePosixPath
 
@@ -573,10 +574,12 @@ def query_scope_options(cwd, scope):
     return [f'--client_cwd={Path(cwd or ".").resolve() / scope}']
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), all_packages=False):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
-    patterns = [*(f'//{package}:*' for package in sorted(packages)), *sorted(extra_tests)]
+    patterns = ['//...:*'] if all_packages else [
+        *(f'//{package}:*' for package in sorted(packages)), *sorted(extra_tests),
+    ]
     if not patterns:
         return set()
     if mode in ('rules', 'test rules'):
@@ -587,17 +590,19 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     bazel = base_bazel or os.environ.get('BAZEL') or 'bazel'
     startup = [] if cwd else head_startup()
-    config = ['--config=ci'] if mode == 'larger' else []
-    query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
+    config, env = (selection_inputs()['test_query_options'](mode, configured=False) if all_packages else
+                   (['--config=ci'] if mode == 'larger' else [], None))
+    query_flags = ['--lockfile_mode=error'] if mode in ('medium', 'larger') else []
     rows = []
-    for pool, scope in scoped_query_targets(patterns):
+    pools = [(query_target_expression(patterns, None), None)] if all_packages else scoped_query_targets(patterns)
+    for pool, scope in pools:
         query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
         result = subprocess.run([
             bazel, *startup, 'query', *config, *query_scope_options(cwd, scope),
             '--package_path=%workspace%', '--nokeep_going',
             '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
             '--noproto:rule_inputs_and_outputs', *query_flags, query,
-        ], cwd=cwd, text=True, capture_output=True)
+        ], cwd=cwd, env=env, text=True, capture_output=True)
         sys.stderr.write(result.stderr)
         result.check_returncode()
         rows.extend(result.stdout.splitlines())
@@ -608,7 +613,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
         extra = label in extra_tests
-        if not label.startswith('//') or (package not in packages and not extra) or target == '*':
+        if not label.startswith('//') or (not all_packages and package not in packages and not extra) or target == '*':
             sys.exit(f'Unexpected Bazel result: {row!r}')
         if entry['type'] == 'SOURCE_FILE' and target in ('BUILD', 'BUILD.bazel'):
             loaded.add(package)
@@ -620,7 +625,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
-            if (package in changed or label in related or extra) and 'manual' not in tags:
+            if (all_packages or package in changed or label in related or extra) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
@@ -628,7 +633,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
                     labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
-    if packages != loaded:
+    if not all_packages and packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
     for label, tags in sorted(skipped.items()):
         print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
@@ -770,7 +775,7 @@ def affected_live_proofs(base, head, old_definitions, definitions, old_paths, pa
     moved_loads, moved_proofs = moved
     shared_inputs = selection_inputs()
     try:
-        shared = shared_inputs['shared'](base, head, whole_module=True)
+        shared = shared_inputs['shared'](base, head, proof_mode=mode)
     except shared_inputs['CONFIG_ERRORS'] as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         affected = DAEMON_LIVE_PROOFS.copy()
@@ -792,16 +797,14 @@ def base_moved_proof_eligibility(mode, moved_proofs):
     return query_labels({'scripts'}, mode, cwd=os.environ['GITHUB_WORKSPACE']) & moved_proofs
 
 
-def shadowed_build_tests(base, sources, already_selected, mode, moved_loads):
-    packages = {label[2:].rpartition(':')[0] for label in sources}
-    catalog, cataloged = proof_catalog(packages, mode, (), moved_loads)
-    targets = catalog - already_selected - DAEMON_LIVE_PROOFS
+def shadowed_build_tests(base, sources, already_selected, mode):
+    targets = query_labels(set(), mode, all_packages=True) - already_selected - DAEMON_LIVE_PROOFS
     affected = match_configured_inputs(sources, (), (), mode, None, targets)
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if workspace and (pending := targets - affected):
         if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
             sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-        previous = query_labels(cataloged, mode, cwd=workspace) & pending
+        previous = query_labels(set(), mode, cwd=workspace, all_packages=True) & pending
         affected |= match_configured_inputs(sources, (), (), mode, workspace, previous)
     return affected
 
@@ -810,6 +813,10 @@ def graph_input_labels(changes, definitions, paths):
     inputs, loads = set(), set()
     for path, inspect_source in changes:
         candidate = PurePosixPath(path)
+        if inspect_source:
+            for directory in candidate.parents:
+                if paths.get(directory.as_posix()) == '040000' and (label := proof_input_label(directory, definitions)):
+                    inputs.add(label)
         if is_package_build(path, paths):
             continue
         if label := proof_input_label(candidate, definitions):
@@ -848,17 +855,110 @@ def proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions
     packages = build_packages & definitions.keys()
     affected = set(moved_proofs)
     base_packages = build_packages & old_definitions.keys()
+    changed_paths = {path for _, path in changes}
     pending = DAEMON_LIVE_PROOFS - affected
     if pending:
         affected |= query_live_proofs(inputs, packages, loads, mode, targets=pending, source_prefixes=moved_at_head)
-    if (old_inputs or base_packages or old_loads or moved_at_base) and affected != DAEMON_LIVE_PROOFS:
+    if affected != DAEMON_LIVE_PROOFS:
+        # The base already identifies proofs whose load the new package boundary breaks.
+        affected |= proofs_with_changed_symlink_inputs(changed_paths, paths, mode, None,
+                                                      DAEMON_LIVE_PROOFS - moved_proofs)
+        affected |= proofs_with_changed_repository_inputs(changed_paths, paths, old_paths, mode, None,
+                                                         DAEMON_LIVE_PROOFS - affected)
+    if affected != DAEMON_LIVE_PROOFS:
         if workspace:
             if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
                 sys.exit('GITHUB_WORKSPACE does not match the comparison base')
             affected |= query_live_proofs(old_inputs, base_packages, old_loads, mode, cwd=workspace,
                                           targets=DAEMON_LIVE_PROOFS - affected, source_prefixes=moved_at_base)
+            if affected != DAEMON_LIVE_PROOFS:
+                affected |= proofs_with_changed_symlink_inputs(changed_paths, old_paths, mode, workspace,
+                                                              DAEMON_LIVE_PROOFS)
+                affected |= proofs_with_changed_repository_inputs(changed_paths, old_paths, paths, mode, workspace,
+                                                                 DAEMON_LIVE_PROOFS - affected)
         elif old_inputs or old_loads or moved_at_base or base_packages - definitions.keys():
             return DAEMON_LIVE_PROOFS.copy()
+    return affected
+
+
+def workspace_symlink_inputs(workspace, path, symlinks):
+    pending = deque(path.parts)
+    parent = PurePosixPath()
+    visited, links = set(), set()
+    while pending:
+        part = pending.popleft()
+        if part == '..':
+            if not parent.parts:
+                return None
+            parent = parent.parent
+            continue
+        current = parent / part
+        name = current.as_posix()
+        if name not in symlinks:
+            parent = current
+            continue
+        state = (current, tuple(pending))
+        if state in visited or len(visited) == 40:
+            return None
+        visited.add(state)
+        links.add(name)
+        target = (workspace / current).readlink()
+        if target.is_absolute():
+            if not target.is_relative_to(workspace):
+                return None
+            target = target.relative_to(workspace)
+            parent = PurePosixPath()
+        pending.extendleft(reversed(target.parts))
+    return links | {parent.as_posix()}
+
+@cache
+def external_workspace_path(path, external, workspace):
+    if path == external or not path.is_relative_to(external):
+        return None
+    parent = external_workspace_path(path.parent, external, workspace)
+    if parent is not None:
+        return parent / path.name
+    if path.is_symlink():
+        target = Path(os.path.normpath(path.parent / path.readlink()))
+        if target.is_relative_to(workspace):
+            return target.relative_to(workspace)
+    return None
+
+
+def proofs_with_changed_symlink_inputs(changes, paths, mode, cwd, targets):
+    symlinks = {path for path, entry_mode in paths.items() if entry_mode == '120000'}
+    affected = set()
+    external = proof_output_base(cwd) / 'external'
+    workspace = Path(cwd or '.').resolve()
+    load_symlinks = any(path.endswith(('.bzl', '.scl')) or (workspace / path).is_dir() for path in symlinks)
+    for proof in sorted(targets):
+        query = f'kind("source file", deps(set({query_word(proof)})))'
+        labels = configured_proof_query(query, mode, cwd, None)
+        if load_symlinks or any(repo.is_dir() for repo in external.glob('*')):
+            labels |= query_starlark_loads(proof, mode, cwd)
+        for label in labels:
+            package, _, target = label.partition(':')
+            if package.startswith('//'):
+                path = PurePosixPath(package[2:], target)
+                if not any(part.as_posix() in symlinks for part in (path, *path.parents)):
+                    continue
+            elif package.startswith('@@'):
+                repository, _, directory = package[2:].partition('//')
+                path = external_workspace_path(external / repository / directory / target, external, workspace)
+                if path is None:
+                    continue
+            else:
+                continue
+            observed = workspace_symlink_inputs(workspace, path, symlinks)
+            if observed is None:
+                return DAEMON_LIVE_PROOFS.copy()
+            if changes & observed or any(
+                paths.get(directory) == '040000' and any(
+                    PurePosixPath(change).is_relative_to(directory) for change in changes
+                )
+                for directory in observed
+            ):
+                affected.add(proof)
     return affected
 
 
@@ -967,28 +1067,215 @@ def local_repository_roots(cwd):
     return roots
 
 
+def marker_inputs(lines):
+    for line in lines:
+        key, separator, _ = line.partition(' ')
+        kind, colon, path = key.partition(':')
+        if separator and colon and kind in ('FILE', 'DIRENTS', 'DIRTREE', 'REPO'):
+            yield kind, re.sub(r'\\(.)', lambda match: {'s': ' ', 'n': '\n'}.get(match[1], match[1]), path)
+
+
+def changed_workspace_input(kind, path, workspace, external, changes, changed_entries, symlinks):
+    repo, separator, relative = path[2:].partition('//') if path.startswith('@@') else ('', '', path)
+    if not separator and not Path(relative).is_absolute():
+        return False
+    anchor = external / repo if repo else workspace
+    observed = anchor / relative if separator else Path(relative)
+    if observed.is_relative_to(workspace):
+        relative_path = observed.relative_to(workspace)
+    else:
+        relative_path = external_workspace_path(observed, external, workspace)
+        if relative_path is None:
+            resolved = observed.resolve()
+            if not resolved.is_relative_to(workspace):
+                return False
+            relative_path = resolved.relative_to(workspace)
+    paths = workspace_symlink_inputs(workspace, relative_path, symlinks)
+    if paths is None:
+        return True
+    if kind == 'FILE':
+        return not paths.isdisjoint(changes)
+    if kind == 'DIRENTS':
+        return not paths.isdisjoint(changed_entries) or not paths.isdisjoint(changes)
+    pending, seen = list(paths), set()
+    while pending:
+        directory = pending.pop()
+        if directory in seen:
+            continue
+        seen.add(directory)
+        if any(PurePosixPath(change).is_relative_to(directory) for change in changes):
+            return True
+        for link in symlinks:
+            if PurePosixPath(link).is_relative_to(directory):
+                linked = workspace_symlink_inputs(workspace, PurePosixPath(link), symlinks)
+                if linked is None:
+                    return True
+                pending.extend(linked - seen)
+    return False
+
+
+def locked_extension_inputs(workspace, output_base):
+    inputs = {}
+    for lockfile in (workspace / 'MODULE.bazel.lock', output_base / 'MODULE.bazel.lock'):
+        if lockfile.is_file():
+            extensions = json.loads(lockfile.read_text()).get('moduleExtensions', {})
+            for extension, factors in extensions.items():
+                records = inputs.setdefault(extension.removeprefix('@@') if extension.startswith('@@//') else extension,
+                                            set())
+                for evaluation in factors.values():
+                    records.update(marker_inputs(evaluation.get('recordedInputs', ())))
+    return inputs
+
+
+def repository_skyframe(cwd):
+    bazel = (os.environ.get('LEGION_TARGET_BAZEL') if cwd else None) or os.environ.get('BAZEL') or 'bazel'
+    kinds = ('BZLMOD_REPO_RULE:', 'SINGLE_EXTENSION_EVAL:', 'BZL_LOAD:')
+    data = subprocess.check_output([
+        bazel, *([] if cwd else head_startup()), 'dump', '--skyframe=deps',
+        '--skykey_filter=^(' + '|'.join(kinds) + ')',
+    ], cwd=cwd, text=True, encoding='utf-8', errors='surrogateescape')
+    graph, current = {}, None
+    for line in data.split('\n'):
+        if line.startswith(kinds):
+            current = graph.setdefault(line, set())
+        elif current is not None and line.startswith('    '):
+            current.add(line[4:])
+    return graph
+
+
+def skyframe_file_input(record):
+    kind, _, location = record.partition(':')
+    if kind == 'BZL_LOAD':
+        if label := re.search(r'\{label=(.*), isBuildPrelude=(?:true|false)\}', location):
+            package, _, target = label[1].rpartition(':')
+            if package.startswith('//'):
+                package = '@@' + package
+            return 'FILE', package + ('/' if not package.endswith('//') else '') + target
+    elif path := re.fullmatch(r'\[([^]]*)\]/\[(.*)\]', location):
+        recorded_kind = {'FILE': 'FILE', 'DIRECTORY_LISTING': 'DIRENTS', 'DIRECTORY_TREE_DIGEST': 'DIRTREE'}
+        if kind in recorded_kind:
+            return recorded_kind[kind], str(Path(path[1], path[2]))
+    return None
+
+
+def skyframe_repo_inputs(graph, root, locked):
+    records, seen = set(), set()
+    pending = list(graph[root])
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        if key.startswith('SINGLE_EXTENSION:'):
+            extension = key.removeprefix('SINGLE_EXTENSION:')
+            evaluated = graph.get('SINGLE_EXTENSION_EVAL:' + extension)
+            if evaluated is None:
+                normalized = extension.removeprefix('@@') if extension.startswith('@@//') else extension
+                records.update(locked.get(normalized, ()))
+            else:
+                pending.extend(evaluated)
+        elif recorded := skyframe_file_input(key):
+            records.add(recorded)
+        if key.startswith('BZL_LOAD:'):
+            pending.extend(graph.get(key, ()))
+    return records
+
+
+def repositories_with_changed_inputs(changes, paths, other_paths, cwd):
+    workspace = Path(cwd or '.').resolve()
+    output_base = proof_output_base(cwd)
+    external = output_base / 'external'
+    changed_entries = {PurePosixPath(path).parent.as_posix() for path in paths.keys() ^ other_paths.keys()}
+    symlinks = {path for path, mode in paths.items() if mode == '120000'}
+    recorded = {}
+    for marker in external.glob('@*.marker'):
+        if marker.is_file():
+            repo = marker.name[1:-len('.marker')]
+            with marker.open(encoding='utf-8', errors='surrogateescape') as lines:
+                recorded[repo] = set(marker_inputs(lines))
+    for checkout in external.glob('*'):
+        if checkout.is_symlink() and checkout.name not in recorded:
+            target = checkout.parent / checkout.readlink()
+            cache_record = target.with_name(target.name + '.recorded_inputs')
+            if cache_record.is_file():
+                with cache_record.open(encoding='utf-8', errors='surrogateescape') as lines:
+                    recorded[checkout.name] = set(marker_inputs(lines))
+    for build in external.glob('*/BUILD.bazel'):
+        if build.is_symlink():
+            recorded.setdefault(build.parent.name, set()).add(('FILE', str(build)))
+    locked = locked_extension_inputs(workspace, output_base)
+    if locked or any(external.glob('*+*+*')):
+        graph = repository_skyframe(cwd)
+        for key in graph:
+            if key.startswith('BZLMOD_REPO_RULE:@@'):
+                repo = key.removeprefix('BZLMOD_REPO_RULE:@@')
+                recorded.setdefault(repo, set()).update(skyframe_repo_inputs(graph, key, locked))
+    affected, dependencies = set(), {}
+    for repo, records in recorded.items():
+        for kind, path in records:
+            if kind == 'REPO':
+                dependencies.setdefault(repo, set()).add(path)
+                continue
+            if path.startswith('@@'):
+                dependency, _, _ = path[2:].partition('//')
+            elif Path(path).is_relative_to(external):
+                remaining = Path(path).relative_to(external).parts
+                dependency = remaining[0] if remaining else ''
+            else:
+                dependency = ''
+            if dependency:
+                dependencies.setdefault(repo, set()).add(dependency)
+            if changed_workspace_input(kind, path, workspace, external, changes, changed_entries, symlinks):
+                affected.add(repo)
+    while True:
+        added = {repo for repo, inputs in dependencies.items() if repo not in affected and inputs & affected}
+        if not added:
+            return affected
+        affected.update(added)
+
+
+@cache
+def configured_proof_dependencies(target, mode, cwd):
+    return configured_proof_query(f'deps(set({query_word(target)}))', mode, cwd, None)
+
+
+def proofs_with_changed_repository_inputs(changes, paths, other_paths, mode, cwd, targets):
+    if not targets or not (changed := repositories_with_changed_inputs(changes, paths, other_paths, cwd)):
+        return set()
+    affected = set()
+    prefixes = tuple(f'@@{repo}//' for repo in sorted(changed))
+    for proof in sorted(targets):
+        graph = configured_proof_dependencies(proof, mode, cwd)
+        if any(label.startswith(prefixes) for label in graph) or any(
+            label.startswith(prefixes) for label in query_starlark_loads(proof, mode, cwd)
+        ):
+            affected.add(proof)
+    return affected
+
+
 @cache
 def query_starlark_loads(target, mode, cwd):
-    graph = configured_proof_query(f'deps(set({query_word(target)}))', mode, cwd, None)
+    graph = configured_proof_dependencies(target, mode, cwd)
     packages = {}
     for label in sorted(graph, key=lambda label: ('"' in label and "'" in label, label)):
         packages.setdefault(label.rpartition(':')[0], label)
     loaded = set()
     for pattern, scope in scoped_query_targets(packages.values()):
-        loaded.update(proof_bazel_query(f'loadfiles({pattern})', cwd, scope))
+        loaded.update(proof_bazel_query(f'loadfiles({pattern})', mode, cwd, scope))
     return loaded
 
 
-def proof_bazel_query(query, cwd, scope):
+def proof_bazel_query(query, mode, cwd, scope):
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
+    config, env = selection_inputs()['test_query_options'](mode, configured=False)
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8') as expression:
         expression.write(query)
         expression.flush()
         rows = subprocess.check_output([
-            base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query', '--config=ci',
-            *query_scope_options(cwd, scope), '--package_path=%workspace%', '--nokeep_going',
+            base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query', *config,
+            *query_scope_options(cwd, scope), '--package_path=%workspace%', '--nokeep_going', '--lockfile_mode=error',
             '--order_output=no', '--consistent_labels', '--output=label', f'--query_file={expression.name}',
-        ], cwd=cwd, text=True)
+        ], cwd=cwd, env=env, text=True)
     return {label[2:] if label.startswith('@@//') else label for label in rows.splitlines()}
 
 
@@ -1107,7 +1394,7 @@ def select(base, head, mode='required'):
             (moved_loads, moved_proofs),
         )
         if shadowed_builds:
-            labels.update(shadowed_build_tests(base, shadowed_builds, labels, mode, moved_loads))
+            labels.update(shadowed_build_tests(base, shadowed_builds, labels, mode))
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):
         print(label)
