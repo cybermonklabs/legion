@@ -155,13 +155,15 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 		if err != nil {
 			return err
 		}
-		if late == nil {
-			return p.rereadTasksForAnOverClaim(ctx, tx, c.Token)
-		}
 		pg.OnCommit(ctx, func() {
-			if late.Recorded {
+			switch {
+			case late == nil:
+				// The pause owes no launch (store.QueueLatePauseLaunchTx), as to an over claim, but the roster still
+				// starts the retro of its closed issue (supervise.RetroAfterClose), and no other read is due: the
+				// resume's read found the start still launching.
+			case late.Recorded:
 				p.workflow.wakeOutbox(late.Issue, record.OutboxKindSupervise)
-			} else {
+			default:
 				p.launchOwedWithNoStartRow(held, []store.PauseLaunch{*late})
 			}
 			p.rereadTasksOnceDecided(c.Token)
@@ -183,18 +185,6 @@ func (p *projectPause) rereadTasksOnceDecided(token claim.Token) {
 		}
 		tasks.requestRoster()
 	}()
-}
-
-// rereadTasksForAnOverClaim asks the task roster for a new read once the end commits, when the claim it wrote is
-// over. The pause owes an over claim no launch, but the roster still starts the retro of its closed issue
-// (supervise.RetroAfterClose), and no other read is due: the resume's read found the start still launching.
-func (p *projectPause) rereadTasksForAnOverClaim(ctx context.Context, tx pgx.Tx, token claim.Token) error {
-	written, err := store.ClaimTx(ctx, tx, token)
-	if err != nil || !supervise.ClaimOver(&written) {
-		return err
-	}
-	pg.OnCommit(ctx, func() { p.rereadTasksOnceDecided(token) })
-	return nil
 }
 
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {
