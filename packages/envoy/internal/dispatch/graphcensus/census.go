@@ -313,7 +313,8 @@ func (r *StoreReport) Refused() bool {
 // reads no table of the store but its type nodes, and those only where the store holds them. So
 // where a migration later than document_block_history's is not applied, the census reads no kind
 // and says the store is absent (storeAbsence), and the growth pass runs. Where the database holds
-// no such view, the growth pass ends in errNoBlockHistory.
+// no such view, or no column comments.moved, the growth pass ends in an error that says to migrate it
+// first (errNotMigrated).
 //
 // declined is the restore's test of which returns it declines (ReturnDeclined), which the
 // dangling-citation counter reads its returning set through: nil where the caller has none, and

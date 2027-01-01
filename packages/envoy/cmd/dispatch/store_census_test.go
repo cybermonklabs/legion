@@ -1040,10 +1040,13 @@ func requireTheOlderAndThisBuildsRoles(t *testing.T, report []kindCensus) {
 func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	t.Helper()
 	ctx := context.Background()
-	var history bool
+	var history, moved bool
 	conn := censusConnect(t, ctx, databaseURL)
-	if err := conn.QueryRow(ctx, `select to_regclass('document_block_history') is not null`).Scan(&history); err != nil {
-		t.Fatalf("read whether the older build holds document_block_history: %v", err)
+	if err := conn.QueryRow(ctx, `
+		select to_regclass('document_block_history') is not null,
+		       exists (select from pg_attribute where attrelid = 'comments'::regclass and attname = 'moved' and not attisdropped)
+	`).Scan(&history, &moved); err != nil {
+		t.Fatalf("read whether the older build holds document_block_history and comments.moved: %v", err)
 	}
 	storePresent := false
 	if history {
@@ -1056,9 +1059,15 @@ func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	}
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store", "--sizing")
 	t.Logf("census --store --sizing before the handoff (document_block_history held=%t, every migration of this build applied before the census=%t):\n%s", history, storePresent, out)
-	if !history {
-		if want := "census: the database holds no view document_block_history"; code != 2 || !strings.HasPrefix(out, want) {
-			t.Fatalf("census --store --sizing exited %d over a database with no document_block_history and printed %q, want 2 and %q", code, out, want)
+	for _, lacks := range []struct {
+		held bool
+		what string
+	}{{history, "view document_block_history"}, {moved, "column comments.moved"}} {
+		if lacks.held {
+			continue
+		}
+		if want := "census: the database holds no " + lacks.what; code != 2 || !strings.HasPrefix(out, want) {
+			t.Fatalf("census --store --sizing exited %d over a database with no %s and printed %q, want 2 and %q", code, lacks.what, out, want)
 		}
 		return
 	}

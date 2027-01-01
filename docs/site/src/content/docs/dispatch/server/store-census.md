@@ -30,6 +30,7 @@ Run `envoy-dispatch census --store --sizing` for growth and backlog measurements
 Size and backlog do not refuse the census: the acceptable backlog depends on the write rate, not a fixed count.
 `census: sizing ok` does not mean the store census passed; read its verdict and exit code.
 `store absent` with exit 0 means that no kind was read.
+A database that this release has not migrated ends the command with exit 2, and the message says to migrate it first.
 Use the report's block-index backlog together with its write rate to decide whether reconciliation of documents is keeping pace: a loop that is only slow logs no error.
 The backlog's age is measured against the newest recorded event rather than wall-clock time, so an unchanged event log gives a stable comparison time.
 The moved-parent estimate matches unnamed blocks with equal text in document order, because markdown does not preserve their ids.
