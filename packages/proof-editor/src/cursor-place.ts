@@ -14,7 +14,7 @@ import {
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import { behindWhatPrecedes } from "./caret-through-their-changes";
+import { placeOfAnEnd } from "./caret-through-their-changes";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { bindingOfTheBuild, type TextBinding } from "./progressive-build";
 
@@ -85,8 +85,9 @@ export function cursorPlace(view: EditorView): CursorPlace | undefined {
   const relative = (pos: number, other: number): unknown => {
     const at = absolutePositionToRelativePosition(pos, binding.type, binding.mapping);
     if (type === "node") return Y.relativePositionToJSON(namingTheNode(at, binding.doc));
-    const isTheEnd = type === "text" && pos >= other;
-    return Y.relativePositionToJSON(isTheEnd ? behindWhatPrecedes(at, binding.doc) : at);
+    return Y.relativePositionToJSON(
+      type === "text" ? placeOfAnEnd(at, pos, other, binding.doc) : at
+    );
   };
   return {
     anchor: relative(anchor, head),

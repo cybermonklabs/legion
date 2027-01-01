@@ -127,6 +127,16 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
 
+- A caret stays behind what stands before it when somebody else writes there, and so does the later end of a selection (`placeOfAnEnd`, `src/caret-through-their-changes.ts`).
+  Yjs keeps a place by what stands behind it.
+  Two who type at one place would then each be carried along behind the other's last letter, and their words would be torn.
+  Behind its own last letter each goes on where it wrote, and both words stay whole, in whichever order.
+  The earlier end of a selection stays in front of its first letter, so a selection holds its words and no others, and the next key takes those alone.
+
+- What a page writes goes into Yjs at the caret, also beside an equal letter (`textChange` in the patch of `y-prosemirror`).
+  A comparison of two texts cannot tell a space typed in front of a space from one typed behind it, and the caret stays behind the letter that the page wrote.
+  Where the caret stands in another text, or the letters do not fit it, the comparison is y-prosemirror's own.
+
 - A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
   The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.
   While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).

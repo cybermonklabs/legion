@@ -48,6 +48,6 @@ test("one person with the document open in two windows writes under one name in 
           ["b", "human:alice"],
         ]);
     },
-    { onePerson: true }
+    { observerAccess: "read", onePerson: true }
   );
 });

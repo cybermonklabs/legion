@@ -33,42 +33,68 @@ interface Place {
   readonly before: string;
   readonly markdown: string;
   readonly name: string;
-  readonly text: boolean;
+  /** Yjs holds a text at the place, which both write into; else each makes one of its own. */
+  readonly oneText: boolean;
+  readonly store?: (server: Y.Doc) => void;
 }
 
 const PLACES: readonly Place[] = [
-  { after: "", before: "Alpha", markdown: "Alpha\n", name: "at the end of a text", text: true },
-  { after: "pha", before: "Al", markdown: "Alpha\n", name: "in the middle of a word", text: true },
-  { after: "", before: "Hi @bob", markdown: "Hi @bob\n", name: "behind a mention", text: true },
+  { after: "", before: "Alpha", markdown: "Alpha\n", name: "at the end of a text", oneText: true },
+  {
+    after: "pha",
+    before: "Al",
+    markdown: "Alpha\n",
+    name: "in the middle of a word",
+    oneText: true,
+  },
+  { after: "", before: "Hi @bob", markdown: "Hi @bob\n", name: "behind a mention", oneText: true },
   {
     after: " end",
     before: "Hi*",
     markdown: `Hi![a picture](${PICTURE}) end\n`,
     name: "behind a picture with words after it",
-    text: true,
+    oneText: true,
   },
   {
     after: "",
     before: "Hi*",
     markdown: `Hi![a picture](${PICTURE})\n`,
     name: "behind a picture at the end of a line",
-    text: false,
+    oneText: false,
   },
   {
     after: "Alpha",
     before: "",
     markdown: "Alpha\n",
     name: "at the start of a line that holds words",
-    text: true,
+    oneText: true,
   },
   {
     after: "* end",
     before: "",
     markdown: `![a picture](${PICTURE}) end\n`,
     name: "in front of a picture that a line starts with",
-    text: false,
+    oneText: false,
   },
-  { after: "", before: "", markdown: "", name: "in an empty line", text: false },
+  {
+    after: "end",
+    before: "Alpha*",
+    markdown: "Alpha\\\nend\n",
+    name: "right behind a line break",
+    oneText: true,
+  },
+  { after: "", before: "", markdown: "", name: "in an empty line", oneText: false },
+  {
+    after: "",
+    before: "",
+    markdown: "Gone\n",
+    name: "in a line whose words were all deleted",
+    oneText: true,
+    store: (server) => {
+      const words = lineOf(server).get(0) as Y.XmlText;
+      words.delete(0, words.length);
+    },
+  },
 ];
 
 const orders = [
@@ -81,10 +107,10 @@ function inOrder({ aliceDoc, bobDoc }: Room, { alices, bobs }: (typeof orders)[n
   bobDoc.clientID = bobs;
 }
 
-for (const place of PLACES.filter(({ text }) => text)) {
+for (const place of PLACES.filter(({ oneText }) => oneText)) {
   for (const order of orders) {
     test(`two who type at once ${place.name} write whole words, ${order.name}`, async () => {
-      await withTwoEditors(place.markdown, (room) => {
+      const typing = (room: Room) => {
         const { alice, bob, server, sync } = room;
         inOrder(room, order);
         placeCaret(alice, 1 + place.before.length);
@@ -96,14 +122,15 @@ for (const place of PLACES.filter(({ text }) => text)) {
         }
         const words = order.alices === 1 ? "alicBobs" : "Bobsalic";
         expect(shown(server)).toBe(`${place.before}${words}${place.after}`);
-      });
+      };
+      await withTwoEditors(place.markdown, typing, { store: place.store });
     });
   }
 }
 
 for (const place of PLACES) {
   test(`a caret ${place.name} stays there when somebody else writes at it, and I type on`, async () => {
-    await withTwoEditors(place.markdown, ({ alice, bob, server, sync }) => {
+    const typing = ({ alice, bob, server, sync }: Room) => {
       placeCaret(alice, 1 + place.before.length);
       placeCaret(bob, 1 + place.before.length);
       for (const letter of "Bob") {
@@ -117,7 +144,8 @@ for (const place of PLACES) {
       sync();
       expect(shown(server)).toBe(`${place.before}alBob${place.after}`);
       atCaret(alice, `${place.before}al`);
-    });
+    };
+    await withTwoEditors(place.markdown, typing, { store: place.store });
   });
 }
 
@@ -202,24 +230,59 @@ test("a caret behind my words stays there when somebody else writes behind them,
   );
 });
 
+async function afterABreak(
+  markdown: string,
+  put: (view: EditorView) => void,
+  theyWrite: (text: Y.XmlText) => void,
+  look: (view: EditorView) => void
+): Promise<void> {
+  const copy = new Y.Doc();
+  let place: CursorPlace | undefined;
+  await withMarksEditor(markdown, ({ view, ydoc }) => {
+    put(view);
+    place = JSON.parse(JSON.stringify(cursorPlace(view)));
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(ydoc));
+  });
+  theyWrite(lineOf(copy).get(0) as Y.XmlText);
+  await withMarksEditor(copy, ({ view }) => {
+    if (place === undefined) throw new Error("the editor gave no place");
+    expect(returnCursor(view, place, { reveal: false })).toBe("back");
+    look(view);
+  });
+}
+
 for (const [name, before] of [
   ["at the end of a line", "Alpha"],
   ["in a word", "Al"],
   ["at the start of a line", ""],
 ] as const) {
-  test(`a caret ${name} comes back after a break to where it stood when somebody else wrote there`, async () => {
-    const copy = new Y.Doc();
-    let place: CursorPlace | undefined;
-    await withMarksEditor("Alpha\n", ({ view, ydoc }) => {
-      placeCaret(view, 1 + before.length);
-      place = JSON.parse(JSON.stringify(cursorPlace(view)));
-      Y.applyUpdate(copy, Y.encodeStateAsUpdate(ydoc));
-    });
-    (lineOf(copy).get(0) as Y.XmlText).insert(before.length, "Bob");
-    await withMarksEditor(copy, ({ view }) => {
-      if (place === undefined) throw new Error("the editor gave no place");
-      expect(returnCursor(view, place, { reveal: false })).toBe("back");
-      atCaret(view, before);
-    });
-  });
+  test(`a caret ${name} comes back after a break to where it stood when somebody else wrote there`, () =>
+    afterABreak(
+      "Alpha\n",
+      (view) => placeCaret(view, 1 + before.length),
+      (text) => text.insert(before.length, "Bob"),
+      (view) => atCaret(view, before)
+    ));
+}
+
+for (const forward of [true, false]) {
+  for (const [name, at] of [
+    ["right in front of them", 1],
+    ["right behind them", 3],
+  ] as const) {
+    test(`a selection made ${forward ? "forward" : "backward"} comes back after a break with its words alone when somebody else wrote ${name}`, () =>
+      afterABreak(
+        "Alpha\n",
+        (view) => {
+          const [from, to] = forward ? [2, 4] : [4, 2];
+          const { doc, tr } = view.state;
+          view.dispatch(tr.setSelection(TextSelection.create(doc, from, to)));
+        },
+        (text) => text.insert(at, "Bob"),
+        ({ state: { doc, selection } }) => {
+          expect(doc.textBetween(selection.from, selection.to)).toBe("lp");
+          expect(selection.anchor < selection.head).toBe(forward);
+        }
+      ));
+  }
 }

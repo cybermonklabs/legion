@@ -27,11 +27,20 @@ export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
 }
 
 /**
- * Yjs keeps a place by what stands behind it, so a caret would move along with what somebody else
- * writes there, and the words of two who type at one place would be torn. This gives the place by
- * what stands before it: a letter, a picture, or the start of the line.
+ * Where a caret or an end of a selection of text at pos, whose other end is at other, stays when
+ * somebody else writes there. Yjs keeps a place by what stands behind it, so a caret would move along
+ * with the other's letters, and the words of two who type at one place would be torn. So a caret and
+ * the later end of a selection stay behind what stands before them: a letter, a picture, a line break
+ * or the start of the line. The earlier end stays in front of its first letter, so that the
+ * selection keeps its words alone.
  */
-export function behindWhatPrecedes(place: Y.RelativePosition, doc: Y.Doc): Y.RelativePosition {
+export function placeOfAnEnd(
+  place: Y.RelativePosition,
+  pos: number,
+  other: number,
+  doc: Y.Doc
+): Y.RelativePosition {
+  if (pos < other) return place;
   const at = Y.createAbsolutePositionFromRelativePosition(place, doc);
   return at === null ? place : Y.createRelativePositionFromTypeIndex(at.type, at.index, -1);
 }
@@ -52,8 +61,8 @@ function holdTheSelection(view: EditorView): void {
   const { anchor, head } = unread ?? view.state.selection;
   binding.beforeTransactionSelection = {
     ...held,
-    anchor: anchor < head ? held.anchor : behindWhatPrecedes(held.anchor, binding.doc),
-    head: head < anchor ? held.head : behindWhatPrecedes(held.head, binding.doc),
+    anchor: placeOfAnEnd(held.anchor, anchor, head, binding.doc),
+    head: placeOfAnEnd(held.head, head, anchor, binding.doc),
   };
 }
 
