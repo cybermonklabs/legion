@@ -146,7 +146,7 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` names an absolute output directory.
 `DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
-For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
+For a historical head, run `dispatch-doc-links.sh` in a checkout with complete Git history so the driver can identify legacy destinations.
 No test target runs the driver: `e2e/browser-step-specs.bzl` keeps it out of the browser groups, and `e2e_population` in `BUILD.bazel` names it on demand.
 `chromium` lists the driver's row only where `DOC_LINKS_MODE` is set, so a run of the whole suite leaves it out, and a run that names `e2e/doc-links.e2e.ts` without the mode finds no test and fails.
 With `DOC_LINKS_MODE` set to anything but `base` or `head`, without an absolute `DOC_LINKS_OUT`, or in head mode without `DOC_LINKS_BASE`, its row fails.
