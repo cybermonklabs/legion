@@ -1,17 +1,14 @@
 import { type ReactNode, useId, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { type To, useNavigate } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
-import { wordsOf } from "../refs/tree-fragment";
-import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
-import { presetPath } from "./issue-address";
-import { isCheck, type TreeNode } from "./issue-tree";
-import { LineAct } from "./LineAct";
-import { NodeGlyph } from "./NodeGlyph";
-import { type LineNames, referenceStandIns } from "./one-line";
-import { authorText, pageChrome } from "./page-structure";
+import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "../issue-page/first-line";
+import { LineAct } from "../issue-page/LineAct";
+import { NodeGlyph } from "../issue-page/NodeGlyph";
+import { type LineNames, referenceStandIns } from "../issue-page/one-line";
+import { authorText, CAP, pageChrome } from "../issue-page/page-structure";
 import {
   type CheckState,
   CONTROL_LABELS,
@@ -19,11 +16,10 @@ import {
   FILTER_SIGNAL_WORDS,
   GLYPH_TOKENS,
   NODE_STATE_WORDS,
-  type NodeState,
   VERIFICATION_WORDS,
-} from "./page-words";
-import { filterSignals, type PresetSignal, presetView } from "./presets";
-import { CAP, queryTyped } from "./verification-filter/VerificationFilterBody";
+} from "../issue-page/page-words";
+import { wordsOf } from "../refs/tree-fragment";
+import type { BriefCounts, BriefFilter, BriefSignal } from "./in-short-counts";
 
 const LABELS = [
   CONTROL_LABELS.in_short_what,
@@ -31,69 +27,25 @@ const LABELS = [
   CONTROL_LABELS.in_short_done,
 ] as const;
 
-const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
-
-export interface BriefCounts {
-  readonly checks:
-    | {
-        readonly count: number;
-        readonly states: readonly { readonly count: number; readonly state: CheckState }[];
-      }
-    | undefined;
-  readonly plan: PresetSignal | undefined;
-}
-
-export function briefCounts(
-  reads: { namesHeld: boolean; readsHeld: boolean; root: TreeNode },
-  query: string
-): BriefCounts | undefined {
-  const { namesHeld, readsHeld, root } = reads;
-  const filtered = queryTyped(query);
-  if (!readsHeld || (filtered && !namesHeld)) return undefined;
-  const inState = new Map<NodeState, number>();
-  const seen = new Set<string>();
-  const walk = (node: TreeNode): void => {
-    const { state } = node;
-    if (state !== undefined && isCheck(node) && !seen.has(node.id)) {
-      seen.add(node.id);
-      inState.set(state, (inState.get(state) ?? 0) + 1);
-    }
-    for (const child of node.children) walk(child);
-  };
-  walk(presetView(root, "verification", query).root);
-  const { plan } = filterSignals(root, query);
-  return {
-    checks:
-      seen.size === 0 && !filtered
-        ? undefined
-        : {
-            count: seen.size,
-            states: CHECK_STATES.flatMap((state) => {
-              const count = inState.get(state) ?? 0;
-              return count === 0 ? [] : [{ count, state }];
-            }),
-          },
-    plan: plan.count === 0 && !filtered ? undefined : plan,
-  };
-}
-
+/** "In short": the spec's summary block as three labelled sentences, then the two rows that open
+ *  the page's Plan and Verification. `summary` is the summary block's reading; `to` is where each
+ *  row goes on the page that draws it. */
 export function IssueThreeThings({
   counts,
-  issueKey,
   lineNames,
   look,
   summary,
+  to,
 }: {
   counts: BriefCounts | undefined;
-  issueKey: string;
   lineNames: LineNames;
   look: "contents" | "spec";
-  summary: TreeNode | undefined;
+  summary: DisplayTree | undefined;
+  to: (filter: BriefFilter) => To;
 }): ReactNode {
-  const tree = summary?.tree;
   const sentences = useMemo(
-    () => (tree === undefined ? [] : summarySentences(tree, lineNames)),
-    [lineNames, tree]
+    () => (summary === undefined ? [] : summarySentences(summary, lineNames)),
+    [lineNames, summary]
   );
   const spec = look === "spec";
   return (
@@ -134,10 +86,10 @@ export function IssueThreeThings({
         </ul>
       ) : null}
       <div className="mt-2 grid gap-2">
-        <BriefRow filter="plan" issueKey={issueKey} label={CONTROL_LABELS.in_short_how}>
+        <BriefRow filter="plan" label={CONTROL_LABELS.in_short_how} to={to}>
           {counts === undefined ? undefined : <PlanCount plan={counts.plan} />}
         </BriefRow>
-        <BriefRow filter="verification" issueKey={issueKey} label={CONTROL_LABELS.in_short_shown}>
+        <BriefRow filter="verification" label={CONTROL_LABELS.in_short_shown} to={to}>
           {counts === undefined ? undefined : <CheckCounts checks={counts.checks} />}
         </BriefRow>
       </div>
@@ -148,13 +100,13 @@ export function IssueThreeThings({
 function BriefRow({
   children,
   filter,
-  issueKey,
   label,
+  to,
 }: {
   children: ReactNode | undefined;
-  filter: "plan" | "verification";
-  issueKey: string;
+  filter: BriefFilter;
   label: string;
+  to: (filter: BriefFilter) => To;
 }): ReactNode {
   const id = useId();
   const navigate = useNavigate();
@@ -164,7 +116,7 @@ function BriefRow({
       aria-labelledby={`${id}-label`}
       data-brief-row={filter}
       line={`group text-xs any-pointer-coarse:min-h-11 ${pageMutedText}`}
-      onClick={() => navigate(presetPath(issueKey, filter))}
+      onClick={() => navigate(to(filter))}
     >
       <span
         className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-has-focus-visible:decoration-page-ink ${pageInkText}`}
@@ -182,7 +134,7 @@ function BriefRow({
   );
 }
 
-function PlanCount({ plan }: { plan: PresetSignal | undefined }): ReactNode {
+function PlanCount({ plan }: { plan: BriefSignal | undefined }): ReactNode {
   if (plan === undefined) return <span {...pageChrome}>{EMPTY_STATE_LINES.plan}</span>;
   return (
     <>
