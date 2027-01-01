@@ -1079,24 +1079,24 @@
       "body": {
         "request_id": "req-1",
         "outcome": "roles",
-        "sessions": [],
+        "registered": [],
         "unregistered": []
       }
     },
     {
       "endpoint": "sessions_roles",
-      "name": "two sessions with roles and two that run with no registration",
+      "name": "two registered sessions and two that run with no registration, one of each with a role",
       "body": {
         "request_id": "req-1",
         "outcome": "roles",
-        "sessions": [
+        "registered": [
           {
             "session_id": "ses_a",
             "roles": ["reviewer", "tester"]
           },
           {
-            "session_id": "ses_b",
-            "roles": ["planner"]
+            "session_id": "ses_d",
+            "roles": []
           }
         ],
         "unregistered": [
@@ -1104,13 +1104,15 @@
             "session_id": "ses_b",
             "title": "a planner",
             "capabilities": ["btw"],
-            "last_seen": 1766000000000
+            "last_seen": 1766000000000,
+            "roles": ["planner"]
           },
           {
             "session_id": "ses_c",
             "title": "",
             "capabilities": [],
-            "last_seen": 0
+            "last_seen": 0,
+            "roles": []
           }
         ]
       }
@@ -1302,17 +1304,19 @@
     },
     {
       "endpoint": "sessions_roles",
-      "name": "a session with no role",
+      "name": "a session that runs with no registration, without its roles",
       "body": {
         "request_id": "req-1",
         "outcome": "roles",
-        "sessions": [
+        "registered": [],
+        "unregistered": [
           {
-            "session_id": "ses_a",
-            "roles": []
+            "session_id": "ses_b",
+            "title": "a planner",
+            "capabilities": ["btw"],
+            "last_seen": 1766000000000
           }
-        ],
-        "unregistered": []
+        ]
       }
     },
     {
@@ -1321,7 +1325,22 @@
       "body": {
         "request_id": "req-1",
         "outcome": "roles",
-        "sessions": []
+        "registered": []
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "the sessions with a role alone, as an older listener answers",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "roles",
+        "sessions": [
+          {
+            "session_id": "ses_a",
+            "roles": ["reviewer"]
+          }
+        ],
+        "unregistered": []
       }
     }
   ],
