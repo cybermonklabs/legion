@@ -9,9 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -94,11 +92,6 @@ func (sessionPages) RoundTrip(req *http.Request) (*http.Response, error) {
 		answer.StatusCode, answer.Status = http.StatusBadRequest, "400 Bad Request"
 		body, _ = json.Marshal(refusal)
 	} else if rows := []json.RawMessage{}; json.Unmarshal(body, &rows) == nil {
-		slices.SortStableFunc(rows, func(a, b json.RawMessage) int {
-			var x, y listenerwire.SessionInfo
-			_, _ = json.Unmarshal(a, &x), json.Unmarshal(b, &y)
-			return strings.Compare(x.SessionID, y.SessionID)
-		})
 		answer.Header.Set(listenerwire.SessionsTotalHeader, strconv.Itoa(len(rows)))
 		body, _ = json.Marshal(rows[:min(query.Limit, len(rows))])
 	}
