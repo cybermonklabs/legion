@@ -98,10 +98,11 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     before it stored its wait (CheckStatesHooks.AfterCompute), so the trigger finds no wait to
 //     wake. The settler's own check after its commit makes it read again by main's first backoff
 //     step and send join's delivery back.
-//   - other_owed_states_publish: while the return waits and nothing moves, the issue's check
-//     states become unpublished at five minutes, an owe that is not the held mark. They are
-//     published by eight minutes (main publishes them at its 7m30s backoff step), and no settle
-//     in that time reads the branch head.
+//   - other_owed_states_publish: while the return waits and nothing moves, the issue's check sets
+//     lose their verification stamp at five minutes, so they are still to tell again (the mark a
+//     settle in parts leaves on heads it has not told), an owe that is not the held mark. They are
+//     told and stamped by eight minutes (main does so at its 7m30s backoff step), and no settle in
+//     that time reads the branch head.
 //   - moved_to_another_base: while the return waits, the pull request moves to release, a branch
 //     one commit past the recorded base, with an own commit, which owes the issue. Join's delivery
 //     is sent back by three minutes, as on main.
@@ -152,22 +153,22 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	})
 	t.Run("other_owed_states_publish", func(t *testing.T) {
 		t.Parallel()
-		var unpublished, left, published int64
-		count := func(t *testing.T, run *heldRun, isPublished bool) int64 {
-			return apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states where issue_key = $1 and (event_seq <> 0) = $2`, run.r.f.Issue.Key, isPublished)
+		var unstamped, left, stamped int64
+		count := func(t *testing.T, run *heldRun, isStamped bool) int64 {
+			return apitest.CountRows(t, run.r.f.Database, `select count(*) from check_state_sets where issue_key = $1 and (verification_serial is not null) = $2`, run.r.f.Issue.Key, isStamped)
 		}
 		run := newHeldRun(t, heldPath{name: "other_owed_states_publish", events: []heldEvent{
 			{5 * time.Minute, func(t *testing.T, run *heldRun) {
-				unpublished = run.r.h.Exec(`update check_states set event_seq = 0 where issue_key = $1`, run.r.f.Issue.Key).RowsAffected()
+				unstamped = run.r.h.Exec(`update check_state_sets set verification_serial = null where issue_key = $1`, run.r.f.Issue.Key).RowsAffected()
 			}},
-			{8 * time.Minute, func(t *testing.T, run *heldRun) { left, published = count(t, run, false), count(t, run, true) }},
+			{8 * time.Minute, func(t *testing.T, run *heldRun) { left, stamped = count(t, run, false), count(t, run, true) }},
 		}})
 		run.until(t, 9*time.Minute)
-		if unpublished == 0 {
-			t.Fatal("the issue had no check state to make unpublished at 5m0s")
+		if unstamped == 0 {
+			t.Fatal("the issue had no check set to unstamp at 5m0s")
 		}
-		if left != 0 || published < unpublished {
-			t.Fatalf("of the %d check states made unpublished at 5m0s, %d are unpublished and %d published at 8m0s; main publishes them at 7m30s", unpublished, left, published)
+		if left != 0 || stamped < unstamped {
+			t.Fatalf("of the %d check sets unstamped at 5m0s, %d are unstamped and %d stamped at 8m0s; main stamps them at 7m30s", unstamped, left, stamped)
 		}
 		reads := run.github.branchReads()
 		if len(reads) == 0 || reads[0] > time.Minute {
