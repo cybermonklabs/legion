@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A signed-in caller reads the source map of the dashboard script `/assets/<chunk>.js` at `GET /assets/<chunk>.js.map`, with a browser's sign-in or a bearer token. That address takes the place of `GET /api/v2/source-maps/{file}`, which answers `410 API_ROUTE_ENDED` and names the new address. The map, its `ETag`, its limits and its refusals are those of the old route, and a limited token that could not read the old route cannot read the new address. A caller that is not signed in gets `401 NO_IDENTITY`, while the script itself needs no sign-in. The access log and the request metrics name the route `/assets/{chunk}.js.map`. A cache in front of Dispatch must keep to the answer's `Cache-Control: private, no-cache`, since the scripts beside it are `public`.
+time: 2027-01-01T09:30:00.000000000Z
+custom:
+  Issue: INFRA-10462
