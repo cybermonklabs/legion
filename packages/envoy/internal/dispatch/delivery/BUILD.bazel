@@ -378,6 +378,7 @@ go_test(
         "waits_backoff_test.go",
         "window_acceptance_test.go",
         "window_approval_check_test.go",
+        "window_base_rewrite_test.go",
         "window_boot_test.go",
         "window_bot_facts_test.go",
         "window_branch_rules_test.go",
@@ -461,25 +462,23 @@ go_test(
         "resources:memory:1600",
     ],  # keep
     tools = ["git"],  # keep
-    # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/cirecord",  # keep
-        "//packages/envoy/cirecord/cirecordtest",  # keep
+        "//packages/envoy/cirecord",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/consumernames",  # keep
+        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchwire/events",
-        "//packages/envoy/envoybus/envoybustest",  # keep
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/bodybudget",  # keep
-        "//packages/envoy/internal/bus",  # keep
-        "//packages/envoy/internal/bus/bustest",  # keep
-        "//packages/envoy/internal/cistore",  # keep
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
@@ -530,7 +529,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/webhook",  # keep
+        "//packages/envoy/internal/webhook",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
@@ -538,7 +537,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
-        "//packages/envoy/webhooktest",  # keep
+        "//packages/envoy/webhooktest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",

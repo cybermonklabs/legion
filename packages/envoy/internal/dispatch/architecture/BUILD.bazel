@@ -47,6 +47,7 @@ go_test(
     srcs = [
         "ci_checks_map_test.go",
         "importer_content_failure_test.go",
+        "importer_fence_test.go",
         "importer_hooks_test.go",
         "importer_line_endings_test.go",
         "importer_record_test.go",

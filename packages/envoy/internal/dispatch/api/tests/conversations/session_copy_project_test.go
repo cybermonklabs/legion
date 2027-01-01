@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -205,7 +206,7 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
 				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
 			}})
-			if err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
+			if err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
 				t.Fatalf("send the question: %v", err)
 			}
 			requireSentProject(t, sends(), form, "_")
@@ -232,7 +233,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 		for _, form := range []subjectnames.SessionCopyForm{false, true} {
 			t.Run(fmt.Sprintf("%s, the form %t", tc.name, form), func(t *testing.T) {
 				t.Parallel()
-				recorder := api.NewAgentPublishRecorder()
+				recorder := conversations.NewAgentPublishRecorder()
 				handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
 					EnvoyURL: apitest.StoppedAndLive(t).Url, Relay: true, AgentPublisher: recorder, SessionCopyForm: form,
 				})

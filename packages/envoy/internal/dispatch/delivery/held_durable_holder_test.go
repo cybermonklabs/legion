@@ -320,7 +320,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			Payload: settlementPayload(deliveryRepo, 7, "h1")}), text(`select case when unread then 'unread' else 'read' end from pull_request_window_checks`)},
 		{"a parked event of the merge window", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				_, err := parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, "")
+				_, err := parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, nil)
 				return err
 			}
 		}, text(`select count(*)::text from merge_window_event_gaps`)},

@@ -7,7 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired}
@@ -73,4 +75,13 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 		}
 	}
 	core.WriteJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) BrowserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {
+	principals, served := s.Deps.Identity.(identity.PrincipalIdentity)
+	if !served {
+		return auth.Principal{}, false, false, nil
+	}
+	principal, verified, err = core.TimePrincipal(principals, r, person)
+	return principal, verified, true, err
 }
