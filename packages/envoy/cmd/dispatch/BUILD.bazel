@@ -438,6 +438,8 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
 _BOOT_READS_TESTS = {
     "boot_reads_backfill_test": "TestTheServersLoopsReadNoCIBesideTheBackfill",
     "boot_reads_production_test": "TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing",
+    "ci_staged_cutover_test": "TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback",
+    "keyless_login_settles_test": "TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires",
 }
 
 # keep
@@ -1267,6 +1269,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/api/documents",
@@ -1287,6 +1290,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/cipher",

@@ -15,7 +15,7 @@ import (
 
 const backfillPausedAt = 40
 
-const backfillOpenHeadsPausedAt = 50
+const backfillNeededHeadsPausedAt = 50
 
 const backfillStreamCeiling = 55
 
@@ -66,9 +66,9 @@ func (w backfillWindow) String() string {
 }
 
 type backfillInstallation struct {
-	owner       string
-	open, later []backfillHead
-	unread      int
+	owner         string
+	needed, later []backfillHead
+	unread        int
 
 	mu               sync.Mutex
 	stop             error
@@ -152,8 +152,8 @@ func (p *backfillPace) open(ctx context.Context) error {
 
 func (p *backfillPace) ready(ctx context.Context, inst *backfillInstallation, h backfillHead) error {
 	pausedAt := backfillPausedAt
-	if h.open {
-		pausedAt = backfillOpenHeadsPausedAt
+	if h.needed() {
+		pausedAt = backfillNeededHeadsPausedAt
 	}
 	for {
 		if err := inst.stopped(); err != nil {
