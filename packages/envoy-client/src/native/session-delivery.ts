@@ -26,7 +26,6 @@ import {
   isAnyRead,
   isBehindOthers,
   mailboxOf,
-  takenSlots,
 } from "./other-mailboxes";
 import { messageItem, readSessionCopy } from "./read-session-copy";
 import { ownMailHeldUntil } from "./replaced-names";
@@ -51,18 +50,18 @@ import { hearRemovals, isOfLost } from "./session-lost";
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
+import { type PlaceInRow, roomAtHost } from "./session-slots";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
 const openCalls = (state: Session): number =>
   allEntries(state).entries.filter(({ place }) => place.kind === "open").length;
 
-export function free(state: Session): boolean {
-  const waiting = new Set(
-    state.row.entries.flatMap(({ item, place }) =>
-      "mail" in item && place.kind !== "open" ? [item.mail.message_id] : []
-    )
-  );
-  return openCalls(state) + takenSlots(state, waiting) < state.limits.hostCalls;
+function room(state: Session) {
+  const places = new Map<string, PlaceInRow>();
+  for (const { item, place } of state.row.entries)
+    if ("mail" in item)
+      places.set(item.mail.message_id, place.kind === "put-off" ? "waiting" : place.kind);
+  return roomAtHost(state, places, openCalls(state), state.limits.hostCalls);
 }
 
 /** @internal Finished messages hold up no read, since only a page can bring the place whose receipt gives their calls back. */
@@ -276,7 +275,7 @@ function hearLive(turn: Turn, copy: Parameters<typeof isNext>[1], isKnown: boole
   const next = isNext(mailbox, copy, {
     firstList: follows.firstList,
     now: turn.now,
-    isFree: free(turn.state),
+    isFree: room(turn.state).isFree,
     isKnown,
     hasWaiting: hasWaiting(turn.state) || turn.now < ownMailAt(turn),
   });
@@ -428,17 +427,21 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
 export function give(turn: Turn): void {
   const { end, full } = turn.state;
   if (!isAnyRead(turn.state) && full.page === undefined) return;
-  if (end !== undefined || !free(turn.state)) return;
+  if (end !== undefined) return;
+  const { isFree, mayGo } = room(turn.state);
   const { entries } = turn.state.row;
   const isHeld = turn.now < ownMailAt(turn);
   const own = entries.findIndex(
     ({ item, place }) => isHeld && isOwnMail(turn.state, item) && place.kind !== "open"
   );
   if (own !== -1) later(turn, ownMailAt(turn));
-  const result = giveNext(turn.state.row, turn.now, own === -1 ? entries.length : own);
+  const last = own === -1 ? entries.length : own;
+  const result = giveNext(turn.state.row, turn.now, last, ({ item, key }) =>
+    "mail" in item ? mayGo(key) : isFree
+  );
   later(turn, result.at);
   if (result.give === undefined) {
-    giveAgain(turn);
+    if (isFree) giveAgain(turn);
     return;
   }
   const { call, item } = result.give;

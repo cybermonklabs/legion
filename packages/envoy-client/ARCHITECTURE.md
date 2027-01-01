@@ -1456,10 +1456,14 @@ The mail of the replaced sessions comes before the own one.
 The own mailbox counts as not read until a page names it, so a live copy of the own mail waits for a page as before the first one.
 A receipt leaves out each mailbox without a reading, and confirms the others.
 Once a page has named it, both go in the order of their pages, and the own mail is held back again only where another mailbox comes.
-At most 16 calls of the host are open, and a finished message of a replaced session takes one of them until a receipt for it is answered (`takenSlots`).
+At most 16 calls of the host are open, and a message of a replaced session that this host has finished takes one of them until a receipt for it is answered (`session-slots.ts`).
 Else more than 16 messages could reach two sessions, where the replaced one runs again before the receipt.
+What the host had handled before the program began takes none, since the replaced session has had it too.
 Such a message holds up no read, since after a reconnect only a page can bring the place whose receipt gives its call back.
-One that lies behind a copy of a message that still waits takes none, in whichever mailbox the library has that message from: no receipt covers it before that message has gone to the host, and 16 of them would hold that message back for ever.
+No receipt covers one that lies behind a copy of a message which still waits, in whichever mailbox the library has that message from.
+So a message in such a place never takes the last of the 16 calls, or the finished ones would hold the waiting one back for ever.
+Where no receipt and no answer of the host can give a call back, the message that holds the finished ones back goes without a free one, as after a page that shows the library such copies only later: that it comes counts more than the 16.
+The count knows only what the pages have shown: while the mailbox of one replaced session is unread, a message that is finished and confirmed in another takes no call, and it reaches both sessions where it lies in the unread one too.
 
 The names of the replaced sessions come from the host alone, and stand in `replaced-names.ts`.
 Each first list and each later sign-in carries `replaces` where it can name every replaced session, since none of them has an answer yet.

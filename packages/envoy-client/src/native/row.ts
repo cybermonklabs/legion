@@ -88,7 +88,8 @@ export function putNext<T>(
 export function giveNext<T>(
   row: Row<T>,
   now: number,
-  end = row.entries.length
+  end = row.entries.length,
+  mayGo: (entry: Named<T>) => boolean = () => true
 ): {
   readonly row: Row<T>;
   readonly give?: { readonly call: number; readonly item: T };
@@ -96,7 +97,7 @@ export function giveNext<T>(
 } {
   const { from, at } = row.pause === "whole-row" ? holdOfRow(row, now) : holdOfEntry(row, now);
   const index = reached(row.entries.slice(0, Math.min(from, end))).findIndex(
-    (entry) => !isOpen(entry)
+    (entry) => !isOpen(entry) && mayGo(entry)
   );
   const entry = row.entries[index];
   if (entry === undefined || row.entries.filter(isOpen).length >= HOST_CALLS_MAX)

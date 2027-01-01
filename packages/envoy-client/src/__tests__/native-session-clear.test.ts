@@ -309,6 +309,66 @@ test.each([
   }
 );
 
+describe("finished messages behind a waiting one, which no receipt can cover yet", () => {
+  const sorted = (seen: readonly string[]) =>
+    [...seen].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+
+  test("R8: no more than 16 reach the host, and the one that waits is among them", async () => {
+    const bench = new Bench();
+    for (const session of [A, E]) bench.service.predecessor(session, "ended", RIGHTS);
+    for (let n = 1; n <= 41; n++) bench.store(n);
+    for (let n = 2; n <= 41; n++)
+      bench.service.store(E, { id: id(n), body: envelopeText(`m${n}`), project: "ACME" });
+    bench.onGive = () => {
+      bench.hold = bench.seen.at(-1) === "m1" ? "session" : undefined;
+    };
+    const opening = bench.opening(C);
+    const replaced = [{ session: E }, { session: A }];
+    const mail = openSessionMail({ ...opening, start: { ...opening.start, replaced } });
+    await bench.run(120_000);
+    expect(bench.seen).toHaveLength(16);
+    expect(bench.seen).toContain("m1");
+    bench.answer("m1", "handled");
+    await bench.run(10_000);
+    expect(sorted(bench.seen)).toEqual(texts(1, 41));
+    expect(lastPlaces(bench).get(A)?.seq).toBe(41n);
+    await mail.close(0);
+  });
+
+  test("R8: what the host had handled before the program began takes no call", async () => {
+    const bench = new Bench();
+    bench.service.predecessor(A, "ended", RIGHTS);
+    for (let n = 1; n <= 30; n++) bench.store(n);
+    bench.hold = "session";
+    const opening = bench.opening(C);
+    const handledBefore = Array.from({ length: 20 }, (_, n) => id(n + 2));
+    const replaced = [{ session: A }];
+    const mail = openSessionMail({
+      ...opening,
+      start: { ...opening.start, handledBefore, replaced },
+    });
+    await bench.run(5_000);
+    expect(bench.seen).toEqual(["m1", ...texts(22, 30)]);
+    await mail.close(0);
+  });
+
+  test("R8: the one that waits comes, also where a mailbox with more than 16 of them comes only later", async () => {
+    const bench = new Bench();
+    bench.service.predecessor(A, "live", RIGHTS);
+    for (let n = 1; n <= 21; n++) bench.store(n);
+    const mail = inPlaceOfA(bench);
+    await bench.run(1_000);
+    for (let n = 1; n <= 20; n++) bench.service.plan("receipt", { request: "lost" });
+    for (let n = 2; n <= 21; n++) storeAtC(bench, n);
+    await bench.run(5_000);
+    expect(bench.seen).toEqual(texts(2, 21));
+    bench.service.predecessor(A, "ended", RIGHTS);
+    await bench.run(5 * 60_000);
+    expect(bench.seen).toEqual([...texts(2, 21), "m1"]);
+    await mail.close(0);
+  });
+});
+
 describe("a message that nobody holds any more is read again", () => {
   test("SU3: where it waited in the mailbox of a session that runs again, and lies in the own one too", async () => {
     const bench = new Bench();

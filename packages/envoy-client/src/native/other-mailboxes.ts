@@ -345,23 +345,6 @@ export const standingPlaces = (state: Mailboxes): ReadonlyMap<string, SessionPla
     })
   );
 
-/** @internal How many calls of the host the finished messages of the replaced sessions take. Each takes one until a receipt for it is
- * answered, so that no more than 16 can reach two sessions. One behind any copy of a message that still waits takes none, since no
- * receipt can cover it before that message has had its turn. */
-export function takenSlots(state: Mailboxes, waiting: ReadonlySet<string>): number {
-  return othersOf(state).reduce((count, one) => {
-    const first = one.passed.find(({ message_id: id }) => id !== undefined && waiting.has(id))?.seq;
-    const taken = one.passed.filter(
-      ({ message_id: id, seq }) =>
-        id !== undefined &&
-        isComplete(one, id) &&
-        seq > (one.answered?.seq ?? -1n) &&
-        (first === undefined || seq < first)
-    );
-    return count + taken.length;
-  }, 0);
-}
-
 /** @internal Whether an answered receipt covers a message in each mailbox in which it is known. */
 export function isCovered(state: Mailboxes, numbers: ReadonlyMap<string, bigint>): boolean {
   const answered = new Map(
