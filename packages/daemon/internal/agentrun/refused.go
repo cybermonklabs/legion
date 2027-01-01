@@ -55,7 +55,7 @@ func (r *runner) untold() (savedRequest, bool) {
 }
 
 func (r *runner) refusalsWait() bool {
-	last, _ := r.journal.LastEnd()
+	last, _ := r.journal.LastWork()
 	_, failing := r.journal.Retry()
 	// tryAgain has the new tries of a failed turn. A turn that saved a report or a wait gets none.
 	return last.Reason == launcherwire.EndReasonStopped || failing && len(last.Saved) == 0

@@ -37,8 +37,10 @@ const Model = "claude-scripted-1"
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error. With Empty, a turn that
 // the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
-// Local are commands that the agent answers itself and asks the model nothing, as Claude Code 2.1.355 does
-// /context and /usage: see Turn.runLocal.
+// Local are commands that the agent answers itself, as Claude Code 2.1.355 does /context and /usage: with no request to
+// the model, a result with num_turns 0, and the text of the answer once more from the adapter. A message that comes into
+// such a command runs after it, with a request of its own. The adapter then gives the text of that result once more too,
+// since its open prompt is still the command, and it answers that prompt last.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -635,14 +637,8 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 	}
 }
 
-// localTime is how long the agent takes for a command that it answers itself: Claude Code took 0.02 to 2 seconds.
 const localTime = 500 * time.Millisecond
 
-// runLocal answers a command of Agent.Local as Claude Code 2.1.355 does, with the adapter that Legion runs: no request
-// to the model, a result with num_turns 0 and the text of the answer, then that text once more, because the adapter
-// forwards the result of a command that asks no model. A message that came in meanwhile waits in Claude Code's queue
-// and runs after the command as a command of its own, with its request to the model; the adapter forwards the text of
-// its result again, since its open prompt is still the command. The adapter answers the prompt last.
 func (t *Turn) runLocal() {
 	l := t.live
 	defer t.cancel()
@@ -739,8 +735,8 @@ type Turn struct {
 	cancel context.CancelFunc
 	steers chan string
 	shown  bool
-	local  bool                 // A command of Agent.Local: see runLocal.
-	queued [][]acp.ContentBlock // Messages that came into such a command, which run after it.
+	local  bool
+	queued [][]acp.ContentBlock
 }
 
 // ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code

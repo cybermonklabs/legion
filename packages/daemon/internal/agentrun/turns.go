@@ -36,6 +36,7 @@ type turn struct {
 	took         []string
 	looking      bool
 	sent         bool
+	asks         bool
 	stopped      bool
 	settled      bool
 	shown        bool

@@ -372,11 +372,14 @@ func TestAMessageStaysStoppedAfterASecondStop(t *testing.T) {
 	r.wantMessage("after the end of the first turn", "message-2", Message{State: MessageStopped})
 
 	second := r.begin("message-3")
-	r.wantMessage("in the second turn", "message-1", Message{State: MessageOwed, Turn: first})
-	r.wantMessage("in the second turn", "message-2", Message{State: MessageOwed})
+	r.wantMessage("in the second turn", "message-1", Message{State: MessageStopped, Turn: first})
+	r.must(r.Works(second))
+	r.wantMessage("when the model is asked", "message-1", Message{State: MessageOwed, Turn: first})
+	r.wantMessage("when the model is asked", "message-2", Message{State: MessageOwed})
 	r.must(r.Stop(second))
 	r.wantMessage("after the second stop", "message-1", Message{State: MessageStopped, Turn: first})
-	r.wantMessage("after the second stop", "message-2", Message{State: MessageStopped})
+	r.must(r.Works(second))
+	r.wantMessage("after a request that came behind the second stop", "message-2", Message{State: MessageStopped})
 	r.end(second, launcherwire.EndReasonStopped)
 
 	third := r.begin("message-2")
@@ -1700,5 +1703,133 @@ func TestWorkThatAStopHadEndedStartsNoWork(t *testing.T) {
 		if got := r.Message(message).State; got != MessageOwed {
 			t.Errorf("%s is %q after the next turn of the launcher, want that it is owed", message, got)
 		}
+	}
+}
+
+// Only a request to the model is work. A turn that asked the model nothing, such as /context that a person types after
+// a stop, leaves the stop and the messages that it holds, from its start on. When it failed, it is a failed turn as each
+// other one is.
+func TestATurnThatAsksNoModelLiftsNoStop(t *testing.T) {
+	t.Parallel()
+	again := start.Add(time.Hour)
+	overflow := TurnError{Code: CodeContextOverflow, Message: "Prompt is too long"}
+	proved, owed := Message{State: MessageStarted, Proof: launcherwire.ProofTurn}, Message{State: MessageOwed}
+	for name, tc := range map[string]struct {
+		ending Ending
+		lifts  bool
+		frees  bool
+		own    Message
+		held   bool
+		tries  Retry
+	}{
+		"it completed":                      {ending: Ending{Reason: launcherwire.EndReasonCompleted, Local: true}, own: proved},
+		"the program died after its result": {ending: Ending{Reason: launcherwire.EndReasonInterrupted, Local: true}, own: proved},
+		"the program died in it":            {ending: Ending{Reason: launcherwire.EndReasonInterrupted}, lifts: true, own: Message{State: MessageOwed, Lost: 1}},
+		"it failed":                         {ending: Ending{Reason: launcherwire.EndReasonFailed, Local: true}, own: owed, held: true},
+		"it failed, and is tried again":     {ending: Ending{Reason: launcherwire.EndReasonFailed, Local: true, NextTry: again}, own: owed, tries: Retry{Failures: 1, Due: again}},
+		"it failed, and was the last try":   {ending: Ending{Reason: launcherwire.EndReasonFailed, Local: true, LastTry: true}, own: owed, held: true, tries: Retry{Failures: 1}},
+		"the conversation is full":          {ending: Ending{Reason: launcherwire.EndReasonFailed, Local: true, Error: overflow}, own: owed, held: true, tries: Retry{Failures: 1}},
+		"it asked the model":                {ending: Ending{Reason: launcherwire.EndReasonCompleted}, lifts: true, frees: true, own: proved},
+		"it asked the model and failed":     {ending: Ending{Reason: launcherwire.EndReasonFailed, NextTry: again}, lifts: true, frees: true, own: owed, tries: Retry{Failures: 1, Due: again}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			stopped := r.begin("message-1")
+			r.must(r.Stop(stopped))
+			r.end(stopped, launcherwire.EndReasonStopped)
+			command := r.beginForClient("command")
+			_, err := r.EndTurn(command, tc.ending, nil)
+			r.must(err)
+			r.reopen()
+			if halted := r.Halted(); halted == tc.lifts {
+				t.Errorf("after it the launcher halts: %t, want %t", halted, !tc.lifts)
+			}
+			want := Message{State: MessageStopped, Turn: stopped}
+			if tc.frees {
+				want.State = MessageOwed
+			}
+			r.wantMessage("after it", "message-1", want)
+			if got := r.Message("message-1").Dropped; got != (tc.ending.Local || tc.ending.Reason != launcherwire.EndReasonCompleted) {
+				t.Errorf("after it the stop holds the message of the stopped turn: %t", got)
+			}
+			tc.own.Turn = command
+			r.wantMessage("after it", "command", tc.own)
+			if got := r.Message("command").Dropped; got != tc.held {
+				t.Errorf("its own message is held: %t, want %t", got, tc.held)
+			}
+			if tries, _ := r.Retry(); tries != tc.tries {
+				t.Errorf("after it the tries are %+v, want %+v", tries, tc.tries)
+			}
+		})
+	}
+}
+
+// A turn that asked the model nothing settles no debt and counts as no try: the failed turn is still owed its new try.
+// But a report that the agent saved settles it, also when the end of such a turn is the first one after it.
+func TestATurnThatAsksNoModelSettlesNoDebt(t *testing.T) {
+	t.Parallel()
+	tried := Retry{Failures: 1, Due: start.Add(time.Minute)}
+	for name, tc := range map[string]struct {
+		local bool
+		keys  []string
+		owed  bool
+		tries Retry
+	}{
+		"it asked the model nothing":               {local: true, owed: true, tries: tried},
+		"it asked the model nothing, and a report": {local: true, keys: []string{"report-1"}, tries: tried},
+		"it asked the model":                       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			failed := r.fail(r.begin("message-1"), start.Add(time.Minute))
+			_, err := r.EndTurn(r.begin("command"), Ending{Reason: launcherwire.EndReasonCompleted, Local: tc.local}, tc.keys)
+			r.must(err)
+			r.reopen()
+			if debt, owed := r.Owed(); owed != tc.owed || owed && debt.End.Turn != failed.Turn {
+				t.Errorf("after it the debt is %+v, %t; want it owed: %t", debt, owed, tc.owed)
+			}
+			if tries, _ := r.Retry(); tries != tc.tries {
+				t.Errorf("after it the tries are %+v, want %+v", tries, tc.tries)
+			}
+		})
+	}
+}
+
+// A stop wins over Local: the person stopped the turn, so the launcher halts.
+func TestAStoppedTurnIsNeverLocal(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	command := r.begin("command")
+	r.must(r.Stop(command))
+	end, err := r.EndTurn(command, Ending{Reason: launcherwire.EndReasonCompleted, Local: true}, nil)
+	r.must(err)
+	if end.Reason != launcherwire.EndReasonStopped || end.Local || !r.Halted() {
+		t.Errorf("the end is %+v, and the launcher halts: %t; want an end as stopped that is not Local, and a halt", end, r.Halted())
+	}
+}
+
+// The launcher reads after each restart whether its last work was stopped. So that end stays beside the newest one, which
+// is the end of a command that asked the model nothing.
+func TestTheEndOfTheLastWorkStays(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	stopped := r.begin("message-1")
+	r.must(r.Stop(stopped))
+	r.end(stopped, launcherwire.EndReasonStopped)
+	r.must(r.Confirm(stopped))
+	for range confirmedEnds {
+		command, err := r.EndTurn(r.begin(""), Ending{Reason: launcherwire.EndReasonCompleted, Local: true}, nil)
+		r.must(err)
+		r.must(r.Confirm(command.Turn))
+	}
+	r.must(r.NewRun("run-2"))
+	r.reopen()
+	if last, known := r.LastWork(); !known || last.Turn != stopped {
+		t.Errorf("after a stop, commands and a restart the last work is %+v, %t; want the stopped turn %s", last, known, stopped)
+	}
+	if got := len(r.state.Ends); got != 2 {
+		t.Errorf("the journal keeps %d ends, want the newest one and the one of the last work", got)
 	}
 }

@@ -247,13 +247,15 @@ type Program interface {
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.
 //
-// Running says that the program began to work, and Idle that it stopped. Working says that the
-// message is a piece of work, which no idle program sends. Took is the ID that the program gave to a
+// Running says that the program began to work, and Idle that it stopped. Only a request to the model is work: the
+// program takes a prompt, asks the model, or begins to run. Text, thoughts and tool calls say nothing of the turn, since
+// the adapter also sends the text of a result once more after it. Asked says that the program asks the model in the
+// turn that runs. A program that cannot say so never says it. Took is the ID that the program gave to a
 // prompt: when it takes that prompt, and again with the result that answers it. From then on the
 // program has the prompt in its memory for as long as it lives, also when the conversation on the disk
 // does not show it, so the runner never gives it the same prompt again. Result says that the
 // program gave the result of the turn that runs. It ends a turn that the program started itself. The turn of a
-// prompt ends with the program's answer, and what comes between the two belongs to that turn. A piece of work
+// prompt ends with the program's answer, and what comes between the two belongs to that turn. Work
 // after that begins a turn of the program. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
@@ -263,7 +265,7 @@ type Program interface {
 type Signal struct {
 	Running bool
 	Idle    bool
-	Working bool
+	Asked   bool
 	Took    string
 	Result  bool
 	Ended   []Job
@@ -272,7 +274,7 @@ type Signal struct {
 }
 
 func (s Signal) says() bool {
-	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || s.ofJobs()
+	return s.Running || s.Idle || s.Took != "" || s.Result || s.ofJobs()
 }
 
 func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }

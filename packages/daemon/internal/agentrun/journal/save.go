@@ -126,6 +126,28 @@ func (s *state) lastEnd() (End, bool) {
 	return End{}, false
 }
 
+func (s *state) lastWork() (End, bool) {
+	for _, end := range slices.Backward(s.Ends) {
+		if end.Conversation == s.Conversation.ID && !end.Local {
+			return end, true
+		}
+	}
+	return End{}, false
+}
+
+func (s *state) newest() []string {
+	last, _ := s.lastEnd()
+	work, _ := s.lastWork()
+	return []string{last.Turn, work.Turn}
+}
+
+func (s *state) works(kind Kind) {
+	for id, m := range s.Messages {
+		m.Stopped = m.Stopped && kind == KindProgram
+		s.Messages[id] = m
+	}
+}
+
 func (s *state) rests(kind Kind) bool { return kind == KindProgram && s.Halted }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {

@@ -218,7 +218,7 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted},
 			prompts: []string{"Do it.", "And this."},
 		},
-		"when the program then works, and says nothing but its output": {
+		"when the program then works, and says nothing but its request and its output": {
 			output:  true,
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
 			prompts: []string{"Do it."},
@@ -259,6 +259,7 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
 				}
 				if tc.output {
+					r.agent.Raw(map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
 					r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("The subagent is done.")})
 					pass(time.Second)
 					if r.running() == "" {
@@ -543,4 +544,51 @@ func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
 		wantPrompts(t, r, "Hello.", "Begin.")
 		r.worksOn()
 	})
+}
+
+// A prompt that fails before Claude Code asks the model lifts no stop. A command that fails so gets no new try, because a
+// new try asks the model to go on. Another prompt gets one, as after each failure.
+func TestAFailureWithoutTheModelAfterAStop(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"/usage":    {"Do it.", "/usage"},
+		"And this.": {"Do it.", "And this.", "This is a new try."},
+	} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Commands = []string{"usage"}
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Do it." {
+						turn.Show()
+						return turn.Hold()
+					}
+					return turn.Reply("OK")
+				}
+				r.launch()
+				r.turn("m-1", "Do it.").next()
+				wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				pass(time.Second)
+				var id string
+				var answer func(string)
+				r.agent.Aside = func(prompt string, answers func(string)) { id, answer = prompt, answers }
+				r.view("write").prompt("m-2", text)
+				pass(time.Millisecond)
+				r.agent.Write(id, text)
+				r.agent.Raw(claudeRuns, map[string]any{"type": "command_lifecycle", "command_uuid": id, "state": "started"}, map[string]any{
+					"type": "result", "subtype": "success", "is_error": true, "num_turns": 0, "result": "No login", "total_cost_usd": 0,
+					"origin": map[string]any{"kind": "human"}, "uuid": uuid.NewString(),
+				})
+				r.agent.Aside = nil
+				answer(string(acp.StopReasonEndTurn))
+				r.agent.Raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+				pass(time.Hour)
+				wantPrompts(t, r, want...)
+				if ends := r.daemon.ends(); ends[1].Reason != launcherwire.EndReasonFailed {
+					t.Errorf("the daemon got the ends %+v, want that the second one failed", ends)
+				}
+			})
+		})
+	}
 }

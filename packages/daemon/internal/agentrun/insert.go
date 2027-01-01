@@ -170,7 +170,7 @@ func (r *runner) personStopped() bool {
 	if r.turn != nil {
 		return r.turn.stopped
 	}
-	last, _ := r.journal.LastEnd()
+	last, _ := r.journal.LastWork()
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
@@ -228,7 +228,7 @@ func (r *runner) nextItem() func() {
 		}
 		switch {
 		case it.told:
-			if last, _ := r.journal.LastEnd(); it.untold != nil && t == nil && it.asked != last.Turn {
+			if last, _ := r.journal.LastWork(); it.untold != nil && t == nil && it.asked != last.Turn {
 				it.asked = last.Turn
 				return func() { r.startFor(it) }
 			}

@@ -26,9 +26,25 @@ func (r *runner) heard(signal Signal) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.apply(signal)
+	if signal.Asked {
+		r.asks()
+	}
 	if r.runsOn(running(r.program.Background())) && (r.free() || r.turn != nil && r.turn.kind == journal.KindProgram) {
 		r.saveRunning()
 	}
+}
+
+func (r *runner) asks() {
+	t := r.prompted()
+	if t == nil || t != r.work || t.asks {
+		return
+	}
+	if err := r.failure(r.journal.Works(t.id)); err != nil {
+		r.log.Error("the journal does not say that the model is asked, so what a stop holds back waits for the end of the turn", "turn", t.id, "error", err)
+		return
+	}
+	t.asks = true
+	r.notify()
 }
 
 func (r *runner) apply(signal Signal) {
@@ -53,11 +69,6 @@ func (r *runner) apply(signal Signal) {
 	switch {
 	case signal.Idle:
 		r.leave()
-	case signal.Working:
-		if r.session == nil || r.work != nil {
-			return
-		}
-		r.enter()
 	case r.work == nil || r.work.resulted:
 		r.leave()
 		r.enter()
@@ -181,14 +192,14 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
-	if !t.stopped {
-		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
-		r.halted = false
-	}
 	if t.resulted && r.work == t {
 		r.work = nil
 	}
 	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
+	if !t.stopped && !t.ending.Local {
+		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
+		r.halted = false
+	}
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil
 	}
@@ -212,6 +223,7 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	default:
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
+	ending.Local = ending.Local && ending.Reason != launcherwire.EndReasonStopped
 	if ending.Reason == launcherwire.EndReasonInterrupted {
 		r.gone(failure)
 	}
@@ -355,7 +367,7 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
-	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
+	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact && !(ending.Local && commandIn(t.blocks) != "") {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()

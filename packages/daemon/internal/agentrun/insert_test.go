@@ -396,6 +396,30 @@ func TestAJobThatEndsInATurnGoesIntoIt(t *testing.T) {
 	})
 }
 
+// A person's stop of the turn for a result holds the result back until the model is asked again. A command that the agent
+// answers itself asks the model nothing.
+func TestAStoppedResultWaitsUntilTheModelIsAsked(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold().WithoutRow() }
+		r.jobEnds("job:call_1", result)
+		pass(time.Second)
+		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+		r.agent.Play = nil
+		pass(time.Hour)
+		v := r.view("write")
+		v.prompt("m-1", "/usage")
+		pass(time.Hour)
+		wantPrompts(t, r, result, "/usage")
+		v.prompt("m-2", "Go on.")
+		pass(time.Hour)
+		wantPrompts(t, r, result, "/usage", "Go on.", result)
+	})
+}
+
 func TestAJobThatEndsInATurnThatTakesNoMessageWaitsForItsEnd(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
