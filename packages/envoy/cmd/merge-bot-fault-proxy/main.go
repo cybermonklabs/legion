@@ -106,7 +106,7 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	upstream := flags.String("upstream-proxy", "", "the proxy that a CONNECT carrying a Proxy-Authorization goes through: the value DISPATCH_BROKER_PROXY_URL had before the rehearsal")
 	upstreamCA := flags.String("upstream-ca", "", "the PEM certificates that the upstream proxy's answers verify by: the file DISPATCH_BROKER_CA_FILE named before the rehearsal (required with --upstream-proxy)")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "usage: merge-bot-fault-proxy --ca-dir DIR [--listen ADDR] [--control ADDR] [--upstream-proxy URL --upstream-ca FILE] [--repos LIST] [--intercept-host LIST]")
+		fmt.Fprintln(stderr, "usage: envoy-merge-bot-fault-proxy --ca-dir DIR [--listen ADDR] [--control ADDR] [--upstream-proxy URL --upstream-ca FILE] [--repos LIST] [--intercept-host LIST]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
