@@ -40,6 +40,10 @@ func kindMode(_, holder map[string]any) pmdoc.DisplayMode {
 	return texttrees.ModeOfKind(apitest.MemberString(holder, "kind"))
 }
 
+func aboveKindMode(above, _ map[string]any) pmdoc.DisplayMode {
+	return texttrees.ModeOfKind(apitest.MemberString(above, "kind"))
+}
+
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
 
 func replyLineMode(above, holder map[string]any) pmdoc.DisplayMode {
@@ -146,6 +150,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{
 		Row: displaymodel.IssueTreeNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
 	{Row: displaymodel.IssueTreeNode{}, Field: "Attributes", Form: apitest.TreeAttributeFields, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
+	{Row: displaymodel.IssueTreeAccepted{}, Field: "Text", Form: apitest.TreeSibling, Mode: aboveKindMode, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: model.GraphNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: ownNodeMode, Reads: "the references reads", Only: nil},

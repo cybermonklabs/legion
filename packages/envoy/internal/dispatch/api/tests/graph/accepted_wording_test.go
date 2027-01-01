@@ -3,7 +3,6 @@
 package graph_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -183,9 +182,6 @@ func TestAnAgentsChangeLeavesTheAcceptedRequirementInTheSpecView(t *testing.T) {
 			t.Fatalf("a change of %s leaves the node %s with the accepted version %+v, want it proposed beside one", change.name, waiting.State, waiting.Accepted)
 		}
 		sameVersion(t, "the accepted version beside a change of "+change.name, *waiting.Accepted, accepted.acceptedVersion)
-		if tree := waiting.Accepted.TextTree; len(tree) == 0 || !bytes.Equal(tree, accepted.TextTree) {
-			t.Fatalf("the accepted words beside a change of %s are drawn from %s, want the tree they had before it, %s", change.name, tree, accepted.TextTree)
-		}
 		if change.name != "the place" && reflect.DeepEqual(waiting.acceptedVersion, accepted.acceptedVersion) {
 			t.Fatalf("a change of %s left the node as it was", change.name)
 		}

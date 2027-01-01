@@ -165,6 +165,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
 	w.seedStoredTextRewrite(t, specAsk)
 	w.seedDecisions(t)
+	w.seedWaitingChange(t)
 
 	write("a review asking for changes, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "The **rollback** step is missing."}, http.StatusCreated)
@@ -587,6 +588,25 @@ func (w *DriveWorld) seedDecisions(t *testing.T) {
 	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "choices.md",
 		"# Choices\n\n::::decision{#one-ledger shaped=\"dispatch://"+issue+"/spec#b-r1 dispatch://"+issue+"/artifact/ledgers-md#b-one-table\"}\n"+
 			"Keep **one** ledger.\n\n:::reading{#every-page}\nEvery page draws from the *one* ledger.\n:::\n::::\n")
+}
+
+func (w *DriveWorld) seedWaitingChange(t *testing.T) {
+	t.Helper()
+	issue := w.Values["issue"]
+	source := apitest.DecodeBody[model.Message](t, w.As(t, "alice", http.MethodPost, "/api/v1/issues/"+issue+"/messages",
+		map[string]any{"body": "The drive keeps the **order** of its writes."}, http.StatusCreated))
+	accepted := apitest.DecodeBody[struct {
+		Nodes []struct {
+			Address  string `json:"address"`
+			Revision string `json:"revision"`
+		} `json:"nodes"`
+	}](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
+		"op": "create", "kind": "requirement", "text": "Writes keep **their** order.", "under": "dispatch://" + issue + "/message/" + source.ID,
+	}}}, http.StatusOK))
+	w.AsSession(t, apitest.DriveSession, http.MethodPost, "/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
+		"op": "text", "node": accepted.Nodes[0].Address, "revision": accepted.Nodes[0].Revision,
+		"text": "Writes keep the order of their *arrival*.",
+	}}}, http.StatusOK)
 }
 
 func (w *DriveWorld) seedClosedIssue(

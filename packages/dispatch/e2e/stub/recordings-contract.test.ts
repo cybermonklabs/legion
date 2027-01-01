@@ -153,6 +153,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "GoingRequest.words",
   "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
+  "IssueTreeAccepted.text",
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
