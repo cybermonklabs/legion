@@ -39,11 +39,26 @@ func ServedRow(t *testing.T, served *api.ServerForTest, method, pattern string) 
 	return core.RouteRowForTest{}
 }
 
-// RegisteredRow is the row of method at pattern under /api/v2 as s itself builds it.
+// RegisteredRow is the row of method at pattern under /api/v2 as s itself builds it, as RowAmong finds
+// it among the rows that the package declares.
 func RegisteredRow(s *core.Server, method, pattern string) core.RouteRowForTest {
-	for _, build := range core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest) {
-		if row := build(s); row.Method == method && row.Pattern == pattern {
+	return RowAmong(s, core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest), method, pattern)
+}
+
+// RowAmong is the row of method at pattern among those that builders make for s. Where no row has that
+// address, it is the entry of a case that has it as its name.
+func RowAmong(s *core.Server, builders []func(*core.Server) core.RouteRow, method, pattern string) core.RouteRowForTest {
+	var entries []core.RouteRowForTest
+	for _, build := range builders {
+		row := build(s)
+		if row.Method == method && row.Pattern == pattern {
 			return row
+		}
+		entries = append(entries, row.EntriesOfCases()...)
+	}
+	for _, entry := range entries {
+		if entry.Method == method && entry.Pattern == pattern {
+			return entry
 		}
 	}
 	panic("no row states " + method + " " + pattern)
