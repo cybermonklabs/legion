@@ -328,17 +328,21 @@ func (r *handoffRecordsLive) seed() {
 }
 
 func (r *handoffRecordsLive) seedTestPull() {
-	t := r.t
+	r.t.Helper()
+	r.dispatch.seedCheckPull(r.t.Context(), r.cfg.Project, r.a7, r.testPull)
+}
+
+// The scratch server has no GitHub delivery consumer.
+func (d *handoffDispatch) seedCheckPull(ctx context.Context, project, issue string, pull handoffRecordsPull) {
+	t := d.t
 	t.Helper()
-	ctx := t.Context()
-	pull := r.testPull
-	db, err := pgx.Connect(ctx, r.dispatch.database)
+	db, err := pgx.Connect(ctx, d.database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close(ctx)
 	if _, err := db.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
-		values ($1, $2, 3570) on conflict (project, repo) do nothing`, r.cfg.Project, liveRepo); err != nil {
+		values ($1, $2, 3570) on conflict (project, repo) do nothing`, project, liveRepo); err != nil {
 		t.Fatalf("record the scratch GitHub repository identity: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert into pull_request_heads
@@ -346,13 +350,29 @@ func (r *handoffRecordsLive) seedTestPull() {
 		 attribution_source, attribution_complete, event_at, checked_at, verified_head_repository,
 		 verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
 		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(),
-		 $1, $3, now(), 3570, $9)`, liveRepo, pull.number, pull.head, pull.branch, pull.base, r.a7,
-		r.a7+" handoff fixture", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), int64(pull.number)); err != nil {
+		 $1, $3, now(), 3570, $9)`, liveRepo, pull.number, pull.head, pull.branch, pull.base, issue,
+		issue+" handoff fixture", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), int64(pull.number)); err != nil {
 		t.Fatalf("record the scratch GitHub pull request head: %v", err)
 	}
-	if _, err := db.Exec(ctx, `select check_states_owe($1)`, r.a7); err != nil {
+	if _, err := db.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
 		t.Fatalf("queue the check projection of the scratch GitHub head: %v", err)
 	}
+}
+
+func (d *handoffDispatch) approveTesterCheck(issue, check string) {
+	d.t.Helper()
+	var created struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	d.user(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+		"name": "verification.md",
+		"content": ":::check{#" + check + " when=\"before_merge\" surface=\"cli\" run=\"check implementation\"}\n" +
+			"The implementation passes its independent check.\n:::\n",
+	}, http.StatusCreated, &created)
+	d.user(http.MethodPost, "/api/v2/artifacts/"+created.Artifact.ID+"/reviews",
+		map[string]any{"state": "approved", "version": 1}, http.StatusCreated, nil)
 }
 
 func (r *handoffRecordsLive) seedLegacyWorker(issue string, at phase.Phase, role claim.Role) {
@@ -1449,6 +1469,18 @@ func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput
 		s.t.Fatalf("the shell runs %s under bun: %v", program, err)
 	}
 	return s.run(extra, bun, append([]string{program}, args...)...)
+}
+
+func (s cliShell) recordTesterCheck(root, issue, check, head, verdict string) {
+	s.t.Helper()
+	out, code := s.bun(nil, dispatchCLI(root), "result", "--issue", issue, "--check", check,
+		"--verdict", verdict, "--commit", head, "--surface", "cli", "--run", "check implementation",
+		"--observed", "The implementation check returned "+verdict+".",
+		"--negative-control", "The implementation with the original defect fails the check.")
+	if code != 0 {
+		s.t.Fatalf("record %s for %s's check %s at %s from %s: exit %d: %s%s",
+			verdict, issue, check, head, s.session, code, out.stdout, out.stderr)
+	}
 }
 
 func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, int) {
