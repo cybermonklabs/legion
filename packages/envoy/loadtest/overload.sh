@@ -22,25 +22,26 @@
 # Environment:
 #   OVERLOAD_BASE_SRC, OVERLOAD_HEAD_SRC  checkouts of the two builds (required by prepare)
 #   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file, a path or a name in testdata/mix, and its UTC
-#                          hour (default: mix-2026-11-30-routes.json, 22)
+#                          hour (default: mix-2026-12-29-routes.json, 0)
 #   OVERLOAD_SEARCH_PROFILE  what the searches look for: a search profile, a path or a name in
-#                          testdata/mix (default: none, two common words each)
+#                          testdata/mix (default search-profile.json; empty: two common words each)
 #   OVERLOAD_LARGE_ISSUES  on: the seed holds 20 issues of production's size, and the mix reads and edits
 #                          them; off: small issues alone (default on)
-#   OVERLOAD_MULTIPLE      copies of the made-up rows (default 14)
+#   OVERLOAD_MULTIPLE      copies of the made-up rows (default 4)
 #   OVERLOAD_INBOX_COPIES  how many copies' questions and threads one person's Inbox holds (default 1)
 #   OVERLOAD_BURST         the burst's multiple of the mean rate (default 4.6: production's busiest
 #                          10 s of the peak hour of 24 to 31 December 2026)
 #   OVERLOAD_LIVE_PAGES    live pages that stand open in the live part (default 150)
-#   OVERLOAD_CPUS          CPUs of each part (default "server=9 worker=4 postgres=32 generator=16 address=4 proxy=4 rest=4")
+#   OVERLOAD_CPUS          CPUs of each part (default "server=4 worker=9 postgres=8 generator=8 address=4
+#                          proxy=4 rest=4": Postgres is a quarter of production's, so that it is used up)
 #   OVERLOAD_MEMORY_GIB    memory limit of each server (default 24)
 #   OVERLOAD_WORKER_MEMORY_GIB  memory limit of the worker (default 47)
 #   OVERLOAD_MINUTE_SCALE  1 for the check's own lengths; a trial may shorten each to one minute (default 1).
 #                          A trial may share its machine: work outside it is then told and voids no run
 #   OVERLOAD_WARMUP        the load before each run that does not count (default 5m)
-#   OVERLOAD_FIRST_RATE    the search's first rate (default 4)
+#   OVERLOAD_FIRST_RATE    the search's first rate (default 6)
 #   OVERLOAD_PG_MEMORY     directory in memory that holds Postgres's data and log (default /dev/shm/overload-pg)
-#   OVERLOAD_PG_BUFFERS    shared_buffers (default 16GB)
+#   OVERLOAD_PG_BUFFERS    shared_buffers (default 8GB)
 #   OVERLOAD_DELIVERIES    GitHub's deliveries a second in the listener part (default 117: a tenth of
 #                          the 4.2 million an hour of the test at ten times)
 #   OVERLOAD_LISTENER_GONE seconds between the listener's end and its next start (default 0)
@@ -67,17 +68,17 @@ LOADGEN=$BIN/loadgen
 STACK=$ROOT/stack.json
 RUNS=$OV/runs
 STATE=$OV/state.json
-MIX=${OVERLOAD_MIX:-mix-2026-11-30-routes.json}
+MIX=${OVERLOAD_MIX:-mix-2026-12-29-routes.json}
 [[ $MIX == */* ]] || MIX=$here/testdata/mix/$MIX
 MIX_GIVEN=$MIX
 UNSENT=${OVERLOAD_UNSENT-POST /api/v1/deploys}
-SEARCH_PROFILE=${OVERLOAD_SEARCH_PROFILE:-}
+SEARCH_PROFILE=${OVERLOAD_SEARCH_PROFILE-search-profile.json}
 [[ -z $SEARCH_PROFILE || $SEARCH_PROFILE == */* ]] || SEARCH_PROFILE=$here/testdata/mix/$SEARCH_PROFILE
-MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
+MIX_HOUR=${OVERLOAD_MIX_HOUR:-0}
 [[ $MIX_HOUR != [0-9] ]] || MIX_HOUR=0$MIX_HOUR
 SCALE=${OVERLOAD_MINUTE_SCALE:-1}
 WARMUP=${OVERLOAD_WARMUP:-5m}
-CPUS=${OVERLOAD_CPUS:-server=9 worker=4 postgres=32 generator=16 address=4 proxy=4 rest=4}
+CPUS=${OVERLOAD_CPUS:-server=4 worker=9 postgres=8 generator=8 address=4 proxy=4 rest=4}
 declare -A CPU_COUNT=([worker]=2) CPU_LIST=()
 
 lay_out_cpus() {
@@ -228,8 +229,8 @@ prepare_stack() {
 log_min_duration_statement = -1
 log_lock_waits = off
 max_connections = 1000
-shared_buffers = ${OVERLOAD_PG_BUFFERS:-16GB}
-effective_cache_size = ${OVERLOAD_PG_BUFFERS:-16GB}
+shared_buffers = ${OVERLOAD_PG_BUFFERS:-8GB}
+effective_cache_size = ${OVERLOAD_PG_BUFFERS:-8GB}
 max_wal_size = 16GB
 checkpoint_timeout = 15min
 EOF
@@ -251,8 +252,8 @@ prepare_seed() {
 prepare_copy() {
   local taken
   taken=$(jq -er .created_at "$ROOT/seed.meta.json")
-  note "copying the seed ${OVERLOAD_MULTIPLE:-14} times"
-  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-copy -stack "$STACK" -database dispatch_seed -multiple "${OVERLOAD_MULTIPLE:-14}" -recovery-point "$taken" -out "$OV"
+  note "copying the seed ${OVERLOAD_MULTIPLE:-4} times"
+  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-copy -stack "$STACK" -database dispatch_seed -multiple "${OVERLOAD_MULTIPLE:-4}" -recovery-point "$taken" -out "$OV"
 }
 
 prepare_credentials() {
@@ -276,7 +277,7 @@ prepare_processes() {
 }
 
 prepare_people() {
-  local people=$(((${OVERLOAD_MULTIPLE:-14} + ${OVERLOAD_INBOX_COPIES:-1} - 1) / ${OVERLOAD_INBOX_COPIES:-1}))
+  local people=$(((${OVERLOAD_MULTIPLE:-4} + ${OVERLOAD_INBOX_COPIES:-1} - 1) / ${OVERLOAD_INBOX_COPIES:-1}))
   note "sharing out the questions and threads of each person among $people"
   pg dispatch --single-transaction -v people="$people" -f - <<'SQL'
 create function pg_temp.shared(login text, owner text, people int) returns text language sql immutable
@@ -338,7 +339,7 @@ cmd_prepare() {
   for name in stack builds seed copy credentials people processes schema template record; do
     stage "$name" "prepare_$name"
   done
-  state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX_GIVEN")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
+  state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-4}" --arg mix "$(sha256_of "$MIX_GIVEN")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
   note "prepared in $((SECONDS - started)) s"
 }
 
@@ -508,7 +509,7 @@ held() {
 # cmd_search: the highest rate at which the limits hold, on the base alone. It grows by half until a
 # step fails, then halves the way between on a grid of 5 % steps.
 cmd_search() {
-  local rate=${OVERLOAD_FIRST_RATE:-4} low="" high="" k n i=0 warm=$WARMUP
+  local rate=${OVERLOAD_FIRST_RATE:-6} low="" high="" k n i=0 warm=$WARMUP
   cmd_install base
   while [ -z "$high" ]; do
     i=$((i + 1))

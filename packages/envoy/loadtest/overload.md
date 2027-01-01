@@ -4,7 +4,9 @@
 It starts two Dispatch servers of one build behind one address and a worker of the same build beside them, loads them with production's mix, and judges what the clients and the servers saw.
 
 It needs Linux without gVisor, since it pins each part to CPUs of its own and reads the machine's counters.
-`OVERLOAD_CPUS` says how many CPUs each part gets; the default needs 82.
+`OVERLOAD_CPUS` says how many CPUs each part gets; the default needs 45.
+Postgres gets 8, a quarter of production's, so that the highest load uses it up and twice that load is an overload.
+With 32 a single slow read ends the search long before the database is full.
 
 ## Run it
 
@@ -39,7 +41,7 @@ The other parts are for questions beside the check.
 Every question and every thread of the made-up rows waits on one person, so each copy makes that person's Inbox longer.
 `prepare` therefore shares the questions and the threads out among several people, so that one person has those of one copy; `OVERLOAD_INBOX_COPIES` sets another number of copies.
 The load reads the Inbox of each of them equally often.
-With 14 copies a read still takes about 0.6 s, and production's takes 0.2 s: the made-up rows hold 3,500 open questions in all, and production's hold about 220.
+A read still takes 0.5 to 0.6 s, and production's takes 0.2 s.
 
 ## How large the issues are
 
@@ -55,8 +57,8 @@ All other issues stay small, so the tables are smaller than production's.
 
 ## What the searches look for
 
-Without `OVERLOAD_SEARCH_PROFILE` each search is for two common words, which costs the database a fifth of production's search.
-`OVERLOAD_SEARCH_PROFILE=search-profile.json` draws the number of words, how common they are and the projects from production's searches of 29 December 2026.
+With an empty `OVERLOAD_SEARCH_PROFILE` each search is for two common words, which costs the database a fifth of production's search.
+The default, `search-profile.json`, draws the number of words, how common they are and the projects from production's searches of 29 December 2026.
 Where the made-up rows hold no word of a class, the nearest class takes its place, and `search-plan.json` counts how often.
 
 ## The overload step against another installation
