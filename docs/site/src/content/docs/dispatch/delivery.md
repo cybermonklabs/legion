@@ -9,7 +9,7 @@ Dispatch records how work reaches production: every merge, deploy and failed run
 GitHub reports.
 It keeps this record only in a deployment that has stored delivery settings.
 They name the deploy repository, its workflows, its production jobs, and whose merged pull requests count.
-No page and no `dispatch` command shows or changes them.
+No page and no `dispatch config` setting shows or changes them.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
