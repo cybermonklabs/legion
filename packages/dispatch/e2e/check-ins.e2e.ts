@@ -199,13 +199,15 @@ for (const colorScheme of ["light", "dark"] as const) {
         }
         await moveCheckInClock(4 * 3600 + 60);
         const recorded = await recordReminder(issue.key, THREAD_SESSION.session_id, configured.id);
+        if (!recorded.ok) {
+          throw new Error(
+            `Recording the reminder failed (HTTP ${recorded.status}, ${recorded.code ?? "no refusal code"}).`
+          );
+        }
         expect(recorded).toMatchObject({
           reminder: { due_at: configured.next_due_at },
           status: 201,
         });
-        if (!recorded.ok) {
-          throw new Error("the reminder did not move the next check-in");
-        }
         const nextDue = recorded.next_due_at;
         await page.clock.setSystemTime(Date.parse(recorded.now) + 60 * 60_000);
         await page.clock.fastForward(31_000);
