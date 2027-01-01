@@ -291,6 +291,9 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 						response := write.send("Please look: " + words + ".")
 						if response.Code < 300 {
 							addressed[words] = session
+							if told := `"write_recipients":{"known":false,"items":[],`; !strings.Contains(response.Body.String(), told) {
+								t.Errorf("%s: %s, want %s whether or not the words arrive", words, response.Body.String(), told)
+							}
 						} else if session == inside && write.what != "direct-message" {
 							t.Errorf("%s: %d %s, want it taken", words, response.Code, response.Body.String())
 						}
