@@ -482,13 +482,13 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 	reader := []string{laneReaderSubject()}
 	tooLong := randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))
 	for index, row := range []struct {
-		name, session            string
-		byAgent, message, marked bool
-		settled                  []storetest.RecipientRow
-		published                []string
-		refused                  map[string]string
-		names                    []string
-		want                     []storetest.RecipientRow
+		name, session                    string
+		byAgent, edited, message, marked bool
+		settled                          []storetest.RecipientRow
+		published                        []string
+		refused                          map[string]string
+		names                            []string
+		want                             []storetest.RecipientRow
 	}{
 		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment to a session whose subject is past the record's bound", session: tooLong},
@@ -497,12 +497,16 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
 		{name: "a person's comment whose write recorded its recipients", marked: true, names: reader, want: []storetest.RecipientRow{atCommitStored}},
 		{name: "an agent's comment", byAgent: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
+		{name: "an agent's edit of its comment", byAgent: true, edited: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
 		{name: "an agent's comment to a session whose subject is past the record's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
 		{name: "an agent's message", byAgent: true, message: true, names: reader},
 	} {
 		copied := copiedComment(index + 1)
 		if row.message {
 			copied = copiedMessage(index + 1)
+		}
+		if row.edited {
+			copied.Type = model.CommentEdited.Type()
 		}
 		if row.byAgent {
 			copied.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
