@@ -134,7 +134,9 @@ func restartedBot(r *stagingRig) *mergebot.Bot {
 // below layers made by hand, whose trunk requires a review and whose other facts pass, together
 // with those layers, as a chain the bot makes a GitHub stack of before any group holds the layers;
 // the chain stops below a layer that fails another fact and at 30 layers, and no other mode names
-// one.
+// one. It also names the chain where the window holds that unit only for #20, whose verdict waits
+// on the review decisions of the chain's layers, and names none where a pull request whose verdict
+// does not wait on them holds the unit.
 func TestMergeBotBuildNamesAChainToMakeAGitHubStackOfEarly(t *testing.T) {
 	t.Parallel()
 	chain := func(numbers ...int) []mergebot.Member {
@@ -144,13 +146,17 @@ func TestMergeBotBuildNamesAChainToMakeAGitHubStackOfEarly(t *testing.T) {
 		}
 		return out
 	}
+	heldChain := func(more int) []mergewindow.PullRequest { return append(awaitingChain(1, 3), plainPulls(20, more)...) }
+	waitsOnChain := map[int]int{1: 40, 2: 5, 3: 6, 20: 20}
 	for _, row := range []struct {
-		name    string
-		prs     []mergewindow.PullRequest
-		mode    string
-		change  func([]mergewindow.PullRequest)
-		members []int
-		want    [][]mergebot.Member
+		name        string
+		prs         []mergewindow.PullRequest
+		mode        string
+		change      func([]mergewindow.PullRequest)
+		places      map[int]int
+		conflicting [][2]int
+		members     []int
+		want        [][]mergebot.Member
 	}{
 		{name: "a chain of three in land mode", prs: awaitingChain(1, 3), mode: mergebot.ModeLand, members: []int{1}, want: [][]mergebot.Member{chain(1, 2, 3)}},
 		{name: "after a plain pull request", prs: append(plainPulls(1, 1), awaitingChain(2, 2)...), mode: mergebot.ModeLand, members: []int{1, 2}, want: [][]mergebot.Member{chain(2, 3)}},
@@ -160,21 +166,44 @@ func TestMergeBotBuildNamesAChainToMakeAGitHubStackOfEarly(t *testing.T) {
 		{name: "in stage mode", prs: awaitingChain(1, 3), mode: mergebot.ModeStage, members: []int{1}},
 		{name: "in print mode", prs: awaitingChain(1, 3), mode: mergebot.ModePrint, members: []int{1}},
 		{name: "where the trunk requires no review", prs: handChain(1, 3), mode: mergebot.ModeLand, members: []int{1, 2, 3}},
+		{name: "held only for a pull request whose verdict waits on the chain's layers", prs: heldChain(1), mode: mergebot.ModeLand,
+			places: waitsOnChain, conflicting: [][2]int{{20, 1}}, want: [][]mergebot.Member{chain(1, 2, 3)}},
+		{name: "held only for a pull request whose verdict waits on the chain's layers, in stage mode", prs: heldChain(1), mode: mergebot.ModeStage,
+			places: waitsOnChain, conflicting: [][2]int{{20, 1}}},
+		{name: "held by a pull request ranked above the chain's layers", prs: heldChain(1), mode: mergebot.ModeLand,
+			places: map[int]int{1: 40, 2: 50, 3: 51, 20: 20}, conflicting: [][2]int{{20, 1}}, members: []int{20}},
+		{name: "held also by a free pull request", prs: heldChain(2), mode: mergebot.ModeLand,
+			places: map[int]int{1: 40, 2: 5, 3: 6, 20: 20, 21: 3}, conflicting: [][2]int{{20, 1}, {21, 1}}, members: []int{21}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			if row.change != nil {
 				row.change(row.prs)
 			}
-			in := windowRead(row.prs)
+			for i := range row.prs {
+				if place, set := row.places[row.prs[i].Number]; set {
+					setBoardRank(&row.prs[i], "INFRA", fmt.Sprintf("r%03d-%03d", place, row.prs[i].Number))
+				}
+			}
+			in := windowRead(row.prs, row.conflicting...)
 			in.Mode, in.Snapshot.Rules = row.mode, cutOverRules()
 			g := mergebot.Build(in)
 			if got := mergebot.GroupConversionsForTest(g); !slices.Equal(botMembers(g), row.members) || fmt.Sprint(got) != fmt.Sprint(row.want) {
-				t.Fatalf("the group holds %v and names the chains %v to make GitHub stacks of; want %v and %v\nleft out:\n%s",
-					botMembers(g), got, row.members, row.want, leftOutText(g.LeftOut))
+				t.Fatalf("the group holds %v and names the chains %v to make GitHub stacks of; want %v and %v\nleft out:\n%s\nverdicts:\n%s",
+					botMembers(g), got, row.members, row.want, leftOutText(g.LeftOut), verdictKinds(in.Evaluation))
 			}
 		})
 	}
+}
+
+func verdictKinds(e mergewindow.Evaluation) string {
+	var out strings.Builder
+	for _, h := range e.Heads {
+		for _, v := range h.PullRequests {
+			fmt.Fprintf(&out, "#%d kind %d holders %v: %s\n", v.Number, v.Kind, v.Holders, v.Line)
+		}
+	}
+	return out.String()
 }
 
 // TestMergeBotMakesAGitHubStackOfAChainThatWaitsOnlyForItsReviewDecision: in land mode the bot makes
@@ -354,6 +383,67 @@ func addAwaitingLayer(r *stagingRig, g *landingGitHub, number int) {
 	p.Head, p.StackKnown, p.Rank.HasIssue = head, true, false
 	r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, p)
 	awaitLayer(r, number, head)
+}
+
+// TestMergeBotMakesAGitHubStackOfAChainWhoseBottomTheWindowHoldsOnlyForItsLayers: #20 conflicts
+// with #1, the ready bottom of main <- #1 <- #2 <- #3 made by hand, and the window judges them as it
+// does. Where #2 and #3 rank above #20 and #20 above #1, the window holds #1 for #20 and cannot judge
+// #20 until GitHub gives #2 and #3 their review decisions, which it gives only in a GitHub stack; in
+// land mode the bot makes that stack, and after a person unstacks it, makes none again at the same
+// heads. Where #20 ranks above every layer, its verdict waits on none of them, and the bot makes no
+// stack of the chain the window holds for #20.
+func TestMergeBotMakesAGitHubStackOfAChainWhoseBottomTheWindowHoldsOnlyForItsLayers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		places    map[int]int
+		outside   mergewindow.VerdictKind
+		want      []string
+		unstacked bool
+	}{
+		{"held only for a pull request whose verdict waits on the chain's layers", map[int]int{1: 40, 2: 5, 3: 6, 20: 20}, mergewindow.NotJudged,
+			[]string{"read stack #1", "create stack [1 2 3]"}, true},
+		{"held by a pull request ranked above the chain's layers", map[int]int{1: 40, 2: 50, 3: 51, 20: 20}, mergewindow.Free, nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newEarlyConversionRig(t, mergebot.ModeLand)
+			s := &r.readiness.Snapshot
+			p := readyPull(20, 1)
+			p.Head, p.StackKnown, p.Rank.HasIssue = "head-20", true, false
+			setStagingGitHubInputs(&p, s.BaseSHA)
+			s.PullRequests = append(s.PullRequests, p)
+			for i := range s.PullRequests {
+				q := &s.PullRequests[i]
+				setBoardRank(q, "INFRA", fmt.Sprintf("r%03d-%03d", row.places[q.Number], q.Number))
+			}
+			r.readiness.Evaluation = evaluateConflicting(*s, [2]string{"head-20", "head-1"})
+			kinds := map[int]mergewindow.VerdictKind{}
+			for _, h := range r.readiness.Evaluation.Heads {
+				for _, v := range h.PullRequests {
+					kinds[v.Number] = v.Kind
+				}
+			}
+			if kinds[1] != mergewindow.Held || kinds[20] != row.outside {
+				t.Fatalf("UNKNOWN: the window judges #1 kind %d and #20 kind %d; want #1 held (%d) and #20 kind %d, or this cannot see the rule\n%s",
+					kinds[1], kinds[20], mergewindow.Held, row.outside, verdictKinds(r.readiness.Evaluation))
+			}
+			r.judge(t)
+			if got := g.stackCalls(); !slices.Equal(got, row.want) {
+				t.Fatalf("the stack calls = %v, want %v; group=%+v logs=%s", got, row.want, lastBotGroup(t, r), r.logs.String())
+			}
+			if !row.unstacked {
+				return
+			}
+			g.mu.Lock()
+			delete(g.stacks, 3)
+			g.mu.Unlock()
+			r.judge(t)
+			if got := stackCalls(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) || !strings.Contains(r.logs.String(), "a person unstacked it") {
+				t.Fatalf("after a person unstacked the chain at the same heads the bot wrote the stack calls %v; want only the first, and the reason logged: %s", got, r.logs.String())
+			}
+		})
+	}
 }
 
 // TestMergeBotReadsAChainItMadeAStackOfAsUnstackedOnlyWhereGitHubNoLongerHoldsIt: a chain the bot

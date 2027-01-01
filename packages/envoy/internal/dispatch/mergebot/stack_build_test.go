@@ -28,21 +28,27 @@ func numbers(first, last int) []int {
 func windowRead(prs []mergewindow.PullRequest, conflicting ...[2]int) mergebot.Input {
 	in := botInput(prs, 8)
 	in.Mode = mergebot.ModeStage
-	s := in.Snapshot
+	heads := make([][2]string, len(conflicting))
+	for i, pair := range conflicting {
+		heads[i] = [2]string{botHead(pair[0]), botHead(pair[1])}
+	}
+	in.Evaluation = evaluateConflicting(in.Snapshot, heads...)
+	return in
+}
+
+func evaluateConflicting(s mergewindow.Snapshot, conflicting ...[2]string) mergewindow.Evaluation {
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
 		verdict, files := conflicts.VerdictClean, []string(nil)
 		for _, pair := range conflicting {
-			a, b := botHead(pair[0]), botHead(pair[1])
-			if q.Head == a && q.Protected == b || q.Head == b && q.Protected == a {
+			if q.Head == pair[0] && q.Protected == pair[1] || q.Head == pair[1] && q.Protected == pair[0] {
 				verdict, files = conflicts.VerdictConflict, []string{"s.txt"}
 			}
 		}
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
 			Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
 	}
-	in.Evaluation = mergewindow.Evaluate(s, answers)
-	return in
+	return mergewindow.Evaluate(s, answers)
 }
 
 func windowPass(t *testing.T, prs []mergewindow.PullRequest) mergebot.Input {
