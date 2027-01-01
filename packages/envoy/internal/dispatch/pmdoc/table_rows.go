@@ -12,28 +12,67 @@ import (
 // row that the edit left alone is the table's own node, whether it was read or not.
 //
 // Both answers are those of the whole tables where a row that it reads comes back otherwise than it
-// was written, before the edit or after it, and where a row that it does not read can be written on
-// more than one line. Such a row reads back as several, and moves the rows after it.
+// was written, and where a row that it does not read can be written on more than one line. Such a
+// row reads back as several, and moves the rows after it.
+//
+// A block is read back without the cells that a span covers, so its row is shorter than the table
+// and is filled up where it is read. Where the row was so before the edit, no edit is refused for
+// it, and the changed rows are enough. The whole tables are read where the edit changes the cells
+// that fill up the header, where a row has no cell, and where the cells to fill up are too many.
 //
 // The answers from the changed rows hold only together: neither says anything of a row that the
 // edit left alone, so SettleDerived may be given them only for the tables of TablePairs. Those of
 // the whole blocks are what readBack answers for each. Such an answer holds alone, so a caller can
 // keep it for the next edit of the same block.
 func ReadBackBlockPair(before, after *Node, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
-		readBefore, beforeOK := readBackRows(before, was, now)
-		readAfter, afterOK := readBackRows(after, now, was)
-		if beforeOK && afterOK {
+	old, oldOK := filledHeader(before)
+	next, nextOK := filledHeader(after)
+	if !oldOK || !nextOK || !old.EqualWithBlockIDs(next) {
+		return readBack(before), readBack(after)
+	}
+	if was, now := sameRows(before, after); keepsOneLineEach(before, was) {
+		readBefore, beforeOK := readBackRows(before, old, was, now)
+		readAfter, afterOK := readBackRows(after, next, now, was)
+		if beforeOK && afterOK && (readBefore.Shape != nil || readAfter.Shape == nil) {
 			return readBefore, readAfter
 		}
 	}
 	return readBack(before), readBack(after)
 }
 
+func filledHeader(table *Node) (*Node, bool) {
+	if table == nil || table.Type != "table" || len(table.Children) < 2 || table.Children[0].Type != "table_header_row" {
+		return nil, false
+	}
+	header, rows := table.Children[0], table.Children[1:]
+	cells, written := slices.Clip(header.Children), 0
+	for _, row := range rows {
+		if len(row.Children) == 0 {
+			return nil, false
+		}
+		written += len(row.Children)
+		for _, under := range row.Children[min(len(cells), len(row.Children)):] {
+			cells = append(cells, emptyTableCell("table_header", under))
+		}
+	}
+	if len(header.Children) == 0 || len(cells)*len(rows)-written > maxSpanCells {
+		return nil, false
+	}
+	if len(cells) == len(header.Children) {
+		return header, true
+	}
+	return copyHolding(header, cells), true
+}
+
 func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
 	if !plainTable(before) || !plainTable(after) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
 		return nil, nil, false
 	}
+	was, now = sameRows(before, after)
+	return was, now, true
+}
+
+func sameRows(before, after *Node) (was, now []bool) {
 	old, next := before.Children, after.Children
 	was, now = make([]bool, len(old)), make([]bool, len(next))
 	if len(old) == len(next) {
@@ -41,7 +80,7 @@ func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
 			same := old[index].EqualWithBlockIDs(next[index])
 			was[index], now[index] = same, same
 		}
-		return was, now, true
+		return was, now
 	}
 	shorter := min(len(old), len(next))
 	start := 0
@@ -52,7 +91,7 @@ func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
 	for end := 1; end <= shorter-start && old[len(old)-end].EqualWithBlockIDs(next[len(next)-end]); end++ {
 		was[len(old)-end], now[len(next)-end] = true, true
 	}
-	return was, now, true
+	return was, now
 }
 
 func rowPairs(was, now []bool) iter.Seq2[int, int] {
@@ -126,15 +165,17 @@ func holdsLineEnd(row *Node) bool {
 	return found
 }
 
-func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
+func readBackRows(table, header *Node, kept, other []bool) (BlockReadBack, bool) {
 	rows := rowsToRead(kept, other)
 	small := *table
-	small.Children = []*Node{table.Children[0]}
+	small.Children = []*Node{header}
+	split := false
 	for _, row := range rows {
 		small.Children = append(small.Children, table.Children[row])
+		split = split || holdsLineEnd(table.Children[row])
 	}
 	read := ReadBackBlock(&small)
-	if read.Read != nil || read.Shape != nil || read.Block == nil {
+	if read.Read != nil || read.Block == nil || read.Shape != nil && (split || len(read.Block.Children) != len(small.Children)) {
 		return BlockReadBack{}, false
 	}
 	whole := *read.Block

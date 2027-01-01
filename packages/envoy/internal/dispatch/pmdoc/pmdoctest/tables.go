@@ -56,6 +56,39 @@ func (t *Tables) Table() *pmdoc.Node {
 	return table
 }
 
+// Merge joins one to three pairs of cells that stand side by side or one under the other, as an
+// editor does: the first cell spans both places, and the other one goes. So the row of the other is
+// shorter than the table, and where the header loses a cell each other row is longer than it.
+func (t *Tables) Merge(table *pmdoc.Node) {
+	for range 1 + t.random.IntN(3) {
+		at := t.random.IntN(len(table.Children))
+		row := table.Children[at]
+		if len(row.Children) == 0 {
+			continue
+		}
+		column, across := t.random.IntN(len(row.Children)), t.random.IntN(2) == 0
+		cell := row.Children[column]
+		attrs, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+		other, place := row, column+1
+		if !across {
+			if at == 0 || at+1 == len(table.Children) {
+				continue
+			}
+			other, place = table.Children[at+1], column
+		}
+		if place >= len(other.Children) || len(other.Children) == 1 {
+			continue
+		}
+		if across {
+			attrs.Colspan = pmdoc.Some(attrs.Colspan.Or(1) + 1)
+		} else {
+			attrs.Rowspan = pmdoc.Some(attrs.Rowspan.Or(1) + 1)
+		}
+		cell.Attrs.Core = attrs
+		other.Children = slices.Delete(other.Children, place, place+1)
+	}
+}
+
 func (t *Tables) row(table *pmdoc.Node) *pmdoc.Node {
 	row := &pmdoc.Node{Type: "table_row", Attrs: t.id()}
 	for range table.Children[0].Children {

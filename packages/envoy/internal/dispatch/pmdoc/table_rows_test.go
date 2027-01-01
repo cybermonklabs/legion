@@ -12,11 +12,47 @@ import (
 
 func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 	t.Parallel()
+	requireRowsReadAsTheWholeTable(t, 3, func(*pmdoctest.Tables, *pmdoc.Node) {})
+}
+
+func TestTheChangedRowsOfATableWithMergedCellsReadBackAsTheWholeTable(t *testing.T) {
+	t.Parallel()
+	requireRowsReadAsTheWholeTable(t, 4, (*pmdoctest.Tables).Merge)
+}
+
+func TestATableWithTooManyPlacesToFillReadsBackWhole(t *testing.T) {
+	t.Parallel()
+	cells := func(kind, id string, count int) *pmdoc.Node {
+		row := &pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}}
+		cell := "table_cell"
+		if kind == "table_header_row" {
+			cell = "table_header"
+		}
+		for range count {
+			row.Children = append(row.Children, &pmdoc.Node{Type: cell, Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{}}, Children: []*pmdoc.Node{{Type: "paragraph"}}})
+		}
+		return row
+	}
+	before := &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{cells("table_header_row", "header", 400)}}
+	for row := range 300 {
+		before.Children = append(before.Children, cells("table_row", fmt.Sprintf("row-%d", row), 1))
+	}
+	after := &pmdoc.Node{Type: "table", Children: slices.Clone(before.Children)}
+	after.Children[7] = cells("table_row", "another", 1)
+	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+	if !errors.Is(readBefore.Read, pmdoc.ErrTablePadding) || !errors.Is(readAfter.Read, pmdoc.ErrTablePadding) {
+		t.Errorf("the pair reads back with %v and %v, want the whole table's refusal", readBefore.Read, readAfter.Read)
+	}
+}
+
+func requireRowsReadAsTheWholeTable(t *testing.T, least int, draw func(*pmdoctest.Tables, *pmdoc.Node)) {
+	t.Helper()
 	const pairs = 500
 	short, refusals, settles := 0, 0, 0
 	for seed := range uint64(pairs) {
 		tables := pmdoctest.NewTables(seed)
 		before := tables.Table()
+		draw(tables, before)
 		after, edit := tables.Edit(before)
 		name := fmt.Sprintf("seed %d, %s", seed, edit)
 
@@ -56,8 +92,8 @@ func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 		}
 	}
 	t.Logf("%d pairs of tables: %d read back by their changed rows, %d refusals, %d settled", pairs, short, refusals, settles)
-	if 3*short < pairs {
-		t.Errorf("%d of %d pairs were read back by their changed rows, want at least a third", short, pairs)
+	if least*short < pairs {
+		t.Errorf("%d of %d pairs were read back by their changed rows, want at least one in %d", short, pairs, least)
 	}
 	if refusals == 0 || settles < pairs/10 {
 		t.Errorf("the pairs hold %d refusals and %d edits that settle an alignment, want some and at least %d", refusals, settles, pairs/10)
@@ -169,6 +205,36 @@ func TestARowPutInAgainWithOtherIDsCountsAsChanged(t *testing.T) {
 	}
 	if !settledBy(before, after, readBefore, readAfter).EqualWithBlockIDs(whole) {
 		t.Error("a row put in again with other ids settles otherwise by the pair than by the whole tables")
+	}
+}
+
+func TestAnEditOfWhatFillsUpTheHeaderReadsTheWholeTable(t *testing.T) {
+	t.Parallel()
+	doc, err := pmdoc.Parse("| a | b |\n| --- | :--- |\n| c | d |\n| e | f |\n| g | h |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := doc.Children[0]
+	header := before.Children[0]
+	header.Children = header.Children[:1]
+	row := *before.Children[1]
+	cell := *row.Children[1]
+	core, ok := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+	if !ok {
+		t.Fatalf("the cell holds attributes %#v, want a table cell's", cell.Attrs.Core)
+	}
+	core.Alignment = pmdoc.Some("right")
+	cell.Attrs.Core = core
+	row.Children = []*pmdoc.Node{row.Children[0], &cell}
+	after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: []*pmdoc.Node{header, &row, before.Children[2], before.Children[3]}}
+
+	whole := settledBy(before, after, pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after))
+	if whole.EqualWithBlockIDs(after) {
+		t.Fatal("the whole tables settle nothing, so this edit shows no difference")
+	}
+	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+	if !settledBy(before, after, readBefore, readAfter).EqualWithBlockIDs(whole) {
+		t.Error("the rows under a header that the edit fills up otherwise settle otherwise by the pair than by the whole tables")
 	}
 }
 
