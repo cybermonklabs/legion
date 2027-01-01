@@ -40,7 +40,18 @@ func newSwitchRig(t *testing.T) *switchRig {
 
 func newSwitchRigOn(t *testing.T, register testserver.RegisterServer) *switchRig {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: register})
+	return newSwitchRigServing(t, testserver.TestServerOptions{Register: register})
+}
+
+func registering(registries core.RouteRegistriesForTest) testserver.RegisterServer {
+	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		return api.RegisterWithForTest(mux, lifetime, deps, registries)
+	}
+}
+
+func newSwitchRigServing(t *testing.T, serving testserver.TestServerOptions) *switchRig {
+	t.Helper()
+	rig := testserver.NewBrokerTokenRigOn(t, serving)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	switched := &switchRig{BrokerTokenRig: rig}
 	for project, issue := range map[string]*string{repeatsOpen: &switched.issue, repeatsHidden: &switched.other} {
@@ -333,9 +344,7 @@ func TestAServerServesARouteWithCasesFromItsTable(t *testing.T) {
 			return testserver.RegisteredRow(s, http.MethodPost, pattern)
 		})
 	})
-	rig := newSwitchRigOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-		return api.RegisterWithForTest(mux, lifetime, deps, registries)
-	})
+	rig := newSwitchRigOn(t, registering(registries))
 	before := rig.written(t)
 	if tried := rig.post(t, "/api/v2/results?dry_run=true", rig.check(""), ""); tried.Code != http.StatusOK || rig.written(t) != before {
 		t.Errorf("a try: answered %d %s, and the store went from %s to %s", tried.Code, tried.Body.String(), before, rig.written(t))
@@ -346,7 +355,8 @@ func TestAServerServesARouteWithCasesFromItsTable(t *testing.T) {
 	document := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, "/api/v2/openapi", nil), apitest.BrokerTestPerson))
 	var served struct {
 		Paths map[string]map[string]struct {
-			Cases map[string]any `json:"x-cases"`
+			Cases    map[string]any `json:"x-cases"`
+			Refusals map[string]any `json:"x-refusal-codes"`
 		} `json:"paths"`
 	}
 	if err := json.Unmarshal(document.Body.Bytes(), &served); err != nil {
@@ -354,5 +364,13 @@ func TestAServerServesARouteWithCasesFromItsTable(t *testing.T) {
 	}
 	if names := slices.Sorted(maps.Keys(served.Paths["/api/v2/results"]["post"].Cases)); !slices.Equal(names, []string{"carry", "check", "spec_check"}) {
 		t.Errorf("the document of the API names the cases %q", names)
+	}
+	refusals := served.Paths["/api/v2/results"]["post"].Refusals
+	for _, result := range switchedResults {
+		for code := range served.Paths["/api/v2"+result.entry]["post"].Refusals {
+			if _, named := refusals[code]; !named {
+				t.Errorf("the document of the API names %s at %s, and not at the address with that case", code, result.entry)
+			}
+		}
 	}
 }

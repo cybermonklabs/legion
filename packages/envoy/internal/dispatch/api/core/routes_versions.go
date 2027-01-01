@@ -325,6 +325,7 @@ type ApiRoute struct {
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
 	OfRow         RowAddress `json:"-" dispatch:"private"`
+	Called        RowAddress `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }

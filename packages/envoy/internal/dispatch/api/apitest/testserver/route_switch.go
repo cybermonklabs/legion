@@ -3,9 +3,12 @@
 package testserver
 
 import (
+	"iter"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -71,6 +74,30 @@ func RegistriesInPlaceOf(gone []string, rows ...func(*core.Server) core.RouteRow
 	return registries
 }
 
+// ServedWithRows is each of routes with itself as its row, and a route with cases once with the
+// entry of each of its cases, which holds the rules that the route does not state.
+func ServedWithRows(routes []core.ApiRouteForTest) iter.Seq2[core.ApiRouteForTest, core.ApiRouteForTest] {
+	return func(yield func(served, row core.ApiRouteForTest) bool) {
+		for index, served := range routes {
+			for row := range core.AnsweringRoutes(routes[index : index+1]) {
+				if !yield(served, *row) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// RunningInstead is route with handler in place of its own, and of that of each entry of its cases.
+func RunningInstead(route core.ApiRouteForTest, handler http.HandlerFunc) core.ApiRouteForTest {
+	route.Handler = handler
+	route.Entries = slices.Clone(route.Entries)
+	for index := range route.Entries {
+		route.Entries[index].Route.Handler = handler
+	}
+	return route
+}
+
 // BesideRows serves rows beside what old serves, through the server that old runs on. It panics for
 // a row with cases that no server starts with.
 func BesideRows(served *api.ServerForTest, old http.Handler, rows ...core.RouteRowForTest) http.Handler {
@@ -91,6 +118,19 @@ func BesideRows(served *api.ServerForTest, old http.Handler, rows ...core.RouteR
 // WithParameters is the query of a row with more parameters, as a route states it that reads a
 // case's target beside the query of the case. Each of them holds one text.
 func WithParameters(query any, names ...string) any {
+	tags := make([]reflect.StructTag, len(names))
+	for index, name := range names {
+		tags[index] = reflect.StructTag(`query:"` + name + `"`)
+	}
+	return withFields(query, tags)
+}
+
+// WithKinds is query with the parameter kind beside its own, which takes one of kinds.
+func WithKinds(query any, kinds ...string) any {
+	return withFields(query, []reflect.StructTag{reflect.StructTag(`query:"kind" enum:"` + strings.Join(kinds, ",") + `"`)})
+}
+
+func withFields(query any, tags []reflect.StructTag) any {
 	var fields []reflect.StructField
 	if query != nil {
 		for _, field := range reflect.VisibleFields(reflect.TypeOf(query)) {
@@ -99,8 +139,8 @@ func WithParameters(query any, names ...string) any {
 			}
 		}
 	}
-	for _, name := range names {
-		fields = append(fields, reflect.StructField{Name: "Switched" + name, Type: reflect.TypeFor[*string](), Tag: reflect.StructTag(`query:"` + name + `"`)})
+	for index, tag := range tags {
+		fields = append(fields, reflect.StructField{Name: "Switched" + strconv.Itoa(index), Type: reflect.TypeFor[*string](), Tag: tag})
 	}
 	return reflect.New(reflect.StructOf(fields)).Elem().Interface()
 }

@@ -233,7 +233,7 @@ func (held *switchCase) reads(field string) bool {
 }
 
 func columnsOfEntries(row core.RouteRow) []string {
-	own := []string{"Method", "Pattern", "Description", "Versions", "OfINFRA979", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
+	own := []string{"Method", "Pattern", "Description", "Versions", "Internal", "OfINFRA979", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
 		"Query", "Body", "Shape", "Refusals", "RefusalForm", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun"}
 	var stated []string
 	value := reflect.ValueOf(row)

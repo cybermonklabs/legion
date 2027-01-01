@@ -1224,7 +1224,8 @@ type limitedTokenFacts struct {
 
 func LimitedTokenFactsOf(route *ApiRoute) limitedTokenFacts {
 	facts := PolicyTokenFacts(route.Policy(), route.Method)
-	facts.name = route.Method + " " + route.Pattern
+	method, pattern := route.CalledAddress()
+	facts.name = method + " " + pattern
 	return facts
 }
 

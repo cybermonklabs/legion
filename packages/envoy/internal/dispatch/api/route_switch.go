@@ -238,6 +238,9 @@ func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) adm
 		if admitted {
 			return admission{request: r, limit: held.entry.BodyLimit, header: kept.header}
 		}
+		if kept.status >= http.StatusInternalServerError {
+			return admission{request: r, refused: kept}
+		}
 		if first == nil || held.name < firstName {
 			first, firstName = kept, held.name
 		}

@@ -208,7 +208,7 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 			row.By = core.CaseBySentOr("all", "issue", "agent")
 			changeCase(row, "issue", func(*core.Case) {})
 			row.Cases["agent"] = core.Case{Entry: faultEntry(http.MethodGet, "/made-up-agents-list", nil)}
-		}, words: []string{"its case agent", "the entry never gets it"}},
+		}, words: []string{"its case agent", "the entry of agent never gets it"}},
 		{name: "a field of the choice that no case takes", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.By.Fields = append(slices.Clone(row.By.Fields), "colour")
 			row.Body = core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
@@ -250,13 +250,14 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 			row.DryRun["poll"] = row.DryRun["note"]
 			delete(row.DryRun, "note")
 		}, words: []string{"no request is for its case poll"}},
-		{name: "a choice that reads the session of the caller", row: faultList, change: func(row *core.RouteRowForTest) {
-			row.By = core.CaseBySentOr("all", "issue", "session")
-			row.Query = struct {
-				Session *string `query:"session"`
-				faultListQuery
-			}{}
-			row.Cases["session"] = core.Case{Entry: faultEntry(http.MethodGet, "/made-up-session-list", nil), Takes: []string{"session"}}
+		{name: "a choice that reads the session of the caller", row: faultPosts, change: func(row *core.RouteRowForTest) {
+			row.By.Fields = append(slices.Clone(row.By.Fields), "session")
+			row.Body = core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
+				"note": reflect.TypeFor[faultNotePost](), "vote": reflect.TypeFor[struct {
+					Session string `json:"session"`
+					faultVotePost
+				}](),
+			}}
 		}, words: []string{"its switch reads session"}},
 		{name: "two cases with one entry", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.Cases["vote"] = core.Case{Entry: row.Cases["note"].Entry, Path: row.Cases["note"].Path}
