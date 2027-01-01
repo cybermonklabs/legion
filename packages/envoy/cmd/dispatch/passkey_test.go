@@ -451,13 +451,21 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 			stepped.status, stepped.code(), bound, keys-keysBefore)
 	}
 	// passkeys null is no link, so it runs while links are not yet available, under its request key.
+	// A transaction that changes no row marks no key committed (requestkit.MarkRequestKeyCommitted), so
+	// the email holds a confirmed passkey account that the deletion clears.
+	h.exec(t, `insert into people (email, passkey_handle, passkey_signed_in_at, passkey_confirmed_at)
+		values ($1, decode(md5($1), 'hex'), now(), now())`, email)
 	deleteKey := uuid.NewString()
 	deleted := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeysEndBody, h.admin, "", deleteKey)
 	if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, deleteKey).Scan(&claimed); err != nil {
 		t.Fatal(err)
 	}
-	if deleted.status != http.StatusOK || claimed != 1 {
-		t.Fatalf("passkeys null while links are not yet available answered %s and kept %d request keys; want 200 and its key", deleted, claimed)
+	var confirmed bool
+	if err := h.database.Pool.QueryRow(t.Context(), `select passkey_confirmed_at is not null from people where email = $1`, email).Scan(&confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if deleted.status != http.StatusOK || !bytes.Contains(deleted.body, []byte(`"logins_ended":true`)) || confirmed || claimed != 1 {
+		t.Fatalf("passkeys null while links are not yet available answered %s, left the confirmation %t and kept %d request keys; want 200 with logins_ended, no confirmation and its key", deleted, confirmed, claimed)
 	}
 	repeated := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeysEndBody, h.admin, "", deleteKey)
 	requirePasskeyStatus(t, repeated, http.StatusConflict, "KEY_COMMITTED")
