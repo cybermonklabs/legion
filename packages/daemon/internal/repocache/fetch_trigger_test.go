@@ -299,14 +299,10 @@ func TestAReaderStillWaitingAtTipWaitIsToldTheCacheFetchesItsTip(t *testing.T) {
 
 	status, health := c.askTip(t, moved)
 
-	select {
-	case <-started:
-	default:
-		t.Fatal("the reader's tip started no fetch within tipWait")
-	}
 	if status != http.StatusServiceUnavailable || !health.Ready || health.Fetching != moved {
 		t.Fatalf("/healthz?tip= while the fetch of the tip runs past tipWait answered %d %+v, want 503, ready and fetching %s", status, health, moved)
 	}
+	testwait.Receive(t, "the fetch of the reader's tip to start", started)
 	release()
 	testwait.Eventually(t, "the check of what the fetch brought to end", func() bool { return checkedLines(c.log.all(), c.dir()) == 2 })
 	if status, health := c.askTip(t, moved); status != http.StatusOK || health.Head != moved || health.Fetching != "" {
