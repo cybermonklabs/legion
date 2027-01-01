@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func asTheRuleAdmits(route core.ApiRouteForTest) (header, value string) {
 	switch route.Caller.Kind {
-	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerIssuePlanForTest:
+	case routing.CallerBearer, routing.CallerLegionDaemon, routing.CallerRoleHolderDaemon, routing.CallerIssuePlan:
 		return "Authorization", "Bearer agent-token"
 	}
 	return "X-Dispatch-User", "alice"
@@ -54,7 +55,7 @@ func RouteProbePayload(route core.ApiRouteForTest) any {
 	return nil
 }
 
-func AuthRefusal(response *httptest.ResponseRecorder, rule core.CallerRuleForTest) (bool, string) {
+func AuthRefusal(response *httptest.ResponseRecorder, rule routing.Caller) (bool, string) {
 	switch response.Code {
 	case http.StatusUnauthorized:
 		return true, "401"
@@ -65,7 +66,7 @@ func AuthRefusal(response *httptest.ResponseRecorder, rule core.CallerRuleForTes
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		if code := core.CallerRuleRefusalCodeForTest(rule); apitest.AnswersCode(body.Code, apicode.OAuthScopeRequired) ||
 			!code.IsZero() && apitest.AnswersCode(body.Code, code) ||
-			rule.Kind == core.CallerOwnSessionForTest && apitest.AnswersCode(body.Code, apicode.SessionScope) {
+			rule.Kind == routing.CallerOwnSession && apitest.AnswersCode(body.Code, apicode.SessionScope) {
 			return true, "403 " + body.Code
 		}
 	}

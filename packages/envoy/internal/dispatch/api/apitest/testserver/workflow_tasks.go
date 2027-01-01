@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type TaskWorkflowRig struct {
@@ -55,7 +56,7 @@ func (rig TaskWorkflowRig) ServeTaskPullIdentity(repo string, number int) {
 	repositoryID, pullID := apitest.TestPullIDs(repo, number)
 	rig.ServeRepositoryRead(repo)
 	rig.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": number, "base": map[string]any{
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": number, "base": map[string]any{
 			"repo": map[string]any{"id": repositoryID, "full_name": repo},
 		}})
 	})
@@ -67,13 +68,13 @@ func (rig TaskWorkflowRig) ServeTaskPullIdentity(repo string, number int) {
 func (rig TaskWorkflowRig) ServeRepositoryRead(repo string) {
 	repositoryID, _ := apitest.TestPullIDs(repo, 0)
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read", "metadata": "read"}})
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read", "metadata": "read"}})
 	})
 	rig.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation), func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+		routing.WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
 	})
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
 	})
 }
 

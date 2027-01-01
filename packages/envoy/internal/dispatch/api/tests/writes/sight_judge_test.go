@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
@@ -38,7 +39,7 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	}
 	routeOf := func(name, auth string, reaches func(core.ApiRouteForTest) bool) core.ApiRouteForTest {
 		route, held := mounted[name]
-		if !held || requestkit.CallerRuleAuthForTest(route.Caller) != auth || !reaches(route) || route.Sight != core.SightPathForTest {
+		if !held || requestkit.CallerRuleAuthForTest(route.Caller) != auth || !reaches(route) || route.Sight != routing.SightPath {
 			t.Fatalf("%s is not mounted as this test reads it: held %v, %+v", name, held, route)
 		}
 		return route
@@ -53,7 +54,7 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		return route.AccessAccountsReach && !route.PrivacyStoresReach && !route.AdminsReach
 	})
 	roster := routeOf("GET /api/v2/projects/{key}/exclusion-roster", "any", func(route core.ApiRouteForTest) bool {
-		return route.Caller.Kind == core.CallerExclusionRosterReaderForTest && !route.AdminsReach && !route.PrivacyStoresReach && !route.AccessAccountsReach
+		return route.Caller.Kind == routing.CallerExclusionRosterReader && !route.AdminsReach && !route.PrivacyStoresReach && !route.AccessAccountsReach
 	})
 	broker := func(name string) model.Actor {
 		return model.Actor{Service: &name, Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: name}}

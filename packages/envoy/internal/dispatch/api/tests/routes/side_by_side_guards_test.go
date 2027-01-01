@@ -193,22 +193,30 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 	}
 }
 
-func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
+func TestTheRecorderReadsTheGuardsOfAPlan(t *testing.T) {
+	t.Parallel()
+	const plans = "PUT /api/v2/issues/{key}/plans/{id}"
+	requireWriteGuards(t, []string{plans}, map[string]string{
+		plans + ": previous_version": "RUN_REPORT_CONFLICT",
+	}, map[string]standing{
+		plans + ": generation":          {"source", "owner"},
+		plans + ": version":             {"version", "3"},
+		plans + ": passes_over_version": {"source", "owner"},
+	})
+}
+
+func TestTheRecorderReadsTheGuardsOfAnOldPlanWriteAndADeploy(t *testing.T) {
 	t.Parallel()
 	const (
-		plans, plansV1 = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
-		deploys        = "POST /api/v2/deploys"
-		prepared       = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
+		plansV1  = "PUT /api/v1/issues/{key}/plans/{id}"
+		deploys  = "POST /api/v2/deploys"
+		prepared = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
 	)
-	requireWriteGuards(t, []string{plans, plansV1, deploys, prepared}, map[string]string{
-		plans + ": previous_version": "RUN_REPORT_CONFLICT",
-		deploys + ": generation":     "DEPLOY_NOT_NEWEST",
+	requireWriteGuards(t, []string{plansV1, deploys, prepared}, map[string]string{
+		deploys + ": generation": "DEPLOY_NOT_NEWEST",
 	}, map[string]standing{
-		plans + ": generation":            {"source", "owner"},
 		plansV1 + ": generation":          {"source", "owner"},
-		plans + ": version":               {"version", "3"},
 		plansV1 + ": version":             {"version", "3"},
-		plans + ": passes_over_version":   {"source", "owner"},
 		plansV1 + ": passes_over_version": {"source", "owner"},
 		prepared + ": generation":         {"reason", "plan_mismatch"},
 	})

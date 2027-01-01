@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -170,7 +171,7 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 	reads := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		reads[route.Method+" "+route.Pattern] = route.BodyLimit.Bytes >= 2*core.LargeBodyBytes &&
-			(route.Body.Kind != requestkit.BodyNoneForTest || usecases.KeyedMethodForTest(route))
+			(route.Body.Kind != routing.BodyNone || usecases.KeyedMethodForTest(route))
 	}
 	var waiting []string
 	steps := map[string][]testserver.TourStep{}
@@ -196,7 +197,7 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 					if usecases.KeyedMethodForTest(route) {
 						keys = append(keys, uuid.NewString())
 					}
-					if route.Body.Kind == requestkit.BodyNoneForTest {
+					if route.Body.Kind == routing.BodyNone {
 						keys = keys[1:]
 					}
 					want := step.Status
