@@ -1781,16 +1781,7 @@ func TestAStartWaitsForADatabaseThatCannotTakeTheConversationItBrought(t *testin
 			k.sessions.dsnFile = filepath.Join(r.state, "no-such-file")
 		}, "it does not exist", true},
 		"the claim cannot be read": {func(t *testing.T, r *runKeeperRig, _ *claudeKeeper) {
-			dsn, err := os.ReadFile(r.dsnFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			admin, err := pgx.Connect(t.Context(), strings.TrimSpace(string(dsn)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = admin.Close(t.Context()) }()
-			if _, err := admin.Exec(t.Context(), "ALTER TABLE public.omp_session_files RENAME COLUMN content TO moved"); err != nil {
+			if _, err := r.admin().Exec(t.Context(), "ALTER TABLE public.omp_session_files RENAME COLUMN content TO moved"); err != nil {
 				t.Fatal(err)
 			}
 		}, `column "content" does not exist`, true},
@@ -1809,9 +1800,26 @@ func TestAStartWaitsForADatabaseThatCannotTakeTheConversationItBrought(t *testin
 			around(k, func(write func() error) error {
 				err := write()
 				t.Cleanup(r.refuseConnections())
+				closeSessions(k.conn)
 				return err
 			})
 		}, "not currently accepting connections", true},
+		"the tables are not as the keeper needs them when it connects again": {func(t *testing.T, r *runKeeperRig, k *claudeKeeper) {
+			around(k, func(write func() error) error {
+				err := write()
+				if _, err := r.admin().Exec(t.Context(), "DROP TABLE public.omp_session_files_parts; CREATE VIEW public.omp_session_files_parts AS SELECT 1 AS n"); err != nil {
+					t.Fatal(err)
+				}
+				closeSessions(k.conn)
+				return err
+			})
+		}, "omp_session_files_parts", true},
+		"no column takes a line of the file, and then the server goes away": {func(t *testing.T, r *runKeeperRig, k *claudeKeeper) {
+			around(k, func(func() error) error {
+				t.Cleanup(r.refuseConnections())
+				return &pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}
+			})
+		}, "invalid byte sequence", false},
 		"a later generation takes the claim while the disk is full": {func(t *testing.T, r *runKeeperRig, k *claudeKeeper) {
 			around(k, func(func() error) error {
 				r.opens(r.codexKeeper(codexThread, 2))(codexThread)
@@ -1831,6 +1839,20 @@ func TestAStartWaitsForADatabaseThatCannotTakeTheConversationItBrought(t *testin
 			}
 		})
 	}
+}
+
+func (r *runKeeperRig) admin() *pgx.Conn {
+	r.t.Helper()
+	dsn, err := ompsessions.ReadDSN(r.dsnFile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	admin, err := pgx.Connect(context.Background(), dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	return admin
 }
 
 // refuseConnections ends each connection to the rig's database and lets none open until the function that it returns

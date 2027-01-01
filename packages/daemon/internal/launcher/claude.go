@@ -148,7 +148,6 @@ type claudeKeeper struct {
 	reopened              int
 	stale                 bool
 	saveFailed            error
-	saveLost              bool
 	listener              net.Listener
 	requests              chan keeperCall
 	ctx                   context.Context
@@ -579,17 +578,23 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	return writeMarker(k.transcript.path)
 }
 
+// noConnection is why the keeper has no connection that it can use: none opened, or the sessions' tables are not as
+// it needs them.
+type noConnection struct{ error }
+
+func (e noConnection) Unwrap() error { return e.error }
+
 func (k *claudeKeeper) connect(ctx context.Context) error {
 	if k.conn != nil && !k.conn.IsClosed() {
 		return nil
 	}
 	conn, err := k.sessions.connect(ctx)
 	if err != nil {
-		return err
+		return noConnection{err}
 	}
 	if err := k.ensureTables(ctx, conn); err != nil {
 		closeSessions(conn)
-		return err
+		return noConnection{err}
 	}
 	k.conn, k.reopened = conn, 0
 	k.readAgain()
@@ -835,7 +840,7 @@ func (k *claudeKeeper) save(ctx context.Context) {
 				k.stale = true
 				k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
 			} else {
-				k.notSaved(err)
+				k.saveFailed = err
 				k.logf("could not read the claim of this generation: %v; its conversations are saved at the next save", err)
 			}
 			return
@@ -896,9 +901,9 @@ func (k *claudeKeeper) saveBrought(parent context.Context) error {
 	if errors.Is(err, ompsessions.ErrStaleKeeper) {
 		return errNoLongerKeeps
 	}
-	lost := k.saveLost || k.disconnected()
-	err = cmp.Or(k.saveFailed, err)
-	if lost || fault.Postgres(fault.ClaimWrite, err).RecognizedTransient() {
+	// Here the database did not confirm the save, and another try may.
+	var away noConnection
+	if err = cmp.Or(k.saveFailed, err); errors.As(err, &away) || ompsessions.StepFailed(err) || fault.Postgres(fault.ClaimWrite, err).RecognizedTransient() {
 		return fmt.Errorf("%w: %v", shimwire.SessionStoreUnreachable, err)
 	}
 	return err
@@ -968,20 +973,12 @@ func (k *claudeKeeper) keepFile(ctx context.Context, f *keptFile) {
 	}
 }
 
-// notSaved keeps why the last save of the transcript failed, and whether it lost its connection. ompsessions closes the
-// connection of a failure after which the server cannot be used, and gives the error's text without its SQLSTATE.
-func (k *claudeKeeper) notSaved(err error) {
-	k.saveFailed, k.saveLost = err, err != nil && k.disconnected()
-}
-
-func (k *claudeKeeper) disconnected() bool { return k.conn == nil || k.conn.IsClosed() }
-
 func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	var moved *ompsessions.MovedError
 	logged := f.changed
 	f.changed = errors.Is(err, errRecordChanged)
 	if f == k.transcript {
-		k.notSaved(err)
+		k.saveFailed = err
 	}
 	if errors.Is(err, ompsessions.ErrStaleKeeper) {
 		k.stale = true

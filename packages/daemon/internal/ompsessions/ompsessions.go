@@ -193,6 +193,14 @@ type stepError struct {
 func (e *stepError) Error() string { return e.text }
 func (e *stepError) Unwrap() error { return e.ended }
 
+// StepFailed says that err is a failure of the transaction itself and not of what ran in it: its connection, its
+// read-only check, its COMMIT or the end of its context. Such an error keeps at most the text of the server's answer.
+func StepFailed(err error) bool {
+	var step *stepError
+	var readOnly *ReadOnlyDefaultError
+	return errors.As(err, &step) || errors.As(err, &readOnly)
+}
+
 func failed(what string, err, ended error) error {
 	text := what
 	if err != nil {

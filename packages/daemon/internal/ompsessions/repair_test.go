@@ -70,10 +70,9 @@ func TestEachErrorOfTheHelpersOwnStepsSaysWhatIsKnown(t *testing.T) {
 		} {
 			got := commitFailed(row.err, row.closed)
 			text := got.Error()
-			var own *stepError
 			var pgErr *pgconn.PgError
 			switch {
-			case !errors.As(got, &own) || errors.As(got, &pgErr) || errors.Is(got, row.err):
+			case !StepFailed(got) || errors.As(got, &pgErr) || errors.Is(got, row.err):
 				t.Errorf("%s: %q is no step's error, or unwraps to the error COMMIT met", row.what, got)
 			case !strings.Contains(text, row.want) || strings.Contains(text, notCommitted) == strings.Contains(text, notKnown):
 				t.Errorf("%s: %q; want it to say %q, and not the other", row.what, got, row.want)
@@ -667,6 +666,33 @@ func TestACommitTheServerRefusesOnALiveConnectionSaysTheTransactionDidNotCommit(
 	}
 }
 
+// The launcher waits for the database after a failed step, and ends the start when the database refuses the write itself.
+func TestAWriteWhoseReadOnlyCheckTheServerRefusesIsAFailedStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn, _ := repairDatabase(t, "legion_refused_check")
+	trace := &tracer{}
+	conn := tracedConn(t, dsn, trace)
+	trace.hook(func(c *pgx.Conn, sql string) {
+		if sql != readOnlyCheck {
+			return
+		}
+		// After a failed statement the server refuses each further one of the transaction.
+		if _, err := c.PgConn().Exec(ctx, "SELECT 1/0").ReadAll(); err == nil {
+			t.Error("the statement before the check did not fail")
+		}
+	})
+	err := Append(ctx, conn, podSessionFile, int64(len(podSession)), claudeContent, time.Now())
+	if !StepFailed(err) || !strings.Contains(err.Error(), "25P02") || conn.IsClosed() {
+		t.Errorf("the write = %v, a failed step: %t, its connection closed: %t; want a failed step with SQLSTATE 25P02 on an open connection", err, StepFailed(err), conn.IsClosed())
+	}
+	trace.hook(nil)
+	var moved *MovedError
+	if err := Append(ctx, conn, podSessionFile, int64(len(podSession))+1, claudeContent, time.Now()); !errors.As(err, &moved) || StepFailed(err) {
+		t.Errorf("control: a write on a row of another length = %v, a failed step: %t; want a *MovedError and no failed step", err, StepFailed(err))
+	}
+}
+
 func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -695,8 +721,8 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 			err := write.run()
 			sent, connects := trace.take()
 			var refusal *ReadOnlyDefaultError
-			if !errors.As(err, &refusal) || !strings.Contains(err.Error(), "default_transaction_read_only = on") {
-				t.Errorf("%s under a read-only default = %v; want a *ReadOnlyDefaultError naming default_transaction_read_only = on", write.name, err)
+			if !errors.As(err, &refusal) || !StepFailed(err) || !strings.Contains(err.Error(), "default_transaction_read_only = on") {
+				t.Errorf("%s under a read-only default = %v, a failed step: %t; want a *ReadOnlyDefaultError naming default_transaction_read_only = on, and a failed step", write.name, err, StepFailed(err))
 			}
 			statements := texts(sent)
 			if want := []string{openingFor(raw(conn), false), readOnlyCheck, "rollback"}; !slices.Equal(statements, want) {
