@@ -37,6 +37,7 @@ import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { stubWindowScroll } from "../../__tests__/window-scroll";
 import {
   type BoardCellAddress,
   type BoardFilters,
@@ -4093,11 +4094,13 @@ async function todoColumnOf(rows: BoardFixtureIssue[], filters: BoardFilters = {
       expect(document.querySelector(`[data-board-card="${card}"]`)).not.toBeNull();
     });
   await drawn("CORE-50");
+  const scroll = stubWindowScroll();
   return {
     drawn,
     end() {
       board.cleanup();
       queryClient.clear();
+      scroll.restore();
     },
     laterPages,
     refresh: () =>
@@ -4108,8 +4111,10 @@ async function todoColumnOf(rows: BoardFixtureIssue[], filters: BoardFilters = {
           })
         )
       ),
-    showEnd: () =>
-      showColumnEnd(document.querySelector('[data-board-column="todo"]') as HTMLElement),
+    showEnd() {
+      showColumnEnd(document.querySelector('[data-board-column="todo"]') as HTMLElement);
+      act(() => scroll.moveTo(window.scrollY + 1));
+    },
   };
 }
 
