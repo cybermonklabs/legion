@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -177,7 +178,8 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
 	}
 	stop(t, side.process)
-	if err := side.database.FillKeys(testwait.Context(t), slog.New(slog.DiscardHandler)); err != nil {
+	if err := side.database.FillKeysInBackground(testwait.Context(t), slog.New(slog.DiscardHandler), clock.Real(),
+		func(float64, int64, time.Duration, int64) time.Duration { return 0 }); err != nil {
 		t.Fatalf("%s: finish the key fill: %v", side.name, err)
 	}
 }

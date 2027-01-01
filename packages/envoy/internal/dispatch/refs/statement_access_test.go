@@ -263,7 +263,7 @@ var ruleProbedTables = []string{
 
 var ruleAliases = []string{
 	"source_document", "source_block", "source_component", "source_result", "source_item",
-	"owner_document", "source_node", "clause_issue", "direct_post", "direct_root", "post_node", "hidden_node",
+	"owner_document", "source_node", "clause_issue", "direct_post", "direct_root", "hidden_node",
 }
 
 var ownRowRuleAliases = []string{"source_node"}
