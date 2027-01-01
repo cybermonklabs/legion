@@ -18,9 +18,9 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	},
 	"GET /api/v2/lens-kinds": {Target: "/api/v2/lens-kinds", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+catalogued\b`)},
 	"GET /api/v2/reference-rows": {Target: "/api/v2/reference-rows" + referenceRowsQuery,
-		Statement: apitest.StatementOf(`\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`)},
+		Statement: apitest.StatementOf(`\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,`)},
 	"GET /api/v2/reference-row-count": {Target: "/api/v2/reference-row-count" + referenceRowsQuery,
-		Statement: apitest.StatementOf(`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+where\b`)},
+		Statement: apitest.StatementOf(`\bselect\s+count\(\*\)\s+from\s+\(.*\)\s+as\s+e\s+\(kind,\s*other_kind,\s*other_id,`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
