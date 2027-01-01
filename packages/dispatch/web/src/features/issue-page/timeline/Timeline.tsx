@@ -915,6 +915,7 @@ function TimelineChart({
       ? "none"
       : read.omitted_folded_agent_spans > 0 ||
           read.omitted_child_issues > 0 ||
+          read.omitted_tasks > 0 ||
           children.some((child) => (child.runs?.length ?? 0) >= CHILD_RUN_LIMIT)
         ? "at_least"
         : "all";

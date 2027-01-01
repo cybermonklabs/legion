@@ -3688,3 +3688,22 @@ test("the agents strip says at least when the read left issues under it out, and
     view.unmount();
   }
 });
+
+test("the agents strip says at least when the read left tasks out, whose runs it lacks", () => {
+  const strip = (omitted: number) => {
+    const view = renderTimeline(
+      timelineRead([timelineTask("a", { runs: [timelineRun("implement", -3, null)] })], {
+        omitted_tasks: omitted,
+      })
+    );
+    try {
+      return view.container.querySelector("[data-timeline-agents] span + span")?.textContent;
+    } finally {
+      view.unmount();
+    }
+  };
+  expect([strip(0), strip(1)]).toEqual([
+    TIMELINE_WORDS.agents_now(1, 1),
+    TIMELINE_WORDS.agents_now(1, 1, true),
+  ]);
+});
