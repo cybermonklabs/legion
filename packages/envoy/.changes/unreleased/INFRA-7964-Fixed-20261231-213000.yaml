@@ -8,15 +8,17 @@ body: |-
 
   The merge bot compares the tree of each merge with the tree that it tested for that pull request. After a pull request left the landing, it compares the change of the merge with the change that it tested. A difference stops nothing: the bot logs an error and tells the pull request's issue, for each merge whose own change differs.
 
-  A pull request with no Dispatch issue is now told on the pull request why it left a group, or that its merge gave another change than the tested one.
+  A pull request with no Dispatch issue is now told on the pull request why it left a group, or that its merge gave another change than the tested one. Each such comment ends with a hidden marker, and the bot reads the pull request's comments before it writes one, so a comment whose answer GitHub lost is not written twice. Where GitHub refuses the comment for good, as on a locked pull request, or the bot has no GitHub client, the bot does not try again, keeps the refusal's words, and `GET /api/v2/merge-bot/staging` shows the notice as not told.
 
-  A pull request whose issue names a check that the group's test did not prove leaves alone, and the others merge. So does one whose issue's checks change while the group lands.
+  A notice that a merge gave another change than the tested one goes to the issue that the pull request claimed when the bot made the merge, not to the issue that it claimed when the group started. A stack layer that left because the layer below it left is told the failed test or the unproven check of the lowest layer that left for its own cause.
+
+  A pull request whose issue names a check that the group's test did not prove leaves alone, and the others merge. So does one whose issue's checks change while the group lands. Its notice names the check as not proven only where the landing found that check, and a failed test whose name looks like a check id is told as a failed test.
 
   While a group lands, the bot takes a step each 30 seconds instead of each 2 minutes, so its merges follow each other sooner. After a merge call that GitHub does not answer and did not carry out, it calls again after 1 minute, then after 2, 4 and 8 minutes.
 
   `GET /api/v2/merge-bot/staging` also answers why a landing failed (`landing_failure`) and why a staging was discarded (`discard_reason`).
 
-  The `aws:Dispatch` component registers two alarms with their log filters, `<name>-merge-bot-standstill` and `<name>-merge-bot-untested-tree`.
+  The `aws:Dispatch` component registers two alarms with their log filters, `<name>-merge-bot-standstill` and `<name>-merge-bot-untested-tree`. The filters count each line under the dimension `Repository`, from the line's `repo`, and each alarm reads a Metrics Insights query grouped by that dimension, so each repository pages on its own.
 time: 2026-12-31T21:30:00Z
 custom:
-  Issue: INFRA-10398
+  Issue: INFRA-7964
