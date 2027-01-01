@@ -1149,10 +1149,15 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 		event model.Event
 		first time.Time
 		says  string
-	}{{tried, first, notDelivered}, {unknown, time.Time{}, mayBeThere}, {waited, kept, notDelivered}} {
+		why   string
+	}{
+		{tried, first, notDelivered, "and no session took it"},
+		{unknown, time.Time{}, mayBeThere, lookFirst},
+		{waited, kept, notDelivered, "and no session took it"},
+	} {
 		for range maxRoleKeeps {
 			rig.expireNewest(t, row.event, false)
 		}
-		rig.requireEventTold(t, row.event, row.first, row.says, "and no session took it")
+		rig.requireEventTold(t, row.event, row.first, row.says, row.why)
 	}
 }
