@@ -706,7 +706,7 @@ export function AskBody({
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
         <div
-          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${CLEARANCE_FOR_28}`}
+          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:xl:any-pointer-coarse:gap-2 @max-[30rem]/ask-foot:[&_button]:px-2 ${CLEARANCE_FOR_28}`}
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>

@@ -6,7 +6,6 @@
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
-import { wordsUnder } from "./design-audits";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -101,11 +100,29 @@ test("tree-ask-shaped: an answer worded as a question, on a question with no opt
   await expect(anyway, "the press shows the Inbox's choice").toBeVisible();
   await expect(question.getByRole("button", { name: "Ask back instead" })).toBeVisible();
   const choice = question.getByRole("group", { name: "Your answer reads as a question" });
-  for (const width of [820, 1440]) {
+  const parts = {
+    "the reader's words": field,
+    "the row's state": question.locator("[data-tree-label] [data-node-state]"),
+  };
+  for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ height: 900, width });
-    await expect
-      .poll(() => wordsUnder(choice), `the choice covers no word of its row at ${width} px`)
-      .toEqual([]);
+    for (const [name, part] of Object.entries(parts)) {
+      await expect
+        .poll(
+          async () => {
+            const [pair, other] = [await choice.boundingBox(), await part.boundingBox()];
+            if (pair === null || other === null) return "nothing read";
+            const apart =
+              pair.x + pair.width <= other.x ||
+              other.x + other.width <= pair.x ||
+              pair.y + pair.height <= other.y ||
+              other.y + other.height <= pair.y;
+            return apart ? "apart" : "one over the other";
+          },
+          { message: `the choice and ${name} at ${width} px` }
+        )
+        .toBe("apart");
+    }
   }
   await anyway.click();
   await expect
