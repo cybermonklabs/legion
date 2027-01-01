@@ -69,7 +69,7 @@ func requireEditStored(t *testing.T, what string, response *httptest.ResponseRec
 	}
 }
 
-func requireEditRefused(t *testing.T, what string, database *store.Store, document string, status int, code string, send func() *httptest.ResponseRecorder) string {
+func requireRefusedUnwritten(t *testing.T, what string, database *store.Store, document string, status int, code string, send func() *httptest.ResponseRecorder) string {
 	t.Helper()
 	updates, versions, _ := apitest.DocumentMutationCounts(t, database, document)
 	response := send()
@@ -159,7 +159,7 @@ func TestAnEditAfterAResolvedAskIsStoredAtTheCountItsReadPrinted(t *testing.T) {
 					says = func(words string) bool { return namesBothCounts(words, sent, read.deletes) }
 				}
 				what := fmt.Sprintf("a delete of %s under %s naming count %d at count %d", block, guard.name, sent, read.deletes)
-				if words := requireEditRefused(t, what, database, spec, status, code, func() *httptest.ResponseRecorder {
+				if words := requireRefusedUnwritten(t, what, database, spec, status, code, func() *httptest.ResponseRecorder {
 					return sessionEdit(t, handler, spec, remove, guard.precondition, sent)
 				}); !says(words) {
 					t.Errorf("%s: the refusal reads %q, want the words of %s (a 400 names both counts)", what, words, code)

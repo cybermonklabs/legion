@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const deliveryReconcileLeaseName = "delivery-reconcile"
@@ -43,7 +42,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	if err != nil {
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
 	}
-	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: testnatsstream.NotificationsStream}, slog.Default())
+	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher}, slog.Default())
 	stream, err := publisher.NotificationStreamInfo(t.Context())
 	if err != nil || stream.Epoch == 0 || stream.Now.IsZero() {
 		t.Fatalf("read the notification stream for the loss fixture: %+v (%v)", stream, err)
@@ -102,8 +101,11 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), signal, server, listener), service, database.Pool,
-			func(time.Time) {}, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		deadline, err := serveUntilStopped(ctx, signal, startServing(t.Context(), signal, server, listener), nil, func(time.Time) {}, shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
+			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		})
 		returned <- stopped{deadline, err, time.Now()}
 	}()
 	shutdown := testwait.Receive(t, "the shutdown to start", ids)

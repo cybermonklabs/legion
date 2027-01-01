@@ -6,17 +6,35 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 const SpendAttributesVariable = "OTEL_RESOURCE_ATTRIBUTES"
 
 const (
-	SpendIssueAttribute = "legion.issue"
-	SpendRoleAttribute  = "legion.role"
-	SpendArmsAttribute  = "legion.arms"
+	SpendIssueAttribute      = "legion.issue"
+	SpendRoleAttribute       = "legion.role"
+	SpendRepositoryAttribute = "legion.repository"
+	SpendArmsAttribute       = "legion.arms"
 )
 
 const SpendAttributeLimit = 255
+
+// SpendTagsHeader is the header in which a model call reports the issue that its spend row books it
+// to. The gateway, LiteLLM, reads its value as a comma-separated list of request tags, unless the
+// call's body holds a root tags list.
+const SpendTagsHeader = "x-litellm-tags"
+
+// SpendTags is the value of SpendTagsHeader for a launch of issue: the tags legion-project and
+// legion-issue, as the Oh My Pi provider block of a Legion pod sends them from LEGION_ISSUE. A value
+// that is not one issue key, such as an empty one, gives "", and the call then reports no issue.
+func SpendTags(issue string) string {
+	if !claim.IsIssueKey(issue) {
+		return ""
+	}
+	return "legion-project:" + claim.ProjectOfKey(issue) + ",legion-issue:" + issue
+}
 
 func SpendArmsValue(variants []Variant) string {
 	var b strings.Builder
@@ -54,6 +72,13 @@ func SpendResourceAttributes(operator string, spec SpawnSpec) string {
 	}
 	if spec.Role != "" {
 		spendMember(&b, SpendRoleAttribute, role)
+	}
+	repository := spec.Repository
+	if !spec.CurrentRepository.IsZero() {
+		repository = spec.CurrentRepository
+	}
+	if !repository.IsZero() {
+		spendMember(&b, SpendRepositoryAttribute, spendEncode(strings.ToLower(repository.String())))
 	}
 	if len(spec.Variants) > 0 {
 		spendMember(&b, SpendArmsAttribute, spendEncode(SpendArmsValue(spec.Variants)))
@@ -100,6 +125,9 @@ func SpendAttributesRefusal(value string) string {
 		}
 		if decodedKey == SpendIssueAttribute || decodedKey == SpendRoleAttribute {
 			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch itself", trimmed, decodedKey)
+		}
+		if decodedKey == SpendRepositoryAttribute {
+			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch that works in a repository", trimmed, decodedKey)
 		}
 		if decodedKey == SpendArmsAttribute {
 			return fmt.Sprintf("its member %q names %s, which the runtime writes into every launch that runs in an experiment's arm", trimmed, decodedKey)

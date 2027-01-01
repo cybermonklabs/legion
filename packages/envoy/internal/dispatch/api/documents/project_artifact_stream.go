@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,6 +32,7 @@ const (
 
 type projectArtifactStream struct {
 	ctx          context.Context
+	deadline     time.Time
 	w            http.ResponseWriter
 	controller   *http.ResponseController
 	line         accesslog.Stream
@@ -50,12 +52,11 @@ func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	stream := projectArtifactStream{
-		ctx: ctx, w: w, controller: http.NewResponseController(w),
+		ctx: ctx, deadline: deadline, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',
 		origins: s.StreamOriginsFor(ctx, w),
 	}
 	stream.artifacts = json.NewEncoder(&stream.artifactJSON)
-	issues.SetListStreamDeadline(stream.controller, stream.line, deadline)
 	stream.body = bufio.NewWriterSize(&stream, projectArtifactBuffer)
 	err := s.readProjectArtifactStream(&stream, query, project, texttrees.Wanted(r))
 	if err == nil {
@@ -84,7 +85,7 @@ func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) readProjectArtifactStream(stream *projectArtifactStream, query, project string, trees bool) error {
 	ctx := stream.ctx
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, core.ReadOneSnapshot)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("open the project artifact snapshot: %w", err)
 	}
@@ -324,8 +325,7 @@ func (stream *projectArtifactStream) Write(body []byte) (int, error) {
 		return 0, err
 	}
 	if !stream.began {
-		stream.w.Header().Set("Content-Type", "application/json")
-		stream.w.WriteHeader(http.StatusOK)
+		issues.BeginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
 	}
 	written, err := stream.w.Write(body)

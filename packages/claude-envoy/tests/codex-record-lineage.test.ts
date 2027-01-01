@@ -309,7 +309,7 @@ const LEFT_BEHIND: Readonly<
 }
 
 test.each(Object.keys(LEFT_BEHIND))(
-  "a card still reaches Codex once its rollout is deleted, but the lost file's row answers nothing, with %s",
+  "each card still reaches Codex once its rollout is deleted, but the lost file's rows answer nothing, with %s",
   async (left) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
@@ -323,11 +323,44 @@ test.each(Object.keys(LEFT_BEHIND))(
 
     const { answers, rows } = await handed(run, run.mail("evt-after", "shown after the deletion"))
     journal.append(...rows)
+    await run.until("the lost file's row to be refused", run.waitsForRecords)
     await span(1_000, "an answer that must not come leaves no later fact to wait for")
     expect(answers()).not.toContain("done")
     expect(run.queuedRuns()).toBe(2)
+
+    run.send(run.mail("evt-next", "sent after a row that nothing confirms"))
+    expect((await run.nextRun()).message).toContain("sent after a row that nothing confirms")
   },
 )
+
+test("a card whose rollout is moved away and back is answered once it is back, the next one goes on meanwhile, and neither shows twice", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const cards = {
+    moved: run.mail("evt-moved", "shown while the rollout is away"),
+    behind: run.mail("evt-behind", "sent while the rollout is away"),
+  }
+  const sessions = join(run.home, "sessions")
+  const away = join(run.root, "sessions-away")
+  const moved = await handed(run, cards.moved)
+  renameSync(sessions, away)
+  journal.append(...moved.rows)
+  await run.until("the moved file's row to be refused", run.waitsForRecords)
+
+  const behind = run.send(cards.behind)
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  expect([...moved.answers(), ...behind.answers()]).not.toContain("done")
+
+  renameSync(away, sessions)
+  await run.until("the moved card's answer", () => moved.answers().includes("done"))
+  await run.until("the next card's answer", () => behind.answers().includes("done"))
+  expect(await run.fates(cards)).toEqual({ moved: "done", behind: "done" })
+  expect(run.queuedRuns()).toBe(2)
+  expect(run.completions()).toHaveLength(2)
+})
 
 const OWN_DAMAGE: Readonly<Record<string, (path: string, whole: Buffer) => void>> = {
   "is missing": (path) => rmSync(path),

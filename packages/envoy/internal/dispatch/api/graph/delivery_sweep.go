@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 
-	"sync"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 
 	"github.com/sjawhar/envoy/poolguard"
@@ -20,15 +20,19 @@ import (
 
 const deliverySweepWorkers = 4
 
-func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait func()) {
-	if len(owed) == 0 || apiMoveCore.SweepStopped(ctx) {
-		return func() {}
+func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait func() error) {
+	if len(owed) == 0 {
+		return func() error { return nil }
+	}
+	if apiMoveCore.SweepStopped(ctx) {
+		return func() error { return core.ErrSweepCutoff }
 	}
 	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
 	workers := min(deliverySweepWorkers, len(owed))
 	pending := make(chan string, workers)
 	ready := make(chan struct{}, workers)
-	var sends sync.WaitGroup
+	var sends duty.Work
+	var taken atomic.Int64
 	for range workers {
 		ready <- struct{}{}
 		sends.Go(func() {
@@ -38,8 +42,12 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 					if err == nil {
 						err = s.ResumeSideQuestion(worker, context.WithoutCancel(worker), definitionID)
 					}
-					if err := core.SweepPassError(ctx, err); err != nil {
-						slog.Error("dispatch: resume an owed side question", "definition", definitionID, "error", err)
+					failure := core.SweepPassError(ctx, err)
+					if failure != nil {
+						slog.Error("dispatch: resume an owed side question", "definition", definitionID, "error", failure)
+					}
+					if err == nil || failure != nil {
+						taken.Add(1)
 					}
 				}
 				ready <- struct{}{}
@@ -63,13 +71,16 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 			pending <- definitionID
 		}
 	})
-	return sends.Wait
+	return func() error {
+		sends.Wait()
+		if taken.Load() < int64(len(owed)) {
+			return core.ErrSweepCutoff
+		}
+		return nil
+	}
 }
 
 func (s *Server) OwedSideQuestions(ctx context.Context) ([]string, error) {
-	if core.SweepStopped(ctx) {
-		return nil, nil
-	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select id::text from definitions
 		where agent_answer is null and `+core.SideQuestionClaimable+`
@@ -96,7 +107,10 @@ func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
 			slog.Info("dispatch: settled side questions whose wait ended or that an answer reached", "definitions", total)
 		}
 	}()
-	for !core.SweepStopped(ctx) {
+	for {
+		if core.SweepStopped(ctx) {
+			return core.ErrSweepCutoff
+		}
 		settled, err := s.Deps.Store.Pool.Exec(ctx, `
 			update definitions set `+core.SettleUnsentSideQuestionSet+`
 			where `+lapsedSideQuestion+` and id in (
@@ -110,8 +124,7 @@ func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
 		}
 		total += settled.RowsAffected()
 		if settled.RowsAffected() < int64(s.SweepBatchSize()) {
-			break
+			return nil
 		}
 	}
-	return nil
 }

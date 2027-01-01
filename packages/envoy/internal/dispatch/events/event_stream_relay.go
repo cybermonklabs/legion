@@ -135,7 +135,7 @@ type EventStreamRelay struct {
 	gapLimit, keptLimit   int
 	counts                readAheadCounts
 
-	relayTestHooks
+	hooks relayTestHooks
 
 	running duty.Work
 
@@ -356,7 +356,7 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			}
 		}
 		gaps.stop()
-		ended := r.beforeRead()
+		ended := r.hooks.beforeRead()
 		started := timers.Now()
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
@@ -371,7 +371,7 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		gaps.schedule(safe, gap)
 		r.measureLag(g, timers.Now(), timers.Now().Sub(started))
 		r.readAhead(ctx, g, checkReset)
-		r.runAfterRead(safe, gap)
+		r.hooks.runAfterRead(safe, gap)
 	}
 }
 
@@ -435,7 +435,7 @@ func gapAbove(horizon *Horizon, safe int64) Gap {
 }
 
 func (r *EventStreamRelay) page(ctx context.Context, after, through int64) (page, stored []model.Event, log string, err error) {
-	defer r.beforePage()()
+	defer r.hooks.beforePage()()
 	page, stored, log, err = r.deps.ReadLog(ctx, after, through, r.deps.PageLimit)
 	if err == nil {
 		err = knownEventLog(log)

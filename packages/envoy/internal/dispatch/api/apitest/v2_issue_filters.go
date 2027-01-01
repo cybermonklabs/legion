@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -31,14 +32,14 @@ type V2IssueListTestPage struct {
 	Offset int                   `json:"offset"`
 }
 
-func DecodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) V2IssueListTestPage {
+func DecodeV2IssueListPage(t testing.TB, resp *httptest.ResponseRecorder) V2IssueListTestPage {
 	t.Helper()
 	page := DecodeBody[V2IssueListTestPage](t, resp)
 	RequireStatedEventIDs(t, resp, len(page.Items))
 	return page
 }
 
-func RequireStatedEventIDs(t *testing.T, resp *httptest.ResponseRecorder, items int) {
+func RequireStatedEventIDs(t testing.TB, resp *httptest.ResponseRecorder, items int) {
 	t.Helper()
 	if stated := bytes.Count(resp.Body.Bytes(), []byte(`"last_event_id":`)); stated != items {
 		t.Fatalf("the page of %d items states last_event_id %d times, want once for each: %s", items, stated, resp.Body.String())
@@ -178,7 +179,7 @@ func OracleMatchesAdvances(filter string, ownOnly bool, own, inherited map[strin
 }
 
 func FetchAllV2IssuePages(
-	t *testing.T,
+	t testing.TB,
 	send func(target string) *httptest.ResponseRecorder,
 	baseTarget string,
 	pageSize int,
@@ -193,9 +194,13 @@ func FetchAllV2IssuePages(
 		if resp.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
 		}
-		p := DecodeV2IssueListPage(t, resp)
+		var p V2IssueListTestPage
+		if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil {
+			t.Fatalf("GET %s: decode %s: %v", target, resp.Body.String(), err)
+		}
+		RequireStatedEventIDs(t, resp, len(p.Items))
 		if p.Total == nil {
-			t.Fatalf("GET %s: total is null, want integer count", target)
+			t.Fatalf("GET %s: total is null, want integer count: %s", target, resp.Body.String())
 		}
 		if wantTotal < 0 {
 			wantTotal = *p.Total
