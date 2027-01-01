@@ -97,7 +97,7 @@ test("a record of a state outside the three does not encode", () => {
 
 function topicsOf(bytes: number): string[] {
   const topics: string[] = [];
-  let left = bytes;
+  let left = bytes - 1;
   for (let i = 0; left > 0; i++) {
     const size = left >= 2 * 258 ? 258 : left > 258 ? left - 129 : left;
     const head = `notifications.t${i}.`;

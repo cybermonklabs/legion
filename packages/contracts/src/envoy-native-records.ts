@@ -586,7 +586,7 @@ function isFollowedSubject(subject: string): boolean {
 }
 
 export function envoyListedTopicsSize(topics: readonly string[]): number {
-  return topics.reduce((size, topic) => size + utf8Bytes(JSON.stringify(topic)) + 1, 0);
+  return utf8Bytes(JSON.stringify(topics));
 }
 
 const LINK = "a digest of 64 lowercase hexadecimal characters";

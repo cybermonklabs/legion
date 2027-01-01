@@ -1125,27 +1125,27 @@
     {
       "name": "none",
       "topics": [],
-      "bytes": 0
+      "bytes": 2
     },
     {
       "name": "one",
       "topics": ["notifications.dispatch.>"],
-      "bytes": 27
+      "bytes": 28
     },
     {
       "name": "two",
       "topics": ["notifications.dispatch.>", "notifications.slack.C1.>"],
-      "bytes": 54
+      "bytes": 55
     },
     {
       "name": "characters that JSON escapes, and none for HTML",
       "topics": ["notifications.a\"b\\c.<&x"],
-      "bytes": 28
+      "bytes": 29
     },
     {
       "name": "a letter of two bytes",
       "topics": ["notifications.é"],
-      "bytes": 19
+      "bytes": 20
     }
   ],
   "transfer_keys": [

@@ -563,9 +563,9 @@ func topicsOf(m *mover, count, length int) []string {
 func upTo(t *testing.T, m *mover, length int) []string {
 	t.Helper()
 	topics := topicsOf(m, native.ListedTopicsMaxBytes/length*2, length)
-	fits, size := 0, 0
-	for fits < len(topics) && size+native.ListedTopicsSize(topics[fits:fits+1]) <= native.ListedTopicsMaxBytes {
-		size += native.ListedTopicsSize(topics[fits : fits+1])
+	fits, size := 0, len("[")
+	for fits < len(topics) && size+native.ListedTopicSize(topics[fits]) <= native.ListedTopicsMaxBytes {
+		size += native.ListedTopicSize(topics[fits])
 		fits++
 	}
 	if fits == len(topics) || size < native.ListedTopicsMaxBytes-length-3 {

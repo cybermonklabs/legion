@@ -157,7 +157,7 @@ func closedWith(topics []string) native.Transfer {
 func topicsOf(size int) []string {
 	const long = 258
 	var topics []string
-	for left := size; left > 0; {
+	for left := size - 1; left > 0; {
 		next := left
 		if left >= 2*long {
 			next = long

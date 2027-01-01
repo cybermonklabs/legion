@@ -174,6 +174,7 @@ func unknown() native.Transfer {
 func topicsOf(size int) []string {
 	const start = "notifications.example."
 	var topics []string
+	size -= len("[")
 	for size > 0 {
 		length := min(size, 400)
 		if left := size - length; left > 0 && left < 100 {

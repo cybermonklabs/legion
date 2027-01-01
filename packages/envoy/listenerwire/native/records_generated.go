@@ -199,8 +199,8 @@ const (
 // PresenceMaxBytes is the encoded maximum of a presence. Generated from ENVOY_PRESENCE_MAX_BYTES.
 const PresenceMaxBytes = 36939
 
-// The encoded maximum of a transfer record, and the most bytes of the topics it lists, which
-// ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.
+// The encoded maximum of a transfer record, and the most bytes of the JSON text of the topics it lists,
+// which ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.
 const (
 	TransferMaxBytes     = 98304
 	ListedTopicsMaxBytes = 64000
