@@ -1310,7 +1310,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		keep.Receipts = daemonSendsAsItself(r, item)
 		receiptProject := ""
-		if item.SourceSession == "" && contracts.IsLegionOutboxKey(request.DedupeKey) && (request.Keep == nil || *request.Keep) {
+		if item.SourceSession == "" && (request.Keep == nil || *request.Keep) {
 			project, _, _ := contracts.CanonicalRole(role)
 			if proved := provedDaemonProject(r); proved == project {
 				receiptProject = proved
