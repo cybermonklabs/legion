@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Identity struct {
@@ -248,29 +250,116 @@ func Reconcile(migrations []Migration, recorded []Recorded) ([]Fix, error) {
 }
 
 func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
+	byVersion := migrationsByVersion(migrations)
+	check := &VersionCheck{Recorded: len(recorded)}
+	for _, row := range recorded {
+		check.judgeRow(byVersion, row)
+	}
+	return check
+}
+
+func migrationsByVersion(migrations []Migration) map[int]*Migration {
 	byVersion := make(map[int]*Migration, len(migrations))
 	for i := range migrations {
 		byVersion[migrations[i].Version] = &migrations[i]
 	}
-	check := &VersionCheck{Recorded: len(recorded)}
-	for _, row := range recorded {
-		migration, ok := byVersion[row.Version]
-		switch {
-		case !ok:
-			check.NoFile = append(check.NoFile, row.Version)
-		case row.Unnamed:
-			check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
-		case row.Identity != migration.Identity() && !slices.Contains(migration.Replaces, row.Identity):
-			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
-		case row.Applied != "" && !migration.acceptsText(row.Applied):
-			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
-		case row.Identity == migration.RecordedIdentity():
-			check.Matching++
-		default:
-			check.Replaced = append(check.Replaced, row)
+	return byVersion
+}
+
+func (check *VersionCheck) judgeRow(byVersion map[int]*Migration, row Recorded) {
+	migration, ok := byVersion[row.Version]
+	switch {
+	case !ok:
+		check.NoFile = append(check.NoFile, row.Version)
+	case row.Unnamed:
+		check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
+	case row.Identity != migration.Identity() && !slices.Contains(migration.Replaces, row.Identity):
+		check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
+	case row.Applied != "" && !migration.acceptsText(row.Applied):
+		check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
+	case row.Identity == migration.RecordedIdentity():
+		check.Matching++
+	default:
+		check.Replaced = append(check.Replaced, row)
+	}
+}
+
+func recheckAll(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Fix, error) {
+	rows, err := q.Query(ctx, "select version, "+strings.Join(IdentityColumnNames, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", table, err)
+	}
+	defer rows.Close()
+	judgeRaw := len(rows.FieldDescriptions()) == 1+len(IdentityColumnNames)
+	for i, field := range rows.FieldDescriptions() {
+		types := rawIdentityTypes
+		if i == 0 {
+			types = rawVersionTypes
+		}
+		judgeRaw = judgeRaw && field.Format == pgx.TextFormatCode && slices.Contains(types, field.DataTypeOID)
+	}
+	byVersion := migrationsByVersion(migrations)
+	check := &VersionCheck{}
+	for rows.Next() {
+		check.Recorded++
+		if raw := rows.RawValues(); judgeRaw && len(raw) == 1+len(IdentityColumnNames) && raw[1] != nil {
+			if version, ok := rawVersion(raw[0]); ok {
+				if migration, ok := byVersion[version]; ok && matchesRecorded(migration, raw[1], raw[2], raw[3]) {
+					check.Matching++
+					continue
+				}
+			}
+		}
+		var version int
+		var name, checksum, applied *string
+		if err := rows.Scan(&version, &name, &checksum, &applied); err != nil {
+			return nil, fmt.Errorf("read %s: %w", table, err)
+		}
+		check.judgeRow(byVersion, recordedRow(version, name, checksum, applied))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", table, err)
+	}
+	rows.Close()
+	if len(check.Refusals) > 0 {
+		return nil, errors.Join(check.Refusals...)
+	}
+	return check.Backfills, writeFixes(ctx, q, table, check.Backfills)
+}
+
+var (
+	rawVersionTypes  = []uint32{pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID}
+	rawIdentityTypes = []uint32{pgtype.TextOID, pgtype.VarcharOID}
+)
+
+func rawVersion(raw []byte) (int, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	version := 0
+	for _, c := range raw {
+		if c < '0' || c > '9' || version > (math.MaxInt-int(c-'0'))/10 {
+			return 0, false
+		}
+		version = version*10 + int(c-'0')
+	}
+	return version, true
+}
+
+func matchesRecorded(migration *Migration, name, checksum, applied []byte) bool {
+	recorded := migration.RecordedIdentity()
+	if string(name) != recorded.Name || string(checksum) != recorded.Checksum {
+		return false
+	}
+	if len(applied) == 0 || string(applied) == migration.Checksum {
+		return true
+	}
+	for _, replaced := range migration.Replaces {
+		if string(applied) == replaced.Checksum {
+			return true
 		}
 	}
-	return check
+	return false
 }
 
 type Refusal struct {
@@ -388,11 +477,7 @@ func RecheckRecorded(ctx context.Context, q versionTable, table string, migratio
 	var name, checksum, text *string
 	err = q.QueryRow(ctx, "select name, checksum, applied_checksum from "+pgx.Identifier{table}.Sanitize()+" where version = $1::bigint", pgx.QueryExecModeExec, migration.Version).Scan(&name, &checksum, &text)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var recorded []Recorded
-		if recorded, err = readRecorded(ctx, q, table, IdentityColumnNames); err != nil {
-			return false, nil, err
-		}
-		fixes, err = reconcileRows(ctx, q, table, migrations, recorded)
+		fixes, err = recheckAll(ctx, q, table, migrations)
 		return false, fixes, err
 	}
 	if err != nil {

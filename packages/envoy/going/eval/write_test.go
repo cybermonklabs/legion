@@ -444,11 +444,11 @@ func reopen(ctx context.Context, database *store.Store, service *docs.Service, k
 	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null where key = $1`, key); err != nil {
 		return err
 	}
-	if err := service.MarkReopenOwedAskDocuments(joined, key, nil); err != nil {
-		return err
-	}
 	versions, err := service.ClosedIssueVersions(joined, key)
 	if err != nil {
+		return err
+	}
+	if err := service.MarkReopenOwedAskDocuments(joined, key, nil); err != nil {
 		return err
 	}
 	if err := service.FollowClosedIssueVersions(joined, key, versions); err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,6 +76,16 @@ func codexFixtureRoot(t *testing.T) (root string, write func(name, body string, 
 		}
 		return path
 	}
+}
+
+func codexFixtureQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+const codexFixtureNoProjectDocs = "--config project_doc_max_bytes=0"
+
+func codexWithoutProjectDocs(write func(name, body string, mode os.FileMode) string, binary string) string {
+	return write("launch-codex", "#!/bin/sh\nexec "+codexFixtureQuote(binary)+" "+codexFixtureNoProjectDocs+" \"$@\"\n", 0o700)
 }
 
 func startCodexFixtureWorker(t *testing.T, ctx context.Context, worker *exec.Cmd) *nativeBridgeRig {

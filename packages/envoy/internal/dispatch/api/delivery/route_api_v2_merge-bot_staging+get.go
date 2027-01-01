@@ -20,6 +20,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:          core.RouteShape{Status: http.StatusOK, Response: mergeBotStagingsV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
 		Refusals: append(slices.Clone(mergeBotDayRefusals),
 			apicode.Refusal{Condition: apicode.LegionPublisherReadOutsideItsReceipts, Code: apicode.ReadOnlyToken}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

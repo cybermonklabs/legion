@@ -79,14 +79,10 @@ type rootHistory struct {
 	unlistedWithoutALink  bool
 	closeUnreadWhereBound bool
 	endsBound             string
-	placeHeldWithALink    bool
-	readsAnotherEnd       map[string]rootEnd
+	placeHeld             bool
 }
 
 func (h rootHistory) endsIn(order string) string {
-	if end, ok := h.readsAnotherEnd[order]; ok {
-		return end.Ends
-	}
 	if h.endsUndelivered != "" && (order == "only by listings" || order == "by a listing after each step") {
 		return h.endsUndelivered
 	}
@@ -94,9 +90,6 @@ func (h rootHistory) endsIn(order string) string {
 }
 
 func (h rootHistory) keptIn(order string) int {
-	if end, ok := h.readsAnotherEnd[order]; ok {
-		return end.Kept
-	}
 	if h.failureReadOnReopen && order == "by a listing after each step" {
 		return h.kept - 1
 	}
@@ -147,7 +140,7 @@ var rootHistories = []rootHistory{
 	{name: "close, a person's in_progress, edit", steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot}},
 	{name: "known close, a person's in_progress, edit, park, todo", known: 1, steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot, parkRoot, todoRoot}, ends: "runs"},
 	{name: "label removed, edit, label and todo", steps: []rootStep{{unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
-	{name: "park, todo, label removed, edit, label", steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}}, ends: "stopped", placeHeldWithALink: true},
+	{name: "park, todo, label removed, edit, label", steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}}, ends: "stopped", placeHeld: true},
 	{name: "park, todo, label removed, edit, label, park, todo",
 		steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
 	{name: "close, a session's in_progress, edit, todo", steps: []rootStep{verifiedClose, begunBySome, editRoot, todoRoot}, ends: "runs"},
@@ -176,7 +169,7 @@ var rootHistories = []rootHistory{
 	{name: "close, todo, a session's in_progress, edit", steps: []rootStep{verifiedClose, todoRoot, begunBySome, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, todoRoot, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, a session's todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, sessionTodo, editRoot}, ends: "runs"},
-	{name: "known park and todo, park, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, todoRoot, editRoot}, ends: "runs", readsAnotherEnd: map[string]rootEnd{"late, after a restart": {Ends: "between"}}},
+	{name: "known park and todo, park, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, todoRoot, editRoot}, ends: "runs"},
 	{name: "close, a session's todo, edit", steps: []rootStep{verifiedClose, sessionTodo, editRoot}, ends: "stopped", closeUnreadWhereBound: true},
 	{name: "a person's close, a session's todo, edit", steps: []rootStep{otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "edit, an asked todo, park", steps: []rootStep{editRoot, askedTodo, parkRoot}, ends: "stopped"},
@@ -184,12 +177,20 @@ var rootHistories = []rootHistory{
 	{name: "a stop from above, edit", steps: []rootStep{stopFromAbove, editRoot}, ends: "stopped", endsUndelivered: "runs"},
 	{name: "a stop from above, todo, edit", steps: []rootStep{stopFromAbove, todoRoot, editRoot}, ends: "runs"},
 	{name: "a stop from above, todo, park, edit", steps: []rootStep{stopFromAbove, todoRoot, parkRoot, editRoot}, ends: "stopped"},
-	{name: "a stop from above, todo, label removed, edit, label", steps: []rootStep{stopFromAbove, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped", placeHeldWithALink: true},
+	{name: "a stop from above, todo, label removed, edit, label", steps: []rootStep{stopFromAbove, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped", placeHeld: true},
 	{name: "a stop from above, todo, park, edit, a session's todo", steps: []rootStep{stopFromAbove, todoRoot, parkRoot, editRoot, sessionTodo}, ends: "stopped"},
 	{name: "park, todo, a stop from above, edit", steps: []rootStep{parkRoot, todoRoot, stopFromAbove, editRoot}, ends: "stopped"},
 	{name: "park, a stop from above, todo, edit", steps: []rootStep{parkRoot, stopFromAbove, todoRoot, editRoot}, ends: "runs"},
 	{name: "close, an asked todo, a person's close, a session's todo, edit", steps: []rootStep{verifiedClose, askedTodo, otherClose, sessionTodo, editRoot}, ends: "runs"},
-	{name: "close, failed check, a person's close, edit, todo", steps: []rootStep{verifiedClose, failedCheck, askedTodo, otherClose, editRoot, todoRoot}, ends: "runs", kept: 1, readsAnotherEnd: map[string]rootEnd{"late, the newest first": {Ends: "runs"}}},
+	{name: "close, failed check, a person's close, edit, todo", steps: []rootStep{verifiedClose, failedCheck, askedTodo, otherClose, editRoot, todoRoot}, ends: "runs", kept: 1},
+	{name: "a known person's close, todo, label removed, edit, label", known: 1, steps: []rootStep{otherClose, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped"},
+	{name: "a known person's close, todo, a stop from above, edit", known: 1, steps: []rootStep{otherClose, todoRoot, stopFromAbove, editRoot}, ends: "stopped"},
+	{name: "a known person's park, todo, close, edit, a session's in_progress", known: 1, steps: []rootStep{parkRoot, todoRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "known park and todo, a person's close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "known park and todo, close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, verifiedClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "a known person's close, a stop from above, edit, todo", known: 1, steps: []rootStep{otherClose, stopFromAbove, editRoot, todoRoot}, ends: "runs"},
+	{name: "known park and todo, park, a person's close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "known park and todo, a person's close, a stop from above, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, stopFromAbove, editRoot, begunBySome}, ends: "stopped"},
 	{name: "a person's close, todo, a session's in_progress, edit", steps: []rootStep{otherClose, todoRoot, begunBySome, editRoot}, ends: "runs"},
 	{name: "park, close, label removed, an asked todo, edit, label", steps: []rootStep{parkRoot, verifiedClose, unlabelled, askedTodo, editRoot, relabelled}, ends: "stopped", endsBound: "runs"},
 	{name: "a stop from above, an asked todo, a stop from above, a person's close, edit", steps: []rootStep{stopFromAbove, askedTodo, stopFromAbove, otherClose, editRoot}, ends: "stopped"},
@@ -426,17 +427,37 @@ func (h *historyRig) list(boot bool) {
 	if err := h.w.reconcileTaskAdmission(h.t.Context(), rows, boot); err != nil {
 		h.broken = append(h.broken, fmt.Sprintf("listing: %v", err))
 	}
+	if boot {
+		h.catchUp()
+	}
 	h.settle()
+}
+
+func (h *historyRig) catchUp() {
+	h.t.Helper()
+	err := h.w.catchUpAwaiting(h.t.Context())
+	if dispatch.Unreachable(err) {
+		err = h.w.catchUpAwaiting(h.t.Context())
+	}
+	if err != nil {
+		h.broken = append(h.broken, fmt.Sprintf("catch-up: %v", err))
+	}
 }
 
 func (h *historyRig) restart() {
 	h.t.Helper()
-	queue, err := newTaskIssueQueue(h.w, h.served, h.wakeForAdmission)
+	h.restartOn(h.served)
+}
+
+func (h *historyRig) restartOn(client dispatch.TaskIssueClient) {
+	h.t.Helper()
+	queue, err := newTaskIssueQueue(h.w, client, h.wakeForAdmission)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	queue.life, queue.lifecycleHandlers = h.w.life, h.w.handlers
 	h.w.taskIssues, h.queue = queue, queue
+	h.w.caughtUp = nil
 	h.list(true)
 	if h.labeled && (h.status == "todo" || h.status == "in_progress") {
 		h.deliver(intake.IssueHint{Issue: xpRoot, Revision: h.board.revision(xpRoot), Reload: true})
@@ -463,6 +484,17 @@ type rootEnd struct {
 }
 
 func (h *historyRig) end() rootEnd {
+	h.t.Helper()
+	end := h.readEnd()
+	if end.Ends == "runs" && end.Start != firstRun && end.Start != "starts" {
+		h.settle()
+		h.admit()
+		end = h.readEnd()
+	}
+	return end
+}
+
+func (h *historyRig) readEnd() rootEnd {
 	h.t.Helper()
 	got := h.issue()
 	end := rootEnd{Tree: got.Tree, Phase: string(got.Phase), Status: got.Status, DispatchStatus: got.DispatchStatus, StoppedBy: got.StoppedBy,

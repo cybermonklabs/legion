@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,10 +95,11 @@ func TestARemovalInLineBehindAnotherProcessEndsAtItsTransactionBound(t *testing.
 	issue := apitest.TitleIssue(t, handler, "A document removed while another process holds its issue")
 	document := apitest.EmptyDocument(t, handler, issue.Key, "Removal notes")
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, database), issue.Key)
+	remove := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice", "removal")
+	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice")
-	}()
+	go func() { answered <- remove() }()
 	storetest.WaitForLockWaiters(t, hold.Tx, 1)
 	refused := testwait.Receive(t, "the removal to answer at its transaction bound while another process holds its issue", answered)
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
@@ -109,7 +109,12 @@ func TestARemovalInLineBehindAnotherProcessEndsAtItsTransactionBound(t *testing.
 	if !documentRowStands(t, context.Background(), database, document.ID) {
 		t.Errorf("the removal refused with %d left the document's row gone, want it standing", refused.Code)
 	}
-	apitest.RemovedDocument(t, handler, document.ID)
+	if again := remove(); again.Code != http.StatusNoContent || apitest.Replayed(again) {
+		t.Errorf("the refused removal sent again under its key answered %d %s, want it to run again and remove the document", again.Code, again.Body)
+	}
+	if documentRowStands(t, context.Background(), database, document.ID) {
+		t.Error("the removal sent again left the document's row standing, want it gone")
+	}
 }
 
 type parkedRoomClose struct {
@@ -186,7 +191,7 @@ func requireRemovalLockTimeoutRefusal(t *testing.T, events []apitest.StatementTr
 		case event.Sql == deleteArtifact:
 			state := store.ReadSQLState(event.Err)
 			if !bounded || !(errors.Is(event.Err, context.DeadlineExceeded) ||
-				state.Is(sqlstate.TransactionTimeout) || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
+				state.Is(store.TransactionTimeout) || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
 				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.Err)
 			}
 			refusals++

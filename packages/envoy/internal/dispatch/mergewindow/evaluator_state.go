@@ -318,10 +318,12 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) {
 	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
-	_, err := j.exec(ctx, e.Pool, `with receipt as (
-		update merge_window_post_attempts set received_run_id=$2, observe_after=null
-		where id=$1 and unresolved/*check*/ returning repo,head_sha)
-		select pg_notify($3, repo || '/' || head_sha) from receipt`, attempt, id, j.channel())
+	statement := `update merge_window_post_attempts set received_run_id=$2, observe_after=null
+		where id=$1 and unresolved/*check*/`
+	if !j.named() {
+		statement += ` returning pg_notify('` + MergeWindowChannel + `', '')`
+	}
+	_, err := j.exec(ctx, e.Pool, statement, attempt, id)
 	if err != nil {
 		e.log().Error(j.logPrefix+" record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
@@ -342,7 +344,7 @@ func (b *publicationReadBudget) take() error {
 	return nil
 }
 
-func (j publicationJournal) observePublications(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
+func (j publicationJournal) observePublications(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, owner, name string, held func() string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
 			when received_run_id=0 and success_held_until>$3 then success_held_until
@@ -405,6 +407,10 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 	if len(pending) == 0 {
 		return unread, len(unread) == 0
 	}
+	token := held()
+	if token == "" {
+		return unread, false
+	}
 	readCtx, cancel := e.clock().WithTimeout(ctx, max(0, now.Add(askTimeout).Sub(e.clock().Now())))
 	defer cancel()
 	appBefore := reads.remaining
@@ -420,7 +426,12 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 	}
 	appAttempted := reads.remaining < appBefore
 	all := true
-	for _, o := range pending {
+	for k, o := range pending {
+		if k > 0 {
+			if token = held(); token == "" {
+				return unread, false
+			}
+		}
 		head := o.head
 		var observation publicationObservation
 		readErr := appErr

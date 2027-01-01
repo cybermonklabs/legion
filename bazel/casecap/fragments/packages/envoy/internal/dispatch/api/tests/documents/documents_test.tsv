@@ -83,7 +83,6 @@
 ["TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked"]	300
 ["TestALaterBlockKeepsTheUFEFFItOpensWith"]	300
 ["TestALensOnADeletedDocumentStaysLive"]	300
-["TestALensTriggeredByAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestALinkInAListItemStartsAtTheItemsParagraph"]	300
 ["TestALongNamedDocumentIsReadByItsOwnReference"]	300
 ["TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock"]	300
@@ -111,7 +110,6 @@
 ["TestAPinnedReferenceToADeletedBlockSaysItWasRemoved"]	300
 ["TestAPinnedReferenceWhoseTextReturnedIsUnchanged"]	300
 ["TestAPointerAndAProseCitationOfOneTargetAreTwoEdges"]	300
-["TestAPointersFromAtAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestAProjectFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFileStore"]	300
 ["TestAQuoteMatchesABrowsersNulAsEveryReadServesIt"]	300
 ["TestAReadAtACutGivesTheDocumentAsItStood"]	300
@@ -147,7 +145,6 @@
 ["TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames"]	300
 ["TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes"]	300
 ["TestARewordlessHandBackKeepsTheQuestionsRevision"]	300
-["TestARiskUnderAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestARowStillHoldingItsBytesIsServedFromTheRow"]	300
 ["TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved"]	300
 ["TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRetired"]	300
@@ -190,7 +187,6 @@
 ["TestAVersionsDisplayTreeIsStoredOnItsFirstRead"]	300
 ["TestAWordOnlyAnOldVersionHoldsFindsNothing"]	300
 ["TestAWriteNamingABlockIDPastTheBoundIsWritten"]	300
-["TestAWriteNamingEachBlockIDOnceIsStoredAsBefore"]	300
 ["TestAWriteOnABlockTheOwedVersionDroppedIsRefused"]	300
 ["TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused"]	300
 ["TestAWriteRepeatingAHeldBlockIDIsRefused"]	300
@@ -337,7 +333,6 @@
 ["TestDocumentEditReadBackOfABatchThatChangedNothingIsEmpty"]	300
 ["TestDocumentEditReadBackOfAGrownBlockSaysWhatItDoesNotShow"]	300
 ["TestDocumentEditReadBackPastItsBoundCountsTheRemovedBlocksApart"]	300
-["TestDocumentEditReadBackStopsAtItsBound"]	300
 ["TestDocumentEditReadBackUnderABlockPreconditionIsTheSame"]	300
 ["TestDocumentEditReturnsTheTokenItProduced"]	300
 ["TestDocumentEditsAddressBlocksByID"]	300
@@ -376,7 +371,6 @@
 ["TestEveryApprovalShapeAnswersTheVersionItsApprovalCarries"]	300
 ["TestEveryAskCreateStoresItsNode"]	300
 ["TestEveryBlockIsPartOfItsDocument"]	300
-["TestEveryDocumentArmAnswersWhatMainsStatementDoes"]	300
 ["TestEveryMessageCreateStoresItsNode"]	300
 ["TestEveryMessageWriteIndexesItsBlocks"]	300
 ["TestEveryObjectNodeWriterTakesTheStoreLockOrder"]	300
@@ -442,7 +436,6 @@
 ["TestRemovedNameTakesANewUpload"]	300
 ["TestRemovingADocumentTakesEveryLensOnItGone"]	300
 ["TestRepairingUploadNamingABaseIsRefused"]	300
-["TestRepairingUploadNeedsNoToken"]	300
 ["TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall"]	300
 ["TestReplyMayNotCarryAnAnchor"]	300
 ["TestRestoreAnswersRestoreNotAvailable"]	300
@@ -479,7 +472,6 @@
 ["TestTheChangeSetEitherNamesWhatChangedOrReportsNoChange"]	300
 ["TestTheChangeSetNamesACheckWhoseRunOrWordsChanged"]	300
 ["TestTheChangeSetNamesAReorderBesideAnAddedSection"]	300
-["TestTheChangeSetNamesASectionLiftedToTheTopAsTheOnlyOneMoved"]	300
 ["TestTheChangeSetNamesAnAddedAndARemovedRequirement"]	300
 ["TestTheChangeSetNamesEachRunOutsideTheSectionsWhereItStands"]	300
 ["TestTheChangeSetRefusesFromNotBelowTo"]	300
@@ -495,10 +487,8 @@
 ["TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone"]	300
 ["TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock"]	300
 ["TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit"]	300
-["TestTheFindingRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent"]	300
 ["TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
-["TestTheLensRouteInvokesOnAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
 ["TestTheMeaningDocumentArmAnswersMainsRowsAndDates"]	300
 ["TestTheOrphanSweepTakesEveryLensOnItsDocumentGone"]	300
@@ -527,10 +517,7 @@
 ["TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints"]	300
 ["TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMoment"]	300
 ["TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview"]	300
-["TestTheRiskRouteReadsAnOwedSpecsDecisionAndRefusesItsCheck"]	300
-["TestTheRowsTheTriggersKeepAnswerWhatMainsStatementDoes"]	300
 ["TestTheSearchArmsLeaveOutADeletedDocument"]	300
-["TestTheSettleSettlesAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheStoredVersionHookIsMountedOnlyUnderTestHooks"]	300
 ["TestTheSuggestionSweepMakesNoStatementWithNoEvents"]	300
@@ -549,7 +536,6 @@
 ["TestUploadArtifactJSONCreatesNextVersion"]	300
 ["TestUploadArtifactJSONIgnoresAMemberItDoesNotDeclare"]	300
 ["TestUploadArtifactJSONRejectsBlankContent"]	300
-["TestUploadArtifactJSONRejectsOversizedContent"]	300
 ["TestUploadArtifactJSONReturnsCanonicalMarkdown"]	300
 ["TestUploadArtifactMultipartTrimsNameBeforeMIMEInference"]	300
 ["TestUploadArtifactRejectsFileAndContent"]	300

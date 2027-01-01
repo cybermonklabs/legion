@@ -51,6 +51,14 @@ func HandleAgentMessage(machineID string, interest *store.Interest, readErr erro
 // cannot read them cannot tell a message that the session took before it stopped, so it leaves the
 // message to the others. readsConsumers answers whether machineID reads them, and is asked only
 // where the row names another listener and no record was found.
+//
+// While the record stands, the send route reports no wake, and only the listener that the interest
+// row names holds a message for the session's consumer. So where that listener is an edge listener,
+// which holds none, a message that arrives while the record stands and that the consumer never takes
+// wakes nobody. Where that listener is down, such a message wakes nobody until the listener runs
+// again: its durable keeps the message, and the listener decides it then. Each listener that decides
+// the messages of sessions with no record waits on those of sessions that stopped behind another
+// listener too, so they take slots of its 64 (unplaceableDeferralCap in cmd/listener).
 func LeavesAgentMessage(machineID string, interest *store.Interest, recorded bool, readsConsumers func() bool) bool {
 	if interest == nil {
 		return false

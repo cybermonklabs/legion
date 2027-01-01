@@ -3,18 +3,23 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// relayExpiry is what a relay's record keeps for the expiry judgement since the relay last started. front outlives a
-// start: the judgement of the start whose first frame carried it can still go on.
+// relayExpiry is what a relay's record keeps for the expiry judgement since the relay last started. front, reported and
+// unshown outlive a start. The judgement of the start whose first frame carried front can still go on, and so can the
+// answer of a registration from before the start that made reported. unshown is the last delivery of each message that
+// was withheld from the session: a start that puts messages back in the stream's order goes on with what the pull before
+// it withheld.
 type relayExpiry struct {
 	streamID  string
 	progress  *session.ExpiryProgress
@@ -22,7 +27,9 @@ type relayExpiry struct {
 	taken     bool
 	pull      *bus.SessionPull
 	answered  session.ExpiryCandidate
+	unshown   map[uint64]session.ExpiryDelivery
 	front     frontFrame
+	reported  frontReport
 }
 
 // frontFrame is the front gap that a frame carried, and whether the session has answered a message since.
@@ -31,11 +38,20 @@ type frontFrame struct {
 	answered bool
 }
 
+type frontReport struct {
+	key session.ExpiryKey
+	at  uint64
+}
+
 func (record *relayRecord) startExpiryLocked(start bus.SessionConsumerStart, now time.Time) {
-	record.expiry = relayExpiry{
-		streamID: start.StreamID, startedAt: now, front: record.expiry.front,
+	next := relayExpiry{
+		streamID: start.StreamID, startedAt: now, front: record.expiry.front, reported: record.expiry.reported,
 		progress: session.StartExpiryProgress(start.ExpiryPosition(), start.PriorCreated, record.expiry.progress),
 	}
+	if record.expiry.streamID == start.StreamID {
+		next.unshown = record.expiry.unshown
+	}
+	record.expiry = next
 }
 
 func (m *sessionRelays) expiryPulls(run *relayRun, pull *bus.SessionPull) {
@@ -77,12 +93,48 @@ func (m *sessionRelays) frontAnswered(sessionID string, key session.ExpiryKey) b
 	return false
 }
 
-func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string) {
+func (m *sessionRelays) frontReported(run *relayRun, key session.ExpiryKey, at uint64) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.relay != nil {
+		run.relay.expiry.reported = frontReport{key: key, at: at}
+	}
+}
+
+func (m *sessionRelays) frontsReportedAfter(sessionID string, heard uint64) []session.ExpiryKey {
+	if heard == 0 {
+		return nil
+	}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	var reported []session.ExpiryKey
+	for record := range m.records {
+		if record.sessionID == sessionID && record.expiry.reported.at > heard {
+			reported = append(reported, record.expiry.reported.key)
+		}
+	}
+	return reported
+}
+
+// shownMail is a message that a relay is about to show, as one whose loss the session is told of. Its Shown names this
+// delivery where the message can have been handed out before. due says that the session's record has to hold that mark
+// before the message is shown.
+type shownMail struct {
+	session.ExpiryCandidate
+	due bool
+}
+
+// takeExpiry notes that the relay has taken msg, which again says can have been handed out before. A late word about
+// that delivery can end the consumer's wait for the message, so it is due a mark. A message that waited here already is
+// not: this relay knows its earlier deliveries. One that this relay withheld is, since that word ended its wait, and so
+// is one that it showed without its mark. An earlier consumer can also have handed out mail from before this one was
+// made, which is for oweShown to judge.
+func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string, again bool) shownMail {
 	if unchecked := checked.Refusal(); unchecked != "" {
 		refusal = unchecked
 	}
 	if m.cfg.known == nil {
-		return
+		return shownMail{}
 	}
 	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
 		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
@@ -92,68 +144,191 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 		stored.Data = checked.Data()
 		message = m.expiryCandidate(run.sessionID, streamID, stored, checked)
 		untold = expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load())) ||
-			m.receiptStands(run, streamID, m.expiryReceiptSubject(checked), stored.Sequence)
+			m.receiptStands(run, streamID, m.expiryReceipt(checked, stored.Sequence))
 	}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record := run.relay
 	if record == nil || record.ended || record.expiry.streamID != streamID {
+		return shownMail{}
+	}
+	progress := record.expiry.progress
+	_, withheld := record.expiry.unshown[msg.StreamSeq]
+	marks := !progress.Waits(msg.StreamSeq) && (again || withheld)
+	delete(record.expiry.unshown, msg.StreamSeq)
+	record.expiry.taken = true
+	progress.Take(message, msg.ConsumerSeq)
+	if untold {
+		progress.Answer(msg.StreamSeq)
+		return shownMail{}
+	}
+	if marks || progress.Mark(msg.StreamSeq) == session.ExpiryMarkLate {
+		progress.SetMark(msg.StreamSeq, session.ExpiryMarkDue)
+	}
+	delivery, mark := progress.Delivery(msg.ConsumerSeq), progress.Mark(msg.StreamSeq)
+	due := mark == session.ExpiryMarkDue
+	if due || mark == session.ExpiryMarkNone && !msg.StoredAt.After(delivery.Created) {
+		message.Shown = &delivery
+	}
+	return shownMail{ExpiryCandidate: message, due: due}
+}
+
+func (m *sessionRelays) expiryMarked(run *relayRun, streamID string, mail []shownMail, mark session.ExpiryMark) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.relay == nil || run.relay.expiry.streamID != streamID {
 		return
 	}
-	record.expiry.taken = true
-	record.expiry.progress.Take(message, msg.ConsumerSeq)
-	if untold {
-		record.expiry.progress.Answer(msg.StreamSeq)
+	for _, shown := range mail {
+		if shown.Shown != nil {
+			run.relay.expiry.progress.SetMark(shown.Sequence, mark)
+		}
 	}
 }
 
-func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey) {
+func (m *sessionRelays) lateMarkWrittenLocked(sessionID string, key session.ExpiryKey) {
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		if record.expiry.progress.Mark(key.Sequence) == session.ExpiryMarkLate {
+			record.expiry.progress.SetMark(key.Sequence, session.ExpiryMarkWritten)
+		}
+	}
+}
+
+// handedOutBefore reports whether the message under key, stored at storedAt, can have been handed out before its last
+// delivery here. It can have been where no relay runs here to tell.
+func (m *sessionRelays) handedOutBefore(sessionID string, key session.ExpiryKey, storedAt time.Time) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
-		record.expiry.progress.Answer(key.Sequence)
+		return record.expiry.progress.HandedOutBefore(key.Sequence, storedAt)
+	}
+	return true
+}
+
+// expiryWithheld notes that the listener does not show the session the message that its relay took as the consumer's
+// delivery with number, and returns that delivery. It notes nothing where the relay has taken the message again since.
+func (m *sessionRelays) expiryWithheld(sessionID string, key session.ExpiryKey, number uint64) (delivery session.ExpiryDelivery, last bool) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		delivery = record.expiry.progress.Delivery(number)
+		return delivery, m.unshownLocked(record, key, delivery)
+	}
+	return session.ExpiryDelivery{}, true
+}
+
+func (m *sessionRelays) unshownLocked(record *relayRecord, key session.ExpiryKey, delivery session.ExpiryDelivery) (last bool) {
+	if record.expiry.progress.TakenAfter(key.Sequence, delivery) {
+		return false
+	}
+	if record.expiry.unshown == nil {
+		record.expiry.unshown = map[uint64]session.ExpiryDelivery{}
+	}
+	if m.doneRangesBound == 0 || len(record.expiry.unshown) < m.doneRangesBound {
+		record.expiry.unshown[key.Sequence] = delivery
+	}
+	record.expiry.letGo(key)
+	return true
+}
+
+func (e *relayExpiry) letGo(key session.ExpiryKey) {
+	if message, waited := e.progress.Answer(key.Sequence); waited {
+		e.answered = message
+	}
+}
+
+// heldRecord is sessionID's record, empty where the store holds none, and whether the store says so. A store whose bucket
+// is missing says nothing. Lookup answers for it that there is no record, and an answer that a record still owes would
+// then be let go.
+func (m *sessionRelays) heldRecord(sessionID string) (record session.KnownSession, says bool) {
+	if m.cfg.known == nil {
+		return session.KnownSession{}, true
+	}
+	if !m.cfg.known.Opened() {
+		return session.KnownSession{}, false
+	}
+	record, _, err := m.cfg.known.Lookup(sessionID)
+	return record, err == nil
+}
+
+// dropPassedLocked lets go of what record holds of the stream through floor. The consumer's position settles that mail,
+// but it says nothing of a message that has left the stream. So a taken one stays while the session's record owes it.
+func (m *sessionRelays) dropPassedLocked(record *relayRecord, streamID string, floor uint64) {
+	done := record.done[streamID]
+	done.all.dropThrough(floor)
+	done.answered.dropThrough(floor)
+	done.withheld.dropThrough(floor)
+	known, says := m.heldRecord(record.sessionID)
+	if !says {
+		return
+	}
+	var owed []uint64
+	for message := range known.Expiry.EachOwed() {
+		if message.StreamID == streamID && message.Sequence <= floor && done.taken.contains(message.Sequence) {
+			owed = append(owed, message.Sequence)
+		}
+	}
+	done.taken.dropThrough(floor)
+	for _, sequence := range owed {
+		done.taken.add(sequence)
+	}
+	if record.expiry.streamID == streamID {
+		maps.DeleteFunc(record.expiry.unshown, func(sequence uint64, _ session.ExpiryDelivery) bool {
+			return sequence <= floor && !slices.Contains(owed, sequence)
+		})
 	}
 }
 
 // leaveAnswersLocked keeps what the session has answered beyond what record holds of it, for as long as the session's
 // record owes the message: the write that takes it off there can fail. A store that cannot serve does not say what that
-// record owes, so until it does every answer is kept.
+// record owes, so until it does every answer is kept, within the bound.
 func (m *sessionRelays) leaveAnswersLocked(record *relayRecord) {
-	if m.cfg.known != nil && !m.cfg.known.Opened() {
+	left := m.leftAnswers[record.sessionID]
+	known, says := m.heldRecord(record.sessionID)
+	if !says {
 		for streamID, done := range record.done {
-			for _, span := range done.answered {
-				for sequence := span.first; sequence <= span.last; sequence++ {
-					m.leaveAnswerLocked(record.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: sequence}, m.doneRangesBound)
-				}
+			for _, answered := range done.answered {
+				m.leaveAnswerLocked(record.sessionID, streamID, answered, m.doneRangesBound)
 			}
 		}
 		return
 	}
-	left := m.leftAnswers[record.sessionID]
 	delete(m.leftAnswers, record.sessionID)
-	known, _ := m.cfg.known.Get(record.sessionID)
-	if known.Expiry == nil {
-		return
-	}
-	for _, owed := range known.Expiry.Owed {
-		key := owed.Key()
-		done := record.done[key.StreamID]
-		if done != nil && done.answered.contains(key.Sequence) || left[key.StreamID].contains(key.Sequence) {
-			m.leaveAnswerLocked(record.sessionID, key, 0)
+	for owed := range known.Expiry.EachOwed() {
+		done := record.done[owed.StreamID]
+		if done != nil && done.answered.contains(owed.Sequence) || left[owed.StreamID].contains(owed.Sequence) {
+			m.leaveAnswerLocked(record.sessionID, owed.StreamID, seqRange{first: owed.Sequence, last: owed.Sequence}, 0)
 		}
 	}
 }
 
-func (m *sessionRelays) leaveAnswerLocked(sessionID string, key session.ExpiryKey, bound int) {
+func (m *sessionRelays) leaveAnswerLocked(sessionID, streamID string, answered seqRange, bound int) {
 	if m.leftAnswers == nil {
 		m.leftAnswers = map[string]map[string]seqRanges{}
 	}
 	if m.leftAnswers[sessionID] == nil {
 		m.leftAnswers[sessionID] = map[string]seqRanges{}
 	}
-	left := m.leftAnswers[sessionID][key.StreamID]
-	left.addWithin(key.Sequence, bound)
-	m.leftAnswers[sessionID][key.StreamID] = left
+	left := m.leftAnswers[sessionID][streamID]
+	left.join(answered, bound)
+	m.leftAnswers[sessionID][streamID] = left
+}
+
+// pruneLeftAnswers lets go of the answers of each session that has no relay here any more, except those that its record
+// still owes. An answer that comes after its relay's end is kept before the record can say whether it is owed: a
+// judgement that did not know of it can still be on its way to the record.
+func (m *sessionRelays) pruneLeftAnswers() {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	relayed := map[string]bool{}
+	for record := range m.records {
+		relayed[record.sessionID] = true
+	}
+	for _, sessionID := range slices.Collect(maps.Keys(m.leftAnswers)) {
+		if !relayed[sessionID] {
+			m.leaveAnswersLocked(&relayRecord{sessionID: sessionID})
+		}
+	}
 }
 
 // takenElsewhere notes a message that the listener acknowledged with nothing left to show for it: it went to its role's
@@ -176,6 +351,7 @@ func (m *sessionRelays) forgetWithheld(run *relayRun) {
 	for _, done := range run.relay.done {
 		done.withheld, done.taken = nil, nil
 	}
+	run.relay.expiry.unshown = nil
 }
 
 func (m *sessionRelays) repeatAnswered(sessionID string, key session.ExpiryKey) {
@@ -184,15 +360,21 @@ func (m *sessionRelays) repeatAnswered(sessionID string, key session.ExpiryKey) 
 	m.answeredLocked(sessionID, key, slices.Collect(m.expiryRecordsLocked(sessionID, key.StreamID))...)
 }
 
-func (m *sessionRelays) expiryWaits(sessionID string, key session.ExpiryKey) bool {
+// expiryWaits reports whether the message under key waits for its answer in a relay of sessionID here, or in one of
+// relays.
+func (m *sessionRelays) expiryWaits(sessionID string, key session.ExpiryKey, relays ...*session.ExpiryProgress) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	return m.expiryWaitsLocked(sessionID, key, relays...)
+}
+
+func (m *sessionRelays) expiryWaitsLocked(sessionID string, key session.ExpiryKey, relays ...*session.ExpiryProgress) bool {
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
 		if record.expiry.progress.Waits(key.Sequence) {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(relays, func(relay *session.ExpiryProgress) bool { return relay.Waits(key.Sequence) })
 }
 
 func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yield func(*relayRecord) bool) {
@@ -332,40 +514,48 @@ func (m *sessionRelays) lookAtOneExpiry(ctx context.Context, sessionID string) (
 	return looks[0], errors.Join(err, errs[0])
 }
 
+// relayRead is what the listener knows of a session, and the memory of its relay that this was read from. stopped says
+// that the session stops, so that no relay takes what waits in that memory once more.
+type relayRead struct {
+	session.ExpiryRead
+	relay   *session.ExpiryProgress
+	stopped bool
+}
+
 // expiryReadOf is what the listener knows of sessionID for a judgement of its record.
-func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.ExpiryRead {
+func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) relayRead {
 	stream, now := look.stream, m.clk().Now()
 	old := expiryOld(now, stream.MaxAge)
-	read := session.ExpiryRead{
-		StreamID: stream.StreamID, First: max(stream.First, 1), FirstAt: stream.FirstTime.UnixMilli(), MaxAge: stream.MaxAge,
-		Now: now, Answered: m.answeredExpiry(sessionID, stream.StreamID),
+	read := relayRead{ExpiryRead: session.ExpiryRead{
+		StreamID: stream.StreamID, First: max(stream.First, 1), FirstAt: stream.FirstTime.UnixMilli(), MaxAge: stream.MaxAge, Now: now,
+	}}
+	if walk, placed := m.expiryWalkOf(stream.StreamID); placed && !walk.EarlyDrop {
+		read.NotedFrom = walk.NotedFrom
 	}
 	young := m.expiryYoung(stream.StreamID, old)
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	relay := m.expiryRelayLocked(sessionID, stream.StreamID)
-	if relay != nil {
-		read.Unanswered = relay.Unanswered(old)
+	read.relay = m.expiryRelayLocked(sessionID, stream.StreamID)
+	if read.relay != nil {
+		read.Unanswered = read.relay.Unanswered(old, read.First)
 	}
 	if look.answer != nil {
 		answer := *look.answer
 		answer.First = read.First
-		read.Proof = answer.Prove(relay, young, old)
+		read.Proof = answer.Prove(read.relay, young, old)
 	}
 	return read
 }
 
-// writtenExpiry is read as it may be written now, at one try of the write: a message that the session has answered since
-// waits no more. It does not say that the session has caught up where the walk has passed a message that read counts as
-// young, unless the session has answered all that the walk has passed. The walk of a listener whose clock runs ahead
-// records an earlier message for that one too, and once the session answers the earlier one, the open set alone stands
-// for the other.
-func (m *sessionRelays) writtenExpiry(sessionID string, read session.ExpiryRead) session.ExpiryRead {
+// writtenExpiry is read as it may be written now, at one try of the write: it names only messages that still wait. It
+// does not say that the session has caught up where the walk has passed a message that read counts as young, unless the
+// session has answered all that the walk has passed. The walk of a listener whose clock runs ahead records an earlier
+// message for that one too, and once the session answers the earlier one, the open set alone stands for the other.
+func (m *sessionRelays) writtenExpiry(ctx context.Context, sessionID string, read relayRead) session.ExpiryRead {
 	written := read.WrittenAt(m.clk().Now())
+	written.StoredFrom = func(sequence uint64) int64 { return m.expiryStoredFrom(ctx, read.StreamID, sequence) }
 	written.Answered = m.settledExpiry(sessionID, read.StreamID, read.First)
-	written.Unanswered = slices.DeleteFunc(slices.Clone(read.Unanswered), func(message session.ExpiryCandidate) bool {
-		return written.Answered(message.Sequence)
-	})
+	written.Unanswered = slices.DeleteFunc(m.stillUnanswered(sessionID, read), written.Answered)
 	walk, placed := m.expiryWalkOf(read.StreamID)
 	if placed && read.Proof.Through < walk.Through && time.UnixMilli(walk.PassedAt).After(expiryOld(read.Now, read.MaxAge)) {
 		written.Proof.CaughtUp = false
@@ -373,7 +563,38 @@ func (m *sessionRelays) writtenExpiry(sessionID string, read session.ExpiryRead)
 	return written
 }
 
-func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
+// expiryStoredFrom is when the first message from sequence on was stored, and 0 where that is not known. The message at
+// sequence can have left with the stream's front since the judgement read it, and the time of a later one would then
+// carry a place past a loss that nobody was told of.
+func (m *sessionRelays) expiryStoredFrom(ctx context.Context, streamID string, sequence uint64) int64 {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryStoredFromWait)
+	defer cancel()
+	next, err := m.cfg.client.NextStoredMessage(ctx, ">", sequence)
+	if err != nil {
+		return 0
+	}
+	if next.Sequence != sequence {
+		if stream, err := m.cfg.client.ExpiryStream(ctx); err != nil || stream.StreamID != streamID || stream.First > sequence {
+			return 0
+		}
+	}
+	return next.Time.UnixMilli()
+}
+
+// stillUnanswered is what of read.Unanswered still waits in the relay's memory that read was taken from. A relay that
+// has started again since takes each message that still waits once more, and records it itself.
+func (m *sessionRelays) stillUnanswered(sessionID string, read relayRead) []session.ExpiryCandidate {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if !read.stopped && read.relay != m.expiryRelayLocked(sessionID, read.StreamID) {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(read.Unanswered), func(message session.ExpiryCandidate) bool {
+		return !m.expiryWaitsLocked(sessionID, message.Key(), read.relay)
+	})
+}
+
+func (m *sessionRelays) expiryGone(sessionID string, read relayRead) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	for record := range m.expiryRecordsLocked(sessionID, read.StreamID) {
@@ -381,19 +602,31 @@ func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
 	}
 }
 
-func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey, withheld bool) {
+// expiryAnsweredLocked notes the answer that came for the message under key: the session's own, or, where withheld names
+// a delivery, the host's word that it did not show the session that delivery. It notes no such word, and reports false,
+// where the relay has taken the message again since.
+func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey, withheld *session.ExpiryDelivery) bool {
 	if record == nil || key.Sequence == 0 {
-		return
+		return true
 	}
-	if !withheld {
+	if withheld == nil {
 		m.answeredLocked(record.sessionID, key, record)
 	}
-	if record.expiry.streamID == key.StreamID {
-		record.expiry.front.answered = true
-		if message, waited := record.expiry.progress.Answer(key.Sequence); waited {
-			record.expiry.answered = message
+	if record.expiry.streamID != key.StreamID {
+		return true
+	}
+	if withheld != nil {
+		if !m.unshownLocked(record, key, *withheld) {
+			return false
+		}
+	} else {
+		record.expiry.letGo(key)
+		for relay := range m.expiryRecordsLocked(record.sessionID, key.StreamID) {
+			relay.expiry.letGo(key)
 		}
 	}
+	record.expiry.front.answered = true
+	return true
 }
 
 // lastOldAnswerLocked reports whether the message under key was old and no other old one waits for its answer.
@@ -401,7 +634,7 @@ func (m *sessionRelays) lastOldAnswerLocked(sessionID string, key session.Expiry
 	old := expiryOld(m.clk().Now(), time.Duration(m.expiry.maxAge.Load()))
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
 		answered := record.expiry.answered
-		return answered.Key() == key && answered.StoredAt <= old.UnixMilli() && len(record.expiry.progress.Unanswered(old)) == 0
+		return answered.Key() == key && answered.StoredAt <= old.UnixMilli() && len(record.expiry.progress.Unanswered(old, 0)) == 0
 	}
 	return false
 }

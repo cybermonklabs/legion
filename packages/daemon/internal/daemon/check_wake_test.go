@@ -91,6 +91,7 @@ type checkWakeRig struct {
 	pool        *store.Pool
 	logs        *syncBuffer
 	built       *built
+	hold        func(record.OutboxRow) bool
 }
 
 func newCheckWakeRig(t *testing.T) *checkWakeRig {
@@ -127,8 +128,8 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 			return err
 		}
 		return rig.records.PutProductionCheck(ctx, tx, record.ProductionCheck{
-			Issue: root, Project: cfg.Project, Tree: root, Repo: "sjawhar/legion", Number: 1300, MergeSHA: checkWakeMerge,
-			OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 1, LookOpen: false, LookWakeAt: &opened,
+			Issue: root, Project: cfg.Project, Tree: root, Repo: "sjawhar/legion", Number: 1300, MergeSHA: checkWakeMerge, Role: claim.RoleImplementer,
+			OpenedAt: opened, BoundAt: opened, Looks: 1, LookOpen: false, LookWakeAt: &opened,
 			LastWakeKind: "merge", LastWakeDetail: checkWakeMerge, LastWakeAt: &opened,
 		})
 	}); err != nil {
@@ -153,7 +154,7 @@ func (rig *checkWakeRig) boot(t *testing.T) {
 	go func() {
 		done <- run(ctx, rig.cfg, slog.New(slog.NewJSONHandler(rig.logs, nil)), bootEnviron(rig.cfg, overrides{
 			listen: heldListen, runtime: fakeRuntime(rig.rt, rig.built).runtime, clock: stillClock{},
-			workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest,
+			workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest, holdOutbox: rig.hold,
 		}))
 	}()
 	t.Cleanup(func() {

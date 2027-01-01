@@ -3,6 +3,7 @@ package legion
 import (
 	"net/http"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -25,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).putProjectController,
 		GoingExempt: "publishing needs the project's proven daemon, and the bar must not propose a clear either",
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ProjectControllerInput{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectControllerRecord{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionwire.ProjectControllerRecord{}},
 		Scope:       core.ScopeProjectForAPI,
 		ProjectOf:   core.ProjectPathProjectForAPI,
 		Resource:    "controller", Kind: core.KindSingletonForAPI,

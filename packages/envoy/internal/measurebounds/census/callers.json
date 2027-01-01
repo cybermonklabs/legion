@@ -1288,7 +1288,7 @@
     "Function": "SessionReaper.streamState",
     "Helper": "bus.namedRequests",
     "Calls": 1,
-    "RecoversIn": "ReapSessions; zero state omits the stored-message count for this pass",
+    "RecoversIn": "ReapSessions; logs the loss and marks the stored-message count of this pass as partial",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",

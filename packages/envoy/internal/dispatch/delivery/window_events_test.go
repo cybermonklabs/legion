@@ -625,7 +625,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cirecordtest.Store,
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := cirecord.OpenReader(conn, js)
+	records, err := cirecord.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the CI record bucket: %v", err)
 	}

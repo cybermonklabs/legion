@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -164,12 +163,12 @@ func resolutionText(t *testing.T, resolution model.AskResolution) string {
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, database)
+	closedWithOpen, openWithWithdrawn, err := issueAsksOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask usecases.IssueAsksOwed over the seeded database: %v", err)
+		t.Fatalf("ask issueAsksOwed over the seeded database: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
+		t.Errorf("issueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
 			closedWithOpen, openWithWithdrawn)
 	}
 
@@ -275,8 +274,8 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			t.Errorf("the settle step passed a data set holding %s", made)
 			return
 		}
-		if !strings.Contains(err.Error(), "usecases.IssueAsksOwed") {
-			t.Errorf("the settle step refused the data set holding %s without naming usecases.IssueAsksOwed: %v", made, err)
+		if !strings.Contains(err.Error(), "issueAsksOwed") {
+			t.Errorf("the settle step refused the data set holding %s without naming issueAsksOwed: %v", made, err)
 		}
 	}
 
@@ -287,15 +286,13 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			where state = $1 and resolution->>'kind' = $2
 			order by id limit 1
 		)
-		update asks a set state = $3, resolution = null
-		from withdrawn where a.id = withdrawn.id
-		returning a.id::text, withdrawn.resolution::text
+		select withdrawn.id::text, withdrawn.resolution::text
+		from withdrawn cross join lateral by_hand.settle(withdrawn.id, $3)
 	`, asks.StateResolved, model.AskResolutionWithdrawn, asks.StateOpen).Scan(&askID, &resolution); err != nil {
 		t.Fatalf("set a withdrawn ask of a closed issue open: %v", err)
 	}
 	refuses(fmt.Sprintf("a closed issue whose ask %s is open", askID), func() error {
-		_, err := pool.Exec(ctx, `update asks set state = $2, resolution = $3::jsonb where id = $1::uuid`,
-			askID, asks.StateResolved, resolution)
+		_, err := pool.Exec(ctx, `select by_hand.settle($1, $2, null, $3)`, askID, asks.StateResolved, resolution)
 		return err
 	})
 

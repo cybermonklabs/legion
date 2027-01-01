@@ -23,7 +23,6 @@ export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
 
 export function DisclosureToggle({
   children,
-  compact = false,
   controls,
   expanded,
   label,
@@ -31,7 +30,6 @@ export function DisclosureToggle({
   testId,
   textClassName = textSecondaryOnCanvas,
 }: {
-  compact?: boolean;
   controls?: string;
   expanded: boolean;
   onToggle: () => void;
@@ -46,18 +44,15 @@ export function DisclosureToggle({
       aria-controls={controls}
       aria-expanded={expanded}
       className={
-        children !== undefined
-          ? `flex min-h-8 w-full items-center gap-2 text-left text-xs ${textClassName}`
-          : compact
-            ? `bar-control flex max-w-full items-center gap-1 text-left ${textClassName}`
-            : `flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`
+        children === undefined
+          ? `flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`
+          : `flex min-h-8 w-full items-center gap-2 text-left text-xs ${textClassName}`
       }
-      data-list-group-toggle={compact ? "" : undefined}
       data-testid={testId}
       onClick={onToggle}
       type="button"
     >
-      {children ?? (compact ? <span className="truncate">{label}</span> : label)}
+      {children ?? label}
       <span
         className={`${children === undefined ? "" : "ml-auto shrink-0 "}${disclosureButtonText}`}
       >

@@ -28,17 +28,22 @@ func (w *workflowRuntime) catchUpOwnWrites(ctx context.Context, key string, pend
 	return w.applyOwnWriteLog(ctx, key, pending, issues, last, check)
 }
 
-func (w *workflowRuntime) catchUpPendingOwnWrite(ctx context.Context, issue intake.DispatchIssue) error {
+func (w *workflowRuntime) pendingOwnWrite(ctx context.Context, issue intake.DispatchIssue) (*intake.OwnWritePending, error) {
 	var pending *intake.OwnWritePending
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read the status writes of %s: %w", issue.Key, err)
+		return nil, fmt.Errorf("read the status writes of %s: %w", issue.Key, err)
 	}
-	if pending == nil {
-		return nil
+	return pending, nil
+}
+
+func (w *workflowRuntime) catchUpPendingOwnWrite(ctx context.Context, issue intake.DispatchIssue) error {
+	pending, err := w.pendingOwnWrite(ctx, issue)
+	if err != nil || pending == nil {
+		return err
 	}
 	return w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
 		return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)

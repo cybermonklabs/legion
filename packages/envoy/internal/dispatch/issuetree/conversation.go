@@ -229,6 +229,8 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	a.row_state, a.row_answer, a.node_answer, a.first_answered_at_text, a.resolution,
 	served.addresses, informed.addresses,
 	case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
+	case when k.kind = '` + graphstore.KindComment + `' and c.deleted_at is null then ` + refs.WordsRevisionSQL(refs.ItemComment, "c.id") + `
+		when k.kind = '` + graphstore.KindAsk + `' and a.kind <> 'approval' then ` + refs.WordsRevisionSQL(refs.ItemAsk, "a.id") + ` end,
 	coalesce(above.words, ''), above.author,
 	c.anchor is not null, coalesce(c.anchor->>'quote', ''), document.issue_key, document.project_key, document.session_id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
@@ -239,7 +241,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
 	left join messages m on m.id = (case when k.kind = 'message' then k.id end)::uuid
-	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt,
+	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt, askrows.Kind,
 	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.FirstAnsweredAtText, askrows.Resolution) + ` a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
 	left join lateral (
 		select s.who, s.at from graph_tuples s
@@ -519,11 +521,11 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var madeAt *time.Time
 		var editedAt, removedAt, deletedAt *time.Time
 		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
-		var askState, firstAnswered, revision, respondsKind, respondsID *string
+		var askState, firstAnswered, revision, wordsRevision, respondsKind, respondsID *string
 		var serves, informedBy []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
-			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &informedBy, &revision, &aboveWords, &aboveAuthor,
+			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &informedBy, &revision, &wordsRevision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
 			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
@@ -573,6 +575,9 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		if revision != nil {
 			n.Revision = *revision
 		}
+		if wordsRevision != nil {
+			n.WordsRevision = *wordsRevision
+		}
 		if respondsKind != nil && respondsID != nil {
 			n.RespondsTo = ConversationAddress(s.issue, *respondsKind, *respondsID)
 		}
@@ -586,6 +591,9 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 			ask, err := asks.ReadAnswer(id, *askState, answer, nodeAnswer)
 			if err != nil {
 				return nil, err
+			}
+			if ask.State != asks.StateOpen {
+				n.WordsRevision = ""
 			}
 			if current := ask.Answer; current != nil {
 				selected := current.Selected

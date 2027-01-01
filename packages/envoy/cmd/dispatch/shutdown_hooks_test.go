@@ -17,6 +17,11 @@ import (
 
 const inFlightSettleDelay = 400 * time.Millisecond
 
+const (
+	outsideTurnMessage  = outsideTurnLine
+	outsideFenceMessage = outsideFenceLine
+)
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.

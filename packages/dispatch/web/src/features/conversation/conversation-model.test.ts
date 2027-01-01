@@ -19,11 +19,11 @@ import {
   type Conversation,
   focusConversation,
   handoffFields,
-  isUnread,
   listedReplies,
   matchesFilter,
   sameConversation,
 } from "./conversation-model";
+import { isUnread } from "./tab-values";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

@@ -107,9 +107,7 @@ func (bound WindowBound) parsed() (*time.Time, error) {
 	return &parsed, nil
 }
 
-func deliveryNotConfigured(version ApiVersion) string {
-	return "delivery is not configured; set delivery_settings through PUT " + VersionPrefix(version) + "/settings/delivery"
-}
+const deliveryNotConfigured = "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery"
 
 func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
 	derived := pop.derive(settings)
@@ -197,8 +195,8 @@ type deliveryPopulation struct {
 }
 
 type unfetchableCount struct {
-	count int
-	read  int64
+	count, seen int
+	read        int64
 }
 
 type unfetchableCounter struct {
@@ -211,7 +209,7 @@ func (c *unfetchableCounter) count(ctx context.Context, pool *store.Pool) (unfet
 	if err != nil {
 		return unfetchableCount{}, err
 	}
-	return unfetchableCount{count: count, read: read}, nil
+	return unfetchableCount{count: count, seen: count, read: read}, nil
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -334,10 +332,14 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	return pop, nil
 }
 
-func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer) error {
+func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, pool *store.Pool, viewer model.Viewer) error {
+	unfetchable, err := delivery.ListUnfetchablePullRequests(ctx, pool)
+	if err != nil {
+		return err
+	}
 	numbers := map[string][]int{}
 	var keys []string
-	for _, pr := range slices.Concat(p.prs, p.waiting) {
+	for _, pr := range slices.Concat(p.prs, p.waiting, unfetchable) {
 		numbers[pr.Repo] = append(numbers[pr.Repo], pr.Number)
 		keys = append(keys, issuesNamedBy(pr)...)
 	}
@@ -346,12 +348,11 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 	}
 	sights := map[string]map[int]PullRequestSight{}
 	for repository, asked := range numbers {
-		var err error
-		if sights[repository], err = PullRequestSights(ctx, q, viewer, repository, asked); err != nil {
+		if sights[repository], err = PullRequestSights(ctx, pool, viewer, repository, asked); err != nil {
 			return err
 		}
 	}
-	seen, err := SeenIssues(ctx, q, keys)
+	seen, err := SeenIssues(ctx, pool, keys)
 	if err != nil {
 		return err
 	}
@@ -359,6 +360,7 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 		return sights[pr.Repo][pr.Number].Hidden || slices.ContainsFunc(issuesNamedBy(pr), func(key string) bool { return !seen[key] })
 	}
 	p.prs, p.waiting = slices.DeleteFunc(p.prs, unseen), slices.DeleteFunc(p.waiting, unseen)
+	p.unfetchable.seen = len(slices.DeleteFunc(unfetchable, unseen))
 	p.unownedP0 = slices.DeleteFunc(p.unownedP0, func(issue delivery.UnownedIssue) bool { return !seen[issue.Key] })
 	return nil
 }
@@ -510,7 +512,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 		sessionPRCounts: sessionPRCounts,
 		freshness: delivery.DeliveryFreshnessView{
 			LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
-			UnfetchableCount: p.unfetchable.count,
+			UnfetchableCount: p.unfetchable.seen,
 		},
 	}
 }

@@ -14,11 +14,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -63,7 +64,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		}},
 		{"a write's fork", false, func(ctx context.Context, service *Service, artifactID string) error {
 			return inWrite(ctx, service, func(joined context.Context) error {
-				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
+				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()}, nil)
 				return err
 			})
 		}},
@@ -132,7 +133,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			if !errors.Is(answered, context.Canceled) {
 				t.Errorf("the load its client closed answered %v, want context.Canceled in its chain", answered)
 			}
-			if pgErr, ok := errors.AsType[*pgconn.PgError](answered); !ok || pgErr.Code != "57014" {
+			if !store.ReadSQLState(answered).Is(pgerrcode.QueryCanceled) {
 				t.Errorf("the load its client closed answered %v, want its PostgreSQL 57014 preserved", answered)
 			}
 			service.logLoadFailure(artifactID, "reader_return", &answered)
@@ -240,7 +241,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || !errors.Is(err, errWaitingTransaction) {
 			t.Errorf("the canceled load-wait statement answered %v, want cancellation and the waiting transaction's error", err)
 		}
-		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "57014" {
+		if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 			t.Errorf("the canceled load-wait statement answered %v, want its PostgreSQL 57014", err)
 		}
 		if failure := service.roomFailure(artifactID); failure != nil {

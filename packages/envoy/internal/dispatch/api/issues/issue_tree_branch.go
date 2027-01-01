@@ -45,8 +45,18 @@ type TreeCursor struct {
 	Node                                        *displaymodel.IssueTreeEnd `json:",omitempty"`
 }
 
-func (c TreeCursor) Encode() *string {
+func (c TreeCursor) Encode(compactSource func(string) (string, bool)) *string {
 	raw, _ := json.Marshal(c)
+	if base64.RawURLEncoding.EncodedLen(len(raw)) > 4096 && c.Source != "" && compactSource != nil {
+		if id, ok := compactSource(c.Source); ok {
+			c.SourceArtifact, c.Source = id, ""
+			raw, _ = json.Marshal(c)
+		}
+	}
+	if base64.RawURLEncoding.EncodedLen(len(raw)) > 4096 && c.Branch != "" {
+		c.BranchDigest, c.Branch = treeBranchDigest(c.Branch), ""
+		raw, _ = json.Marshal(c)
+	}
 	text := base64.RawURLEncoding.EncodeToString(raw)
 	return &text
 }

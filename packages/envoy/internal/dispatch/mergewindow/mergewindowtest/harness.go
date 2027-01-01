@@ -154,6 +154,7 @@ type GitHub struct {
 	checkMintStatus, checkMintFailures             int
 	checkMintRetryAfter                            time.Duration
 	checkMints                                     map[string]int
+	tokenNow                                       func() time.Time
 	installations                                  map[string]int64
 	approvalCheck                                  mergewindow.ApprovalCheck
 
@@ -312,6 +313,18 @@ func (g *GitHub) RefuseCheckMintsAfter(repo string, status int, wait time.Durati
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.checkMintRepo, g.checkMintStatus, g.checkMintRetryAfter, g.checkMintFailures = repo, status, wait, count
+}
+
+// DateTokensOn has the fake end each token it mints an hour after now, such as a test's fake
+// clock, in place of an hour after the wall clock.
+func (g *GitHub) DateTokensOn(now func() time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.tokenNow = now
+}
+
+func (g *GitHub) installationAnswer(id int64) map[string]any {
+	return map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}}
 }
 
 // Attempts counts writes received, including refused writes.
@@ -750,11 +763,12 @@ func ReadsHeads(mergeBot bool) Option {
 	return func(h *Harness) { h.readsHeads, h.mergeBot = true, mergeBot }
 }
 
-// NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
-func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
+// NewPublicationGitHub serves check writes without setting up a conflict-worker repository, and
+// answers a client of it with options.
+func NewPublicationGitHub(t *testing.T, options ...githubapp.Option) (*GitHub, *githubapp.Client) {
 	t.Helper()
 	gh := &GitHub{t: t, checks: "write", nextRun: 1000, runs: map[int64]string{}}
-	return gh, appClient(t, gh)
+	return gh, appClient(t, gh, options...)
 }
 
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
@@ -920,9 +934,10 @@ func (h *Harness) Done(key string) {
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
 // deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout and queue no search work.
-// PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
-// task_progress_owe_issues, so the switches stand outside it.
+// statement, so these writes run without its statement_timeout, and with the triggers
+// issues_embeddings_enqueue and search_coverage_issues_rows switched off. PostgreSQL refuses to
+// switch a trigger while the transaction's inserts still owe task_progress_owe_issues, so the
+// switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
@@ -1371,7 +1386,7 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	return h.Evaluator.Pass(h.t.Context())
+	return h.Evaluator.PassUnder(h.t.Context(), h.Evaluator.Pool, 2*time.Second)
 }
 
 // Posted is every create and patch the fake GitHub took, in order.
@@ -1551,10 +1566,17 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if id == 0 {
 			id = 1
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}})
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.Count(path, "/") == 3:
 		repo := strings.TrimPrefix(path, "/repos/")
 		g.encode(w, http.StatusOK, map[string]any{"id": g.repositoryID(repo), "full_name": repo})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/app/installations/") && strings.Count(path, "/") == 3:
+		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/app/installations/"), 10, 64)
+		if err != nil || id <= 0 {
+			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
 		var grant struct {
 			RepositoryIDs []int64           `json:"repository_ids"`
@@ -1615,7 +1637,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted = map[string]bool{}
 		}
 		g.minted[token] = true
-		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
+		minted := time.Now()
+		if g.tokenNow != nil {
+			minted = g.tokenNow()
+		}
+		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": minted.Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):

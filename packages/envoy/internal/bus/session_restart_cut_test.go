@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -5,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -98,12 +101,13 @@ func holdOneUnderAWaitingPull(t *testing.T, owner *Client, consumers *SessionCon
 	return held
 }
 
-func requireMadeAgain(t *testing.T, consumers *SessionConsumers, session string, filters []string) {
+func requireMadeAgain(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 	t.Helper()
 	start, err := consumers.RestartAtFloor(testwait.Context(t), session, append(filters, "notifications.github.o.r.push"))
 	if err != nil || !start.Created {
 		t.Fatalf("control: RestartAtFloor = %+v, %v; want the consumer made again", start, err)
 	}
+	return start
 }
 
 func TestALaterCreateAfterARestartHandsNoFinishedMessageAgain(t *testing.T) {
@@ -162,7 +166,7 @@ func TestARestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 			publishStored(t, owner, contracts.LegacyAgentSubject("ses_restart_bystander"), "so that the floor is above 0")
 			holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
 			var written error
-			write := func() { _, written = consumers.recordResumeFloorAt(ctx, session, 0) }
+			write := func() { _, written = consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}) }
 			if row.duringTheRestart {
 				consumers.SetDeleteAnswerFault(func(string) error { write(); return nil })
 			} else {
@@ -234,12 +238,19 @@ func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 	var once sync.Once
 	var written error
 	consumers.recordFault = func(string) error {
-		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1) })
+		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1, time.Time{}) })
 		return nil
 	}
-	requireMadeAgain(t, consumers, session, filters)
+	start := requireMadeAgain(t, consumers, session, filters)
 	if written != nil {
 		t.Fatalf("write the deregistration's record: %v", written)
+	}
+	kinds := map[SessionConsumerStepKind]int{}
+	for _, step := range start.Steps {
+		kinds[step.Kind]++
+	}
+	if want := map[SessionConsumerStepKind]int{ConsumerFound: 2, ConsumerReplaced: 1, ConsumerCreateSent: 1}; !maps.Equal(kinds, want) {
+		t.Errorf("the restart whose record came second took %v steps of each kind, want %v: its consumer read twice, and replaced once", kinds, want)
 	}
 	if _, err := other.delete(ctx, fixedName(t, session)); err != nil {
 		t.Fatalf("the deregistration's delete: %v", err)
@@ -256,7 +267,7 @@ func TestARestartPutsARecordBackWithoutLengtheningItsLife(t *testing.T) {
 	const session = "ses_restart_over_an_older_record"
 	owner, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
-	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}); err != nil {
 		t.Fatalf("record the older floor: %v", err)
 	}
 	subject := SessionResumeSubject(session)
@@ -311,24 +322,17 @@ func TestARestartDoesNotPutBackARecordAnEarlierRestartLeft(t *testing.T) {
 	requireResumeFloor(t, next, session, 0, false)
 }
 
-func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
+func TestACreateAfterAFailedRestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 	t.Parallel()
 	const session = "ses_restart_record_sequence_taken_again"
-	owner, consumers, filters, _ := heldRestartSession(t, session)
+	_, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
-	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}); err != nil {
 		t.Fatalf("record another listener's deregistration: %v", err)
 	}
-	stored, err := owner.LastStoredMessage(ctx, SessionResumeSubject(session))
-	if err != nil {
-		t.Fatalf("read the deregistration's record: %v", err)
-	}
-	name := fixedName(t, session)
 	consumers.pendingMu.Lock()
-	record, ok := consumers.restartRecords[name]
-	record.at = stored.Sequence
-	consumers.restartRecords[name] = record
+	_, ok := consumers.restartRecords[fixedName(t, session)]
 	consumers.pendingMu.Unlock()
 	if !ok {
 		t.Fatal("control: the failed restart kept nothing of its record")
@@ -427,18 +431,6 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	}
 }
 
-func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
-	t.Helper()
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	consumers.ackWait = pastTheDeadline(t)
-	return owner, consumers
-}
-
 func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string, filters []string) SessionConsumerStart {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -457,9 +449,17 @@ func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID stri
 	}
 }
 
+// pullOnACluster starts the pull once the consumer's leader answers a pull request that comes through the listener's
+// own server. The consumer's copies can all be settled before that server knows of the leader's subscription, and
+// until then a pull request finds no responder. The leader refuses the malformed one here, so it takes no message.
 func pullOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
 	t.Helper()
-	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, fixedName(t, sessionID), 3)
+	name := fixedName(t, sessionID)
+	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, name, 3)
+	testwait.Eventually(t, "the consumer's leader to answer a pull request", func() bool {
+		answer, err := consumers.client.Conn.Request(consumerAPI("MSG.NEXT", name), []byte(`{"batch":"none"}`), time.Second)
+		return err == nil && answer.Header.Get("Status") == "400"
+	})
 	return pullSession(t, consumers, sessionID)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -373,6 +374,15 @@ func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
 	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation); err != nil {
 		t.Fatalf("a repeat of the exact clear = %v, want the cleared launch answered again", err)
 	}
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set session = 'ses-imported' where binding_id = $1::uuid`, other.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, other, worker.Generation); err != nil {
+		t.Fatalf("clear a launch that an import recorded with its session: %v", err)
+	}
+	if imported, err := st.ReadTaskLaunch(ctx, other.TaskLaunch, other.TeamRun); err != nil || imported.ProcessGeneration != 0 || imported.Session != "ses-imported" {
+		t.Fatalf("the cleared launch with a session reads process generation %d and session %q, %v, want 0 and its session kept", imported.ProcessGeneration, imported.Session, err)
+	}
 }
 
 func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {
@@ -641,6 +651,105 @@ func TestTaskCustodyRosterReadsThroughTheLeaderGate(t *testing.T) {
 	pending, found, err := gated.PendingTaskTake(ctx, issue, "work")
 	if err != nil || !found || pending != take {
 		t.Fatalf("pending take = %+v, %t, %v, want %+v", pending, found, err, take)
+	}
+}
+
+// A launch the task workflow import wrote for a run the release before left open carries that
+// release's process generation. The new daemon resumes the run's session at a later generation, and
+// the launch binds there only while Dispatch holds it as that writer sent it (the import's receipted
+// payload, or a receipted continuation): the same attempt, number, binding and session, unretired;
+// and only in the claim's live session, not ended, and holding no process of its own.
+func TestAnImportedLaunchBindsTheResumedSessionOfALaterGeneration(t *testing.T) {
+	t.Parallel()
+	// A continuation keeps an attempt the import's payload did not hold; its kept request names it.
+	const continued = `update task_workflow_imports set payload = jsonb_build_object('attempts', '[]'::jsonb)
+			where issue = 'LEGION-209' and $1::uuid is not null` + "; " + `insert into task_workflow_continuations (issue, run, legacy, request)
+		select l.issue, l.attempt, '{}', jsonb_build_object('attempt', jsonb_build_object('id', l.attempt::text, 'current', true,
+			'launches', jsonb_build_array(jsonb_build_object('number', l.launch, 'session', l.session,
+				'binding_id', l.binding_id::text, 'retired', false))))
+		from task_agent_launches l where l.binding_id = $1::uuid`
+	for _, tc := range []struct {
+		name, change string
+		binds        bool
+	}{
+		{name: "the import's launch in the claim's session", binds: true},
+		{name: "the launch a receipted continuation wrote", binds: true, change: continued + `; update task_workflow_continuations set receipt = '{}' where $1::uuid is not null`},
+		{name: "the launch of a continuation Dispatch has not answered", change: continued},
+		{name: "the claim moved to another session", change: `update claims c set session = 'ses_other'
+			from task_agent_launches l where l.binding_id = $1::uuid and c.token = l.claim_token`},
+		{name: "the retained import names another session", change: `update task_workflow_imports
+			set payload = jsonb_set(payload, '{attempts,0,launches,0,session}', '"ses_other"')
+			where issue = 'LEGION-209' and $1::uuid is not null`},
+		{name: "a launch the import did not write", change: `update task_workflow_imports set payload = jsonb_build_object('attempts', '[]'::jsonb)
+			where issue = 'LEGION-209' and $1::uuid is not null`},
+		{name: "a launch of the same attempt the import numbered otherwise", change: `update task_workflow_imports
+			set payload = jsonb_set(payload, '{attempts,0,launches,0,number}', '2') where issue = 'LEGION-209' and $1::uuid is not null`},
+		{name: "a launch whose binding the import did not give", change: `update task_workflow_imports
+			set payload = jsonb_set(payload, '{attempts,0,launches,0,binding_id}', to_jsonb(gen_random_uuid()::text))
+			where issue = 'LEGION-209' and $1::uuid is not null`},
+		{name: "a launch the import retired", change: `update task_workflow_imports
+			set payload = jsonb_set(payload, '{attempts,0,launches,0,retired}', 'true') where issue = 'LEGION-209' and $1::uuid is not null`},
+		{name: "a launch of an import Dispatch has not answered",
+			change: `update task_workflow_imports set imported_at = null where issue = 'LEGION-209' and $1::uuid is not null`},
+		{name: "an ended launch", change: `update task_agent_launches set ended_at = now() where binding_id = $1::uuid`},
+		{name: "a launch that holds a process",
+			change: `update task_agent_launches l set process_locator = c.locator from claims c where c.token = l.claim_token and l.binding_id = $1::uuid`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if tag, err := st.Pool().Exec(ctx, sql, args...); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("%s: %v, %d rows", sql, err, tag.RowsAffected())
+				}
+			}
+			seedTaskCustodyIssue(t, st)
+			worker := tmuxClaim("legion-LEGION-209-implementer")
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt := uuid.NewString()
+			if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: "work", Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
+				t.Fatal(err)
+			}
+			// The import wrote the launch at the generation of the process the release before ran.
+			before := worker.Generation - 1
+			exec(`update task_agent_launches set process_generation = $2 where binding_id = $1::uuid`, saved.BindingID, before)
+			exec(`insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+				values ('LEGION-209', 'LEGION', $1::uuid, 1, '[]', '{}', jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object(
+					'id', $2::text, 'current', true, 'launches', jsonb_build_array(jsonb_build_object('number', 1, 'session', $3::text,
+						'binding_id', $4::text, 'retired', false))))), '{}', now())`,
+				uuid.NewString(), attempt, worker.Session, saved.BindingID)
+			for change := range strings.SplitSeq(tc.change, "; ") {
+				if change != "" {
+					exec(change, saved.BindingID)
+				}
+			}
+			err = st.BindTaskProcess(ctx, saved, worker.Generation)
+			var bound uint64
+			if scan := st.Pool().QueryRow(ctx, `select process_generation from task_agent_launches where binding_id = $1::uuid`, saved.BindingID).Scan(&bound); scan != nil {
+				t.Fatal(scan)
+			}
+			if tc.binds && (err != nil || bound != worker.Generation) {
+				t.Fatalf("bind the import's launch to the resumed session = %v, generation %d; want it bound at %d", err, bound, worker.Generation)
+			}
+			if !tc.binds && (!errors.Is(err, ErrTaskCustodyChanged) || bound != before) {
+				t.Fatalf("bind = %v, generation %d; want ErrTaskCustodyChanged and the launch left at %d", err, bound, before)
+			}
+		})
 	}
 }
 

@@ -355,7 +355,7 @@ func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
 			apirefusal.WriteAt(marked, req, apirefusal.V2Problem, apicode.AnswerNotKept,
 				http.StatusOK, "the original command answer is not kept")
 			api.ServerSettleRequestKeyForTest(w.Server, t.Context(), req,
-				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, api.KeySettlementForTest{KeepsAnswer: true})
+				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, core.KeySettlementForTest{KeepsAnswer: true})
 			beforeProblemReplay := len(apitest.AccessLines(t, logged))
 			repeat := send()
 			if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) ||
@@ -682,6 +682,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"found the document service down":        {refusing(apicode.DocServiceUnavailable), 0, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

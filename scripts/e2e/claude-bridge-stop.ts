@@ -295,6 +295,8 @@ class Bridge {
         "summarized",
         "--permission-mode",
         "bypassPermissions",
+        "--system-prompt-snapshot",
+        "off",
         "--strict-mcp-config",
         "--mcp-config",
         config,

@@ -29,8 +29,7 @@ export function ModalForm({
       render={<form noValidate={noValidate} onSubmit={onSubmit} />}
       width="lg"
     >
-      {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
-      <h2 className={`text-base font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
+      <h2 className={`text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
         {title}
       </h2>
       {children}

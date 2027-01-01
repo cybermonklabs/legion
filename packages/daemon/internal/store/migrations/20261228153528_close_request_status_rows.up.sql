@@ -25,16 +25,14 @@
 -- workflow when it queues its own done, and keeps it in the workflow when Dispatch's done came from
 -- the daemon's own write while its record still had the issue in the workflow (closeRootWriteAhead
 -- in packages/daemon/internal/workflow/close_root.go of that release). So the steps below come in
--- three groups, each at its place in the rollback runbook
--- docs/kubernetes/the-ways-back-a-rollback-runs.md: let the queued close rows run before its step 2
--- stops the daemons; read them again with every daemon stopped, before its step 5 runs the ways
--- back; and release each issue that release keeps in the workflow while Dispatch shows it done only
--- after its step 7 has started the daemons of the release before, not in its step 6. Run each read
+-- three groups:
+-- let the queued close rows run; read them again with every daemon stopped, before the ways
+-- back; and release each issue that release keeps in the workflow while Dispatch shows it done. Run each read
 -- they give in a read-only transaction:
 --   PGPASSFILE=<pgpass file> PGOPTIONS='-c default_transaction_read_only=on' psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 -- <PROJECT> is the project's key, the part of each of its issue keys before the hyphen.
 --
--- Before the runbook's step 2 stops the daemons, with this release still running, read what the
+-- with this release still running, read what the
 -- project's outbox still holds of its close requests:
 --   select count(*) filter (where kind = 'dispatch_status' and payload->>'kind' = 'close') as close_requests,
 --     count(*) filter (where kind = 'notice' and payload->>'kind' = 'close-refused') as close_refusals
@@ -48,8 +46,7 @@
 -- running and read again: the outbox asks Dispatch to close the issue of each close request; where
 -- Dispatch closes the issue, this release takes the close from Dispatch's issue.closed and the issue
 -- leaves the workflow; where Dispatch refuses, the outbox queues a close-refused notice to the
--- issue's architect and sends it. Once both counts are 0, stop the daemons as the runbook's step 2
--- says. With every daemon stopped, before its step 5 runs the ways back, read the counts again.
+-- issue's architect and sends it. Once both counts are 0, stop the daemons. With every daemon stopped, before the ways back, read the counts again.
 -- Where close_requests is not 0, start this release again and go back to the first read. Where only
 -- close_refusals is not 0, delete those notices, which the release before cannot send:
 --   delete from outbox
@@ -57,9 +54,7 @@
 -- The architect of each such issue then gets no notice that Dispatch refused its close, and the
 -- issue stays open in Dispatch.
 --
--- This migration asks for nothing in the runbook's step 6, which runs with every daemon still
--- stopped. The steps below need the daemons of the release before running: take them only after
--- the runbook's step 7 has started those daemons. By then an issue can still be in its workflow
+-- The steps below need the daemons of the release before running. By then an issue can still be in its workflow
 -- while Dispatch shows it done: where a close request was still queued at the rollback, or where
 -- Dispatch's issue.closed of a close this release asked for had not reached this release before it
 -- stopped. The release before keeps such an issue at its phase, and its status repair passes over an

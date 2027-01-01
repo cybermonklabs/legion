@@ -412,6 +412,37 @@ func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *test
 	}
 }
 
+func TestARoleThatTheRuleCannotJudgeIsAnErrorOfTheRefusedClaimsAndNoneOfTheirRelease(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "legion-infra-infra-9-reviewer"
+		holder = "ses_refused_claims_unjudged"
+	)
+	errRuleUnread := errors.New("the caller's rule could not be read")
+	unread := func(string) (bool, error) { return false, errRuleUnread }
+	for _, path := range []claimReleasePath{
+		{name: "the role claim copy names the role", viewed: true},
+		{name: "the scan while the copy cannot be served"},
+		{name: "the stored row names the role while the copy cannot be served", handsBack: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			reg, _ := claimForRelease(t, path, role, holder, roleClaimInstance)
+			before := storedRoleClaim(t, reg, role)
+
+			if read, err := reg.RefusedRoleClaims(context.Background(), holder, unread); len(read) != 0 || !errors.Is(err, errRuleUnread) {
+				t.Errorf("the refused claims under a rule that cannot be read are %+v with %v, want none and an error wrapping %v", read, err, errRuleUnread)
+			}
+			if release, err := reg.ReleaseRefusedRoleClaims(context.Background(), holder, unread); err != nil || len(release.Released) != 0 {
+				t.Errorf("the release under a rule that cannot be read freed %q with %v, want no role and no error", release.Released, err)
+			}
+			if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, before) {
+				t.Errorf("the claim is now %+v, want it as it stood, %+v", stood, before)
+			}
+		})
+	}
+}
+
 func TestADeregistrationLeavesAGrantMadeSinceTheRowsReadStanding(t *testing.T) {
 	t.Parallel()
 	const (

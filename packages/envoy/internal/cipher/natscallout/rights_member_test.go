@@ -5,6 +5,8 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,14 +15,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (s *session) saysMember(t testing.TB, word string) *session {
@@ -113,9 +119,46 @@ func TestEachWordMeetsEachKind(t *testing.T) {
 	}
 }
 
+type limitedKeeper struct{ notHeldKeeper }
+
+func (limitedKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
+	return store.MemberKind{Kind: projectaccess.MemberRestricted, AsOf: time.Now()}, true, nil
+}
+
+type countsKeeper struct {
+	notHeldKeeper
+	reads atomic.Int64
+}
+
+func (k *countsKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	k.reads.Add(1)
+	return accesscount.Counts{}, nil
+}
+
+func (k *countsKeeper) KeepPersonAnswer(context.Context, string, string, *bool, time.Time, *time.Time, int64) error {
+	return nil
+}
+
+func TestASignInWhosePersonsKindIsInMemoryReadsNoCount(t *testing.T) {
+	t.Parallel()
+	const person = "person@example.com"
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{person: projectaccess.MemberFull})
+	keeper, client := &countsKeeper{}, projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	client.Keep(keeper, nil, nil)
+	member := projectaccess.Members(client, nil)
+	s := newSession(t, "ses_a", 15*time.Minute).saysMember(t, native.TokenMemberFull)
+	for _, want := range []int64{1, 1} {
+		_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Member: member}, nil, s.request(t, "nonce"))
+		require.NoError(t, err)
+		require.Equal(t, want, keeper.reads.Load(), "the reads of the counts, which only the question to Dispatch needs")
+	}
+}
+
 func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	unanswered := errors.New("Dispatch did not answer")
+	away := httptest.NewServer(http.NotFoundHandler())
+	away.Close()
 	for _, row := range []struct {
 		name   string
 		member sessionpath.MemberOf
@@ -127,11 +170,12 @@ func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 			return projectaccess.ClassifyMember("of-a-later-release", person, nil)
 		}, projectaccess.ErrUnknownMemberKind},
 		{"no kind and no error", memberAnswer(rights.MemberUnknown, nil), nil},
+		{"a person last limited while Dispatch does not answer", projectaccess.Members(keptBy(limitedKeeper{}, away.URL), nil), projectaccess.ErrKeptLimited},
 		{"nobody to ask", nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newSession(t, "ses_a", 15*time.Minute).saysMember(t, native.TokenMemberFull)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Member: row.member, NativeGrant: fixtureNativeGrant,
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Member: row.member, NativeGrant: natsgrant.NativeSession,
 				Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 					t.Error("the sign-in asked for its path, which stores one")
 					return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
@@ -145,6 +189,32 @@ func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 			if row.cause != nil {
 				require.ErrorIs(t, refused.Cause, row.cause)
 			}
+		})
+	}
+}
+
+func TestASignInWithoutDispatchGoesByTheAddress(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		domains []string
+		label   string
+	}{
+		{"the domain of the person", []string{"example.com"}, ""},
+		{"another domain", []string{"example.net"}, labelMemberLimited},
+		{"no domain", nil, labelPathTryAgain},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, "ses_a", 15*time.Minute).saysMember(t, native.TokenMemberFull)
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Member: projectaccess.Members(nil, row.domains)}, nil, s.request(t, "nonce"))
+			if row.label != "" {
+				_ = requirePathRefusal(t, err, "ses_a", row.label)
+				require.Equal(t, Decision{}, decision)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, sessionAnswer(t, s), decision.Grant)
 		})
 	}
 }

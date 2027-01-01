@@ -511,8 +511,8 @@ func TestARefillKeepsEachRowANewerReadingWroteAboveTheListedSequence(t *testing.
 		_, err = tx.Exec(ctx, `insert into dispatch_issue_refills (project) values ('LEGION')`)
 		must(t, err)
 
-		// The listing shows LEGION-1 and LEGION-2 at 2 and LEGION-3 at 1, and does not show LEGION-4.
-		removed, refilled, err := records.TakeDispatchRefill(ctx, tx, "LEGION", map[string]int64{"LEGION-1": 2, "LEGION-2": 2, "LEGION-3": 1})
+		listedSeqs := map[string]int64{"LEGION-1": 2, "LEGION-2": 2, "LEGION-3": 1}
+		removed, refilled, err := records.TakeDispatchRefill(ctx, tx, "LEGION", listedSeqs)
 		must(t, err)
 		if want := []string{"LEGION-2", "LEGION-3", "LEGION-4"}; !refilled || !reflect.DeepEqual(removed, want) {
 			t.Fatalf("LEGION's refill = %v, %v; want %v and true: a row at or below its listed sequence leaves, and so does a row the listing does not show",

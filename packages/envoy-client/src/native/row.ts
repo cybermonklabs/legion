@@ -15,7 +15,7 @@ export interface Named<T> {
 
 export interface Entry<T> extends Named<T> {
   readonly place: Place;
-  readonly since?: number;
+  readonly since?: number | undefined;
   readonly refused?: boolean;
   readonly failed?: true;
 }

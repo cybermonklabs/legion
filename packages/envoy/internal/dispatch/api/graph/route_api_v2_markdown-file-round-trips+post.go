@@ -22,16 +22,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"file holding U+0000 and 400 INVALID_UTF8 for one holding a byte that is not UTF-8. The body may hold %d "+
 			"bytes, the largest file one document holds as base64; past that it is 413 REQUEST_TOO_LARGE, which "+
 			"carries no such header.",
-			contracts.TextRefusalHeader, core.FileRoundTripLimit),
+			contracts.TextRefusalHeader, FileRoundTripLimit),
 		Handler:  (&Server{Server: s}).postFileRoundTripV2,
 		Resource: "markdown-file-round-trips", Kind: core.KindComputationForAPI, DelegationRead: true,
-		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.FileRoundTripInput{}, TextChecked: true},
-		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
+		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: FileRoundTripInput{}, TextChecked: true},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: MarkdownRoundTripResponse{}},
 		Scope:     core.ScopeNoWriteForAPI,
-		BodyLimit: core.FileRoundTripBodyLimit,
+		BodyLimit: FileRoundTripBodyLimit,
 		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
 			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

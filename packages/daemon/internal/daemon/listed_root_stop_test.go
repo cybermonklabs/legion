@@ -2,11 +2,15 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -190,5 +194,82 @@ func TestListingsReadTheLogOfAQueueOnceForEachNewerRevision(t *testing.T) {
 	if first, again := reads(), reads(); before != 0 || first != 1 || again != 0 || h.issue().LastDispatchSeq != edited.Revision {
 		t.Errorf("with four roots in the queue, listings before and after a newer revision of one, and once more, read the log %d, %d and %d times and leave it at revision %d; want 0, 1 and 0 reads and revision %d",
 			before, first, again, h.issue().LastDispatchSeq, edited.Revision)
+	}
+}
+
+func (h *historyRig) storeLiveParent(kind, status string, labeled bool, more map[string]any) intake.IssueHint {
+	h.t.Helper()
+	h.board.mu.Lock()
+	h.board.issues[liveParent].status, h.board.issues[liveParent].labeled = status, labeled
+	h.board.mu.Unlock()
+	payload := map[string]any{"key": liveParent, "title": liveParent, "status": status, "rank": "A", "resolved_repo": gcRepo, "labels": []string{}, "parent": nil}
+	if labeled {
+		payload["labels"] = []string{dispatch.LegionLabel}
+	}
+	maps.Copy(payload, more)
+	return h.board.store(liveParent, kind, gcPerson, payload)
+}
+
+func TestAQueuedRootStartsAloneWhereTheTreeOfItsNewParentLeftUnread(t *testing.T) {
+	t.Parallel()
+	runs := func(*historyRig) []intake.IssueHint { return nil }
+	parents := map[string]struct {
+		leaves func(*historyRig) []intake.IssueHint
+		tree   string
+	}{
+		"runs on": {runs, liveParent},
+		"is parked": {func(h *historyRig) []intake.IssueHint {
+			return []intake.IssueHint{h.storeLiveParent("issue.updated", "backlog", true, map[string]any{"changed": []string{"status"}})}
+		}, xpRoot},
+		"is closed": {func(h *historyRig) []intake.IssueHint {
+			return []intake.IssueHint{h.storeLiveParent("issue.closed", record.DoneStatus, true, map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
+				"close": map[string]any{"disposition": "ordinary", "request_id": nil}})}
+		}, xpRoot},
+		"loses its label": {func(h *historyRig) []intake.IssueHint {
+			return []intake.IssueHint{h.storeLiveParent("issue.updated", "in_progress", false, map[string]any{"changed": []string{"labels"}, "legion_label_change": "removed"})}
+		}, xpRoot},
+	}
+	orders := map[string]func(*historyRig, func(*historyRig) []intake.IssueHint){
+		"its event is read after the link": func(h *historyRig, leaves func(*historyRig) []intake.IssueHint) {
+			left := leaves(h)
+			h.deliver(h.store(editRoot))
+			h.admit()
+			h.deliver(left...)
+		},
+		"its event is lost": func(h *historyRig, leaves func(*historyRig) []intake.IssueHint) {
+			leaves(h)
+			h.deliver(h.store(editRoot))
+			h.admit()
+		},
+		"the daemon restarts before the link": func(h *historyRig, leaves func(*historyRig) []intake.IssueHint) {
+			leaves(h)
+			h.restart()
+			h.deliver(h.store(editRoot))
+			h.admit()
+		},
+	}
+	for state, parent := range parents {
+		for order, read := range orders {
+			for _, before := range []string{"", xpParent} {
+				t.Run(fmt.Sprintf("the new parent %s, %s, the old parent is %q", state, order, before), func(t *testing.T) {
+					t.Parallel()
+					h := waitsForItsFirstStart(t, rootEdit{name: "a link", field: "parent", before: before, after: liveParent})
+					read(h, parent.leaves)
+					h.exec(`delete from slots where issue = $1`, lineHolder)
+					h.exec(`update issues set phase = 'done', status = 'done', dispatch_status = 'done' where key = $1`, lineHolder)
+					h.board.setStatus(lineHolder, record.DoneStatus)
+					for range 2 {
+						h.list(false)
+						h.admit()
+						h.deliver()
+					}
+					got := h.issue()
+					if got.Tree != parent.tree || got.StoppedBy != "" || intake.ParentKey(got.Parent) != liveParent || !h.slotted() && parent.tree == xpRoot || len(h.broken) != 0 {
+						t.Errorf("the root is in the tree of %s under %q, stopped by %q, with a slot %t, failed passes %q; want the tree of %s under %s, no stop, and a slot for a tree of its own",
+							got.Tree, intake.ParentKey(got.Parent), got.StoppedBy, h.slotted(), h.broken, parent.tree, liveParent)
+					}
+				})
+			}
+		}
 	}
 }

@@ -2,6 +2,7 @@ package documents
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -21,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       artifactCommentsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		IDs:         core.V2DocumentIDs(),
+		IDs:         documentkit.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals()...),
 		RefusalForm: core.RefusalProblem,
 	}

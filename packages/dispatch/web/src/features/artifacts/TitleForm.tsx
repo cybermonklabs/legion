@@ -12,6 +12,7 @@ import {
 import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, pressClearance } from "../../theme/shell-classes";
+import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
@@ -114,15 +115,15 @@ function TitleFields({
 
 export function TitleForm({
   children,
-  idle,
   open,
   opener,
+  unanswered,
   ...fields
 }: {
   readonly children?: ReactNode;
-  readonly idle: ReactNode;
   readonly open: boolean;
   readonly opener?: () => HTMLElement | null;
+  readonly unanswered?: string;
 } & TitleFieldsProps &
   TitleControl): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
@@ -140,8 +141,12 @@ export function TitleForm({
       className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
       ref={strip}
     >
-      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : idle}
-      {children}
+      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : children}
+      {unanswered === undefined ? null : (
+        <div className="w-full">
+          <LandedWithoutAnswer what={unanswered} />
+        </div>
+      )}
     </div>
   );
 }

@@ -28,16 +28,6 @@ func setBeforeCommit(t testing.TB, _ *ciIntakeTuning, _ *func() error) {
 	t.Fatal(needsHooks)
 }
 
-func setBeforeCreate(t testing.TB, _ *ciIntakeTuning, _ *func() error) {
-	t.Helper()
-	t.Fatal(needsHooks)
-}
-
-func setBeforePublish(t testing.TB, _ *ciIntakeTuning, _ *func() error) {
-	t.Helper()
-	t.Fatal(needsHooks)
-}
-
 func setFetched(t testing.TB, _ *ciIntakeTuning, _ *func(int)) {
 	t.Helper()
 	t.Fatal(needsHooks)

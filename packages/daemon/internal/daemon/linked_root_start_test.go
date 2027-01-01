@@ -63,6 +63,15 @@ func (r *xpRig) linkUnread() {
 		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"parent"}, "parent": "ACME-3"})
 }
 
+func (r *xpRig) labels(change string) {
+	labels := []string{}
+	if change == "added" {
+		labels = []string{dispatch.LegionLabel}
+	}
+	r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "todo", "rank": "Y", "labels": labels,
+		"resolved_repo": gcRepo, "changed": []string{"labels"}, "legion_label_change": change, "parent": xpParent})
+}
+
 func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 	t.Parallel()
 	neverClosed := func(r *xpRig) { r.stop(r.notice(), false) }
@@ -89,7 +98,8 @@ func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 		{name: "bound by a parent task after its todo, with no verified close", before: neverClosed, later: func(r *xpRig) {
 			r.linkUnread()
 			r.board.issues[xpRoot].taskParent = true
-		}, waits: true},
+		}},
+		{name: "bound by a parent task, with no verified close", bound: true, before: neverClosed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -117,13 +127,16 @@ func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 func TestAStopTheDaemonHasNotTakenHoldsTheRootsStartUntilALaterTodo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name            string
-		closed, arrives bool
+		name                      string
+		closed, arrives, unlabels bool
+		walked                    bool
 	}{
-		{"the stop arrives late", true, true},
-		{"the stop never arrives", true, false},
-		{"no verified close, and the stop arrives late", false, true},
-		{"no verified close, and the stop never arrives", false, false},
+		{name: "the stop arrives late", closed: true, arrives: true},
+		{name: "the stop never arrives", closed: true},
+		{name: "no verified close, and the stop arrives late", arrives: true},
+		{name: "no verified close, and the stop never arrives"},
+		{name: "its label was taken off and set again, and neither event arrives", unlabels: true},
+		{name: "the walk of the stop reached the root before its todo, and the stop never arrives", walked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -133,15 +146,34 @@ func TestAStopTheDaemonHasNotTakenHoldsTheRootsStartUntilALaterTodo(t *testing.T
 			}
 			r.stop(r.notice(), false)
 			serving := r.issue().Generation
+			if tc.walked {
+				r.exec(`insert into issue_stops_seen (issue, by_key, by_seq, seen_at) values ($1, $2, $3, now())
+					on conflict (issue, by_key) do update set by_seq = excluded.by_seq`, xpRoot, xpStopped, xpBySeq+6)
+			}
 			r.read(r.todo())
 			if err := r.startReadmittedArchitect(serving); err != nil {
 				t.Fatalf("control: the architect waits with no later stop: %v", err)
 			}
-			stop := r.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": xpStopped, "by_seq": xpBySeq + 6, "cause": "backlog"})
-			if err := r.startReadmittedArchitect(serving); !errors.Is(err, supervise.ErrLaunchWaits) || !strings.Contains(err.Error(), "the stop by "+xpStopped) {
+			stopper, names := xpStopped, "the stop by "+xpStopped
+			var stop intake.IssueHint
+			if tc.unlabels {
+				stopper, names = xpRoot, "the removal of its legion label"
+				r.labels("removed")
+				r.labels("added")
+			} else {
+				stop = r.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": xpStopped, "by_seq": xpBySeq + 6, "cause": "backlog"})
+			}
+			if err := r.startReadmittedArchitect(serving); !errors.Is(err, supervise.ErrLaunchWaits) || !strings.Contains(err.Error(), names) {
 				t.Fatalf("the architect's start under a stop that only Dispatch holds = %v, want a launch wait that names it", err)
 			}
-			if tc.arrives {
+			if !tc.arrives {
+				r.queue.retry(t.Context())
+				r.settle()
+				r.pass()
+				if got := r.issue(); got.StoppedBy != stopper || r.slotted() {
+					t.Fatalf("the refused start leaves %s stopped by %q, with a slot %t; want the stop of %s taken and the slot free", xpRoot, got.StoppedBy, r.slotted(), stopper)
+				}
+			} else {
 				r.read(stop)
 				if got := r.issue(); got.StoppedBy != xpStopped {
 					t.Fatalf("premise: the stop that arrived did not hold %s: %+v", xpRoot, got)
@@ -169,7 +201,7 @@ type silentBoard struct {
 	root, log atomic.Bool
 }
 
-var errDispatchSilent = errors.New("Dispatch did not answer")
+var errDispatchSilent = &dispatch.TransientError{Err: errors.New("Dispatch did not answer")}
 
 func (b *silentBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 	if b.root.Load() {

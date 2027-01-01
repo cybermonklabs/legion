@@ -41,11 +41,11 @@ func readyPull(number, place int) mergewindow.PullRequest {
 		Number: number, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
 		ChecksHead:       head,
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour)}},
-		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
+		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
 		CheckRuns: []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, Conclusion: "success", App: actionsApp}, {Name: "pr-title", Conclusion: "success", App: actionsApp},
-			{Name: "private-names", Conclusion: "success", App: actionsApp}, {Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
+			{Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue,
 			Project: own.Project, Priority: &priority, BoardRank: own.Board,
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}},
@@ -196,7 +196,6 @@ func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pull := readyPull(7, 1)
-			pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
 			in := botInput([]mergewindow.PullRequest{pull}, 1)
 			tc.change(&in)
 			got := mergebot.Build(in)
@@ -247,4 +246,26 @@ func TestAGroupSaysWhetherTheNamesOfEachLeftOutRowAreKnown(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the group leaves out %+v, want %+v", got, want)
 	}
+}
+
+func githubStack(first, n int) []mergewindow.PullRequest {
+	prs := make([]mergewindow.PullRequest, n)
+	for i := range prs {
+		p := readyPull(first+i, 1)
+		p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: first, Trunk: botBranch}, true
+		if i > 0 {
+			p.BaseRef = prs[i-1].HeadRef
+		}
+		prs[i] = p
+	}
+	return prs
+}
+
+func plainPulls(first, n int) []mergewindow.PullRequest {
+	prs := make([]mergewindow.PullRequest, n)
+	for i := range prs {
+		prs[i] = readyPull(first+i, 1)
+		prs[i].StackKnown = true
+	}
+	return prs
 }

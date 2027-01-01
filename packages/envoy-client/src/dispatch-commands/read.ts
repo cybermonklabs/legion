@@ -44,6 +44,7 @@ import {
   refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
+import { mentionsViewRead } from "./mentions-view";
 import { planViewRead } from "./plan-view";
 import {
   messageIdOf,
@@ -65,6 +66,7 @@ import {
 } from "./render-graph";
 import {
   childrenSummary,
+  edgesSetOnPurposeIn,
   holdsSession,
   issueSummary,
   liveAgents,
@@ -72,7 +74,6 @@ import {
   olderServerWarnings,
   readIssueReferences,
   routeHeldBySession,
-  STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
   askSummary,
@@ -420,6 +421,15 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
+  const referencesDirection = optionalString(args, "references");
+  if (referencesDirection === "in" || referencesDirection === "out") {
+    return mentionsViewRead(
+      client,
+      issueKey,
+      referencesDirection,
+      optionalNumber(args, "offset") ?? 0
+    );
+  }
   const readEvents: IssueReadOptions = {
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
@@ -455,9 +465,9 @@ export async function readCommand(
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
+  const [references, setOnPurposeIn, outgoing, agents, pictures, coverage] = await Promise.all([
     referencesPromise,
-    graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
+    edgesSetOnPurposeIn(client, issueRef, cut),
     graphReferences(client, { from: issueRef }, cut),
     liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
     picturesOf([
@@ -473,7 +483,7 @@ export async function readCommand(
     text: issueSummary(
       read.issue,
       read.events,
-      await readIssueReferences(client, issueRef, references, structuralIn, cut),
+      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
       pictures.lines,
       outgoing,
       linkBase,

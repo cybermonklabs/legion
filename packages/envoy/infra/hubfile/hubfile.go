@@ -91,6 +91,26 @@ func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSe
 	return file, nil
 }
 
+// ConfigMapOf is the name of the ConfigMap that gives pod its auth.conf. It is read from pod alone, so it
+// says nothing of an object that is missing or wrong.
+func ConfigMapOf(pod corev1.PodSpec) (string, error) {
+	volume, projections, err := configSources(pod)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, projection := range projections {
+		held := projection.ConfigMap
+		if held != nil && (len(held.Items) == 0 || slices.ContainsFunc(held.Items, func(item corev1.KeyToPath) bool { return path.Clean(item.Path) == authConf })) {
+			names = append(names, held.Name)
+		}
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("its volume %q takes %s from %d ConfigMaps, and a hub's from one", volume, authConf, len(names))
+	}
+	return names[0], nil
+}
+
 // OfPods is the file that each pod of the StatefulSet mounts, by the pod's name. A server that the
 // StatefulSet declares and that has no pod is left out.
 //

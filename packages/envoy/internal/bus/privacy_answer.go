@@ -106,7 +106,7 @@ func (r wholeListRequests) RequestWithContext(ctx context.Context, subject strin
 	if err != nil || subject != jsAPI("STREAM.INFO", privacyAnswerStream) {
 		return answer, err
 	}
-	page, err := decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data, privacyAnswerStream)
 	eventline.APIError("wholeListRequests.RequestWithContext", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err

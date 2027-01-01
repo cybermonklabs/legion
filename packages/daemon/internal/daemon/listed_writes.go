@@ -115,19 +115,19 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 			return nil, todoProof{}, err
 		}
 	}
-	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
+	todo, err := w.authorizedTodoMove(ctx, *recorded, events, listed.Seq)
 	return change, todo, err
 }
 
-func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
+func (w *workflowRuntime) authorizedTodoMove(ctx context.Context, recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
 	moved, err := intake.NewestStatusChangeUpTo(events, upTo)
 	if err != nil || moved == nil || moved.Status != "todo" {
 		return todoProof{}, err
 	}
-	return w.todoMoveProof(recorded, events, moved.Seq, upTo)
+	return w.todoMoveProof(ctx, recorded, events, moved.Seq, upTo)
 }
 
-func (w *workflowRuntime) todoMoveProof(recorded record.Issue, events []json.RawMessage, move, upTo int64) (todoProof, error) {
+func (w *workflowRuntime) todoMoveProof(ctx context.Context, recorded record.Issue, events []json.RawMessage, move, upTo int64) (todoProof, error) {
 	outdates, err := w.todoOutdatesStops(recorded, events, move)
 	if err != nil {
 		return todoProof{}, err
@@ -138,6 +138,18 @@ func (w *workflowRuntime) todoMoveProof(recorded record.Issue, events []json.Raw
 		return todoProof{refused: true}, nil
 	}
 	replay, err := stopsAfterTodo(recorded, events, move, upTo)
+	if err != nil || len(replay) > 0 || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return todoProof{move: move, replay: replay}, err
+	}
+	held, err := intake.TaskRootStartHeldBy(ctx, func(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+		return eventsOfPageAfter(dispatch.EventPage{Events: events}, after)
+	}, recorded.Key, move, upTo)
+	if errors.Is(err, intake.ErrTaskLogUnusable) {
+		return todoProof{move: move}, nil
+	}
+	if held != nil {
+		replay = []intake.IssueHint{held.Event}
+	}
 	return todoProof{move: move, replay: replay}, err
 }
 
@@ -256,13 +268,13 @@ func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.
 		return todoProof{}, err
 	}
 	if !handedOver {
-		return w.authorizedTodoMove(recorded, events, listed.Seq)
+		return w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
 	}
 	move, err := intake.TodoPeriodOpenedUpTo(events, listed.Seq)
 	if err != nil || move == 0 {
 		return todoProof{}, err
 	}
-	return w.todoMoveProof(recorded, events, move, listed.Seq)
+	return w.todoMoveProof(ctx, recorded, events, move, listed.Seq)
 }
 
 func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
@@ -278,7 +290,7 @@ func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Is
 		replay, err := stopsAfterTodo(recorded, events, recorded.TodoMoveSeq, listed.Seq)
 		return todoProof{move: recorded.TodoMoveSeq, replay: replay}, err
 	}
-	todo, err := w.authorizedTodoMove(recorded, events, listed.Seq)
+	todo, err := w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
 	todo.refused = todo.refused || todo.move == 0
 	return todo, err
 }
@@ -429,7 +441,7 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 	if recorded.StoppedBy != "" || !linked && !atTodo {
 		return nil, nil
 	}
-	missed, err := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq)
+	missed, _, err := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
 	if err != nil {
 		return nil, fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), err)
 	}

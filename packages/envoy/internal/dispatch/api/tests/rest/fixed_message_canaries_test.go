@@ -228,10 +228,10 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 }
 
 // A delivery settings write whose workflow read GitHub refuses with words of its own answers in
-// Dispatch's words on /api/v1 and /api/v2, 502 GITHUB_UNREADABLE for a 503 and 409
-// DELIVERY_SETTINGS_ACCESS for a 403. The GitHub client's error carries those words, and they
-// reach neither the answer nor the API's own log, whose line of the conversion names the code, the
-// operation and the error's structured fields.
+// Dispatch's words, 502 GITHUB_UNREADABLE for a 503 and 409 DELIVERY_SETTINGS_ACCESS for a 403. The
+// GitHub client's error carries those words, and they reach neither the answer nor the API's own
+// log, whose line of the conversion names the code, the operation and the error's structured
+// fields.
 func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
@@ -274,19 +274,15 @@ func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheA
 			_, err = api.ServerDepsForTest(served).GitHub.WorkflowPath(t.Context(), installation, "acme", "widgets", ".github/workflows/deploy.yml")
 			apitest.RequireCarries(t, "the GitHub client's workflow read", err, canary)
 
-			var operations []string
-			for _, version := range []string{"v1", "v2"} {
-				route := "/api/" + version + "/settings/delivery"
-				requireFixedRefusal(t, "PUT "+route, apitest.DispatchRequest(t, handler, http.MethodPut, route, map[string]any{
-					"deploy_repo":             "acme/widgets",
-					"deploy_workflow_path":    ".github/workflows/deploy.yml",
-					"production_job_names":    []string{"widgets-release / widgets-release"},
-					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-					"population_authors":      []string{"octocat"},
-				}, "alice"), row.status, row.code, row.message, canary)
-				operations = append(operations, "PUT "+route)
-			}
-			apitest.RequireConversionLog(t, &logs, canary, row.logged, row.code, operations)
+			const route = "/api/v2/settings/delivery"
+			requireFixedRefusal(t, "PUT "+route, apitest.DispatchRequest(t, handler, http.MethodPut, route, map[string]any{
+				"deploy_repo":             "acme/widgets",
+				"deploy_workflow_path":    ".github/workflows/deploy.yml",
+				"production_job_names":    []string{"widgets-release / widgets-release"},
+				"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+				"population_authors":      []string{"octocat"},
+			}, "alice"), row.status, row.code, row.message, canary)
+			apitest.RequireConversionLog(t, &logs, canary, row.logged, row.code, []string{"PUT " + route})
 		})
 	}
 }

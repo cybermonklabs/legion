@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A question's answer, request for changes and reply stay held while a picture pasted into them still uploads, also after the reader left the item and came back. Before, the send was free again on the way back, and it could go out without the picture.
+time: 2026-12-31T08:21:36Z
+custom:
+  Issue: INFRA-6758

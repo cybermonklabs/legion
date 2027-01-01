@@ -18,7 +18,7 @@ import type {
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
-import { TextAskBlockCard } from "../doc/AskBlockCard";
+import { TextAskBlockCard } from "../doc/TextAskBlockCard";
 import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
@@ -32,6 +32,11 @@ import {
 } from "./parse-worker-fixture";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { blockQuery } from "./reference-target";
+import { parseIssueListReference } from "./routes";
+import {
+  type ClassifyStandaloneParagraph,
+  StandaloneParagraphClassifier,
+} from "./standalone-paragraphs";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
   COMMENT,
@@ -50,6 +55,50 @@ function withQueries(children: ReactNode): ReactNode {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
+
+test("the preserving document paint keeps a standalone paragraph outlet through a prose edit", async () => {
+  const literal = "dispatch://issues?project=CORE";
+  const classify: ClassifyStandaloneParagraph = (source) => {
+    if (parseIssueListReference(source) === undefined) return undefined;
+    return {
+      kind: "issue-query",
+      placement: "replace",
+      children: (ordinal) => <span data-testid={`query-${ordinal}`}>Query {ordinal}</span>,
+    };
+  };
+  const paint = (intro: string, enabled = true) => (
+    <StandaloneParagraphClassifier.Provider value={classify}>
+      <MarkdownBody
+        markdown={`${intro}\n\n${literal}\n\n<${literal}>\n\nSee ${literal} here.\n\n[Named query](${literal})\n\n> ${literal}\n\n\`${literal}\``}
+        resolveReferences={false}
+        standaloneParagraphs={enabled}
+        taskComments={WHOLE_TEXT}
+      />
+    </StandaloneParagraphClassifier.Provider>
+  );
+  const view = render(paint("Before"));
+  try {
+    const body = within(view.container);
+    const first = await body.findByTestId("query-1");
+    const second = await body.findByTestId("query-2");
+    const host = first.parentElement;
+    expect(host?.dataset.standaloneParagraph).toBe("issue-query-1");
+    expect(body.queryByTestId("query-3")).toBeNull();
+    expect(body.getByText(`See ${literal} here.`)).toBeInTheDocument();
+    expect(body.getByText("Named query")).toBeInTheDocument();
+    view.rerender(paint("After"));
+    await body.findByText("After");
+    expect(body.getByTestId("query-1")).toBe(first);
+    expect(body.getByTestId("query-2")).toBe(second);
+    expect(first.parentElement).toBe(host);
+    view.rerender(paint("Control", false));
+    await body.findByText("Control");
+    expect(body.queryByTestId("query-1")).toBeNull();
+    expect(body.queryByTestId("query-2")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 const picture: IssueReferenceSummaryDocument = {
   id: "artifact-shot",

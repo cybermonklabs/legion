@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -96,6 +98,22 @@ func TestADaemonsHandOverOfAMessageThatIsKeptAlreadyIsAnsweredWithThatCopy(t *te
 		rig.plants(t, bus.KeptRoleSubject(passRole), undecodableCopy(t, item), "planted-"+id.New())
 		item.SourceSession = passDaemonSession
 		first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+		item.SourceSession = ""
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusAccepted).
+			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
+	})
+
+	t.Run("a copy far past the lane's cursor", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, privateRigOptions{})
+		item := daemonsTask()
+		item.SourceSession = passDaemonSession
+		first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		delivery := *rig.deps.delivery
+		delivery.clock, delivery.keptSearchMax = clocktest.TimeoutsAtGiveUp(t, clock.Real()), 1
+		rig.deps.delivery = &delivery
+		startWalksThatOnlyClaimsWake(t, delivery)
 		item.SourceSession = ""
 		handOver(t, rig, item).require(t, "the task, handed over", http.StatusAccepted).
 			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)

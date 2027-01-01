@@ -31,11 +31,11 @@ func TestAnAnchoredCommentRetriesWithoutClosingTheRoomOrLosingItsBrowserFlush(t 
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "An anchored retry", "The quick brown fox.")
 	peer := apitest.ConnectBrowserPeer(t, service, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.Close)
-	if err := service.HoldRoomPersistenceUntilFlush(issue.PrimaryArtifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(issue.PrimaryArtifactID, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, func() {
-		if err := service.ReleaseRoomPersistenceForTest(issue.PrimaryArtifactID); err != nil {
+		if err := service.ReleaseRoomPersistenceHold(issue.PrimaryArtifactID); err != nil {
 			t.Errorf("release the room's persistence hold: %v", err)
 		}
 	})
@@ -57,8 +57,8 @@ func TestAnAnchoredCommentRetriesWithoutClosingTheRoomOrLosingItsBrowserFlush(t 
 	if response.Code != http.StatusCreated {
 		t.Fatalf("comment=%d %s", response.Code, response.Body.String())
 	}
-	if *checks != 2 {
-		t.Fatalf("the anchored comment reached %d commit checks, want both attempts", *checks)
+	if got := checks.Load(); got != 2 {
+		t.Fatalf("the anchored comment reached %d commit checks, want both attempts", got)
 	}
 	var comments int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue.Key).Scan(&comments); err != nil {
@@ -74,7 +74,7 @@ func TestAnAnchoredCommentRetriesWithoutClosingTheRoomOrLosingItsBrowserFlush(t 
 	if strings.Count(markdown, "A browser keystroke.") != 1 {
 		t.Fatalf("the stored anchored version holds the browser text %q, want it once", markdown)
 	}
-	if err := service.ReleaseRoomPersistenceForTest(issue.PrimaryArtifactID); err != nil {
+	if err := service.ReleaseRoomPersistenceHold(issue.PrimaryArtifactID); err != nil {
 		t.Fatal(err)
 	}
 	peer.Barrier(t)
