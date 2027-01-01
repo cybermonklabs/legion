@@ -363,7 +363,11 @@ func TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask(t *testing.T) {
 			tc.change(t, rig)
 			why := "the reconcile after " + tc.name + " while the retro after the close works the checker"
 			rig.reconcile()
-			rig.requireReleased(checkerTask.key, why)
+			release := rig.requireReleased
+			if tc.name == "a cancel" {
+				release = rig.requireCancelReleased
+			}
+			release(checkerTask.key, why)
 			rig.requireReleaseLine(why, map[string]string{checkerTask.key: tc.words}, nil)
 		})
 	}

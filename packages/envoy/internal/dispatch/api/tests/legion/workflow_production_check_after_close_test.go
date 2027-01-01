@@ -250,6 +250,9 @@ func newHeldProductionCheckHeldBy(t *testing.T, probe, outside bool) *heldProduc
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	apitest.WriteHead(t, h.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", h.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, h.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	// The Verification configures work after the merge, so Dispatch offers the production duty at the merge
+	// (c7840af0, SAMI-1), as TestGeneratedProductionChecksTheVerifiedProtectedDelivery uploads it.
+	apitest.UploadDocument(t, h.Handler, "/api/v1/issues/"+h.Issue.Key, "verification.md", ownCheckAfterMerge)
 	apitest.SeedExec(t, h.Database, "credit the pull request to the issue", `update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 	implementer := h.Worker(t, "session-held-production-input")
@@ -264,6 +267,10 @@ func newHeldProductionCheckHeldBy(t *testing.T, probe, outside bool) *heldProduc
 	}
 	apitest.WriteKnownMergeOnBase(t, h.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, h.Issue.Key, "main", h.own)
 	apitest.VerifyFixturePullRepository(t, h.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	// Since SAMI-1 (c7840af0) an issue with a merged pull request is done only when the checks of its
+	// Verification pass, so k1 passes at the merge and an ordinary close stays possible. The production
+	// task stays open: its report is not the check's result.
+	passAfterMerge(t, h.TaskSettlementFixture, "k1", h.own)
 	var slots []workflowstore.TaskSlot
 	for _, slot := range h.Workflow(t).Tasks {
 		if slot.Role == heldProductionCheckRole && slot.Serves != nil {

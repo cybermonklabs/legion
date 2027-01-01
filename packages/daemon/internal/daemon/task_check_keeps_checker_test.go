@@ -230,9 +230,22 @@ func (c *checkerRig) requireLive(key, why string) {
 // task launched was stopped and recorded as ended.
 func (c *checkerRig) requireReleased(key, why string) {
 	c.t.Helper()
+	c.requireReleasedWith(key, why, 1)
+}
+
+// requireCancelReleased requires the release of a cancelled task: its process stopped and its end
+// recorded, with no close sent to Dispatch. Main's releaseTaskGrant (task_launch.go, INFRA-10405, #18633)
+// sends no close for a cancelled slot, as TestReleasingACancelledTaskSendsDispatchNoClose requires.
+func (c *checkerRig) requireCancelReleased(key, why string) {
+	c.t.Helper()
+	c.requireReleasedWith(key, why, 0)
+}
+
+func (c *checkerRig) requireReleasedWith(key, why string, wantCloses int) {
+	c.t.Helper()
 	launched := c.launched[key]
-	if closes := c.client.closes(key); closes != 1 {
-		c.t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want once", why, closes, key)
+	if closes := c.client.closes(key); closes != wantCloses {
+		c.t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want %d", why, closes, key, wantCloses)
 	}
 	if stops := c.stopsOf(launched.launch.ProcessLocator); stops != 1 {
 		c.t.Errorf("%s: the daemon made %d stops of task %s's process, want one", why, stops, key)

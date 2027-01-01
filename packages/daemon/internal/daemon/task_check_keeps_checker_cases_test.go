@@ -190,7 +190,8 @@ func TestACheckerWhoseLaunchEndedKeepsItsTaskUntilTheCheckCloses(t *testing.T) {
 }
 
 // TestACancelReleasesTheCheckerOfAnOpenProductionCheck: Dispatch's cancel of the checker's task
-// still releases it while its check is open, and the release line says so.
+// still releases it while its check is open (its process stops and its end is recorded; a cancelled
+// slot gets no close), and the release line says so.
 func TestACancelReleasesTheCheckerOfAnOpenProductionCheck(t *testing.T) {
 	t.Parallel()
 	rig := newCheckerRig(t, checkerTask)
@@ -201,7 +202,7 @@ func TestACancelReleasesTheCheckerOfAnOpenProductionCheck(t *testing.T) {
 		}
 	}
 	rig.reconcile()
-	rig.requireReleased(checkerTask.key, "the done issue's reconcile of a cancelled checker task")
+	rig.requireCancelReleased(checkerTask.key, "the done issue's reconcile of a cancelled checker task")
 	rig.requireReleaseLine("the done issue's reconcile of a cancelled checker task", map[string]string{checkerTask.key: "cancelled"}, nil)
 }
 

@@ -63,6 +63,11 @@ var (
 
 // relaunchPullIDs are GitHub's ids of the repository and of its pull request as envoy's fixtures give them
 // (apitest.TestPullIDs).
+
+// relaunchAfterMergeVerification is envoy's ownCheckAfterMerge (workflow_production_own_checks_test.go): a
+// Verification check that runs after the merge.
+const relaunchAfterMergeVerification = ":::check{#k1 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
+
 func relaunchPullIDs() (int64, int64) {
 	repositoryID := int64(crc32.ChecksumIEEE([]byte(relaunchRepo))) + 1
 	return repositoryID, repositoryID*1_000_000_000 + relaunchPull
@@ -166,6 +171,10 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	}); err != nil {
 		t.Fatalf("setup: select the task plan with production verification by %s: %v", role, err)
 	}
+	// The Verification configures work after the merge, so Dispatch offers the production duty at the merge
+	// (envoy c7840af0, SAMI-1), as envoy's TestGeneratedProductionChecksTheVerifiedProtectedDelivery uploads it.
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues/"+rig.issue+"/artifacts",
+		map[string]string{"name": "verification.md", "content": relaunchAfterMergeVerification}, nil, asPerson)
 	rig.seedOpenPull()
 
 	inputKey, testKey := rig.taskKey("input"), rig.taskKey("test")
@@ -268,6 +277,14 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	}
 	rig.check = check
 
+	// Since SAMI-1 (envoy c7840af0) an issue with a merged pull request is done only when the checks of its
+	// Verification pass, so the after_merge check passes at the merge before the person's close, as envoy's
+	// passAfterMerge records it. The production task stays open: its report is not the check's result.
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results", map[string]any{
+		"check": "k1", "verdict": "pass", "commit": relaunchMerge,
+		"observed":         "Production answers at the merged commit.",
+		"negative_control": "Stop production at the merged commit. The check must fail.",
+	}, nil, asPerson)
 	setDispatchStatus(t, board.base, rig.issue, "done")
 	if got := rig.closeDisposition(); got != "ordinary" {
 		t.Fatalf("setup: the person's status write closed the issue as %q, want an ordinary close", got)
