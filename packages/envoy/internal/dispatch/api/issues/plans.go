@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
-
 	"reflect"
 	"slices"
 	"strings"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -250,10 +247,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 		var waitingOn []string
 		if taskForm {
-			var merged []string
-			if merged, err = pullReads.issuesMergedThrough(ctx, tx); err == nil {
-				waitingOn, err = issuekit.IssuesWaitingOn(ctx, tx, append([]string{key}, merged...))
-			}
+			waitingOn, err = pullReads.issuesToTell(ctx, tx, key)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -384,18 +378,26 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	checkAttestations := taskForm && holder.Current
-	var priorWorkflow *workflowstore.TaskWorkflow
-	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
-		priorWorkflow, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
+	readsPrior := checkAttestations && previous.TaskForm() && !previous.FixedGroup()
+	carries, err := holdsCarriedHeads(ctx, tx, key, previous)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var priorWorkflow, carried *workflowstore.TaskWorkflow
+	if readsPrior || carries {
+		var read *workflowstore.TaskWorkflow
+		read, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-	}
-	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous, priorWorkflow)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		if readsPrior {
+			priorWorkflow = read
+		}
+		if carries {
+			carried = read
+		}
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
@@ -677,7 +679,8 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 	for _, task := range tasks {
 		prior, found := byID[task.ID]
 		if !found || prior.TaskKey() != task.TaskKey() || prior.ChildIssue != task.ChildIssue ||
-			prior.Checking() != task.Checking() || prior.Joins() != task.Joins() || prior.ProducesWork() != task.ProducesWork() ||
+			prior.Checking() != task.Checking() || (prior.Role == workflowstore.RoleAcceptance) != (task.Role == workflowstore.RoleAcceptance) ||
+			prior.Joins() != task.Joins() || prior.ProducesWork() != task.ProducesWork() ||
 			!reflect.DeepEqual(prior.Merges, task.Merges) ||
 			!stringSlicePointersEqual(prior.Needs, task.Needs) || !slices.Equal(prior.Attests, task.Attests) {
 			return true
