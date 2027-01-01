@@ -9,9 +9,10 @@
 -- - A step for the messages has not ended. The release before walks over the comments ahead of the messages, and a message
 --   that still waits for its keys gives none to the comment that is made from it.
 --
--- A comment that gets its first keys passes them on to the rows below it. But no change of a comment stamps a row again that
--- copies its keys, so the steps of those tables are named too, with the two steps for the errors of attempts. The steps of
--- the direct posts are new: they find the broadcasts, the kept answers and the events by the comment.
+-- A comment that gets its first keys passes them on to the rows below it, but not to those of comment_deliveries,
+-- delivery_intents, post_body_history and request_keys, which copy its keys. So the steps of these four are named too, with
+-- the two steps for the errors of attempts. The steps of the direct posts are new: they find the broadcasts, the kept
+-- answers and the events by the comment.
 --
 -- A key fill of which a step begins again is paused until somebody lets it go on. Nobody watches one that had ended. One that
 -- is under way is run by a server of the release before until the release has replaced it. Past the comments that server

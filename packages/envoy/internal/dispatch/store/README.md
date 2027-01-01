@@ -1076,10 +1076,11 @@ When a change gives a table a new source, a fill that is under way can have pass
 The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
 
 That file pauses each fill of which it begins a step again.
-The server of the release before goes on with a fill until the release has replaced it, and past the comments it does not come back to them.
+It leaves a fill that has not begun as it is, and what follows is not for that one: the same update would start it.
+The server of the release before goes on with a fill until the release has replaced it, and past the comments it does not come back to them in that round.
 So let the fill go on with `update key_fill_control set paused = false;` once no such server runs.
 One that comes to `comments` stops the fill by itself, because it does not know the stamp of direct posts.
-Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop` comes before the update.
+Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop --stop <that text> --repair <what was repaired>` comes before the update.
 
 Before you drop the message tables:
 
