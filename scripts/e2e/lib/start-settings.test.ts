@@ -2697,18 +2697,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "jj --named receives BRANCH=@-: a bookmark name and a revision, not a credential.",
-        refused: [
-          ...[297, 301].map(
-            (line) =>
-              "scripts/e2e/leak-guard-image-probe.sh:" +
-              line +
-              ': env "$4=@-": a setting whose name is a variable, known only at run time'
-          ),
-          'scripts/e2e/leak-guard-image-probe.sh:318: jj "$3=@-": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
         why: "require_app_inputs in lib/github-apps.sh reads an App ID indirectly through id_var or id_default. It checks a numeric ID of at most 12 digits, then printf -v writes implement_app_id or review_app_id. An App ID is not the App's key.",
         refused: [
           'scripts/e2e/lib/github-apps.sh:202: printf -v "${role}_app_id": a write whose target name this reader cannot read, of a tainted value',
