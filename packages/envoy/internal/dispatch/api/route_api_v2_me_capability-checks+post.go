@@ -41,9 +41,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"step of the issue or the document that the link names. Each gap is a part of the call no " +
 			"step covers: NO_DECLARATION for a command no declaration " +
 			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step declares, and " +
-			"ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else " +
-			"at-call if a step is at-call or a gap exists, else allowed. A body that names no command, a value the " +
-			"tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
+			"ROUTE_NOT_CHOSEN where the arguments fill no route, or where the command makes the call on a route of " +
+			"another tool, which the message names, as it does for a comment under a message. decision is denied if a " +
+			"step is denied, else at-call if a step is at-call or a gap exists, else allowed. " +
+			"A body that names no command, a value the tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
 			"both targets and policy, and an actor in targets are 400 INVALID_BODY, with no verdict. The body of a " +
 			"comment, a message, an edit or a handoff, a new ask's question, the reason of an ask's resolution or of a " +
 			"retraction, an approval request's summary, a project's name, an issue's spec, and an upload's content may be " +
@@ -61,6 +62,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CapabilityCallInvalid, Code: apicode.InvalidBody},
+			core.DocumentServiceDownRefusal,
 		},
 	}
 })

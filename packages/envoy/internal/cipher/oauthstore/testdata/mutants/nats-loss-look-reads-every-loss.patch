@@ -1,0 +1,10 @@
+# nats-loss-look-reads-every-loss: a look reads each loss of the last two hours, also those whose cuts are written.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestALookReadsNoLossThatIsWritten
+--- a/packages/envoy/internal/cipher/store/migrations/0080_access_losses.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/0080_access_losses.up.sql
+@@ -22,4 +22,3 @@
+   expires_at timestamptz not null default now() + interval '40 days'
+ );
+ create index access_losses_expires on access_losses (expires_at);
+-create index access_losses_unwritten on access_losses (received_at) where tokens <> '{}';

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A search that nothing matches as written, run again by its other words, no longer answers with nothing and no mark when that second read runs out of time. The second read now has all of the time left, not half, and a search whose second read runs out ends as any search that runs out of time: in a 503, or, for a full search, with what its keyword fallback finds, marked `degraded: meaning_timeout`. The `dispatch search: broadened read ended at its bound` warning is no longer logged.
+time: 2026-12-30T07:08:42Z
+custom:
+    Issue: INFRA-4896

@@ -27,7 +27,7 @@ func IssueDaemonText(record, key string) string {
 // ReadIssueSteps reads an issue's historical and native steps from one snapshot.
 func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
 	var read model.IssueSteps
-	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
@@ -39,14 +39,16 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 		if project == "" || !ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		read, err = issueStepsInSnapshot(ctx, tx, key)
+		read, err = issueStepsInSnapshot(ctx, tx, key, project)
 		return err
 	})
 	return read, err
 }
 
-func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
-	steps, err := workflowstore.IssueSteps(ctx, q, key)
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key, project string) (model.IssueSteps, error) {
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, func(writer model.Actor) bool {
+		return !ViewerHidesRows(ctx) || !hidesDispatchActor(writer, project, ReferenceSeen(ctx))
+	})
 	if err != nil {
 		return model.IssueSteps{}, err
 	}

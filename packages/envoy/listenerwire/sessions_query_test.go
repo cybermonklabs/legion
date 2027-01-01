@@ -1,7 +1,6 @@
 package listenerwire
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -32,9 +31,8 @@ func TestASessionsQueryReadsBackAsTheQueryItsValuesSend(t *testing.T) {
 		t.Errorf("the zero query sends %q, want no key", encoded)
 	}
 	negative := SessionsQuery{Limit: -1}.Values().Encode()
-	var refusal *SessionsQueryError
-	if _, err := ParseSessionsRawQuery(negative); negative != "limit=-1" || !errors.As(err, &refusal) || refusal.Key != "limit" {
-		t.Errorf("Limit -1 sends %q, which reads as %v; want limit=-1, which the listener refuses naming limit", negative, err)
+	if _, refusal := ParseSessionsRawQuery(negative); negative != "limit=-1" || refusal == nil || refusal.Key != "limit" {
+		t.Errorf("Limit -1 sends %q, which reads as %v; want limit=-1, which the listener refuses naming limit", negative, refusal)
 	}
 }
 
@@ -49,6 +47,8 @@ func TestParseSessionsRawQueryReadsTheQueryClientsSendToday(t *testing.T) {
 		"%ZZ=1&limit=2":                       {Limit: 2},
 		"limit=%31%30":                        {Limit: 10},
 		"dir=a;b&title=t":                     {Title: "t"},
+		"machine=a%3Bb":                       {Machine: "a;b"},
+		"page_token=%ZZ&machine=box-1":        {Machine: "box-1"},
 		"limit=3" + strings.Repeat("&", 9999): {Limit: 3},
 	} {
 		parsed, err := ParseSessionsRawQuery(raw)
@@ -92,20 +92,23 @@ func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 		{"ids=" + strings.Join(ids, ","), "ids"},
 		{"exclude_ids=" + strings.Join(ids, ","), "exclude_ids"},
 	} {
-		_, err := ParseSessionsRawQuery(refused.raw)
-		var refusal *SessionsQueryError
-		if !errors.As(err, &refusal) || refusal.Key != refused.key || !strings.Contains(refusal.Reason, refused.key) {
-			t.Errorf("ParseSessionsRawQuery(%.60q) = %#v, want a refusal of %s that names it", refused.raw, err, refused.key)
+		_, refusal := ParseSessionsRawQuery(refused.raw)
+		if refusal == nil || refusal.Key != refused.key || !strings.Contains(refusal.Reason, refused.key) {
+			t.Errorf("ParseSessionsRawQuery(%.60q) = %#v, want a refusal of %s that names it", refused.raw, refusal, refused.key)
 		}
 	}
 	for _, refused := range []struct{ raw, key, reason string }{
 		{"title=a;limit=5", "limit", "limit is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"machine=", "machine", "machine takes a host or machine_id, not an empty value"},
+		{"machine=%ZZ", "machine", "machine is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"title=a;subagents=false", "subagents", "subagents is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"title=a;untitled=false", "untitled", "untitled is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"title=a;exclude_ids=s1", "exclude_ids", "exclude_ids is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
 		{"limit=1" + strings.Repeat("&", 10000), "", "the query holds more than 10000 parameters"},
 	} {
-		_, err := ParseSessionsRawQuery(refused.raw)
-		var refusal *SessionsQueryError
-		if !errors.As(err, &refusal) || refusal.Key != refused.key || refusal.Reason != refused.reason {
-			t.Errorf("ParseSessionsRawQuery(%.60q) = %#v, want key %q and reason %q", refused.raw, err, refused.key, refused.reason)
+		_, refusal := ParseSessionsRawQuery(refused.raw)
+		if refusal == nil || refusal.Key != refused.key || refusal.Reason != refused.reason {
+			t.Errorf("ParseSessionsRawQuery(%.60q) = %#v, want key %q and reason %q", refused.raw, refusal, refused.key, refused.reason)
 		}
 	}
 	for _, kept := range []string{"limit=1", "limit=1000", "ids=" + strings.Join(ids[:200], ",") + ",session-0", "exclude_ids=" + strings.Join(ids[:200], ",")} {

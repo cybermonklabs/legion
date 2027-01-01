@@ -188,7 +188,10 @@ A partial file is retained, never treated as an empty successful observation.
 On failure the driver saves metadata/status for all project pods, including cache-only pods, and full bounded roles logs only for pods whose container list includes `runtime.IssuePodContainer`.
 A failed read of a roles container remains a capture failure.
 The script's failure dump saves metadata/status and events only, not PodSpec, Sandbox spec or `describe` output.
+Each read of that dump is best effort:
+one that fails or passes its deadline writes its standard error to the sibling `pods-at-failure.error.txt`, `sandboxes-at-failure.error.txt` or `events-at-failure.error.txt`, is named on standard error, and keeps the run's exit status.
 It calls shared kind teardown without that helper's credential-bearing failure dump.
+The exit then removes the driver and PostgreSQL containers, the cluster and the work directory as [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) says for every caller.
 
 ## Shared reader
 

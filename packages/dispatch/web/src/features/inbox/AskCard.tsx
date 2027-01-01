@@ -13,10 +13,10 @@ import {
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
-import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { type ApprovalFootPress, AskBody, answerTakesQuote } from "../ask-body/AskBody";
@@ -31,7 +31,7 @@ import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import { askRepliesOwner, newestAskWrite, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
 import type { AskCardHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
@@ -40,7 +40,6 @@ import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -122,6 +121,7 @@ export const AskCard = memo(function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
+    drawsRequest: approvalFoot !== undefined,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,
@@ -131,6 +131,7 @@ export const AskCard = memo(function AskCard({
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
+    versionHeld: approvalFoot !== undefined && approvalHold !== null,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
@@ -159,14 +160,11 @@ export const AskCard = memo(function AskCard({
   useEffect(() => nearRef(article), [article, nearRef]);
   const currentAsk = completed ?? displayedAsk;
   const referencedByCount = displayedAsk.referenced_by_count ?? 0;
-  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
-  const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
-  const answerIsNewest =
-    recordedAnswer !== null &&
-    (newestReply === undefined || compareTimestamps(recordedAnswer.at, newestReply.created_at) > 0);
+  const newestWrite = newestAskWrite(completed, threadQuery.data?.replies ?? []);
+  const answerIsNewest = newestWrite?.kind === "answer";
   const threadRead = useMarkThreadRead({
     enabled: markRead,
-    newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
+    newestShownAt: newestWrite?.at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
     writes: threadQuery.data?.replies ?? undefined,

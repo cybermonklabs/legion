@@ -181,7 +181,7 @@ func (p *CheckPair) CreateSpec(t *testing.T) string {
 	if response := p.A.Serve(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}, p.Cookie); response.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := p.A.Serve(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)
+	created := p.A.Serve(t, http.MethodPost, "/api/v2/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -196,7 +196,7 @@ func (p *CheckPair) EndSignInAsMembershipDoes(t *testing.T) {
 		t.Fatalf("date the confirmation two hours back: %v", err)
 	}
 	p.A.Clock.Advance(identity.IdentityCacheTTL)
-	if response := p.A.Serve(t, http.MethodGet, "/api/v1/whoami", nil, p.Cookie); response.Code != http.StatusUnauthorized {
+	if response := p.A.Serve(t, http.MethodGet, "/api/v2/me", nil, p.Cookie); response.Code != http.StatusUnauthorized {
 		t.Fatalf("the request on A that finds the confirmation lapsed: status=%d body=%s, want 401 once the issuer refused the refresh", response.Code, response.Body.String())
 	}
 }
