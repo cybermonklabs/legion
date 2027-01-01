@@ -73,6 +73,7 @@ type sessionDeliveryOutcome struct {
 	// tells no resume point's gap.
 	toldResume *session.ToldResumePoint
 	creating   bool
+	createLate bool
 	made       bool
 	wasStopped bool
 	pastEnd    bool
@@ -915,6 +916,21 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}
 	filter := sessionConsumerFilter(body.SessionID, topics)
 	kept := m.keptStart(body.SessionID)
+	if m.consumers.CreateUnderWay(body.SessionID) {
+		look, cancelLook := clock.WithShownTimeout(m.clk(), ctx, consumerCreateGrace)
+		_, err := m.consumers.Info(look, body.SessionID)
+		cancelLook()
+		if consumerGrantRefused(err) {
+			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
+		}
+		if start, underWay := m.consumers.StartUnderWay(body.SessionID); underWay {
+			gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
+			if err != nil {
+				return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
+			}
+			return m.startingAnswer(body.SessionID, streamID, epoch, start, gap, toldResume), nil, unlock
+		}
+	}
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
@@ -1024,6 +1040,14 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 	}
 }
 
+func (m *sessionDelivery) startingAnswer(sessionID, streamID, epoch string, start bus.SessionConsumerStart, gap bool, toldResume *session.ToldResumePoint) sessionDeliveryOutcome {
+	outcome := m.consumerAnswer(sessionID, streamID, epoch, start, gap, true, toldResume)
+	outcome.createLate = true
+	outcome.warnings = append(outcome.warnings, fmt.Sprintf("consumer for %s is still starting: its create was sent and brought no answer yet. Its messages from stream sequence %d on follow once the server has made it.",
+		sessionID, start.StartSeq))
+	return outcome
+}
+
 const consumerCreateGrace = 500 * time.Millisecond
 
 const consumerCreateInfoShare = time.Second
@@ -1040,9 +1064,10 @@ type consumerCreate struct {
 }
 
 // keptCreate is the start a create of a session's consumer was fixed at, and its registration
-// answered, when that create failed after the answer (land), and the failure. The session's next
-// registration uses that start for recovery (bus.SessionConsumers.Prepare's kept), so the
-// session is never started later than it was told, and its answer warns of the failure.
+// answered, when that create failed after the answer (land) or was cut off before it (sendCreate),
+// and the failure. The session's next registration uses that start for recovery
+// (bus.SessionConsumers.Prepare's kept), so the session is never started later than it was told, and
+// its answer warns of the failure.
 type keptCreate struct {
 	start uint64
 	cause string
@@ -1062,6 +1087,16 @@ func (m *sessionDelivery) inFlight(sessionID string) *consumerCreate {
 	m.createsMu.Lock()
 	defer m.createsMu.Unlock()
 	return m.creates[sessionID]
+}
+
+func (m *sessionDelivery) consumerCreating(sessionID string) (start bus.SessionConsumerStart, creating bool) {
+	if held := m.inFlight(sessionID); held != nil {
+		return held.start, true
+	}
+	if m == nil {
+		return bus.SessionConsumerStart{}, false
+	}
+	return m.consumers.StartUnderWay(sessionID)
 }
 
 func (m *sessionDelivery) keptStart(sessionID string) keptCreate {
@@ -1129,6 +1164,12 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		outcome.look = &consumerLook{by: lookRegistration, steps: creating.steps}
 		return outcome, nil
 	case creating.err != nil:
+		if start, underWay := m.consumers.StartUnderWay(sessionID); underWay {
+			m.keepStart(sessionID, keptCreate{start: start.StartSeq, cause: creating.err.Error()})
+			outcome := m.startingAnswer(sessionID, streamID, epoch, start, gap, toldResume)
+			outcome.look = creating.look()
+			return outcome, nil
+		}
 		refusal := m.refused(sessionID, lostWaitEnded(ctx, creating.err))
 		refusal.filtered = creating.unconfirmed
 		return sessionDeliveryOutcome{look: creating.look()}, refusal
@@ -1157,7 +1198,8 @@ func (m *sessionDelivery) unregistered(sessionID string, look *consumerLook) {
 // runCreate sends create within ctx, the create's own bound, on the create's goroutine: again
 // after each answer 10008 (retryLeaderless), and again after a send whose connection was lost once
 // that connection is back (bus.Reconnected), each time the same create
-// (bus.SessionConsumerCreate.Send). These are the sends a registration's own create makes, so the
+// (bus.SessionConsumerCreate.Send). The bus refuses that second send where the lost one had left
+// (bus.ErrSessionConsumerCreating). These are the sends a registration's own create makes, so the
 // create adds no hub call. A create whose answer is unknown - 10008 on its last send, a reply that
 // did not come back, its bound, or a consumer another call created first - is settled by one read
 // of the consumer within the end of the bound kept for it (consumerCreateInfoShare): a consumer
