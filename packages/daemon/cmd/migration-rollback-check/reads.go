@@ -50,7 +50,7 @@ func daemonStrings(sources map[string]string) ([]daemonString, error) {
 		packages[key] = append(packages[key], file)
 	}
 	if len(packages) == 0 {
-		return nil, errors.New("found no non-test Go source in the previous daemon")
+		return nil, errors.New("found no non-test Go source that the check reads in the previous daemon")
 	}
 	var found []daemonString
 	seen := map[string]bool{}
