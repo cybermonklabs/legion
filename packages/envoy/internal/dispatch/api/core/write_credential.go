@@ -85,6 +85,13 @@ func credentialEnded(refusal error) bool {
 	return errors.Is(refusal, identity.ErrNoIdentity)
 }
 
+// RefusesCaller says whether err, which CallerResolvesAgain gave, refuses the caller. Any other error
+// says that the check could not be made.
+func RefusesCaller(err error) bool {
+	var refused *apicode.Refused
+	return credentialEnded(err) || errors.As(err, &refused) && refused.Code.Status() == http.StatusForbidden
+}
+
 type KeyRecordKey struct{}
 
 func withKeyRecord(ctx context.Context) context.Context {

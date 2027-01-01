@@ -116,12 +116,17 @@ func (w *comparisonWorld) keyed(token, target, key string, body map[string]any, 
 
 func (w *comparisonWorld) tokenInDemo(person string, also ...string) string {
 	w.Helper()
+	return w.mintedInDemo(person, also...).Token
+}
+
+func (w *comparisonWorld) mintedInDemo(person string, also ...string) apitest.AgentTokenResponse {
+	w.Helper()
 	minted := apitest.DispatchRequest(w.T, w.handler, http.MethodPost, "/api/v1/me/agent-tokens",
 		map[string]any{"name": "helper", "projects": append([]string{"DEMO"}, also...)}, person)
 	if minted.Code != http.StatusCreated {
 		w.Fatalf("mint %s's token: %d %s", person, minted.Code, minted.Body.String())
 	}
-	return apitest.DecodeBody[apitest.AgentTokenResponse](w.T, minted).Token
+	return apitest.DecodeBody[apitest.AgentTokenResponse](w.T, minted)
 }
 
 type comparisonVerdict struct {
@@ -421,6 +426,60 @@ func TestAskComparisonNamesNothingThatTheAskerLostWhileTheModelRead(t *testing.T
 			}
 		})
 	}
+}
+
+func TestAskComparisonChecksItsAskersCredentialAgainAfterTheModel(t *testing.T) {
+	t.Parallel()
+	held := func(t *testing.T) (w *comparisonWorld, minted apitest.AgentTokenResponse, ask func(query string) *httptest.ResponseRecorder, id string, finish func() *httptest.ResponseRecorder) {
+		hold := make(chan struct{})
+		release := sync.OnceFunc(func() { close(hold) })
+		t.Cleanup(release)
+		w = newComparisonWorld(t, modeltest.Reply{Text: settlesFirst, Hold: hold})
+		w.answered(w.earlier, "May I push the branch?", "Push it.")
+		minted, id = w.mintedInDemo("alice"), uuid.NewString()
+		ask = func(query string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, w.handler, http.MethodPost, "/api/v2/issues/"+w.next+"/asks"+query, w.body(map[string]any{"comparison": id}), minted.Token)
+		}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- ask("?dry_run=true") }()
+		testwait.Until(t, "the model holds the comparison", func() (int, bool) {
+			requests := len(w.stand.Requests())
+			return requests, requests == 1
+		})
+		return w, minted, ask, id, func() *httptest.ResponseRecorder {
+			release()
+			return testwait.Receive(t, "the dry run", answered)
+		}
+	}
+
+	t.Run("an ended credential gets the create's refusal", func(t *testing.T) {
+		t.Parallel()
+		w, minted, ask, id, finish := held(t)
+		if revoked := apitest.DispatchRequest(t, w.handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, "alice"); revoked.Code >= http.StatusBadRequest {
+			t.Fatalf("revoke the token: %d %s", revoked.Code, revoked.Body.String())
+		}
+		tried := finish()
+		if created := ask(""); tried.Code != http.StatusUnauthorized || tried.Body.String() != created.Body.String() || tried.Code != created.Code {
+			t.Errorf("the dry run answers %d %s and the create %d %s, want one 401 from both", tried.Code, tried.Body.String(), created.Code, created.Body.String())
+		}
+		if rows := w.count("near_copy_checks where id = $1", id); rows != 0 {
+			t.Errorf("the refused dry run left %d rows, want none", rows)
+		}
+	})
+
+	t.Run("a check that cannot be made leaves the question uncompared", func(t *testing.T) {
+		t.Parallel()
+		w, _, ask, id, finish := held(t)
+		apitest.SeedExec(t, w.database, "take the tokens out of reach", `alter table agent_tokens rename to agent_tokens_away`)
+		tried := finish()
+		apitest.SeedExec(t, w.database, "put the tokens back", `alter table agent_tokens_away rename to agent_tokens`)
+		if verdict := w.verdict(tried, id); verdict.Outcome != "not_made" || verdict.Reason != "search" || verdict.WouldGoTo != "" || len(verdict.Matches) != 0 {
+			t.Errorf("the verdict is %+v, want not_made for the search and nothing named", verdict)
+		}
+		if row, created := w.row(id), ask(""); row.outcome != "not_made" || len(row.named) != 0 || created.Code != http.StatusCreated {
+			t.Errorf("the row is %+v and the create answers %d %s, want not_made, nothing named and the question", row, created.Code, created.Body.String())
+		}
+	})
 }
 
 func TestAskComparisonRecordsTheUseOfItsSession(t *testing.T) {

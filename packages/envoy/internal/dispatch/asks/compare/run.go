@@ -17,7 +17,7 @@ import (
 // question would stand on the issue, or else on the document. AskedOf is whom it names, and Parent the
 // parent of its issue. The time of the comparison runs from Started. Viewer is what Who may see then.
 // ViewerNow reads afresh what they may see at its call, and gives the refusal of the question where
-// they no longer see its issue or document.
+// their credential has ended or they no longer see its issue or document.
 type New struct {
 	ID, Project                  string
 	Started                      time.Time
