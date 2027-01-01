@@ -494,9 +494,6 @@ func (c *Client) keptPublicForFull(whole context.Context, key accessKey, cause e
 	readCtx, cancel := context.WithTimeout(whole, keptReadTimeout)
 	defer cancel()
 	standing, kept, readErr := c.keptProjectStanding(readCtx, key)
-	if kept == keptPublic && standing.AskedAt.IsZero() {
-		kept = keptUnreadable
-	}
 	switch {
 	case kept == keptPublic:
 	case readErr != nil && kept == keptUnreadable:
