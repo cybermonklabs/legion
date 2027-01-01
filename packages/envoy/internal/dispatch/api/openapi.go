@@ -400,7 +400,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	}
 	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) {
 		parent := openAPIStructOf(p.ParentSchema.ReflectType)
-		throughPointer := e.version == core.ApiV2 && openAPIThroughPointer(parent, p.Field)
+		throughPointer := openAPIThroughPointer(parent, p.Field)
 		leftOut := e.leftOutAtACut[rawFieldKeyOf{Owner: parent, Field: p.Name}]
 		if !e.requestBodies[parent] && !throughPointer && !leftOut && !slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
@@ -925,7 +925,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 			codes = append(codes, apicode.DeploysOnlyToken)
 		}
 	} else if publisher := core.LegionPublisherService; core.LimitedServiceRefusal(model.Actor{Service: &publisher}, core.PolicyTokenFacts(p, facts.Method), "", facts.Method, nil) != nil {
-		// The gate admits the publisher's token to these routes only while it is marked read-only.
 		codes = append(codes, apicode.ReadOnlyToken)
 	}
 	if p.Caller.Kind == routing.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
@@ -969,7 +968,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	}
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
-		// or not the caller's, with the one answer a run's stream gives (WithinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound, apicode.WriteConflict)
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)
