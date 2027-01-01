@@ -29,7 +29,7 @@ var (
 	ErrPasskeyRefused         = errors.New("the passkey ceremony's answer did not verify")
 	ErrPasskeyCeremonyExpired = errors.New("the passkey ceremony expired; start it again")
 	ErrWorkspaceAddress       = errors.New("a Workspace address signs in with Google alone")
-	ErrNotInvited             = errors.New("no project names this person directly")
+	ErrNotInvited             = errors.New("nothing invites this email: no access list names it, directly or through a group, and no admin registered it")
 	ErrInvitationsUnreadable  = errors.New("project access could not be read")
 	ErrPasskeyMemberOwns      = errors.New("transfer the projects or access groups you own before enrolling a passkey")
 )
@@ -100,7 +100,7 @@ func NewPasskeys(origins []string, pool *store.Pool, signIns PasskeySignIns, rul
 		}
 		parties[origin] = passkeyRelyingParty{party: party, refusal: err}
 	}
-	return &Passkeys{relyingParties: parties, pool: pool, store: store.NewPgPasskeys(pool), signIns: signIns, rule: rule, invited: access.Listed}, nil
+	return &Passkeys{relyingParties: parties, pool: pool, store: store.NewPgPasskeys(pool), signIns: signIns, rule: rule, invited: access.Invited}, nil
 }
 
 func newRelyingParty(origin string) (*webauthn.WebAuthn, error) {

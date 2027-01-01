@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,27 +17,45 @@ type InvitationReadError struct{ Err error }
 func (e *InvitationReadError) Error() string { return e.Err.Error() }
 func (e *InvitationReadError) Unwrap() error { return e.Err }
 
-// A new listing must not revive a link from an earlier invitation. Keep its refusal distinct
-// from an unknown token, including for a ceremony that started before the withdrawal. It takes
-// the rows it withdraws as a lock wait (store.ExecLockWait): an enrollment holds its link's row
-// from its settlement (store.LockPasskeyLink) through the person's sessions' lock, which waits past
-// the role's default statement_timeout.
-func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
+// withdrawUninvitedLinks withdraws email's unused enrollment links once nothing invites email
+// (InvitedSQL), so a new invitation does not revive a link from an earlier one. Keep its refusal
+// distinct from an unknown token, including for a ceremony that started before the withdrawal. It
+// takes the rows it withdraws as a lock wait (store.ExecLockWait): an enrollment holds its link's
+// row from its settlement (store.LockPasskeyLink) through the person's sessions' lock, which waits
+// past the role's default statement_timeout.
+func withdrawUninvitedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 	if err := store.LockPasskeyLinks(ctx, tx, email); err != nil {
 		return err
 	}
-	unlisted := `email = $1 and used_at is null and not withdrawn and not ` + PersonDirectlyListedSQL("$1")
-	if err := store.ExecLockWait(ctx, tx, `select 1 from passkey_links where `+unlisted+` for update`, email); err != nil {
+	uninvited := `email = $1 and used_at is null and not withdrawn and not ` + InvitedSQL("$1")
+	if err := store.ExecLockWait(ctx, tx, `select 1 from passkey_links where `+uninvited+` for update`, email); err != nil {
 		return fmt.Errorf("lock unused enrollment links: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `update passkey_links set withdrawn = true where `+unlisted, email); err != nil {
+	if _, err := tx.Exec(ctx, `update passkey_links set withdrawn = true where `+uninvited, email); err != nil {
 		return fmt.Errorf("withdraw unused enrollment links: %w", err)
 	}
 	return nil
 }
 
-// PrepareInvitedMember rechecks direct listing and settles the first passkey sign-in under the
-// person row's lock. The caller must roll back when listing is absent. Later sign-ins keep the kind.
+// withdrawEachUninvitedLinks is withdrawUninvitedLinks for each of people, in sorted order, so two
+// writes that withdraw the links of the same people take their links locks in one order.
+func withdrawEachUninvitedLinks(ctx context.Context, tx pgx.Tx, people []string) error {
+	people = slices.Clone(people)
+	slices.Sort(people)
+	for _, person := range slices.Compact(people) {
+		if err := withdrawUninvitedLinks(ctx, tx, person); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PrepareInvitedMember rechecks the invitation (Invited) and settles an invited sign-in, a passkey's
+// or Google's, under the person row's lock. The caller must roll back when no invitation stands. A
+// new person becomes a restricted member. A person with a passkey account, or whom an admin
+// registered (people.registered_at), keeps their kind; any other full member becomes restricted,
+// so no invited sign-in makes a full member of a row an earlier write that was no registration
+// left full.
 // It takes that lock as a lock wait (store.ExecLockWaitTag), as SetMemberKind does: an owner write
 // holds the row for share (OwnerAllowed) through its whole transaction, whose own lock waits wait
 // past the role's default statement_timeout. Before it creates the row, it takes the address's
@@ -49,10 +68,10 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 // transaction.
 //
 // lock, where it is not nil, takes the caller's own locks once the person's row is locked and the
-// listing read, and before any write of the kind: an enrollment passes the lock of its link's row
+// invitation read, and before any write of the kind: an enrollment passes the lock of its link's row
 // (store.LockPasskeyLink). Making a full member restricted takes their sessions' lock
 // (accessrule.RecordReachedProjects), and an access write that withdraws the person's links
-// (withdrawUnlistedLinks) takes their link rows before that lock, so the enrollment takes its link
+// (withdrawUninvitedLinks) takes their link rows before that lock, so the enrollment takes its link
 // row before that lock too. The locks of an enrollment, in order: the address's passkey lock; for
 // a person with no passkey account (no passkey handle in their people row), their machine-login
 // approvals lock and the owner lock of each project they see as a full member
@@ -97,14 +116,15 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		return false, fmt.Errorf("lock an invited person: %w", pgx.ErrNoRows)
 	}
 	var kind model.MemberKind
-	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&kind); err != nil {
+	var registered bool
+	if err := tx.QueryRow(ctx, `select member_kind, registered_at is not null from people where email = $1`, login).Scan(&kind, &registered); err != nil {
 		return false, fmt.Errorf("read an invited person's kind: %w", err)
 	}
-	listed, err := Listed(ctx, tx, login)
+	invited, err := Invited(ctx, tx, login)
 	if err != nil {
 		return false, &InvitationReadError{Err: err}
 	}
-	if !listed {
+	if !invited {
 		return false, nil
 	}
 	if lock != nil {
@@ -118,7 +138,7 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		}
 		return true, store.AnnounceAccessChange(ctx, tx)
 	}
-	if !hasAccount && kind == model.MemberFull {
+	if !hasAccount && !registered && kind == model.MemberFull {
 		if err := tx.QueryRow(ctx, passkeyAccountExistsSQL, login).Scan(&hasAccount); err != nil {
 			return false, fmt.Errorf("recheck whether the passkey account exists: %w", err)
 		}

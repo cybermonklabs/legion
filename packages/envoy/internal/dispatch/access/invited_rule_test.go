@@ -5,19 +5,21 @@ import (
 	"testing"
 )
 
-func TestDirectSignInAdmissionDoesNotIncludeGroupMembership(t *testing.T) {
+// A member of a listed group is invited as a person the list names is; owning a group or a project
+// invites nobody (olga owns crew).
+func TestSignInInvitationIncludesGroupMembership(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	for _, test := range []struct {
-		person string
-		listed bool
-		sees   bool
+		person  string
+		invited bool
+		sees    bool
 	}{
 		{alice, false, false},
 		{bob, true, true},
 		{carol, true, true},
-		{dave, false, true},
-		{olga, true, true},
+		{dave, true, true},
+		{olga, false, true},
 		{newbie, false, false},
 	} {
 		tx, err := database.Pool.Begin(ctx)
@@ -30,12 +32,12 @@ func TestDirectSignInAdmissionDoesNotIncludeGroupMembership(t *testing.T) {
 		`, test.person); err != nil {
 			t.Fatalf("read %s as a restricted member: %v", test.person, err)
 		}
-		listed, err := Listed(ctx, tx, test.person)
+		invited, err := Invited(ctx, tx, test.person)
 		if err != nil {
-			t.Fatalf("Listed(%s): %v", test.person, err)
+			t.Fatalf("Invited(%s): %v", test.person, err)
 		}
-		if listed != test.listed {
-			t.Errorf("%s: direct sign-in admission = %t, want %t", test.person, listed, test.listed)
+		if invited != test.invited {
+			t.Errorf("%s: invited = %t, want %t", test.person, invited, test.invited)
 		}
 		viewer, err := Resolve(ctx, tx, cookie(test.person))
 		if err != nil {

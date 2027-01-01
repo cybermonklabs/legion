@@ -31,7 +31,7 @@ import (
 // the row it created through its own transaction too, whose link lock waits past the default, and
 // a second sign-in of that person waits behind it. An enrollment holds its link's row from its
 // settlement (store.LockPasskeyLink) through the person's sessions' lock, which waits past the
-// default, and a removal that withdraws the person's unused links (withdrawUnlistedLinks) waits
+// default, and a removal that withdraws the person's unused links (withdrawUninvitedLinks) waits
 // behind it. An invited person's passkey sign-in holds their row for update from its settlement
 // through its link's and sessions' lock waits, and an owner write that names them (OwnerAllowed)
 // waits behind it. A session's tie waits so for both its locks: behind a change that holds its
@@ -73,8 +73,12 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := PrepareInvitedMember(ctx, tx, newPerson, nil)
 		return err
 	}
+	newRegistration := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := SetMemberKind(ctx, tx, newPerson, model.MemberRestricted)
+		return err
+	}
 	enrollingLink := func(ctx context.Context, tx pgx.Tx) error { return store.LockPasskeyLink(ctx, tx, unlistedLink) }
-	withdrawal := func(ctx context.Context, tx pgx.Tx) error { return withdrawUnlistedLinks(ctx, tx, unlisted) }
+	withdrawal := func(ctx context.Context, tx pgx.Tx) error { return withdrawUninvitedLinks(ctx, tx, unlisted) }
 	personChange := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := advisorystore.LockSessionOwners([]string{login}).Exec(ctx, tx)
 		return err
@@ -90,38 +94,12 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a member's row behind an owner write (SetMemberKind)", Hold: ownerWrite, Wait: memberKind},
 		{Name: "an invited person's row behind an owner write (PrepareInvitedMember)", Hold: ownerWrite, Wait: invitedMember},
 		{Name: "a new invited person's row behind another first sign-in of theirs (PrepareInvitedMember)", Hold: newInvitedMember, Wait: newInvitedMember},
-		{Name: "an unlisted person's unused link behind its enrollment (withdrawUnlistedLinks)", Hold: enrollingLink, Wait: withdrawal},
+		{Name: "an admin's registration of a new email behind its first sign-in (SetMemberKind)", Hold: newInvitedMember, Wait: newRegistration},
+		{Name: "an unlisted person's unused link behind its enrollment (withdrawUninvitedLinks)", Hold: enrollingLink, Wait: withdrawal},
 		{Name: "a person's row behind their passkey sign-in (OwnerAllowed)", Hold: invitedMember, Wait: ownerWrite},
 		{Name: "a session's tie behind its person's change (lockSessionTie)", Hold: personChange, Wait: tie},
 		{Name: "a session's tie behind another proof of it (lockSessionTie)", Hold: otherProof, Wait: tie},
 	})
-}
-
-// TestAChangeOfKindNeverWritesARowItDidNotLock: a person's first sign-in commits their row after
-// SetMemberKind found none to lock and before its next statement. The change answers that nobody
-// has signed in, as it did where one statement locked and read the row, and writes nothing.
-func TestAChangeOfKindNeverWritesARowItDidNotLock(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	const member = "first-sign-in@example.test"
-	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := SetMemberKind(t.Context(), &signInBeforeTheRead{Tx: tx, signIn: func() {
-			if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full')`, member); err != nil {
-				t.Errorf("commit the person's first sign-in: %v", err)
-			}
-		}}, member, model.MemberRestricted)
-		return err
-	})
-	if !errors.Is(err, ErrMemberNotFound) {
-		t.Errorf("the change of a person whose row it did not lock answered %v, want ErrMemberNotFound", err)
-	}
-	var restricted bool
-	if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from people where email = $1 and member_kind = 'restricted')`, member).Scan(&restricted); err != nil {
-		t.Fatalf("read the person's kind: %v", err)
-	}
-	if restricted {
-		t.Error("the change made the person restricted without their row's lock, want nothing written")
-	}
 }
 
 // TestATransferNeverGivesAProjectToARowItDidNotLock: newbie's first sign-in commits their full row
@@ -171,7 +149,7 @@ func (tx *signInBeforeTheRead) QueryRow(ctx context.Context, sql string, args ..
 // never takes. The enrollment then makes her restricted and takes her sessions' lock
 // (accessrule.RecordReachedProjects). While it holds that lock, OTHER's owner takes her off OTHER's
 // list as the route does (removeFromTheList), which withdraws her unused link
-// (withdrawUnlistedLinks) and queues behind the enrollment. Neither answers a deadlock (SQLSTATE
+// (withdrawUninvitedLinks) and queues behind the enrollment. Neither answers a deadlock (SQLSTATE
 // 40P01): the enrollment takes the link's row before her sessions' lock, the order the removal
 // takes them in. The removal commits, and the two leave one whole outcome: the enrollment stored
 // (a passkey handle in her people row, her passkey, the link used, carol restricted) or refused
@@ -279,8 +257,8 @@ func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
 		t.Errorf("after the enrollment answered %v and the removal nil: %d passkey handles, %d passkeys, the link used %t and withdrawn %t, carol %s; want the enrollment stored whole or refused whole",
 			enrolled, accounts, passkeys, used, withdrawn, kind)
 	}
-	if listed, err := Listed(ctx, database.Pool, carol); err != nil || listed {
-		t.Errorf("a project names carol directly: %t (%v), want none after the removal", listed, err)
+	if invited, err := Invited(ctx, database.Pool, carol); err != nil || invited {
+		t.Errorf("an access list invites carol: %t (%v), want none after the removal", invited, err)
 	}
 }
 

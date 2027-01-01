@@ -128,6 +128,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
+	if err := withdrawEachUninvitedLinks(ctx, tx, gone); err != nil {
+		return model.AccessGroup{}, model.Event{}, err
+	}
 	if err := accessrule.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
@@ -237,6 +240,9 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 		return nil, err
 	}
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := withdrawEachUninvitedLinks(ctx, tx, admitted); err != nil {
 		return nil, err
 	}
 	if err := accessrule.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {

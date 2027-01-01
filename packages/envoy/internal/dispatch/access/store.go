@@ -294,7 +294,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
-		if err := withdrawUnlistedLinks(ctx, tx, previous); err != nil {
+		if err := withdrawUninvitedLinks(ctx, tx, previous); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
@@ -568,10 +568,9 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	change := model.AccessPersonRemoved
 	if kind == PrincipalGroup {
 		change = model.AccessGroupRemoved
-	} else if len(admitted) != 0 {
-		if err := withdrawUnlistedLinks(ctx, tx, name); err != nil {
-			return model.ProjectAccess{}, model.Event{}, err
-		}
+	}
+	if err := withdrawEachUninvitedLinks(ctx, tx, admitted); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var removed string
 	if listed {
