@@ -3,12 +3,6 @@
   "about": "The 249 copied production recordings are unchanged. Every additional fixture is manually constructed from source, never a captured execution. Source paths and symbols refer to base_commit unless source_commit states otherwise. The writer suffix denotes source provenance only.",
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
-  "counts": {
-    "event_types": 96,
-    "production_recordings": 249,
-    "additional_recordings": 189,
-    "total_recordings": 438
-  },
   "copied_recordings": [
     {
       "file": "ask.anchor_refreshed-11094.json",
@@ -6184,10 +6178,5 @@
       "source_path": "packages/envoy/internal/dispatch/asof/testdata/payload_shapes.tsv",
       "detail": "Historical key sets are preserved where copied payload files exist. Catalogue-only older shapes without payload bytes were not invented as captured production. The _broken marker is not a payload member; copied historically malformed recordings remain unchanged."
     }
-  ],
-  "construction_counts": {
-    "manually_constructed_from_writer": 167,
-    "retired_shape": 5,
-    "manually_constructed_from_struct": 15
-  }
+  ]
 }
