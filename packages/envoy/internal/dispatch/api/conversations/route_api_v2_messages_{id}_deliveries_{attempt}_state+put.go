@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,7 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED; a pending, sent or queued attempt is " +
 			"taken). Dispatch accepts a qualifying attempt within one minute of the delivery request. For an older attempt, " +
 			"first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this " +
-			"session. Dispatch must verify that handoff occurred within the past minute. Connected-only deliveries " +
+			"session. Dispatch must verify that handoff occurred within the past minute. " + acceptWaitDescription +
+			"Connected-only deliveries " +
 			"(connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses " +
 			"an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as " +
 			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The " +
@@ -45,7 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeSessionForAPI,
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

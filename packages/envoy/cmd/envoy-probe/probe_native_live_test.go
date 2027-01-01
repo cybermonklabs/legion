@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -143,9 +144,15 @@ func nativeContext(t *testing.T, session string) string {
 	return contextID
 }
 
-func admitsNative(broker *ciphertokentest.TradeBroker, nativeSession, contextID string) natscallout.Deps {
+func admitsNative(broker *ciphertokentest.TradeBroker, nativeSession string) natscallout.Deps {
 	return natscallout.Deps{
-		Introspect: broker.Introspect,
+		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			answer, err := broker.Introspect(ctx, token)
+			if answer.Session == nativeSession {
+				answer.Authority = json.RawMessage(nativeAuthority)
+			}
+			return answer, err
+		},
 		Paths: func(_ context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 			admission := sessionpath.Admission{Path: sessionpath.Legacy, Link: strings.Repeat("a", 64)}
 			if login.Session == nativeSession {
@@ -153,7 +160,7 @@ func admitsNative(broker *ciphertokentest.TradeBroker, nativeSession, contextID 
 			}
 			return admission, nil, nil
 		},
-		NativeGrant: func(session string) (natsgrant.Permissions, error) { return heartbeatGrant(session, contextID) },
+		NativeGrant: heartbeatGrant,
 		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
 			return strings.Repeat("b", 64), nil, nil
 		},
@@ -178,7 +185,7 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 	const session, sender, nativeSession = "ses_probe_native", "ses_probe_native_sender", "ses_probe_native_third"
 	contextID := nativeContext(t, nativeSession)
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-	s := startBrokerStack(t, "probe-native", broker, admitsNative(broker, nativeSession, contextID))
+	s := startBrokerStack(t, "probe-native", broker, admitsNative(broker, nativeSession))
 	service := startReadService(t, s.brokerHub, nativeSession, contextID)
 	p := startProbe(t, probeOptions{
 		binary: probeBinary(t, true), listenerURL: s.listener.URL, natsURL: s.natsURL, session: session, sender: sender, role: "probe-native", observed: true,
@@ -287,7 +294,7 @@ func TestTheNativeSessionDialsTheServersOfItsOwnSetting(t *testing.T) {
 			nativeSession := session + "_third"
 			contextID := nativeContext(t, nativeSession)
 			broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-			admits := admitsNative(broker, nativeSession, contextID)
+			admits := admitsNative(broker, nativeSession)
 			first := startBrokerStack(t, "probe-"+row.slug, broker, admits)
 			second := startBrokerHub(t, "probe-"+row.slug, admits)
 			service := startReadService(t, second, nativeSession, contextID)
