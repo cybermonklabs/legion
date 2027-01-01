@@ -742,7 +742,7 @@ func TestGateOffLeavesARoutineRoleCopyPendingAndDeliversADeliberateCopy(t *testi
 	seedSecondIssue(t, rig.database, "TT-2")
 	deliberate := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("TT-2"), Type: "subscription.remove_requested", Actor: author, Notify: true,
-		Payload: map[string]any{"session_id": addressed, "topics": []any{"notifications.dispatch.issue.TT-2.>"}},
+		Payload: model.SubscriptionRemovedEventPayload{SessionID: addressed, Topics: []string{"notifications.dispatch.issue.TT-2.>"}},
 	})
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -779,11 +779,11 @@ func TestGateOffRoutineDebtDoesNotHoldDeliberateMail(t *testing.T) {
 			author := model.Actor{Kind: "user", ID: "alice"}
 			routine := model.Event{
 				IssueKey: new(issue), Type: "message.created", Actor: author,
-				Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new(issue), Body: "for the role"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new(issue), Body: "for the role"}},
 			}
 			deliberate := model.Event{
 				IssueKey: new(issue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
-				Payload: map[string]any{"session_id": holder, "topics": []any{"notifications.dispatch.issue.TT-1.>"}},
+				Payload: model.SubscriptionRemovedEventPayload{SessionID: holder, Topics: []string{"notifications.dispatch.issue.TT-1.>"}},
 			}
 			first, second := deliberate, routine
 			if tc.routineFirst {
@@ -893,11 +893,11 @@ func TestUnreadableControllerClaimsDoNotHoldDeliberateMail(t *testing.T) {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			routine := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "issue.updated", Actor: actor, Notify: true,
-				Payload: map[string]any{"changed": []string{"title"}, "title": "A routine issue update."},
+				Payload: model.IssueEventPayload{Issue: model.Issue{Title: "A routine issue update."}, Changed: []string{"title"}},
 			})
 			batched := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
-				Payload: map[string]any{"session_id": holder, "topics": []any{"notifications.dispatch.issue.T-1.>"}},
+				Payload: model.SubscriptionRemovedEventPayload{SessionID: holder, Topics: []string{"notifications.dispatch.issue.T-1.>"}},
 			})
 
 			post := createdID(t, "a later deliberate message", dispatchAs(t, handler, http.MethodPost,

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -62,13 +63,14 @@ func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {
 func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testing.T) {
 	t.Parallel()
 	const direct, holder, role = "ses_form_direct", "ses_form_holder", "form-role"
-	for _, row := range []struct{ setting, prefix string }{
-		{setting: "", prefix: "notifications.agent."},
-		{setting: "on", prefix: "notifications.dispatch.agent.TT."},
+	for _, row := range []struct{ setting, gate, prefix string }{
+		{setting: "", gate: "on", prefix: "notifications.agent."},
+		{setting: "on", gate: "on", prefix: "notifications.dispatch.agent.TT."},
+		{setting: "", gate: "off"},
 	} {
-		t.Run(fmt.Sprintf("the setting is %q", row.setting), func(t *testing.T) {
+		t.Run(fmt.Sprintf("the setting is %q and the delivery gate %s", row.setting, row.gate), func(t *testing.T) {
 			t.Parallel()
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_SESSION_COPY_FORM": row.setting}))
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_SESSION_COPY_FORM": row.setting, envoybustest.ControllerDeliveryGateEnvVar: row.gate}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,6 +78,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			admin := envoybustest.Fixture(testnats.Connect(t, url))
 			t.Cleanup(admin.Close)
+			allowAtomicPublish(t, admin)
 			seedRoleHolder(t, admin, holder, "form-host", role)
 			database := storetest.Open(t)
 			seedIssues(t, database,
@@ -89,7 +92,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			close(serving)
 			startup := &startupState{
 				ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil),
-				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, outboxBootConfig: outboxBootConfig{OutboxLaneWindow: boot.OutboxLaneWindow}},
+				boot: bootConfig{MachineID: "session-form.example", Roles: dispatchroles.Set(dispatchroles.Worker), ControllerDeliveryGate: boot.ControllerDeliveryGate, SessionCopyForm: boot.SessionCopyForm, outboxBootConfig: outboxBootConfig{OutboxLaneWindow: boot.OutboxLaneWindow}},
 				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving,
 				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
 			}
@@ -103,6 +106,11 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 				connected := startup.replyPath.Connected()
 				return connected, connected
 			})
+			stopControllerDelivery, err := startup.startControllerDeliveryService("session-form-worker", []string{url})
+			if err != nil {
+				t.Fatalf("start the worker's controller delivery service: %v", err)
+			}
+			t.Cleanup(stopControllerDelivery)
 			startup.startOutbox(startup.openOutboxPools())
 			t.Cleanup(func() {
 				cancel()
@@ -115,6 +123,23 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 					Payload: model.MessageEventPayload{Message: model.Message{ID: key + "-form", IssueKey: new(key), Body: "A message."}}}
 			}
 			appendEvents(t, database, startup.broker, written)
+			if !boot.ControllerDeliveryGate {
+				testwait.Until(t, "both events backed off by the refusal of their routine copies", func() (int, bool) {
+					var refused int
+					if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where id = any($1) and published_at is null
+						and attempt_count > 0 and publish_error like '%' || $2 || ' is off%'`,
+						[]int64{written[0].ID, written[1].ID}, envoybustest.ControllerDeliveryGateEnvVar).Scan(&refused); err != nil {
+						t.Fatalf("read the events' back-off: %v", err)
+					}
+					return refused, refused == len(written)
+				})
+				copies := streamBySubject(t, url)
+				maps.DeleteFunc(copies, func(subject string, _ []string) bool { return !strings.Contains(subject, ".agent.") })
+				if published := publishedOf(t, database, written); len(copies) != 0 || len(published) != 0 {
+					t.Errorf("with the delivery gate off the stream holds the sessions' copies %v and events %v are published, want both routine copies refused and both events owed", copies, published)
+				}
+				return
+			}
 			testwait.Until(t, "both events published", func() ([]int64, bool) {
 				published := publishedOf(t, database, written)
 				return published, len(published) == len(written)

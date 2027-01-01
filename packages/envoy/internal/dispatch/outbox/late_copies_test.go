@@ -38,12 +38,22 @@ func copiedComment(number int) model.Event {
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: fmt.Sprintf("00000000-0000-0000-0009-%012d", number), Body: "copied"}}}
 }
 
-func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
+func messagesOfGuardedCopies(copies int, eachAlone bool) int {
+	const permit, witness, marker, effect = 1, 1, 1, 1
+	alone := permit + witness + marker + effect
+	if eachAlone {
+		return copies * alone
+	}
+	batched := permit + witness + (copies-1)*(marker+effect)
+	return alone + batched
+}
+
+func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, eachAlone bool, start func()) (written []model.Event, answer func()) {
 	t.Helper()
 	s.routeToReader(t)
 	first := s.proxy.Withhold(laneReaderSubject(), "")
 	t.Cleanup(first.Drop)
-	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(2*count+copies))
+	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(2*count+messagesOfGuardedCopies(copies, eachAlone)))
 	t.Cleanup(covering.Drop)
 	written = s.appendEach(t, count, copiedComment)
 	start()
@@ -149,7 +159,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 	}{
 		{"the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene) []model.Event {
 			var run *laneScan
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() { run = scene.scan(t) })
 			scene.takeTheRouteAway(t)
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
@@ -161,7 +171,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 		}},
 		{"the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene) []model.Event {
 			scene.serveAnEmptyLane(t)
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() {})
 			scene.takeTheRouteAway(t)
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
@@ -179,7 +189,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.outbox.deps.LaneWindow = 4
 			var hold endingHold
 			run := &laneScan{done: make(chan struct{})}
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 6, 5, func() {
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 6, 5, false, func() {
 				go func() {
 					run.end = scene.outbox.scan(t.Context(), &hold)
 					close(run.done)
@@ -208,7 +218,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.outbox = New(deps)
 			scene.serveAnEmptyLane(t)
 			turn := scene.outbox.hold.Load()
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() {})
 			scene.takeTheRouteAway(t)
 			answer()
 			testwait.Receive(t, "the first process's record to fail", failing.failed)
@@ -233,7 +243,7 @@ func TestALateCopyIsNotNamedWhileItsEventIsOpen(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	var run *laneScan
-	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() { run = scene.scan(t) })
 	lapseHold(t, scene.database, scene.outbox.instance)
 	answer()
 	scene.requireFenced(t, run)
@@ -264,7 +274,7 @@ func TestACopyOfAnEventThatAnEarlierHolderPublishedFirstNamesItsSession(t *testi
 	var pass batchResult
 	var failed error
 	done := make(chan struct{})
-	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, true, func() {
 		if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 			t.Fatalf("the read of the events before the take ended %q", end)
 		}

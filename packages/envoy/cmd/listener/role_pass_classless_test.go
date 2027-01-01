@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func custodyAskCount(asks *custodyAsks) int {
@@ -69,8 +70,10 @@ func TestAClasslessEnvelopeOfDispatchsThatTheRoleServiceHandsOverTakesTheHistori
 		rig := newPassRig(t)
 		post := passPost(passRole)
 		post.ControllerDelivery = ""
-		if answer := rig.routeAsDispatch(t, post).require(t, "the live classless post", http.StatusServiceUnavailable); answer.retryAfterMS != 1000 {
-			t.Fatalf("the live classless post was answered %s with a retry after %d ms, want 1000", answer.body, answer.retryAfterMS)
+		answer := rig.routeAsDispatch(t, post).require(t, "the live classless post", http.StatusServiceUnavailable)
+		if answer.retryAfterMS != 1000 || answer.refusal.Code != listenerwire.CodeControllerDeliveryClassRequired {
+			t.Fatalf("the live classless post was answered %s with a retry after %d ms, want 1000 and the code %s",
+				answer.body, answer.retryAfterMS, listenerwire.CodeControllerDeliveryClassRequired)
 		}
 	})
 }

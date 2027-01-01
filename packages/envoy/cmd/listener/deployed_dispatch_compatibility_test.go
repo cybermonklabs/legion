@@ -380,8 +380,9 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 
 func requireDispatchClassRetry(t *testing.T, what string, answer *httptest.ResponseRecorder) {
 	t.Helper()
-	requireRefusalNaming(t, what, answer.Code, answer.Body.String(),
+	refusal := requireRefusalNaming(t, what, answer.Code, answer.Body.String(),
 		http.StatusServiceUnavailable, "controller_delivery")
+	require.Equal(t, listenerwire.CodeControllerDeliveryClassRequired, refusal.Code, answer.Body.String())
 	require.Equal(t, "1", answer.Header().Get("Retry-After"))
 	require.True(t, listenerwire.Outage(answer.Code))
 }

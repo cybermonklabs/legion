@@ -165,6 +165,7 @@ func TestAKeptCopyPassesItsMentionStoredLate(t *testing.T) {
 	mention := kept
 	mention.EventID, mention.Topic, mention.DedupeKey = id.New(), agent, contracts.AgentSendDedupeKey(holder, "comment:steer")
 	mention.PayloadSummary, mention.IssuedAt = "the mention", time.Now().Add(-2*lateFrameAge).UnixMilli()
+	mention.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	if err := rig.client().PublishStoredAs(rig.ctx, agent, mention, bus.StoredMsgID(mention)); err != nil {
 		t.Fatal(err)
 	}

@@ -248,7 +248,7 @@ func TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody(t *testing.T) {
 		item.HolderEpoch, item.KeptAt = &epoch, &keptAt
 		return item
 	}
-	text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, widest(text))) }, copyrules.MaxFinishedBody)
+	text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, widest(text).ForBroker())) }, copyrules.MaxFinishedBody)
 	for _, row := range []struct {
 		text   string
 		status int
@@ -294,8 +294,10 @@ func TestAStampedHandOffOfASendPastTheBoundIsRefused(t *testing.T) {
 			item.Role, item.Sender, item.ControllerDelivery = role, stamp, contracts.ControllerDeliveryDeliberate
 			return item
 		}
-		text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp))) }, copyrules.MaxFinishedBody+1)
-		if bare := readersFormSize(t, marshalListenerEnvelope(t, build(text, nil))); bare > copyrules.MaxFinishedBody {
+		text := bandText(t, func(text string) int {
+			return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp).ForBroker()))
+		}, copyrules.MaxFinishedBody+1)
+		if bare := readersFormSize(t, marshalListenerEnvelope(t, build(text, nil).ForBroker())); bare > copyrules.MaxFinishedBody {
 			t.Fatalf("UNKNOWN: the send takes %d bytes before its stamp, so the hand-off's check is not the one that refuses it", bare)
 		}
 		return text

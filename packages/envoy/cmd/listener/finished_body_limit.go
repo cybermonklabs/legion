@@ -31,7 +31,7 @@ func finishedBodySizeError(size int64) error {
 }
 
 func finishedBodyTooLarge(item contracts.Envelope) error {
-	size, tooLarge, err := copyrules.FinishedBody(item)
+	size, tooLarge, err := copyrules.FinishedBody(item.ForBroker())
 	if err != nil || !tooLarge {
 		return err
 	}
