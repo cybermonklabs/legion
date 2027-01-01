@@ -3,8 +3,6 @@
 package core
 
 import (
-	"crypto/cipher"
-
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -74,8 +72,6 @@ func CloseCheckReadRefusalForTest(v *CloseCheckRead) error { return v.Refusal }
 
 var DeclaredSocketForTest = DeclaredSocket
 
-var DeclaresMemberForTest = DeclaresMember
-
 var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
@@ -97,8 +93,6 @@ func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
 
-var IfNoneMatchMatchesForTest = IfNoneMatchMatches
-
 var KeyedAnswerDeliverForTest = (*KeyedAnswer).Deliver
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
@@ -106,8 +100,6 @@ var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
 func KeyedAnswerPassedForTest(v *KeyedAnswer) bool { return v.Passed }
 
 func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { return v.Recipients }
-
-const KeyedBookkeepingForTest = KeyedBookkeeping
 
 var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
@@ -123,41 +115,13 @@ func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptio
 	return &EventListOptions{Descending: f.Descending, Limit: f.Limit}
 }
 
-func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
-	return NewPage[T](items, total, query)
-}
-
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
 type PrioritySideForTest = PrioritySide
 
-const QuestionMapETagPrefixForTest = QuestionMapETagPrefix
-
-func QuestionMapETagSealAeadsForTest(v *QuestionMapETagSeal) []cipher.AEAD { return v.Aeads }
-
-var QuestionMapETagSealOpenOpaqueForTest = QuestionMapETagSeal.OpenOpaque
-
-var QuestionMapETagSealSealForTest = QuestionMapETagSeal.Seal
-
-type QuestionMapTagStateForTest = QuestionMapTagState
-
-type ReceivingBodiesForTest = ReceivingBodies
-
-var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
-
 var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
 
 func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
-
-func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
-
-func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
-
-func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
-
-func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
-
-var ResolvesForTest = Resolves
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
 
@@ -173,15 +137,9 @@ var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
 
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
-type RunReportRecoveryForTest = RunReportRecovery
-
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
-
-type ServerQuestionsStateFieldsForTest struct {
-	QuestionMapSeal QuestionMapETagSeal
-}
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
@@ -195,19 +153,11 @@ var SnapshotViewerOfForTest = SnapshotViewerOf
 
 var SocketMountsForTest = SocketMounts
 
-const StoredSuccessorValueForTest = StoredSuccessorValue
-
-const SuccessorRelForTest = SuccessorRel
-
 var TestHookFanoutHeldKeysForTest = (*TestHookFanout).heldKeys
 
 const TestHookLockNamespaceForTest = testHookLockNamespace
 
 const TestHookPollForTest = testHookPoll
-
-var V2AsOfForTest = v2AsOf
-
-var WholeDurationUnitsForTest = WholeDurationUnits
 
 var WriteErrorAtForTest = writeErrorAt
 
@@ -225,5 +175,3 @@ type ActorInputForTest = ActorInput
 // names has a package of its own.
 
 const MaintenanceSweepBatchForTest = MaintenanceSweepBatch
-
-var RequestKeyLoginForTest = RequestKeyLogin

@@ -1,3 +1,4 @@
+import type { InboxRow } from "@legion/contracts";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -13,7 +14,6 @@ import {
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
 import { waitingPlansQuery } from "../../api/waiting-plans";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
@@ -45,6 +45,7 @@ import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
 import { PHONE_READING_STRIP } from "../../components/list-pane/useListFocus";
 import type { ListMarks } from "../../components/MultiSelect";
+import { PeopleReads } from "../../components/people-read";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
@@ -89,7 +90,8 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { useNotedPresses } from "../writes/second-press";
-import { pressStillReaders, useWriteSelection, useWrites } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { pressStillReaders } from "../writes/write-store";
 import { AskAssignWritesContext, AskAssignWritesProvider } from "./AssignToMe";
 import { answerChangeUnderWay, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { changeFormIn, focusChangeForm } from "./answer-place";
@@ -194,6 +196,7 @@ import {
 } from "./sections";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
+import { usePeopleRead } from "./use-people-read";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useInboxAsks, useInboxReads } from "./useInboxAsks";
@@ -402,27 +405,31 @@ export function Inbox({
   const [composing, setComposing] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   return (
-    <InboxAskWrites>
-      <InboxBody
-        composing={composing}
-        filter={filter}
-        header={header}
-        keymapScope={keymapScope}
-        onCompose={(from) => {
-          opener.current = from ?? null;
-          setComposing(true);
-        }}
-        onFilterChange={onFilterChange}
-        pane={pane}
-        scroller={scroller}
-      />
-      {composing ? (
-        <ComposeDialog
-          onClose={() => setComposing(false)}
-          restoreFocusTo={() => (opener.current?.isConnected === true ? opener.current : undefined)}
+    <PeopleReads.Provider value={usePeopleRead}>
+      <InboxAskWrites>
+        <InboxBody
+          composing={composing}
+          filter={filter}
+          header={header}
+          keymapScope={keymapScope}
+          onCompose={(from) => {
+            opener.current = from ?? null;
+            setComposing(true);
+          }}
+          onFilterChange={onFilterChange}
+          pane={pane}
+          scroller={scroller}
         />
-      ) : null}
-    </InboxAskWrites>
+        {composing ? (
+          <ComposeDialog
+            onClose={() => setComposing(false)}
+            restoreFocusTo={() =>
+              opener.current?.isConnected === true ? opener.current : undefined
+            }
+          />
+        ) : null}
+      </InboxAskWrites>
+    </PeopleReads.Provider>
   );
 }
 
@@ -1895,8 +1902,7 @@ function InboxBody({
     },
     openFoldedBand,
     ownPage,
-    paneClassName:
-      show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : undefined,
+    paneClassName: show === "done" ? "[&_[data-ask-result]_time]:whitespace-nowrap" : undefined,
     readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
     ready: restoredPath === undefined && !threadRowsPending,
     refs: { list: listRef, listScroller },

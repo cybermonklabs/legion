@@ -228,15 +228,6 @@ type AskEditEventPayload struct {
 	ScopeArtifactID string          `json:"scope_artifact_id,omitempty"`
 }
 
-// TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
-// ask's question (Body), options and choice, and any other kind's body.
-type TextWording struct {
-	Title    string      `json:"title,omitempty"`
-	Body     string      `json:"body"`
-	Options  []AskOption `json:"options,omitempty"`
-	Multiple bool        `json:"multiple,omitempty"`
-}
-
 // NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
 // scope at the write (AskEventPayload.ScopeArtifactID).
 func NewAskEditEventPayload(

@@ -43,7 +43,7 @@ import (
 
 const (
 	retryDelay   = 5 * time.Second
-	killTimeout  = 10 * time.Second
+	killTimeout  = 20 * time.Second // more than the launcher gives a program to end by itself
 	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
 	savedTimeout = 4 * time.Second
@@ -214,8 +214,10 @@ type runner struct {
 	conversation string
 	session      *acpclient.Session
 	calls        calls
+	moved        time.Time
 	owed         string
 	anew         bool
+	reopened     bool
 	left         journal.Launch // the one that the earlier run left open
 	waiting      []journal.Launch
 	newest       map[string]uint64 // the newest launch of each attempt
@@ -240,6 +242,7 @@ type runner struct {
 	commands     map[string]bool
 	messages     map[string]*message
 	running      []journal.Held
+	cancelled    []journal.Held
 	cut          []journal.Held
 	dead         bool
 	gotAt        map[string]time.Time
@@ -263,6 +266,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	if err := r.recover(ctx); err != nil {
 		return err
 	}
+	r.takeUp()
 	telling, stopTelling := context.WithCancel(life)
 	defer stopTelling()
 	work.Go(func() { r.tell(telling) })
@@ -272,6 +276,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
+	work.Go(func() { r.watchCalls(life) })
 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
@@ -342,9 +347,7 @@ func (r *runner) waits(is func(savedRequest) bool) bool {
 
 func (r *runner) recover(ctx context.Context) error {
 	debt, _ := r.journal.Owed()
-	for _, open := range debt.Calls {
-		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})
-	}
+	r.calls = owedCalls(debt.Calls)
 	if open, found := r.journal.OpenTurn(); found {
 		r.turn = &turn{
 			id:           open.ID,
@@ -361,7 +364,7 @@ func (r *runner) recover(ctx context.Context) error {
 	}
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
-		r.owed = debt.End.Turn
+		r.owed, r.calls = debt.End.Turn, owedCalls(debt.Calls)
 	} else {
 		r.calls = nil
 	}
@@ -376,10 +379,12 @@ func (r *runner) recover(ctx context.Context) error {
 	return r.failure(r.journal.NewRun(r.settings.Run))
 }
 
-func (r *runner) owes() bool {
+func (r *runner) interrupted() bool {
 	debt, owed := r.journal.Owed()
 	return owed && debt.End.Turn == r.owed
 }
+
+func (r *runner) owes() bool { return r.interrupted() || r.cancelledWaits() }
 
 func (r *runner) failure(err error) error {
 	if !errors.Is(err, journal.ErrNotSynced) {
@@ -438,14 +443,17 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.session, r.conversation = session, opened.ID
+	r.session, r.conversation, r.reopened = session, opened.ID, true
+	r.addCancelled()
 	r.daemon.Opened(r)
 	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
-	if !r.owes() {
+	switch {
+	case r.interrupted():
+		for i := range r.calls {
+			r.calls[i].owed = true
+		}
+	case r.work == nil || r.work.resulted:
 		r.calls = nil
-	}
-	for i := range r.calls {
-		r.calls[i].owed = true
 	}
 	if !r.owes() || !r.free() {
 		r.announce()
@@ -457,8 +465,13 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	r.anew = r.anew || r.hasTask()
-	err := r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	taskAgain := r.hasTask() && (r.reopened || r.interrupted())
+	prompt := goOnPrompt(taskAgain)
+	if r.interrupted() {
+		prompt = interruptedPrompt(r.calls.open(), taskAgain)
+	}
+	r.anew = r.anew || taskAgain
+	err := r.begin(journal.KindWork, "", prompt)
 	if errors.Is(err, ErrAdmissionClosed) {
 		return nil
 	}

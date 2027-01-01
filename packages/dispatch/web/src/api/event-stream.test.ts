@@ -11,7 +11,7 @@ function decodeAll(pieces: readonly string[]): StreamEvent[] {
   return events;
 }
 
-const rewritePath = "/api/v2/asks/a/rewrites/stream";
+const rewritePath = "/api/v2/asks/a/rewrite";
 const goingPath = "/api/v2/going-requests/r1/stream";
 
 const draftFrames =
@@ -376,6 +376,7 @@ test("the client opens a stream with the reads' headers, asking for events after
     _input: RequestInfo | URL,
     init?: RequestInit
   ) => {
+    expect(init?.cache).toBe("no-store");
     sent.push(new Headers(init?.headers));
     return new Response(bodyOf([frames]), {
       headers: { "Content-Type": "text/event-stream" },

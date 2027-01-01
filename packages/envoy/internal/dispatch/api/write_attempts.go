@@ -82,7 +82,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 			traces.Start(number, attempt)
 			s.runWriteAttempt(answer, run, number, body, decoder, handler)
 			status := answer.FinalStatus()
-			struck := traces.End(status, attempt)
+			traces.End(status, attempt)
 
 			conflicted := answered.Err != nil && status >= http.StatusInternalServerError
 			if !conflicted || answer.Passed || len(attempt.Durable()) != 0 {
@@ -95,9 +95,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 				break
 			}
 			s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.Err))
-			if s.WriteConflicted != nil && !struck {
-				s.WriteConflicted(route[1], answered.Err)
-			}
+			s.Hooks.RunAfterWriteConflict(route[1], attempt, answered.Err)
 			lost := body.lost()
 			if lost != nil {
 				s.Log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)

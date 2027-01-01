@@ -528,6 +528,28 @@ func TestAWorkerThatDoesNotStartTheTaskOfAMessageIsAskedOnce(t *testing.T) {
 	}
 }
 
+func TestATaskThatAWorkerHearsOfInAProgramThatDiesIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		told := journal.Launch{Issue: "LEG-7", Attempt: "a1", Number: 1}
+		r, died := keeper(t, agentruntest.Outcome{}, 1)
+		many := r.view("write")
+		promptedTurn(r)
+		var got legionacp.SteeringResult
+		many.call(&got, legionacp.MethodSteering, written(many, "d-1", "A task waits for you.", waiting(told)))
+		if got.Outcome != legionacp.OutcomeInjected {
+			t.Fatalf("the message got %+v, want it in the turn", got)
+		}
+		pass(3 * time.Second)
+		died()
+		r.settings.Agent.Role = "implementer"
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "A task waits for you.", asksStart)
+		wantSilent(t, r, told)
+	})
+}
+
 func TestATaskThatAWorkerHearsOfDuringAnotherOneIsNotForgotten(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

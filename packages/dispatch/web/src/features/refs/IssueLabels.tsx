@@ -7,15 +7,6 @@ import type { ExternalLink } from "../../api/types";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pagePaperBg } from "../../theme/classes";
-import {
-  pageLineBorder,
-  pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
@@ -230,11 +221,7 @@ export function IssueLabels({
         searchLabel={removeOnly ? "Search labels" : "Search or create label"}
         selected={selected}
         triggerAriaLabel={triggerName}
-        triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
-          page === null
-            ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
-            : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
-        }`}
+        triggerLook="compact"
       >
         {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
       </MultiSelect>

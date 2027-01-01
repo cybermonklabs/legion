@@ -1,13 +1,8 @@
-import { COMPACT_SECONDARY } from "@legion/design/ui";
 import { type ReactNode, useMemo, useState } from "react";
 
 import type { ArchitectureTreeComponent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
-import { pagePaperBg } from "../../theme/classes";
-import { pageLineBorder, pageMutedText } from "../../theme/shell-classes";
-
-const PAGE_TRIGGER = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`;
 
 export interface ComponentPickerProps {
   readonly children?: ReactNode;
@@ -90,7 +85,7 @@ export function ComponentPicker({
       searchLabel="Search components"
       selected={draft}
       triggerAriaLabel={triggerAriaLabel}
-      triggerClassName={page === null ? COMPACT_SECONDARY : PAGE_TRIGGER}
+      triggerLook="compact"
     >
       {}
       {saving ? (

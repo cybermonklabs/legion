@@ -108,13 +108,13 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 				t.Fatalf("read the %s of the issue's node %s: %v", attribute, what, err)
 			}
 			for _, tuple := range stated {
-				lines = append(lines, fmt.Sprintf("%s %s=%s asserted=%t at %s by %s", tuple.ToKind, tuple.Kind, tuple.ToID,
+				lines = append(lines, fmt.Sprintf("%s %s=%s asserted=%t at %s by %s", tuple.ToKind, tuple.Name(), tuple.ToID,
 					tuple.Asserted, tuple.At.UTC().Format(time.RFC3339Nano), encode(tuple.Who)))
 			}
 		}
 		slices.Sort(lines)
 		row := fmt.Sprintf("%s/%s supertag=%s visibility=%s state=%s project=%s parties=%v attributes=%v made at %s by %s",
-			node.Kind, node.ID, node.Supertag, node.Visibility, node.State, node.Project, node.Parties, node.Attributes,
+			node.Type.Kind(), node.ID, node.Type.Supertag(), node.Visibility, node.State, node.Project, node.Parties, node.Attributes,
 			node.MadeAt.UTC().Format(time.RFC3339Nano), encode(node.MadeBy))
 		return node, strings.Join(append([]string{row}, lines...), "\n"), len(lines)
 	}

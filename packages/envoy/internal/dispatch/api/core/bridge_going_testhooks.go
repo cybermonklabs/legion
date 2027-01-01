@@ -3,7 +3,6 @@
 package core
 
 import (
-	"context"
 	"sync"
 )
 
@@ -13,13 +12,6 @@ import (
 type AgentResponseForTest = AgentResponse
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
-
-type GoingAnswerItemsFieldsForTest struct {
-	Ctx    context.Context
-	Q      Queryer
-	Reader any
-	Sees   []byte
-}
 
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}

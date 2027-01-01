@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 // TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject: a read of a session keeps
@@ -93,6 +94,70 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 			}
 			if withheld() != tc.hidden {
 				t.Errorf("after bob lost VAULT the answer about the ended session of %s is withheld: %t, want %t", tc.project, !tc.hidden, tc.hidden)
+			}
+		})
+	}
+}
+
+// TestARunJudgesASessionByTheRuleOfTheAgentRoutes: Dispatch places a session in a project by what it
+// recorded itself, and the listener's list of projects counts for nothing. The rows a run reads and
+// the sources of its answer take that one rule, so a run hides a session from its person exactly
+// where the agent routes hide it, for a full and for a restricted member.
+func TestARunJudgesASessionByTheRuleOfTheAgentRoutes(t *testing.T) {
+	t.Parallel()
+	const listed, placed = "ses-listed-vault", "ses-placed-vault"
+	for _, kind := range []string{"full", "restricted"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			testserver.SeedMember(t, w.Db, *api.ServerDepsForTest(w.Server), apitest.CommandWitnessBob, kind, apitest.CommandWitnessProject)
+			apitest.SeedExec(t, w.Db, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+			apitest.SeedExec(t, w.Db, "place both sessions in the ferry project and one of them in VAULT",
+				`insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3), ($2, 'VAULT')`, listed, placed, apitest.CommandWitnessProject)
+			apitest.SeedExec(t, w.Db, "start the listener", `insert into route_roster (answered, sessions, sent_at, expires_at)
+				values (true, '[]'::jsonb, now(), now() + interval '1 hour')
+				on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
+					sent_at = excluded.sent_at, expires_at = excluded.expires_at`)
+			apitest.SeedExec(t, w.Db, "let the listener's list name VAULT for the other session", `insert into route_roster_session_projects (id, projects)
+				values (true, jsonb_build_object($1::text, jsonb_build_array('VAULT'))) on conflict (id) do update set projects = excluded.projects`, listed)
+			reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
+			viewer, err := api.ServerViewerOfForTest(w.Server, t.Context(), reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, session := range []string{listed, placed} {
+				hidden, err := sessionanswers.OutOfSight(t.Context(), w.Db.Pool, viewer, session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := session == placed; hidden != want {
+					t.Fatalf("control: the agent routes hide %s from bob: %t, want %t", session, hidden, want)
+				}
+				path := "/api/v2/agents/" + session + "/artifacts"
+				listener, run := w.PlannerLease(t, w.Bob, "what did "+session+" make")
+				answer, refusal := going.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1,
+					Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
+				if refusal != nil {
+					t.Fatalf("read %s: %v", path, refusal)
+				}
+				if withheld := answer.Status == http.StatusNotFound; withheld != hidden {
+					t.Errorf("bob's run reads %s as %d %s, withheld %t, where the agent routes hide the session: %t", path, answer.Status, answer.Body, withheld, hidden)
+				}
+				var sources going.GoingSourceListForTest
+				if err := going.AgentListenerRecordReadForTest(listener, t.Context(), &sources, reader, viewer, "/api/v2/agents",
+					agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(`{"items":[{"session_id":"` + session + `","title":"Rekey the harbour"}],"total":1}`)}); err != nil {
+					t.Fatal(err)
+				}
+				lost, err := api.ServerHiddenSourcesForTest(w.Server, t.Context(), reader, going.GoingSourceListAllForTest(&sources))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if withheld := len(lost) != 0; withheld != hidden {
+					t.Errorf("an answer of bob's run about %s is withheld: %t %v, where the agent routes hide the session: %t", session, withheld, lost, hidden)
+				}
 			}
 		})
 	}

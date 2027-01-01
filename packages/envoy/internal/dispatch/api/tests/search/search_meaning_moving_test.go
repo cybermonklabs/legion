@@ -321,7 +321,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 				ensure(t)
 			}
 			target := "/api/v1/search/results?limit=50&q=" + words + row.narrowed
-			f.Served.ForceMeaningVectorWalk = row.walk
+			f.Served.Hooks.ForceMeaningVectorWalk = row.walk
 			before := read(t, target, row.login)
 			if before.degraded != "" || (len(before.vault) == 0) != (row.login == "bob") {
 				t.Fatalf("control: before the move the search finds %q of VAULT, marked %q", before.vault, before.degraded)
@@ -332,9 +332,9 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 
 			ended, atItsItem := 0, row.atItsItem != ""
 			moved := make(chan error, 1)
-			f.Served.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
-			f.Served.MeaningFirstHelperOffShared, f.Served.MeaningConn0OffShared = !atItsItem, atItsItem
-			f.Served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			f.Served.Hooks.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
+			f.Served.Hooks.MeaningFirstHelperOffShared, f.Served.Hooks.MeaningConn0OffShared = !atItsItem, atItsItem
+			f.Served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
 				if ended > 0 || (core.MeaningItemSeenRoleForTest(&seen) == searchkit.MeaningFirstHelperForTest) != atItsItem {
 					return nil
 				}
@@ -368,8 +368,8 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 				return nil
 			}
 			after := read(t, target, row.login)
-			f.Served.MeaningQueueHelpers, f.Served.MeaningArmsAcquire, f.Served.BeforeMeaningItem = 0, 0, nil
-			f.Served.MeaningFirstHelperOffShared, f.Served.MeaningConn0OffShared, f.Served.ForceMeaningVectorWalk = false, false, false
+			f.Served.Hooks.MeaningQueueHelpers, f.Served.MeaningArmsAcquire, f.Served.Hooks.BeforeMeaningItem = 0, 0, nil
+			f.Served.Hooks.MeaningFirstHelperOffShared, f.Served.Hooks.MeaningConn0OffShared, f.Served.Hooks.ForceMeaningVectorWalk = false, false, false
 			if ended != 1 {
 				t.Fatalf("control: %d sessions ended under the search, want its reader's", ended)
 			}

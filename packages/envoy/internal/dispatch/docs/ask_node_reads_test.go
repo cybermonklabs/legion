@@ -53,7 +53,7 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 		}
 	}
 	questions := meta.Questions
-	if want := text.Extract("dispatch://DOC-1/ask/"+source.ID, text.Origins{})[0]; questions["ship"] != want {
+	if want := text.Refs(text.ExtractAt("dispatch://DOC-1/ask/"+source.ID, text.Origins{}))[0]; questions["ship"] != want {
 		t.Fatalf("the copy's question map = %#v; want ship resolving to its source %#v through its node's copied_from", questions, want)
 	}
 }

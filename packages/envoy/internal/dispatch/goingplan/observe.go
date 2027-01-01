@@ -11,7 +11,6 @@ import (
 // The tests encode the server's actual response types rather than these projections.
 type issueSnapshot struct {
 	Key              string          `json:"key"`
-	Project          string          `json:"project"`
 	Title            string          `json:"title"`
 	Status           string          `json:"status"`
 	Priority         *int            `json:"priority"`

@@ -41,7 +41,6 @@ go_library(
         "owable_indexes_testhooks.go",
         "pipeline.go",
         "plans.go",
-        "question_map_revisions.go",
         "race_disabled.go",
         "race_enabled.go",
         "read_role.go",
@@ -66,9 +65,10 @@ go_library(
         "runs.go",
         "script.go",
         "second.go",
-        "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "set_viewer_nohooks.go",
+        "set_viewer_testhooks.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",
@@ -85,7 +85,6 @@ go_library(
         "tx_conn_testhooks.go",
         "upkeep_clock.go",
         "vector_writes.go",
-        "version_form.go",
         "window_membership.go",
         "write_oracle_nohooks.go",
         "write_oracle_testhooks.go",
@@ -108,6 +107,7 @@ go_library(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -141,7 +141,6 @@ go_test(
         "owner_function_indexes_test.go",
         "parallel_functions_test.go",
         "pool_hold_test.go",
-        "read_role_histories_test.go",
         "release_states_test.go",
         "request_evidence_test.go",
         "request_indexes_test.go",
@@ -188,15 +187,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-)
-
-# A file the tests of another package read, named in the data of that test:
-# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text from its runfiles.
-# keep
-exports_files(
-    ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # keep

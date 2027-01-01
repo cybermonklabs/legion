@@ -161,7 +161,7 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 			for _, state := range []string{graphstore.StateGone, graphstore.StateLive} {
 				stated = append(stated, graphstore.Tuple{
 					FromKind: graphstore.KindArtifact, FromID: artifact.RefKey,
-					Kind: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: state,
+					Attribute: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: state,
 					At: artifact.CreatedAt, Who: row.CreatedBy, Asserted: true,
 				})
 			}

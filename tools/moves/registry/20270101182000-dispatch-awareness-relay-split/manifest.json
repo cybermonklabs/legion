@@ -1,0 +1,19 @@
+{
+  "id": "20270101182000-dispatch-awareness-relay-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/docs/awareness_relay.go"],
+  "destinations": ["packages/envoy/internal/dispatch/docs/awareness_relay_inbound.go"],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/docs/awareness_relay.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/docs/awareness_relay.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/docs/awareness_relay.go",
+    "packages/envoy/internal/dispatch/docs/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/docs/awareness_relay.go",
+    "packages/envoy/internal/dispatch/docs/awareness_relay_inbound.go",
+    "packages/envoy/internal/dispatch/docs/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "95afc3c766fd7f1a63d2a9bf2263e3dc539071ea"
+}

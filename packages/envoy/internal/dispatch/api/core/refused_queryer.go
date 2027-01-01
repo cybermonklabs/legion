@@ -5,6 +5,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RefusedQueryer answers every read with Err.
@@ -22,6 +24,11 @@ func (q RefusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error)
 
 func (q RefusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	return RefusedBatch(q)
+}
+
+// WithOwnerReads refuses a read as the tables' owner with Err too.
+func (q RefusedQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
 }
 
 type RefusedBatch struct {

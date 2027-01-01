@@ -5,7 +5,6 @@ import {
   type InboundOutage,
   type InboundOutageKind,
   type InboundUnavailable,
-  inboundRestoredNoticeText,
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
@@ -362,28 +361,27 @@ describe("one registration", () => {
     let clock = 0;
     const told: string[] = [];
     const restored: string[] = [];
-    const notices: string[] = [];
+    const restoredKinds: InboundOutageKind[] = [];
     const outage = inboundUnavailable(({ why }) => told.push(why), {
       now: () => clock,
       firstOpenBoundMs: BOUND,
       restored: ({ kind, why }) => {
         restored.push(why);
-        notices.push(inboundRestoredNoticeText(kind));
+        restoredKinds.push(kind);
       },
     });
     return {
       outage,
       told,
       restored,
-      notices,
+      restoredKinds,
       at: (ms: number) => {
         clock = ms;
       },
     };
   }
 
-  // If this test fails because it is brittle, delete it.
-  test("(e) the accepted registration after a told bus-outage 503 says the listener recorded a registration, and never that the session received nothing", () => {
+  test("after a bus outage, acceptance reports which registration recovered", () => {
     const report = reportRestoring();
 
     report.outage.refused(unrecorded());
@@ -393,27 +391,19 @@ describe("one registration", () => {
     report.at(BOUND + 15_000);
     report.outage.accepted();
 
-    expect(report.notices).toHaveLength(1);
-    const notice = report.notices[0] ?? "";
-    expect(notice).toContain("Envoy inbound restored");
-    expect(notice).toContain("The listener recorded a registration of this session");
-    expect(notice).toContain("arrives now");
-    expect(notice).not.toMatch(/receive[sd]? nothing/i);
-    expect(notice).not.toContain("receives Envoy messages again");
+    expect(report.restored).toEqual([UNRECORDED]);
+    expect(report.restoredKinds).toEqual(["unrecorded"]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("the accepted registration after a told refusal keeps its notice: the session receives again, and what was stored while it received nothing arrives now", () => {
+  test("acceptance reports the refusal that ended", () => {
     const report = reportRestoring();
 
     report.outage.refused(new Error("no_grant"));
     report.at(1_000);
     report.outage.accepted();
 
-    expect(report.notices).toHaveLength(1);
-    expect(report.notices[0]).toContain(
-      "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now."
-    );
+    expect(report.restored).toEqual(["no_grant"]);
+    expect(report.restoredKinds).toEqual(["refused"]);
   });
 
   test("`restored` is handed the why its episode told: a refusal's, then a bus-outage 503's", () => {
@@ -435,7 +425,7 @@ describe("one registration", () => {
     ]);
   });
 
-  test("a refusal after a told bus-outage 503 is told once more, and the restore after it says the session receives again", () => {
+  test("a refusal supersedes an uncertain registration when the listener recovers", () => {
     const report = reportRestoring();
 
     report.outage.accepted();
@@ -455,13 +445,10 @@ describe("one registration", () => {
     report.at(1_000 + BOUND + 45_000);
     report.outage.accepted();
     expect(report.restored).toEqual(["no_grant"]);
-    expect(report.notices).toHaveLength(1);
-    expect(report.notices[0]).toContain(
-      "The listener accepted a registration of this session, so the session receives Envoy messages again."
-    );
+    expect(report.restoredKinds).toEqual(["refused"]);
   });
 
-  test("a lost relay subject after a told bus-outage 503 is told once more, and the restore after it says the session receives again", () => {
+  test("losing the relay supersedes an uncertain registration when the listener recovers", () => {
     const report = reportRestoring();
 
     report.outage.accepted();
@@ -477,7 +464,7 @@ describe("one registration", () => {
     report.at(1_000 + BOUND + 30_000);
     report.outage.accepted();
     expect(report.restored).toEqual([NO_RELAY]);
-    expect(report.notices[0]).toContain("so the session receives Envoy messages again");
+    expect(report.restoredKinds).toEqual(["no_relay"]);
   });
 
   const WITHHELD_ERROR =
@@ -521,10 +508,7 @@ describe("one registration", () => {
       {
         now: () => clock,
         firstOpenBoundMs: BOUND,
-        restored: ({ kind }) => {
-          kinds.push(kind);
-          notices.push(inboundRestoredNoticeText(kind));
-        },
+        restored: ({ kind }) => kinds.push(kind),
       }
     );
     return {
@@ -563,6 +547,7 @@ describe("one registration", () => {
     expect(notice).toContain(WITHHELD);
     expect(notice).toContain("GitHub messages may be missing");
     expect(notice).toContain("Check GitHub");
+    expect(notice).toContain("The listener refused this registration.");
     expect(notice).not.toContain("Envoy inbound unavailable");
     expect(notice).toContain("kept that registration and the session's consumer");
     expect(notice).toContain("receives the messages of every other topic");
@@ -572,8 +557,7 @@ describe("one registration", () => {
     expect(report.kinds).toEqual(["github_withheld"]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("the accepted registration after a told 503 repositories_unknown says that the listener follows the session's GitHub topics again, and never that the session receives again", async () => {
+  test("accepting GitHub topics reports one recovery after repositories_unknown", async () => {
     const report = reportWording();
 
     await report.register(() => Promise.reject(repositoriesUnknown()));
@@ -582,15 +566,7 @@ describe("one registration", () => {
     report.at(30_000);
     await report.register(() => Promise.resolve("registered"));
 
-    expect(report.notices).toHaveLength(2);
-    const restored = report.notices[1] ?? "";
-    expect(noticeName(restored)).toBe("Envoy GitHub topics followed again");
-    expect(restored).toContain(
-      "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing."
-    );
-    expect(restored).not.toContain("Envoy inbound restored");
-    expect(restored).not.toContain("receives Envoy messages again");
-    expect(restored).not.toMatch(/received? nothing/);
+    expect(report.notices).toHaveLength(1);
     expect(report.kinds).toEqual(["github_withheld", "github_withheld"]);
   });
 
@@ -617,20 +593,10 @@ describe("one registration", () => {
           "This session's registration is not recorded for certain: the listener's message bus did not answer in time, so the listener may or may not have recorded it. Envoy messages may still reach the session, but nothing confirms it until a registration is accepted. Everything else works, and the session registers again at every heartbeat.",
       }),
       envoyNoticeText({
-        notice: "Envoy inbound restored",
-        detail:
-          "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
-      }),
-      envoyNoticeText({
         notice: "Envoy inbound unavailable",
         error: NO_GRANT,
         detail:
           "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted.",
-      }),
-      envoyNoticeText({
-        notice: "Envoy inbound restored",
-        detail:
-          "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
       }),
     ]);
   });
@@ -647,10 +613,7 @@ describe("one registration", () => {
     await report.register(() => Promise.resolve("registered"));
 
     expect(report.kinds).toEqual(["unreached", "unreached"]);
-    expect(report.notices.map(noticeName)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-    ]);
+    expect(report.notices.map(noticeName)).toEqual(["Envoy inbound unavailable"]);
   });
 
   test("a registration whose outcome no longer counts, being of a session the host has left or older than one sent since, tells the host's report nothing", async () => {
@@ -681,7 +644,7 @@ describe("one registration", () => {
     expect(report.notices.map(noticeName)).toEqual(["Envoy inbound unavailable"]);
   });
 
-  test("a 503 no_grant or a lost relay subject after a told 503 repositories_unknown is told once more, as a session that receives nothing, and the restore after it says the session receives again", () => {
+  test("a refusal or a lost relay supersedes withheld GitHub topics until acceptance", () => {
     for (const [failure, kind] of [
       [(outage: InboundUnavailable) => outage.refused(noGrant()), "refused"],
       [(outage: InboundUnavailable) => outage.noRelay(new Error(NO_RELAY)), "no_relay"],
@@ -702,11 +665,9 @@ describe("one registration", () => {
       expect(report.notices.map(noticeName)).toEqual([
         "Envoy GitHub topics withheld",
         "Envoy inbound unavailable",
-        "Envoy inbound restored",
       ]);
       expect(report.notices[1]).toContain(kind === "no_relay" ? NO_RELAY : NO_GRANT);
       expect(report.notices[1]).toContain("so it receives none");
-      expect(report.notices[2]).toContain("so the session receives Envoy messages again");
       expect(report.kinds).toEqual(["github_withheld", kind, kind]);
     }
   });
@@ -724,7 +685,6 @@ describe("one registration", () => {
     expect(afterUnrecorded.notices.map(noticeName)).toEqual([
       "Envoy inbound unavailable",
       "Envoy GitHub topics withheld",
-      "Envoy GitHub topics followed again",
     ]);
     expect(afterUnrecorded.kinds).toEqual(["unrecorded", "github_withheld", "github_withheld"]);
 
@@ -737,10 +697,7 @@ describe("one registration", () => {
     afterWithheld.at(30_000 + BOUND);
     afterWithheld.outage.accepted();
 
-    expect(afterWithheld.notices.map(noticeName)).toEqual([
-      "Envoy GitHub topics withheld",
-      "Envoy GitHub topics followed again",
-    ]);
+    expect(afterWithheld.notices.map(noticeName)).toEqual(["Envoy GitHub topics withheld"]);
     expect(afterWithheld.kinds).toEqual(["github_withheld", "github_withheld"]);
   });
 

@@ -25,10 +25,13 @@ import (
 
 type lostMark struct {
 	State
-	lost atomic.Bool
+	refused, lost atomic.Bool
 }
 
 func (l *lostMark) WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner state.Owner) (state.Answer, error) {
+	if l.refused.CompareAndSwap(false, true) {
+		return state.Answer{Outcome: state.Unknown}, state.ErrFormRefused
+	}
 	answer, err := l.State.WriteBehind(ctx, slice, session, mark, owner)
 	if err == nil && l.lost.CompareAndSwap(false, true) {
 		return state.Answer{Outcome: state.Unknown}, nats.ErrTimeout
@@ -84,6 +87,9 @@ func TestASessionWithoutAnAnswerIsBehindAloneUntilItsOwedMailIsStored(t *testing
 	})
 	if want := []string{"behind", "owner", "behind", "place"}; !slices.Equal(order, want) {
 		t.Fatalf("the slice wrote %v until its place passed the owed message, want its mark, the claim anew for the lost answer, the mark again and only then the place", order)
+	}
+	if got := run.Counts().FormsRefused; got != 1 {
+		t.Errorf("the slice counts %d refused forms after its first try of the mark, want 1", got)
 	}
 	first := testwait.Receive(t, "the mark to reach the old-log pass", marks)
 	stored, _, err := rig.states.ReadBehind(rig.ctx, rig.slice, silent)
@@ -203,9 +209,9 @@ type unreadableRights struct {
 	session string
 }
 
-func (v unreadableRights) Judge(j route.Judgement) (route.Answer, []byte, error) {
+func (v unreadableRights) Judge(j route.Judgement) (route.Answer, route.Shown, error) {
 	if j.Session == v.session {
-		return route.NotNow, nil, nil
+		return route.NotNow, route.Shown{}, nil
 	}
 	return v.Visibility.Judge(j)
 }
