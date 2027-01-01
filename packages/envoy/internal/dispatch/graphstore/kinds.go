@@ -23,7 +23,9 @@ func (t NodeType) Kind() string { return t.kind }
 func (t NodeType) Supertag() string { return t.supertag }
 
 const (
-	TupleFromAsk    = "from_ask"
+	TupleFromAsk = "from_ask"
+	// TupleInDocument names the document that a block is in, dated from its document_blocks row.
+	// TuplePartOf names the block of the same document that holds it, or the document itself.
 	TupleInDocument = "in_document"
 	TupleKeptBy     = "kept_by"
 	TupleShaped     = "shaped"

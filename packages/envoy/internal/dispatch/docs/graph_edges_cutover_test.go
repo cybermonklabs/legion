@@ -508,7 +508,7 @@ func requireTheTupleArmRendersTheList(t *testing.T, rows []graphEdgeRow, unwritt
 	for _, row := range rows {
 		kind := row.kind
 		if row.fromKind == refs.BlockNodeKind && kind == "part_of" && row.toKind == "artifact" {
-			kind = refs.TupleInDocument
+			kind = graphstore.TupleInDocument
 		}
 		answered[kind]++
 		if !slices.Contains(list, kind) {

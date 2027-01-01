@@ -855,7 +855,7 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 				tupleKind: kind, toKind: toKind, toID: toID,
 			})
 		}
-		states(refs.TupleInDocument, "artifact", document)
+		states(graphstore.TupleInDocument, "artifact", document)
 		if parent == "" {
 			states(graphstore.TuplePartOf, "artifact", document)
 			continue

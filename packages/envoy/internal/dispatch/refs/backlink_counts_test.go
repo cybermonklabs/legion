@@ -319,7 +319,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-		`, specRef+"#b2", TupleInDocument, specRef, asserted)
+		`, specRef+"#b2", graphstore.TupleInDocument, specRef, asserted)
 	}
 
 	storedComment := scanFixture(t, tx, "create the comment the store holds", `

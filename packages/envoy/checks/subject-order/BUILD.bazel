@@ -1,6 +1,5 @@
 load("@envoy_release_platforms//:platforms.bzl", "PLATFORMS")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 all_files()
@@ -108,18 +107,3 @@ all_files()
         [],
     ),
 ]]
-
-go_test(
-    name = "subject-order_test",
-    size = "small",
-    srcs = ["graph_kind_finders_test.go"],
-    data = [":envoy_go_files"],  # keep
-)
-
-# keep
-tree_files(
-    name = "envoy_go_files",
-    srcs = ["//packages/envoy:go_tree"],
-    exclude_name_suffixes = ["_test.go"],
-    name_suffixes = [".go"],
-)

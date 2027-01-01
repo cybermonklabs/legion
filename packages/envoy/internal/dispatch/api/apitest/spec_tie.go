@@ -15,7 +15,7 @@ import (
 
 func ShapedInto(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
-	held, err := graphstore.CurrentIn(context.Background(), database.Pool, refs.BlockNodeKind, address, []string{refs.TupleShaped})
+	held, err := graphstore.CurrentIn(context.Background(), database.Pool, refs.BlockNodeKind, address, []string{graphstore.TupleShaped})
 	if err != nil {
 		t.Fatalf("read the shaped tuples into %s: %v", address, err)
 	}

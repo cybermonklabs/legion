@@ -170,7 +170,7 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 		        where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = 'artifact' and to_id = $4 and asserted),
 		       d.node_kind, d.node_address
 		from document_blocks d where d.artifact_id = $5::uuid and d.block_id = 'kept'
-	`, refs.BlockNodeKind, kept, refs.TupleInDocument, document.refKey, document.artifactID).Scan(
+	`, refs.BlockNodeKind, kept, graphstore.TupleInDocument, document.refKey, document.artifactID).Scan(
 		&state, &memberships, &nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read what the store holds of %s: %v", kept, err)
 	}

@@ -64,7 +64,7 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	login := model.CanonicalLogin(actor.ID)
 	address := refs.BlockAddress(document.RefKey, decision.BlockID)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{refs.TupleKeptBy})
+	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{graphstore.TupleKeptBy})
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}

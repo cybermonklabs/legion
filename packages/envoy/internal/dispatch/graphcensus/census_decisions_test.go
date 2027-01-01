@@ -330,7 +330,7 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 			}
 		}
 	}
-	for _, tie := range []string{refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy,
+	for _, tie := range []string{graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy,
 		graphstore.TupleFollowedBy, "ask_parent", "ask_anchor"} {
 		if !slices.Contains(edges, tie+edgeSuffix) {
 			t.Errorf("the census holds graph_edges' answer of %v, and not of %s, a tie graph_edges answers", edges, tie)
@@ -346,7 +346,7 @@ func typedBlock(t *testing.T, database *store.Store, document preStoreDocument, 
 		State: state, Project: "CORE", MadeAt: now, MadeBy: censusWriter, SourceEvent: graphstore.NoEvent,
 	}
 	var tuples []graphstore.Tuple
-	for _, kind := range []string{refs.TupleInDocument, graphstore.TuplePartOf} {
+	for _, kind := range []string{graphstore.TupleInDocument, graphstore.TuplePartOf} {
 		tuples = append(tuples, graphseedtest.Named(kind, graphstore.Tuple{
 			FromKind: refs.BlockNodeKind, FromID: address, ToKind: graphstore.KindArtifact, ToID: document.refKey,
 			At: now, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
@@ -491,12 +491,12 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 	writeTestTuples(t, database, []graphstore.Node{
 		node(copyBlock, refs.BlockSupertag), node(reading, refs.ReadingSupertag), node(longReading, refs.ReadingSupertag),
 	}, []graphstore.Tuple{
-		tie(copyBlock, refs.TupleInDocument, graphstore.KindArtifact, copied.refKey, true),
+		tie(copyBlock, graphstore.TupleInDocument, graphstore.KindArtifact, copied.refKey, true),
 		tie(copyBlock, graphstore.TuplePartOf, graphstore.KindArtifact, copied.refKey, true),
 		tie(copyBlock, graphstore.TupleCopiedFrom, graphstore.KindAsk, asked["a1"], true),
-		tie(reading, refs.TupleInDocument, graphstore.KindArtifact, copied.refKey, true),
+		tie(reading, graphstore.TupleInDocument, graphstore.KindArtifact, copied.refKey, true),
 		tie(reading, graphstore.TuplePartOf, graphstore.KindAsk, asked["a1"], true),
-		tie(longReading, refs.TupleInDocument, graphstore.KindArtifact, long.refKey, true),
+		tie(longReading, graphstore.TupleInDocument, graphstore.KindArtifact, long.refKey, true),
 		tie(longReading, graphstore.TuplePartOf, graphstore.KindAsk, asked[longID], true),
 	})
 	if _, err := database.Pool.Exec(ctx, `
@@ -582,7 +582,7 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 	}
 	report := storeCensusOf(t, database)
 	requireTheCensusAgrees(t, "the census of a shaped row past the bound", report)
-	for _, kind := range []string{refs.TupleShaped, refs.TupleShaped + edgeSuffix} {
+	for _, kind := range []string{graphstore.TupleShaped, graphstore.TupleShaped + edgeSuffix} {
 		if held := censusKind(t, report, kind); held.PastBound != 1 {
 			t.Errorf("the census counts %d row(s) of kind %s past the bound, want the shaped row", held.PastBound, kind)
 		}

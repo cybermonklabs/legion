@@ -485,9 +485,9 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	for _, source := range informed {
 		tuples = append(tuples, b.link(key, graphstore.LinkInformedBy, source.kind, source.id, true))
 	}
-	nodeType := graphstore.TypeRequirement
-	if op.Kind == graphstore.KindCheck {
-		nodeType = graphstore.TypeCheck
+	nodeType, declared := graphstore.DeclaredType(op.Kind, op.Kind)
+	if !declared {
+		return key, fmt.Errorf("create a node of the kind %q, which has no type of its own name", op.Kind)
 	}
 	return key, b.writeNew(nodeType, key, parent, state, tuples)
 }

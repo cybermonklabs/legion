@@ -209,7 +209,7 @@ func (d parentDocument) currentParent(t *testing.T, blockID string) graphstore.T
 
 func (d parentDocument) memberships(t *testing.T, blockID string) []graphstore.Tuple {
 	t.Helper()
-	held, err := graphstore.History(context.Background(), d.database.Pool, BlockNodeKind, d.address(blockID), TupleInDocument)
+	held, err := graphstore.History(context.Background(), d.database.Pool, BlockNodeKind, d.address(blockID), graphstore.TupleInDocument)
 	if err != nil {
 		t.Fatalf("read the memberships of %s: %v", blockID, err)
 	}
@@ -219,7 +219,7 @@ func (d parentDocument) memberships(t *testing.T, blockID string) []graphstore.T
 func (d parentDocument) currentMembership(t *testing.T, blockID string) graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), d.database.Pool,
-		BlockNodeKind, d.address(blockID), []string{TupleInDocument})
+		BlockNodeKind, d.address(blockID), []string{graphstore.TupleInDocument})
 	if err != nil {
 		t.Fatalf("read the membership of %s: %v", blockID, err)
 	}
@@ -481,7 +481,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 		}
 		inside := nested.tuplesAfter(t, tx, before)
 		if !statesParent(inside, nested.address("extra"), true) || !slices.ContainsFunc(inside, func(tuple graphstore.Tuple) bool {
-			return tuple.Name() == TupleInDocument && tuple.FromID == nested.address("extra")
+			return tuple.Name() == graphstore.TupleInDocument && tuple.FromID == nested.address("extra")
 		}) {
 			t.Errorf("before its rollback the pass appended %+v, want the new block's parent and membership among them", inside)
 		}
@@ -545,7 +545,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	nested.requireParentsProjected(t, "the version that restores leaf")
 	var joinedAgain []graphstore.Tuple
 	for _, tuple := range stated {
-		if tuple.Name() == TupleInDocument {
+		if tuple.Name() == graphstore.TupleInDocument {
 			joinedAgain = append(joinedAgain, tuple)
 		}
 	}
@@ -785,7 +785,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	}
 	for _, block := range []string{"top1", "mid", "leaf", "top2"} {
 		if !slices.ContainsFunc(stated, func(tuple graphstore.Tuple) bool {
-			return tuple.Name() == TupleInDocument && tuple.FromID == document.address(block)
+			return tuple.Name() == graphstore.TupleInDocument && tuple.FromID == document.address(block)
 		}) {
 			t.Errorf("the version stated %+v, want block %s's membership among them", stated, block)
 		}
@@ -794,7 +794,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	third := document.writeVersion(t, 3, nestedDocument("tail three\n").markdown, indexer)
 	_, again := document.indexVersion(t, 3, nestedDocument("tail three\n"), third)
 	for _, tuple := range again {
-		if tuple.Name() == TupleInDocument {
+		if tuple.Name() == graphstore.TupleInDocument {
 			t.Errorf("the version after it stated the membership %+v, want none: every row of the document names its node already", tuple)
 		}
 	}

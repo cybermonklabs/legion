@@ -305,8 +305,8 @@ func blockRefCarries(fromKind, alias string) string {
 // and a block's membership of its document stays in_document.
 func TupleKinds() []string {
 	kinds := slices.Concat([]string{
-		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
-		graphstore.TupleFollowedBy, TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
+		graphstore.TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
+		graphstore.TupleFollowedBy, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
 	}, storeArmPointers, storeArmPlacements, pmdoc.LinkKinds())
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
@@ -616,7 +616,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// membership of its document as in_document, which the view renders as this part_of,
 		// answered while the block's own row carries its node.
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, alias: "d", toID: `a.ref_key`,
-			fromKind: "block", fromID: `d.node_id`, projected: `d.node_kind`, tupleKind: TupleInDocument, projectedIn: "document_blocks"},
+			fromKind: "block", fromID: `d.node_id`, projected: `d.node_kind`, tupleKind: graphstore.TupleInDocument, projectedIn: "document_blocks"},
 		// graph_tuples_as_of_in: a lens invoked on the document, its part_of at the document's
 		// ref_key; a block's membership is in_document, so this arm counts none of it.
 		lensStandsOn,
@@ -850,7 +850,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // every tuple pointing at the node again for each block citing it.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	return carriedTupleArm(target, excludeKinds, BlockNodeKind,
-		`t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
+		`t.kind <> '`+graphstore.TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
 		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
 }
 
@@ -860,7 +860,7 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 // pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
 // and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
-	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`, "")
+	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+graphstore.TupleShaped+`'`, "")
 }
 
 // carriedTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a

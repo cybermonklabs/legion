@@ -398,7 +398,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			continue
 		}
 		tuples = append(tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-			FromKind: fromKind, FromID: address, Kind: link.kind,
+			FromKind: fromKind, FromID: address, Kind: graphstore.WithdrawnLink(link.kind.String()),
 			ToKind: link.target.Kind, ToID: link.target.ID,
 			At: b.versionAt, Who: writer, Asserted: false,
 		}})
@@ -558,7 +558,7 @@ func (b *BlockIndexing) rehome(link indexedLink, pair blockPair, writer model.Ac
 		heldKind, held := link.from(b.refKey)
 		_, wanted := pair.from(b.refKey)
 		stated = append(stated, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-			FromKind: heldKind, FromID: held, Kind: link.kind,
+			FromKind: heldKind, FromID: held, Kind: graphstore.WithdrawnLink(link.kind.String()),
 			ToKind: link.target.Kind, ToID: link.target.ID,
 			At: b.versionAt, Who: writer, Asserted: false,
 		}})

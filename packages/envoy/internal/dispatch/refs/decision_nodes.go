@@ -29,19 +29,14 @@ const (
 )
 
 const (
-	TupleShaped            = graphstore.TupleShaped
-	TupleFromAsk           = graphstore.TupleFromAsk
 	ValueUncertainty       = "uncertainty"
 	ValueUncertaintyReason = "uncertainty_reason"
 	ValueReplaced          = "replaced"
 )
 
-const (
-	TupleKeptBy      = graphstore.TupleKeptBy
-	ValueKeptTextSum = "kept_text_sum"
-)
+const ValueKeptTextSum = "kept_text_sum"
 
-var typedKinds = []string{graphstore.TupleDecidedBy, TupleFromAsk, TupleShaped}
+var typedKinds = []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk, graphstore.TupleShaped}
 
 var typedSupertags = []string{DecisionSupertag, ReadingSupertag}
 
@@ -149,7 +144,7 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 		return true
 	})
 	for _, pointer := range pointers {
-		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
+		if pointer.Kind != graphstore.TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
 			continue
 		}
 		facts.shaped = append(facts.shaped, pointer)
@@ -248,11 +243,19 @@ func decisionOf(id string, node *pmdoc.Node) decisionFact {
 	return fact
 }
 
+// TieFields are the fields of a decision, whose attributes these are, that name an ask or a person
+// and that its writer fills. Each makes a link of the decision's node, whose kind is the field's name.
+func TieFields(attributes pmdoc.BlockAttributes) pmdoc.BlockAttributes {
+	return slices.DeleteFunc(slices.Clone(attributes), func(attribute pmdoc.BlockAttribute) bool {
+		return attribute.Server || attribute.Kind != pmdoc.BlockAttributeAsk && attribute.Kind != pmdoc.BlockAttributeActor
+	})
+}
+
 func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) []Pointer {
 	var ties []Pointer
-	for _, attribute := range attributes {
+	for _, attribute := range TieFields(attributes) {
 		written, _ := node.Attrs.Block[attribute.Name].(string)
-		if attribute.Server || written == "" {
+		if written == "" {
 			continue
 		}
 		switch attribute.Kind {
@@ -550,7 +553,7 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 	}
 	plan.blocks = BlockIndexing{
 		artifactID: artifactID, refKey: facts.document.RefKey, version: version, versionAt: at, form: versions.HeadForm,
-		pairs: pairs, scope: &pairScope{kinds: []string{TupleShaped}, blocks: slices.Sorted(maps.Keys(own))},
+		pairs: pairs, scope: &pairScope{kinds: []string{graphstore.TupleShaped}, blocks: slices.Sorted(maps.Keys(own))},
 	}
 	tuples, held, err := plan.blocks.planBlockRefs(ctx, q, index, facts.document.Writer)
 	if err != nil {

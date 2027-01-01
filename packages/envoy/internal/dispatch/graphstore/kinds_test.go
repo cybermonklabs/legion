@@ -25,6 +25,7 @@ func TestAWriteNamesWhatItAssertsByADeclaration(t *testing.T) {
 		"has no declared kind: \"old\"": armsError(nil, link(WithdrawnLink("old"), true), nil),
 		"value of ask/ask":              armsError(nil, []Tuple{{FromKind: KindAsk, FromID: "ask", ToKind: KindValue, ToID: "words", Asserted: true}}, nil),
 		"link from ask/claimed":         armsError(nil, nil, []Claim{{FromKind: KindAsk, FromID: "claimed", ToKind: KindPerson, ToID: "alice"}}),
+		"claim ask/valued":              armsError(nil, nil, []Claim{{FromKind: KindAsk, FromID: "valued", Kind: LinkPartOf, ToKind: KindValue, ToID: "words"}}),
 	} {
 		if err == nil || !strings.Contains(err.Error(), what) {
 			t.Errorf("the write answers %v, want a refusal that names the %s", err, what)
@@ -55,10 +56,10 @@ func TestALookupAnswersADeclarationAlone(t *testing.T) {
 	if nodeType, declared := DeclaredType(KindArtifact, SupertagDocument); !declared || nodeType != TypeDocument {
 		t.Errorf("DeclaredType(%q, %q) = %v, %t, want the declaration", KindArtifact, SupertagDocument, nodeType, declared)
 	}
-	if link, declared := DeclaredLink("newer"); declared {
-		t.Errorf("the undeclared link %v answers as declared", link)
+	if link, declared := DeclaredLink("newer"); declared || link != (LinkKind{}) {
+		t.Errorf("DeclaredLink of an undeclared name = %v, %t, want the empty link, which a write refuses", link, declared)
 	}
-	if nodeType, declared := DeclaredType(KindAsk, SupertagMessage); declared {
-		t.Errorf("the undeclared type %v answers as declared", nodeType)
+	if nodeType, declared := DeclaredType(KindAsk, SupertagMessage); declared || nodeType != (NodeType{}) {
+		t.Errorf("DeclaredType of an undeclared type = %v, %t, want the empty type, which a write refuses", nodeType, declared)
 	}
 }

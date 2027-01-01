@@ -892,11 +892,12 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch writes to the graph (`kinds.go`), and its writing functions take nothing else.
   Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that leaves the kind or the type empty is refused.
-  `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and refuse every other text.
-  Text that no declaration names reaches a write in two cases alone.
-  `WithdrawnLink` names a stored link that the write withdraws, so a link whose declaration a build dropped can still be taken back.
+  `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and give every other text the empty value.
+  Another package gives a write text that no declaration names in two cases alone.
+  `WithdrawnLink` names a stored link that the write withdraws, because a newer build can have stored a link whose kind this build does not declare.
   `SchemaLink` names a link of a field of the installed block schema, because the store can hold a newer block schema than the build that serves it, and a save of a document that uses such a field must pass.
-  `TestEachUseOfAGraphKindFinderIsListed` (`checks/subject-order`) holds the files that may call these four functions, with the source of the text in each.
+  `TestEachCallerThatNamesAnUndeclaredKindIsListed` (`checks/graph-kinds`) lists each function that calls one of these two, with the source of its text.
+  Where `graphstore` reads a stored node, it takes the node's type from the row with no lookup, and a write gives the row that type again, so that a newer build's type stays.
   The attribute of a tuple that states a value stays text.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -189,7 +188,7 @@ func (f *seedLockFixture) requireDocumentWritten(t *testing.T, index int) {
 		           select 1 from graph_tuples t
 		           where t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = $2))
 		from document_blocks b where b.artifact_id = $1::uuid
-	`, document, refs.TupleInDocument).Scan(&rows, &named, &stated); err != nil {
+	`, document, graphstore.TupleInDocument).Scan(&rows, &named, &stated); err != nil {
 		t.Fatalf("read back the blocks of document %s: %v", document, err)
 	}
 	if rows != blocksPerLatestVersion || named != rows || stated != rows {

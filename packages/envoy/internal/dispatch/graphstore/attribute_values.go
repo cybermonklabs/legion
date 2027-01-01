@@ -61,6 +61,9 @@ func checkBaseValues(nodes []Node, tuples []Tuple, claims []Claim) error {
 	}
 	for index := range claims {
 		claim := &claims[index]
+		if claim.ToKind == KindValue {
+			return fmt.Errorf("the claim %s/%s states a value, and a claim states a link alone", claim.FromKind, claim.FromID)
+		}
 		if err := checkLink(claim.Kind, claim.FromKind, claim.FromID, claim.ToKind, claim.ToID); err != nil {
 			return err
 		}

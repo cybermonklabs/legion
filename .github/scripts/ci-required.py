@@ -146,7 +146,6 @@ NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 API = DISPATCH + '/api'
 SERVED_ROUTES = API + '/tests/routes'
-SCHEMA_NODES = DISPATCH + '/pmdoc/schemanodes'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
@@ -165,7 +164,7 @@ GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
 MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
-SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', ENVOY + '/checks/subject-order'}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
@@ -191,7 +190,6 @@ RELATED_TESTS = {
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
     SERVED_ROUTES: {'no_database_test'},
-    SCHEMA_NODES: {'link_fields_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
@@ -512,8 +510,6 @@ def related_targets(changed, definitions, script_tests, census):
         targets[FENCE] = RELATED_TESTS[FENCE]
     if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
-    if changed & {DISPATCH + '/graphstore', DISPATCH + '/pmdoc'}:
-        targets[SCHEMA_NODES] = RELATED_TESTS[SCHEMA_NODES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
@@ -1371,7 +1367,7 @@ def select(base, head, mode='required'):
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
-    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
+    order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}

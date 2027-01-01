@@ -117,7 +117,7 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 		from (
 			select distinct t.from_id as id from graph_tuples t
 			where t.to_kind = 'artifact' and t.to_id = $1
-			  and t.kind = '`+TupleInDocument+`' and t.from_kind = '`+BlockNodeKind+`'
+			  and t.kind = '`+graphstore.TupleInDocument+`' and t.from_kind = '`+BlockNodeKind+`'
 		) member
 		cross join lateral (
 			select n.state from graph_nodes n

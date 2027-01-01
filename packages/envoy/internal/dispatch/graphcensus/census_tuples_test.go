@@ -52,7 +52,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		kind: "block",
 		at:   func(seeded agreeingStore) string { return "block " + seeded.outer },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, refs.TupleInDocument)
+			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.TupleInDocument)
 		},
 	}, {
 		name: "a comment whose owned_by is retracted",

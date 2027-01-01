@@ -445,7 +445,7 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				when := fmt.Sprintf("version %d", number)
 				var shaped []string
 				for _, row := range typedRows(t, database.Pool, document.artifact) {
-					if row.kind == TupleShaped {
+					if row.kind == graphstore.TupleShaped {
 						shaped = append(shaped, row.block+" -> "+row.toKind+" "+row.toID+" on "+row.node)
 					}
 				}
@@ -455,7 +455,7 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				rows, err := database.Pool.Query(ctx, `
 					select from_kind || ':' || from_id from graph_edges
 					where kind = $1 and to_kind = $2 and to_id = $3 order by 1
-				`, TupleShaped, specTarget.Kind, specTarget.ID)
+				`, graphstore.TupleShaped, specTarget.Kind, specTarget.ID)
 				if err != nil {
 					t.Fatalf("%s: read the shaped edges graph_edges answers: %v", when, err)
 				}
@@ -469,9 +469,9 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				for _, node := range [...][2]string{{graphstore.KindAsk, ask}, {BlockNodeKind, document.address("a1")}} {
 					var want []string
 					if node[0] == kind && node[1] == id {
-						want = []string{TupleShaped + " -> " + specTarget.Kind + " " + specTarget.ID}
+						want = []string{graphstore.TupleShaped + " -> " + specTarget.Kind + " " + specTarget.ID}
 					}
-					if ties := currentTies(t, database.Pool, node[0], node[1], TupleShaped); !slices.Equal(ties, want) {
+					if ties := currentTies(t, database.Pool, node[0], node[1], graphstore.TupleShaped); !slices.Equal(ties, want) {
 						t.Errorf("%s: %s/%s states %v, want %v, as the row naming %s:%s holds", when, node[0], node[1], ties, want, kind, id)
 					}
 				}
@@ -499,7 +499,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	shapedRows := func() []string {
 		var shaped []string
 		for _, row := range typedRows(t, database.Pool, document.artifact) {
-			if row.kind == TupleShaped {
+			if row.kind == graphstore.TupleShaped {
 				shaped = append(shaped, row.block+" -> "+row.toKind+" "+row.toID+" on "+row.node)
 			}
 		}
@@ -513,7 +513,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	if got, want := shapedRows(), []string{"a1 -> " + to + " on :"}; !slices.Equal(got, want) {
 		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: a row naming no node", got, want)
 	}
-	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, TupleShaped); len(ties) != 0 {
+	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
 		t.Fatalf("the ask's node states %v while its block is a decision, want no shaped tie", ties)
 	}
 
@@ -522,7 +522,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	if got, want := shapedRows(), []string{"a1 -> " + to + " on " + graphstore.KindAsk + ":" + ask}; !slices.Equal(got, want) {
 		t.Errorf("the retype's version left the shaped rows %v, want %v: the row named with the ask's node", got, want)
 	}
-	if ties, want := currentTies(t, database.Pool, graphstore.KindAsk, ask, TupleShaped), []string{TupleShaped + " -> " + to}; !slices.Equal(ties, want) {
+	if ties, want := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped), []string{graphstore.TupleShaped + " -> " + to}; !slices.Equal(ties, want) {
 		t.Errorf("the ask's node states %v after the retype, want %v, as its row now names it", ties, want)
 	}
 }
@@ -579,7 +579,7 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 			if got := typedRowsOf(t, database.Pool, document.artifact); !slices.Equal(got, want) {
 				t.Errorf("the typed pass of version 2 left the typed rows %v, want %v", got, want)
 			}
-			if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, TupleShaped); len(ties) != 0 {
+			if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
 				t.Errorf("the ask's node states %v after the version that removed its block, want no shaped tie", ties)
 			}
 			if ties := currentTies(t, database.Pool, BlockNodeKind, document.address("d1"), typedKinds...); len(ties) != 0 {

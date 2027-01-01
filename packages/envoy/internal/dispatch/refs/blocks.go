@@ -45,13 +45,6 @@ const (
 	BlockSupertag = "block"
 )
 
-// TupleInDocument carries a block's membership of its document: the fact `graph_edges` reads
-// off a document_blocks row, dated that row's own created_at. Beside it graphstore.TuplePartOf
-// carries the block of the same document that holds this one, which document_blocks's
-// parent_block_id projects and which is the document's own artifact address for a block no
-// block holds.
-const TupleInDocument = graphstore.TupleInDocument
-
 // BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
 // row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
 // block's mention (blockPairs) and the name of every `block[]` attribute the store's type nodes
@@ -1858,7 +1851,7 @@ func FirstMarkerSum(markdown string, blocks []pmdoc.BlockOffset) func(sum string
 
 // storedBlock is what the document's index already holds of one block: the sha256 of its text, its
 // type, when its document_blocks row was written, which is the time a membership of the document is
-// dated from (TupleInDocument), the node that row names, "" for a row that names none, and the
+// dated from (in_document), the node that row names, "" for a row that names none, and the
 // parent that ReadBlockIndex read of the row, "" for none. The Held of an indexing has no parents
 // here, but in BlockIndex.placed.
 type storedBlock struct {

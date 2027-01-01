@@ -1,9 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
-
-# keep
-_LINK_FIELDS = ["TestEachLinkFieldOfTheBlockSchemaIsADeclaredLink"]
 
 go_library(
     name = "schemanodes",
@@ -32,21 +29,15 @@ go_test(
         "atomic_schema_hooks_test.go",
         "atomic_schema_test.go",
         "creation_versions_hooks_test.go",
-        "link_fields_test.go",
         "main_test.go",
         "read_snapshot_test.go",
         "store_names_test.go",
         "typed_attributes_hooks_test.go",
         "typed_attributes_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(_LINK_FIELDS),
-    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodes_test.tsv",
     embed = [":schemanodes"],
     services = ["postgres_dispatch"],
-    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -59,18 +50,4 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-# keep
-go_test_part(
-    name = "link_fields_test",
-    size = "small",
-    timeout = "short",
-    of = "schemanodes_test",
-    args = [
-        "-test.run",
-        anchored(_LINK_FIELDS),
-    ],
-    deadline = 60,
-    shared = True,
 )

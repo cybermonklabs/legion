@@ -113,7 +113,7 @@ func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.St
 	if len(held) != heldDocumentPlanBlocks {
 		t.Fatalf("the read answered %d blocks of %s, want the %d the seed wrote", len(held), refKey, heldDocumentPlanBlocks)
 	}
-	return recorded.Holding(t, "'"+TupleInDocument+"'")
+	return recorded.Holding(t, "'"+graphstore.TupleInDocument+"'")
 }
 
 var heldDocumentJoinBefore = []explaintest.Part{
