@@ -57,8 +57,9 @@ cat "$dir/manifest.json"
 // named on the pod's stderr with central's bucket. The planted text, which the store library
 // copies into its own errors, reaches neither the run result, nor the Job's error, which main
 // prints to the pod's stderr, nor the pod's stderr itself. Execute has no stdout writer. The same
-// holds for a listed parent whose manifest decode fails during the download: that error keeps the
-// region and generation and no manifest bytes.
+// holds for a listed parent whose manifest decode fails during the download, and for one whose
+// database read Cloud Storage denies with HTTP 403 and a message that holds the planted text: each
+// such error keeps the region and generation and none of the store's text.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
 func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
@@ -95,6 +96,7 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 		central       string
 		persistent    bool
 		afterAppend   bool
+		denyParent    bool
 		outcome       string
 		reason        string
 	}{
@@ -107,6 +109,7 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 		{name: "partial central read and no parent", central: "partial", outcome: "parent-missing", reason: "index-partial"},
 		{name: "unreadable central index and no parent", central: "unreadable", outcome: "source", reason: "index-unreadable"},
 		{name: "parent manifest that fails its decode", westParent: true, plantManifest: true, outcome: "source"},
+		{name: "parent database read that is denied", westParent: true, denyParent: true, outcome: "source"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -157,7 +160,7 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 			fake.put(req.Bundle.Bucket, req.Bundle.Object, bundle, fake.now())
 
 			var armed, appended atomic.Bool
-			var served, servedAfterAppend atomic.Int32
+			var served, servedAfterAppend, denied atomic.Int32
 			if tc.afterAppend {
 				fake.beforeWrite(publicationCentral, indexName, func() { appended.Store(true) })
 			}
@@ -190,6 +193,14 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"error":{"code":403,"message":%q,"errors":[{"domain":"global","reason":"forbidden","message":%q}]}}`, plantedLine, plantedLine)
 					return
 				}
+				if tc.denyParent && r.Method == http.MethodGet && bucket == publicationWest && object == parent.Database.Object &&
+					r.URL.Query().Get("alt") == "media" {
+					denied.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = fmt.Fprintf(w, `{"error":{"code":403,"message":%q,"errors":[{"domain":"global","reason":"forbidden","message":%q}]}}`, plantedLine, plantedLine)
+					return
+				}
 				fake.serve(w, r)
 			}))
 			t.Cleanup(server.Close)
@@ -214,6 +225,18 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 				}
 				armed.Store(true)
 			}
+			if tc.denyParent {
+				client, err := codegraphbases.NewClient(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				probe := codegraphbases.Store{Client: client}
+				_, err = probe.Download(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine.Hash, parent, t.TempDir())
+				if denied.Load() != 1 || err == nil || errors.Is(err, codegraphbases.ErrObjectIntegrity) || !strings.Contains(err.Error(), plantedPath) {
+					t.Fatalf("control: the store's download of the denied parent database = %v (denied %d), want an error that is no integrity failure and quotes the planted text", err, denied.Load())
+				}
+			}
 
 			var pod bytes.Buffer
 			runErr := Execute(ctx, jobspec.Update, req, &pod)
@@ -225,6 +248,9 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 			}
 			if tc.afterAppend && servedAfterAppend.Load() == 0 {
 				t.Fatal("no read of central's index after the publication's append got the planted index")
+			}
+			if tc.denyParent && denied.Load() < 2 {
+				t.Fatalf("the Job's parent download did not get the denied database read (denied %d)", denied.Load())
 			}
 			receipt, err := store.ReadRunResult(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine.Hash, job, fixturePodUID)
 			if err != nil {
@@ -285,7 +311,7 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 						t.Errorf("reason line %q is not an expected typed reason; reason:\n%s", line, receipt.Reason)
 					}
 				}
-				if tc.plantManifest && !slices.ContainsFunc(lines, func(line string) bool {
+				if (tc.plantManifest || tc.denyParent) && !slices.ContainsFunc(lines, func(line string) bool {
 					return strings.Contains(line, "us-west1") && strings.Contains(line, parent.Generation)
 				}) {
 					t.Errorf("reason names no failed download of us-west1 parent %s:\n%s", parent.Generation, receipt.Reason)
