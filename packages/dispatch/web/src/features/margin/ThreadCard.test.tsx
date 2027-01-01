@@ -349,14 +349,17 @@ for (const [where, wrapper, tooltip] of [
     const agentRoot = comment("root-1", "Hidden note.", root.created_at, {
       anchor: null,
       author: { id: "0123456789abcdef", kind: "session" },
-      body_tree: snippetTree(""),
     });
     const client = newQueryClient();
     seedChunk(client, namesValues({ sessions: ["0123456789abcdef"] }), [
       runningAgent({ session_id: "0123456789abcdef", title: "" }),
     ]);
     const view = renderCard(
-      thread({ anchor: null, replies: [], root: { comment: agentRoot, kind: "comment" } }),
+      thread({
+        anchor: null,
+        replies: [],
+        root: { comment: { ...agentRoot, body_tree: snippetTree("") }, kind: "comment" },
+      }),
       { expanded: false },
       client,
       wrapper
