@@ -38,13 +38,14 @@ const (
 //
 // Fill copies the next batch of the texts that stood in the old tables before the triggers, and says how
 // many it copied and whether it was the last one. Again copies one text whose copy failed or that a save
-// left to the job, and takes it out of table_copy_open. A text that it cannot copy now stays there for
-// the next round. Compare compares the next batch of texts on both sides and holds up no save. Equal
+// left to the job, and takes it out of table_copy_open. more says that it copied a part of a large text
+// and left its mark, and the next step goes on with that text. Any other text whose mark it leaves waits
+// for the next round. Compare compares the next batch of texts on both sides and holds up no save. Equal
 // takes the lock that a save of one text takes and then says whether both sides of it are the same, and
 // two sides without a row are.
 type TableCopier interface {
 	Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (next json.RawMessage, texts int, done bool, err error)
-	Again(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) error
+	Again(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (more bool, err error)
 	Compare(ctx context.Context, tx pgx.Tx, place json.RawMessage) (TableCopyCompared, error)
 	Equal(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error)
 }
@@ -102,13 +103,14 @@ func (s *Store) NewTableCopyJob(name string, copied TableCopier, log *slog.Logge
 // A comparison walks the texts of both sides and marks each one that is not the same. Then it goes over
 // the marks of its own in table_copy_open, and takes away each whose text is the same under the lock of
 // a save. Without that lock, a save between the reading and the delete could lose its only mark. Only a
-// comparison that found no difference, left no text out and ends while no text is open sets compared_at,
-// and every other one empties it.
+// comparison that found no difference, left no text to a later one (TableCopyCompared.Waits) and ends
+// while no text is open sets compared_at, and every other one empties it.
 //
 // A batch of the comparison only keeps its differences in the place of the copy, and each step behind it
 // marks one of them, as MarkTableCopyOpen asks of a transaction without the lock of a save. Until then no
-// row of table_copy_open tells of them, so the batch empties compared_at itself. The process can stop
-// behind each step, and nobody may then read that the copy is equal.
+// row of table_copy_open tells of them, and none ever tells of a text that the comparison left to a later
+// one. So the batch that finds either empties compared_at itself. The process can stop behind each step,
+// and nobody may then read that the copy is equal.
 //
 // A tick goes on with the next batch for a while. A batch is a short transaction and a fill has very
 // many, so a wait behind each would make up most of it. The fill analyzes the new table once it has some
@@ -249,6 +251,7 @@ func (j *TableCopyJob) step(ctx context.Context) (bool, error) {
 func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 	var item *OpenTableCopyItem
 	var failure string
+	var more bool
 	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx, work tableCopyWork) error {
 		item = nil
 		if _, err := HoldTableCopy(ctx, tx, j.name); err != nil {
@@ -262,7 +265,7 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 			return err
 		}
 		item = &items[0]
-		if err := j.copied.Again(ctx, tx, *item); err != nil {
+		if more, err = j.copied.Again(ctx, tx, *item); err != nil || more {
 			return err
 		}
 		failure, err = readTableCopyFailure(ctx, tx, j.name, *item)
@@ -270,6 +273,9 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 	})
 	if ctx.Err() != nil || item == nil && err != nil {
 		return false, err
+	}
+	if item != nil && more && err == nil {
+		return true, nil
 	}
 	if item != nil {
 		j.round.after = *item
@@ -351,13 +357,13 @@ func (j *TableCopyJob) compare(ctx context.Context, tx pgx.Tx, held *TableCopy, 
 	for index := range compared.Differs {
 		compared.Differs[index].Why = TableCopyDiffers
 	}
-	if place.Differs = compared.Differs; len(place.Differs) > 0 {
-		held.ComparedAt = nil
-	}
 	for name, count := range compared.Counts {
 		place.Counts[name] += count
 	}
-	place.Compare, place.Unequal = compared.Next, place.Unequal || compared.Waits || len(compared.Differs) > 0
+	place.Compare, place.Differs = compared.Next, compared.Differs
+	if compared.Waits || len(compared.Differs) > 0 {
+		place.Unequal, held.ComparedAt = true, nil
+	}
 	if compared.Done {
 		place.Mark = &OpenTableCopyItem{}
 	}

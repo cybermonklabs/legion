@@ -110,9 +110,9 @@ func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []Open
 }
 
 // ClearTableCopyOpen takes each item of the copy name out of table_copy_open that stands there for the
-// reason why. Only TableCopyDiffers is safe here, because only the comparison writes it. With another
-// reason this also takes out the mark of a save that committed a moment ago, and no job does that item
-// again.
+// reason why. It is for a copy that no save reads or writes meanwhile. Beside saves no reason is safe: an
+// item that a save could not copy a moment ago then stands nowhere, and no job does it again. That holds
+// for TableCopyDiffers too, since such a save leaves the mark of an item that differs as it is.
 func ClearTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string) error {
 	if _, err := tx.Exec(ctx, `delete from public.table_copy_open where copy = $1 and why = $2`, name, why); err != nil {
 		return fmt.Errorf("clear the open items of the copy %s: %w", name, err)
