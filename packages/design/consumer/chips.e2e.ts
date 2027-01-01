@@ -334,7 +334,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 76);
+      await expectOwnTouchTargets(page, 80);
     });
   }
 });
