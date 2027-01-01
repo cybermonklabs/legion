@@ -343,9 +343,9 @@ def replay_closure(tree, deadline):
                     tested.add(place)
                 for name in (package.get("EmbedFiles") or []) + (package.get("TestEmbedFiles") or []) + (package.get("XTestEmbedFiles") or []):
                     files.add(posixpath.join(place, name))
-            for module_of in (package.get("Module") or {}, (package.get("Module") or {}).get("Replace") or {}):
-                if module_of.get("GoMod") and (go_mod := inside(module_of["GoMod"])) is not None:
-                    files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
+            # Outside vendor mode, go gives a replaced module the GoMod of its replacement (modload/build.go).
+            if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod)) is not None:
+                files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
         if missing := [pattern for pattern in roots if pattern not in matched]:
             raise ClosureError(f"go list listed no package for {', '.join(missing)}")
     workspace = go_list(module, deadline, "env", "GOWORK").strip()

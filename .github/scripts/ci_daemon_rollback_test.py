@@ -1607,6 +1607,55 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertSelects(self.base, {path: GO_TREE[path] + "\n// edited\n"})
 
+    # Guards that only a file outside every closure package's directory reaches (Reviewer19718's L1).
+
+    def test_a_file_a_closure_package_embeds_from_another_package_selects_the_template_replay(self):
+        assets = STORE + "assets/"
+        outside = {assets + "assets.go": "package assets\n", assets + "schema.sql": "select 1;\n"}
+        embeds = {
+            "store": {STORE + "embed.go": 'package store\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'},
+            "store's tests": {STORE + "embed_test.go": 'package store\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'},
+            "store's external tests": {STORE + "embed_x_test.go": 'package store_test\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'},
+        }
+        for embedder, files in embeds.items():
+            with self.subTest(embedder=embedder):
+                base = self.tree_edit(outside | files)
+                self.assertIn(assets + "schema.sql", self.replay_build(base))
+                reasons = self.assertSelects(base, {assets + "schema.sql": "select 2;\n"})
+                self.assertIn(f"changes: {assets}schema.sql", reasons[-1])
+        # Control: embedded by nothing, the file is in a package outside the closure.
+        self.assertSelectsNothing(self.tree_edit(outside), {assets + "schema.sql": "select 2;\n"})
+
+    def test_the_sums_a_closure_builds_with_select_the_template_replay(self):
+        for path in ("packages/daemon/go.sum", "go.work.sum"):
+            with self.subTest(path=path):
+                reasons = self.assertSelects(self.base, {path: SUM_LINE})
+                self.assertIn(f"changes: {path}", reasons[-1])
+        # Control: the go.sum of no module of the workspace.
+        self.assertSelectsNothing(self.base, {"packages/other/go.sum": SUM_LINE})
+
+    def test_the_go_mod_of_a_replacement_in_the_tree_selects_the_template_replay(self):
+        dep = "example.com/dep"
+        replaced = self.tree_edit({
+            "go.work": GO_TREE["go.work"] + f"\nreplace {dep} => ./packages/dep\n",
+            GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire {dep} v0.0.0\n",
+            "packages/dep/go.mod": f"module {dep}\n\ngo 1.24\n",
+            "packages/dep/lib/lib.go": "package lib\n\nfunc Dep() {}\n",
+            STORE + "dep.go": f'package store\n\nimport "{dep}/lib"\n\nvar _ = lib.Dep\n',
+        })
+        self.assertIn("packages/dep/lib/lib.go", self.replay_build(replaced))
+        reasons = self.assertSelects(replaced, {"packages/dep/go.mod": f"module {dep}\n\ngo 1.24\n\n// edited\n"})
+        self.assertIn("changes: packages/dep/go.mod", reasons[-1])
+
+    def test_a_data_file_in_a_directory_go_ignores_belongs_to_the_package_above(self):
+        for ignored in ("testdata", "_fixtures", ".hidden"):
+            with self.subTest(ignored=ignored):
+                helper, data = f"{STORE}{ignored}/helper.go", f"{STORE}{ignored}/golden.txt"
+                base = self.tree_edit({helper: "package helper\n", data: "golden\n"})
+                self.assertNotIn(helper, self.replay_build(base))
+                reasons = self.assertSelects(base, {data: "changed\n"})
+                self.assertIn(f"changes: {data}", reasons[-1])
+
     def test_a_replace_in_another_workspace_module_selects_the_template_replay(self):
         # go builds a workspace with the replace lines of every module it uses: tools' go.mod chooses the
         # copy of example.com/dep that the replayed store compiles, though no replayed test imports tools.
