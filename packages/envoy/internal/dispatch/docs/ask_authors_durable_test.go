@@ -201,7 +201,9 @@ func TestAQuestionUnderAReusedIDIsItsTypistsWhenAnotherProcessFinishesItsSettlem
 				editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, edit.by, edit.edit)
 				waitForLandedAppends(t, pair.taskA, pair.artifactID)
 			}
-			recordAuthorAsEarlierRelease(t, pair.database, pair.artifactID, "reused", bob)
+			if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); recorded["reused"] != alice {
+				t.Fatalf("doc_ask_block_authors before the settlement = %+v, want reused recorded as alice", recorded)
+			}
 			opened := 1
 			if test.full {
 				pair.taskA.roomItemLimit = 1
