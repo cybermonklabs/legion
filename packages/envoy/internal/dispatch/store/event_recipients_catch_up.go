@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -53,13 +53,13 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // CatchUpRecipients writes the event_recipients rows of what a build before the static recipients
 // published: a 'published' row for each session subject of the published_destinations of each
 // person's event of the types personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which
-// store may not import), each read by SessionOfSubject. A row is not written at the commit, is of a
-// person's words, takes its event's created_at and its subject's place among the event's sessions,
-// and leaves a row that stands as it is. An owner, role or intent subject, a session past
-// native.NativeSessionIDMaxBytes, which Envoy never holds, a null element and an event whose
-// created_at is not finite give no row; such an event is logged once, by the batch that reads it,
-// and passed. A session left out for its length is logged by the batch that moves the cursor past
-// its event, once whatever number of passes and processes read the event.
+// store may not import), each read by subjectnames.SessionOfSubject. A row is not written at the
+// commit, is of a person's words, takes its event's created_at and its subject's place among the
+// event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
+// session past native.NativeSessionIDMaxBytes, which Envoy never holds, a null element and an event
+// whose created_at is not finite give no row; such an event is logged once, by the batch that reads
+// it, and passed. A session left out for its length is logged by the batch that moves the cursor
+// past its event, once whatever number of passes and processes read the event.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
@@ -334,7 +334,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 		if !subject.Valid {
 			continue
 		}
-		session, ok := SessionOfSubject(subject.String)
+		session, ok := subjectnames.SessionOfSubject(subject.String)
 		if !ok || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
@@ -372,20 +372,4 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		return 0, fmt.Errorf("catch up the recipients: write the rows: %w", err)
 	}
 	return tag.RowsAffected(), nil
-}
-
-// SessionOfSubject is the session whose own subject the given subject is: its agent subject in
-// either form (contracts.TopicForms) or one of its per-session forms (contracts.PerSessionFormOf).
-// It is false for a wildcard, a dotted name, an empty session and a subject of another family.
-func SessionOfSubject(subject string) (string, bool) {
-	if form, ok := contracts.PerSessionFormOf(subject); ok {
-		return form.Session, true
-	}
-	for _, form := range contracts.TopicForms(subject) {
-		session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix)
-		if ok && session != "" && session != "*" && session != ">" && !strings.Contains(session, ".") {
-			return session, true
-		}
-	}
-	return "", false
 }

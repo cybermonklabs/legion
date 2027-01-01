@@ -22,10 +22,11 @@ import (
 // reads its fields and methods, in functions that do not call lockOwnersAt, as TryLockOwners reads
 // ownerLockTry's; so does a level whose type a slice or map literal leaves out. Then it reads each
 // direct call of such a function in internal/dispatch and cmd/dispatch, in an opening or not, with
-// the key it names, and holds each owner row of the registry (owner-lock/) to each owner mode. It
-// fails for a mode it cannot read, for a key that no row's key form names, and for a row that lists
-// no try in a mode in which it is taken (advisorystore.Row.Tries), so a row without its try fails
-// here and not in a request.
+// the key it names, a constant or an AdvisoryLock literal that its file binds to that name once,
+// and holds each owner row of the registry (owner-lock/) to each owner mode. It fails for a mode it
+// cannot read, for a key that no row's key form names, and for a row that lists no try in a mode
+// in which it is taken (advisorystore.Row.Tries), so a row without its try fails here and not in a
+// request.
 func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 	t.Parallel()
 	const storeDir = "../dispatch/store"
@@ -56,6 +57,7 @@ func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 	for _, file := range code.files {
 		stores := importNames(file.ast, "github.com/sjawhar/envoy/internal/dispatch/store")
 		inStore := file.dir == storeDir
+		locals := localLocks(file.ast)
 		ast.Inspect(file.ast, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
 			if !ok {
@@ -72,7 +74,11 @@ func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 				t.Errorf("%s: store.%s names no key", at, name)
 				return true
 			}
-			key, ok := code.keyOf(call.Args[2], file.dir, stores, storeDir)
+			arg := call.Args[2]
+			if local, ok := arg.(*ast.Ident); ok && len(locals[local.Name]) == 1 {
+				arg = locals[local.Name][0]
+			}
+			key, ok := code.keyOf(arg, file.dir, stores, storeDir)
 			if !ok {
 				t.Errorf("%s: store.%s takes a key that this test cannot read as a constant", at, name)
 				return true
@@ -306,21 +312,30 @@ func calledFromStore(fun ast.Expr, stores map[string]bool, inStore bool) (string
 	return "", false
 }
 
-var hashedKey = regexp.MustCompile(`^(hashtext|hashtextextended)\('((?:[^']|'')*)' \|\| (?:lower\(\$1\)|\$1)(, 0)?\)$`)
+var (
+	hashedKey    = regexp.MustCompile(`^(hashtext|hashtextextended)\('((?:[^']|'')*)' \|\| (?:lower\(\$1\)|\$1)(, 0)?\)$`)
+	namedPairKey = regexp.MustCompile(`^hashtext\('((?:[^']|'')*)'\), hashtext\(\$1\)$`)
+)
 
 func rowOfKey(key string) (*advisorystore.Row, string) {
-	match := hashedKey.FindStringSubmatch(key)
-	if match == nil || (match[1] == "hashtextextended") != (match[3] != "") {
-		return nil, "is no hash of one input"
+	first, second := advisorystore.KeyPart{}, advisorystore.KeyPart{}
+	if match := namedPairKey.FindStringSubmatch(key); match != nil {
+		first = advisorystore.KeyPart{Form: advisorystore.HashLiteral, Text: strings.ReplaceAll(match[1], "''", "'")}
+		second = advisorystore.KeyPart{Form: advisorystore.HashInput}
+	} else {
+		match := hashedKey.FindStringSubmatch(key)
+		if match == nil || (match[1] == "hashtextextended") != (match[3] != "") {
+			return nil, "is no hash of one input, nor a hashed name and a hashed input"
+		}
+		first = advisorystore.KeyPart{Form: advisorystore.HashInput, Text: strings.ReplaceAll(match[2], "''", "'")}
+		if match[1] == "hashtextextended" {
+			first.Form = advisorystore.ExtendedHashInput
+		}
 	}
-	form := advisorystore.HashInput
-	if match[1] == "hashtextextended" {
-		form = advisorystore.ExtendedHashInput
-	}
-	prefix := strings.ReplaceAll(match[2], "''", "'")
 	var found []*advisorystore.Row
 	for _, row := range advisorystore.Rows {
-		if row.Key.Second == (advisorystore.KeyPart{}) && row.Key.First.Form == form && row.Key.First.Text == prefix {
+		if row.Key.First.Form == first.Form && row.Key.First.Text == first.Text &&
+			row.Key.Second.Form == second.Form && row.Key.Second.Text == second.Text {
 			found = append(found, row)
 		}
 	}
@@ -328,6 +343,21 @@ func rowOfKey(key string) (*advisorystore.Row, string) {
 		return nil, "is the key form of " + strconv.Itoa(len(found)) + " registry rows, want one"
 	}
 	return found[0], ""
+}
+
+func localLocks(file *ast.File) map[string][]ast.Expr {
+	locks := map[string][]ast.Expr{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		if assign, ok := node.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
+			for i, target := range assign.Lhs {
+				if name, ok := target.(*ast.Ident); ok && lockKeyField(assign.Rhs[i]) != nil {
+					locks[name.Name] = append(locks[name.Name], assign.Rhs[i])
+				}
+			}
+		}
+		return true
+	})
+	return locks
 }
 
 type parsedFile struct {

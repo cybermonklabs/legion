@@ -18,8 +18,6 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 const EventFeedRouteForTest = eventFeedRoute
 
-var FindEndUnderIssueForTest = findEndUnderIssue
-
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
 func LockTaskPullRequestsForTest(ctx context.Context, tx pgx.Tx, pulls ...report.ResultPullRequest) error {

@@ -118,7 +118,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	deadline, err := serveUntilStopped(ctx, stop, startServing(t.Context(), stop, server, listener), nil, arm, shutdownPlan{
 		progress: stopProgressOn(t, clock.Real()),
 		server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
-		running: noneRunning, deregister: func() {}, grace: shutdownGrace(bootConfig{StopGrace: grace}), probes: shutdownProbes(0),
+		running: noneRunning, deregister: func() {}, grace: grace, probes: shutdownProbes(0),
 	})
 	ended := time.Now()
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
@@ -1569,7 +1569,7 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		"DISPATCH_LISTEN_FD":               "3",
 	})
 	cmd.ExtraFiles = []*os.File{notASocket}
-	process := &dispatchProcess{Process: startCommand(t, "Dispatch", cmd)}
+	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
 	output := process.Output.String()
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
@@ -1699,14 +1699,6 @@ func dispatchCommand(t *testing.T, binary string, env map[string]string, args ..
 	return cmd
 }
 
-// startCommand takes the deadline off cmd: it is the moment at which WaitExit gives up and asks the
-// process for its stacks, and a kill at that moment loses them. The end of the test ends the process.
-func startCommand(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
-	t.Helper()
-	cmd.Cancel = func() error { return os.ErrProcessDone }
-	return cmdtest.Start(t, name, cmd)
-}
-
 func homeEnvironment(home string) map[string]string {
 	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
 }
@@ -1720,13 +1712,22 @@ func environmentList(environment map[string]string) []string {
 	return list
 }
 
+func environmentMap(list []string) map[string]string {
+	environment := make(map[string]string, len(list))
+	for _, entry := range list {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
+	}
+	return environment
+}
+
 var defaultHookSettings = map[string]string{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
 }
 
 func hookSettingNames() []string {
-	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_POOL_BUDGET")
+	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET")
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -2573,14 +2574,15 @@ func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.
 	}
 }
 
-// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace (shutdownGrace)
+// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace
 // and leaves the HTTP drain what the document service's budget and the exit reserve leave of it.
 func TestADeploymentsShutdownFitsTheRuntimesThirtySecondGrace(t *testing.T) {
 	t.Parallel()
-	if got := shutdownGrace(bootConfig{}); got != 30*time.Second {
+	plan := shutdownPlan{}.withTimingDefaults()
+	if got := plan.grace; got != 30*time.Second {
 		t.Errorf("with no stop grace set, the stop grace = %s, want a deployment's 30s", got)
 	}
-	if got := httpDrainWithin(30 * time.Second); got != 11*time.Second {
+	if got := plan.httpDrain; got != 11*time.Second {
 		t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
 	}
 }

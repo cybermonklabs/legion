@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -139,7 +139,7 @@ func capabilityRequestCaller(t *testing.T, rig *BrokerTokenRig, database *store.
 		}
 		caller.proofID, caller.proofTarget = proof.ID, proof.Target
 	case strings.EqualFold(scheme, "Bearer"):
-		if !strings.HasPrefix(token, apiMoveAccess.PersonalAgentTokenPrefix) {
+		if !strings.HasPrefix(token, apiaccess.PersonalAgentTokenPrefix) {
 			break
 		}
 		hash := sha256.Sum256([]byte(token))

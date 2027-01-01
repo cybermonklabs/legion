@@ -169,8 +169,6 @@ const (
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
 	DependencyTreeLockNamespace    int32 = 0x54524545
-	DecisionStepKey                int64 = 0x4444454349534E53
-	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey             int64 = 0x4450524F43524547
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
@@ -257,9 +255,6 @@ const (
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
-	decisionStepExclusive    = `select pg_advisory_lock($1)`
-	decisionStepTry          = `select pg_try_advisory_lock($1)`
-	decisionStepUnlock       = `select pg_advisory_unlock($1)`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	projectArtifactsTry      = `select pg_try_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
@@ -334,6 +329,7 @@ const (
 		from (values ($2::bigint)) pr(number)`
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
+	provenSessionsTry             = `select pg_try_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	eventIDsRaiseTry              = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
@@ -582,19 +578,6 @@ var (
 		Statements:        []Statement{{Exclusive, Transaction, projectCopiesSQL}, {Tried, Transaction, projectCopiesTry}},
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "e2000570"}},
 	}
-	DecisionStep = Row{
-		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:     "Phases one and two of the decisions data migration.",
-		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
-		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
-	}
-	DecisionRestore = Row{
-		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "Phase three of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
-		Why:           "Only one process runs phase three at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase three.",
-		KeyCapturedAt: "e8ab7618",
-		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
-	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
@@ -827,11 +810,12 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, externalLinkSQL}},
 	}
 	ProvenSessions = Row{
-		Name: "proven-sessions", Key: pair(hashName("dispatch-proven-sessions"), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One project's proven-sessions setting: a write of the setting holds it exclusive, and an issue's status or parent write holds it shared before it reads the setting, so no write decides by a setting that another write is changing.",
-		ChanceMeeting: chance32,
-		KeyCapturedAt: "2f20b6e8",
-		Statements:    []Statement{{Exclusive, Transaction, provenSessionsSQL}, {Shared, Transaction, provenSessionsShared}},
+		Name: "proven-sessions", Key: pair(hashName("dispatch-proven-sessions"), hashInput("")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "One project's proven-sessions setting: a write of the setting holds it exclusive, and an issue's status or parent write holds it shared before it reads the setting, so no write decides by a setting that another write is changing.",
+		ChanceMeeting:     chance32,
+		KeyCapturedAt:     "2f20b6e8",
+		Statements:        []Statement{{Exclusive, Transaction, provenSessionsSQL}, {Shared, Transaction, provenSessionsShared}, {Tried, Transaction, provenSessionsTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "dfad8d55"}},
 	}
 	EventIDsRaise = Row{
 		Name: "event-ids-raise", Key: single(hashName("dispatch-event-ids")), Modes: Tried, Scopes: Transaction, Extent: Deployment,
@@ -1009,7 +993,7 @@ var Rows = []*Row{
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
-	&ProjectCopies, &DecisionStep, &DecisionRestore,
+	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &SearchCoverageIssue, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,

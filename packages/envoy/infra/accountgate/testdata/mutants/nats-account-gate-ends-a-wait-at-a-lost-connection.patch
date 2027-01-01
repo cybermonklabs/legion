@@ -1,0 +1,12 @@
+# nats-account-gate-ends-a-wait-at-a-lost-connection: one lost connection to the Kubernetes API ends the wait for the servers.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForTheServersThatNothingHolds
+--- a/packages/envoy/infra/accountgate/job.go
++++ b/packages/envoy/infra/accountgate/job.go
+@@ -180,5 +180,5 @@
+ }
+ 
+ func passing(err error) bool {
+-	return kubeclient.Unanswered(err) || apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
++	return apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
+ }

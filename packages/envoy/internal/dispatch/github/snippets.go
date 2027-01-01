@@ -205,9 +205,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 			}
 			if k, proof := result.Reader, result.Proof; k != nil && proof != nil {
 				var current bool
-				err = tx.QueryRow(ctx, `select true from github_connections where issuer = $1 and subject = $2 and github_user_id = $3
-					and connection_generation = $4 and token_generation = $5 and state = 'connected'
-					and (access_expires_at is null or clock_timestamp() < access_expires_at) for share`,
+				err = tx.QueryRow(ctx, `select true`+currentConnection+` for share`,
 					k.Issuer, k.Subject, k.GitHubUserID, k.ConnectionGeneration, k.TokenGeneration).Scan(&current)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err

@@ -18,12 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Broker struct {
 	stream    *Stream[model.Event]
-	committed atomic.Pointer[metrics.Counter]
+	committed atomic.Pointer[committedCount]
 	// A nil logger means slog.Default at the time of each warning.
 	logger *slog.Logger
 	// recordsRecipients has each append write its event's static recipients and mark.
@@ -165,6 +164,34 @@ const ownerClosedAtJSON = `coalesce((
 
 var issueRowNewestEvent = store.IssueNewestEventID("issue.key")
 
+// moveEventOwner is the CTEs that write on e's owner the event that the CTE newest holds.
+func moveEventOwner(e model.Event, newest string) string {
+	switch {
+	case e.IssueKey != nil:
+		return `, issue as (
+			update issues set last_seq = newest.seq, last_event_at = newest.created_at, last_event_at_seq = newest.seq,
+				updated_at = greatest(issues.updated_at, newest.created_at)
+			from ` + newest + ` newest where issues.key = $1
+			returning issues.key, issues.project_key, newest.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
+			from issue
+			` + store.IssueLastEventOnConflict("stored") + `
+		)`
+	case e.ArtifactID != nil:
+		return `, artifact as (
+			update artifacts set last_seq = newest.seq from ` + newest + ` newest where artifacts.id = $2
+		)`
+	case e.ProjectKey != nil:
+		return `, project as (
+			update projects set last_seq = newest.seq from ` + newest + ` newest where projects.key = $3
+		)`
+	}
+	return ""
+}
+
 func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended func(model.Event)) error {
 	return b.QueueAppendWithLogins(batch, e, nil, appended)
 }
@@ -275,30 +302,6 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			insert into event_recipients_written (event_id) select id from appended
 		)`
 	}
-	var ownerMetadata string
-	switch {
-	case e.IssueKey != nil:
-		ownerMetadata = `, issue as (
-			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
-				updated_at = greatest(issues.updated_at, appended.created_at)
-			from appended where issues.key = $1
-			returning issues.key, issues.project_key, appended.id
-		), issue_last as (
-			insert into issue_last_event as stored (key, project_key, last_event_id)
-			select issue.key, issue.project_key, greatest(coalesce(
-				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
-			from issue
-			` + store.IssueLastEventOnConflict("stored") + `
-		)`
-	case e.ArtifactID != nil:
-		ownerMetadata = `, artifact as (
-			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
-		)`
-	case e.ProjectKey != nil:
-		ownerMetadata = `, project as (
-			update projects set last_seq = appended.seq from appended where projects.key = $3
-		)`
-	}
 	batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
@@ -306,7 +309,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+marked+ownerMetadata+`
+		)`+marked+moveEventOwner(e, "appended")+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -490,30 +493,6 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 		}
 		a.locked[owner] = project
 	}
-	var ownerMetadata string
-	switch {
-	case first.IssueKey != nil:
-		ownerMetadata = `, issue as (
-			update issues set last_seq = newest.seq, last_event_at = newest.created_at, last_event_at_seq = newest.seq,
-				updated_at = greatest(issues.updated_at, newest.created_at)
-			from newest where issues.key = $1
-			returning issues.key, issues.project_key, newest.id
-		), issue_last as (
-			insert into issue_last_event as stored (key, project_key, last_event_id)
-			select issue.key, issue.project_key, greatest(coalesce(
-				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
-			from issue
-			` + store.IssueLastEventOnConflict("stored") + `
-		)`
-	case first.ArtifactID != nil:
-		ownerMetadata = `, artifact as (
-			update artifacts set last_seq = newest.seq from newest where artifacts.id = $2
-		)`
-	default:
-		ownerMetadata = `, project as (
-			update projects set last_seq = newest.seq from newest where projects.key = $3
-		)`
-	}
 	a.batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
@@ -524,7 +503,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			returning id, seq, created_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+ownerMetadata+`
+		)`+moveEventOwner(first, "newest")+`
 		select id, seq, created_at from appended order by seq
 	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody).Query(func(rows pgx.Rows) error {
 		index := 0
@@ -743,41 +722,6 @@ func resolvedPriorityField(field string) bool {
 }
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
-
-// CommittedMetric is the counter of the events this process committed, by type.
-const CommittedMetric = "envoy_dispatch_events_committed_total"
-
-const otherEventType = "other"
-
-var committedTypes = func() []string {
-	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
-	slices.Sort(types)
-	return types
-}()
-
-func committedType(eventType string) string {
-	if _, known := slices.BinarySearch(committedTypes, eventType); known {
-		return eventType
-	}
-	return otherEventType
-}
-
-// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
-// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
-func (b *Broker) Count(registry *metrics.Registry) {
-	b.committed.Store(registry.NewCounter(CommittedMetric,
-		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
-}
-
-// Committed counts the events of one committed write without publishing them locally.
-// Each writer calls Committed or Publish once after its transaction commits.
-func (b *Broker) Committed(committed ...model.Event) {
-	if counter := b.committed.Load(); counter != nil {
-		for _, event := range committed {
-			counter.Inc([2]string{"type", committedType(event.Type)})
-		}
-	}
-}
 
 // Publish counts a committed event and fans it out to local subscribers.
 // The caller invokes it once after the appending transaction commits.
