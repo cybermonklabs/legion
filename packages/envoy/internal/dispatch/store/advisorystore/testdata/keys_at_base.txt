@@ -171,3 +171,5 @@ workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|
 delivery-change-log|tried|transaction||advisory|6900|0|2|ExclusiveLock
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
+# captured at 30e0e88c9ed (standalone SQL capture on an isolated database)
+message-drop|tried|session||advisory|1297303380|1111773776|1|ExclusiveLock

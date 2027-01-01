@@ -323,6 +323,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err := db.migrate(ctx, migrationsWithout(t, pendingStems...)); err != nil {
 		t.Fatalf("migrate without this change's migrations: %v", err)
 	}
+	if _, err := db.Pool.Exec(ctx, `insert into server_build_announcements (commit) values ('a-build-of-the-older-release')`); err != nil {
+		t.Fatalf("name the build that served this database: %v", err)
+	}
 
 	existingRelations := map[string]bool{}
 	relRows, err := db.Pool.Query(ctx, `

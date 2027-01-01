@@ -48,7 +48,6 @@ _TABLE_CLASSES = [
     "TestEveryTableStatesItsClass",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
-    "TestNoDatabaseObjectNamesAMessageTable",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
     "TestTheTwoListsOfClassesAgree",
@@ -198,6 +197,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/internal/sqlparse",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/messagedrop",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -459,12 +459,6 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
-)
-
-# keep
-exports_files(
-    ["testdata/dropped_schema.sql"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # keep

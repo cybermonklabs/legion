@@ -1737,6 +1737,9 @@ The migration `20270101070000_messages_left` pauses a fill that has begun and ha
 The build before would otherwise walk past posts that wait for the keys of their messages.
 This ends by itself: the server drops the tables once each message has its comment, and then starts the fill again that the migration paused. One that had not begun waits for its first start, as before.
 Where the tables stay, the log of the server names the posts that differ.
+The drop waits until every live server runs the same build, and looks again every five minutes and each time the servers come to agree on one.
+It takes the locks on the tables that requests use at the very end and for about half a second at most, its waits included, and where that is not enough it gives every lock back and tries again.
+A server of the build before that starts after the drop stops its fill at a table that is gone. Once it has left, this build lifts that stop too, and leaves every other stop as it is.
 The eight steps that walked the message tables have a `done_at` and, once the fill has begun, a `started_at`, so the build before passes over them (`StepsOfMessages`).
 `comment_deliveries_error_receipts` gets no such mark, although the build before reads `messages` in it: this build still walks it, and without it an error's text in `events` would stay open to more readers than its attempt.
 So where that step is open, the key fill of a server that goes back stops there with `42P01`, and nothing is opened. The next server of this build lifts that stop at its start, as it does for each stop on a table or column that is gone.

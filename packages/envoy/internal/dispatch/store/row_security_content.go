@@ -340,9 +340,10 @@ func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 	return classes
 }
 
-func contentSQLTables() []string {
+func (l RowSecurityList) contentSQLTables() []string {
 	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
+		table, found := l[name]
+		return !found || len(table.CustomKeyColumns) != 0
 	})
 }
 
@@ -387,9 +388,9 @@ func RowSecuritySurfaceActive(surface string) bool {
 }
 
 func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes, whole := cloneRowSecurityClasses(source), withMessages(RowSecurityClasses)
 	for name, table := range classes {
-		surface := RowSecurityClasses[name].Surface
+		surface := whole[name].Surface
 		if surface != "" && surface != "content" {
 			table.Activated, table.TargetOnly = false, false
 			if initial, ok := rowSecurityInitialActivation[name]; ok {

@@ -130,22 +130,23 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 
 const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
 
-func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
+func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error), agreed chan<- struct{}) func(context.Context, pgx.Tx) (func(), error) {
 	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
 		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
 		handed, err := cutover(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
-		var committed func()
-		if queued > 0 || handed != nil {
-			committed = func() {
-				if queued > 0 {
-					slog.Info(slashRequeueLine, "rows", queued)
-				}
-				if handed != nil {
-					handed()
-				}
+		committed := func() {
+			if queued > 0 {
+				slog.Info(slashRequeueLine, "rows", queued)
+			}
+			if handed != nil {
+				handed()
+			}
+			select {
+			case agreed <- struct{}{}:
+			default:
 			}
 		}
 		if requeue != nil {
@@ -177,7 +178,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
+		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit), state.wakes.agreed),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)

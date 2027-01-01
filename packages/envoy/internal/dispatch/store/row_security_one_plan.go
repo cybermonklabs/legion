@@ -199,17 +199,19 @@ func stampTables(functions []string) []string {
 
 func markOnePlan(classes RowSecurityList, marked bool) {
 	for _, name := range stampTables(onePlanFunctions) {
-		table := classes[name]
-		table.onePlan = marked
-		classes[name] = table
+		if table, found := classes[name]; found {
+			table.onePlan = marked
+			classes[name] = table
+		}
 	}
 }
 
 func markPrimaryKeyRead(classes RowSecurityList, marked bool) {
 	for _, name := range stampTables(firstOnePlanFunctions) {
-		table := classes[name]
-		table.primaryKeyRead = marked
-		classes[name] = table
+		if table, found := classes[name]; found {
+			table.primaryKeyRead = marked
+			classes[name] = table
+		}
 	}
 }
 

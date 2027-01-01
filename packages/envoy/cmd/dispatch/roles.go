@@ -63,6 +63,7 @@ const (
 	jobSearchIndexBuild
 	jobIndexRetirement
 	jobOwedIndexBuild
+	jobMessageDrop
 	jobIndexBuildOverdueCheck
 	jobSearchIndexCompaction
 	jobMergeWindowJournalPrune
@@ -164,6 +165,7 @@ var jobs = [...]struct {
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
+	jobMessageDrop:                    {"message drop", workerRole, nil, nil},
 	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
 	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},

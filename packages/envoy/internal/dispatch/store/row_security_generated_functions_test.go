@@ -328,7 +328,7 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
-	for _, function := range onePlanFunctions {
+	for _, function := range onePlanFunctionsThatStand() {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
 	return statements
@@ -419,7 +419,7 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_propagate"} {
+	for _, name := range []string{"dispatch_lock_going_inputs", "comments_row_security_stamp", "artifacts_row_security_propagate"} {
 		emptied := unlikeGenerated(t, database, statements, func(tx pgx.Tx) {
 			var definition string
 			if err := tx.QueryRow(t.Context(), `select pg_get_functiondef($1::regprocedure)`, signatures[name]).Scan(&definition); err != nil {

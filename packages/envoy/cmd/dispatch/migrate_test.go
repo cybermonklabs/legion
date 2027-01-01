@@ -647,9 +647,9 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 			t.Fatal(err)
 		}
 		migrateSQL(t, db, `drop table comment_block_texts_owed`)
-		logPath, logFrom := droppedSchemaPostgresLog(t, db)
+		logPath, logFrom := postgresLogOf(t, db)
 		releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
-		lines := droppedSchemaLogLines(t, logPath)
+		lines := linesOfLog(t, logPath)
 		if logFrom > len(lines) {
 			logFrom = 0
 		}

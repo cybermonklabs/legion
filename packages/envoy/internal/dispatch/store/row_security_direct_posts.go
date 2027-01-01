@@ -280,7 +280,7 @@ revoke all on function public.%[1]s_row_security_stamp() from public;
 // changedStatements are the functions and the triggers of the content tables that later renders in another form than earlier.
 func changedStatements(earlier, later RowSecurityList) (string, error) {
 	parts := func(classes RowSecurityList) (functions, triggers []string, err error) {
-		rendered, err := rowSecuritySQL(classes, contentSQLTables())
+		rendered, err := rowSecuritySQL(classes, classes.contentSQLTables())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -405,7 +405,7 @@ var defaultsOfAWholeRow = map[string]string{
 func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 	earlier, later := contentBeforeDirectPosts(), contentOnlyRegistry(contentWithDirectPosts)
 	columns, policies := map[string]string{}, map[string]string{}
-	for _, name := range contentSQLTables() {
+	for _, name := range later.contentSQLTables() {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		held := rowSecurityStoredColumns(earlier, name)
 		var added, readable []string

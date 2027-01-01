@@ -35,7 +35,6 @@ var callersTriggers = map[string]string{
 	"backlink_mark_block_refs":         ownerWithTheKeptCounts,
 	"backlink_mark_comment_block_refs": ownerWithTheKeptCounts,
 	"backlink_mark_graph_tuples":       ownerWithTheKeptCounts,
-	"backlink_mark_message_block_refs": ownerWithTheKeptCounts,
 	"backlink_mark_refs":               ownerWithTheKeptCounts,
 	"role_holders_mirror": "it reads no other row, and writes the saved row's holder into a table that has the same policy; " +
 		"a write of this build turns it off and fills both tables itself",

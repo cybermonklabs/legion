@@ -29,6 +29,13 @@ func TestASessionTieOlderThanItsSessionTakesTheSessionsProject(t *testing.T) {
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, tie), `{"login":"carol", "project_key":"ALPHA", "owner":null, "parties":null}`)
 }
 
+func onePlanFunctionsThatStand() []string {
+	return slices.DeleteFunc(slices.Clone(onePlanFunctions), func(function string) bool {
+		table, stamp := tableOfStamp(function)
+		return stamp && slices.Contains(messageTables, table)
+	})
+}
+
 const looserIndex = "another index serves only a part of a key that it looks up, and one plan can take that one"
 
 // withoutOnePlan are the key functions that onePlanFunctions leaves out, by the reason why.
@@ -53,7 +60,6 @@ var withoutOnePlan = map[string][]string{
 		"going_requests_row_security_propagate()",
 		"going_runs_row_security_propagate()",
 		"handoffs_row_security_propagate()",
-		"messages_row_security_propagate()",
 		"request_key_steps_row_security_propagate()",
 		"search_text_versions_row_security_propagate()",
 	},
@@ -116,7 +122,7 @@ func TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes(t *testing.T) {
 
 func TestTheOnePlanFilesPassOverAStampThatAServerDropped(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStoreThatServed(t)
 	tx, err := onePlanSession(t, database).Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +238,7 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 		t.Errorf("%v write under settings that the triggers of others would inherit", got)
 	}
 
-	for _, function := range onePlanFunctions {
+	for _, function := range onePlanFunctionsThatStand() {
 		name, stamp := tableOfStamp(function)
 		if !stamp {
 			continue

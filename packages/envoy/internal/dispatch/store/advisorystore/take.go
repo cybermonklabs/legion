@@ -304,6 +304,8 @@ func LockOwedIndexBuild() Take {
 	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
 }
 
+func LockMessageDrop() Take { return take(&MessageDrop, Tried, Session, "", MessageDropKey) }
+
 func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }

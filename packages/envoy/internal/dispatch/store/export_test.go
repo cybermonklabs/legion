@@ -72,3 +72,6 @@ const (
 )
 
 var TaskRunStartsTextReadForTest = taskRunStartsTextsStatement
+
+// ErrorProjectsOfForTest is the text by which the pass of the facts takes over the projects of an error.
+var ErrorProjectsOfForTest = errorProjectsOf

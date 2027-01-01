@@ -793,4 +793,10 @@ select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g 
 \echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
+
+-- 30e0e88c9ed, the lock of the drop of the message tables, which that commit's code does not take
+select pg_try_advisory_lock(0x4D53475442445250) \g /dev/null
+\echo '# captured at 30e0e88c9ed (standalone SQL capture on an isolated database)'
+select 'message-drop', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 \endif
