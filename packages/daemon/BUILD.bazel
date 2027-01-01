@@ -266,7 +266,7 @@ filegroup(
     srcs = glob(["docker/claude-code/**"]),
     visibility = [
         "//packages/daemon/internal/capabilities:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//packages/daemon/internal/runtime/rolestart:__pkg__",
     ],
 )
 

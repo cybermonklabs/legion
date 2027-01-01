@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -283,9 +284,9 @@ func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 		if !slices.Equal(holding, ask.Holding) || !slices.Equal(waiting, ask.Waiting) {
 			t.Errorf("holding = %v and waiting = %v, want %v and %v", holding, waiting, ask.Holding, ask.Waiting)
 		}
-		return dispatch.DeliveryRankAnswer{Decision: &dispatch.RankDecision{
-			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead, First: "RANK-1",
-			Holders: []dispatch.RankHolder{{Issue: "RANK-2", BelowFirst: true}},
+		return dispatch.DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
+			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead, First: new("RANK-1"),
+			Holders: []issues.RankHolder{{Issue: "RANK-2", BelowFirst: true}},
 		}}, nil
 	}}}
 	before := time.Now()

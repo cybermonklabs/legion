@@ -1,0 +1,14 @@
+# nats-lists-record-anew-writes-only-a-change: a record that has to be written anew stays as it is where nothing changes in it.
+# package: ./internal/catchup/lists/
+# must fail: TestARecordIsWrittenAnewWhereNothingChanges
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -21,7 +21,7 @@
+ // NoteAnew is Note that always writes, also where edit changes nothing. A later change that rests on an older version of
+ // the record is refused then, and the record's 72 hours begin again.
+ func (k *Keeper) NoteAnew(ctx context.Context, store *stores.Store, at State, edit func(*stores.Session) error) (State, error) {
+-	return k.note(ctx, store, at, nil, edit, true)
++	return k.note(ctx, store, at, nil, edit, false)
+ }
+ 
+ // NoteGap is Note with a gap in the same write. It joins a loss with an open one of the same mailbox, and draws the

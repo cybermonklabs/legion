@@ -124,7 +124,7 @@ func TestTheStorageLoginLearnsWhatTheBucketLacks(t *testing.T) {
 	require.Zero(t, info.CachedInfo().State.LastSeq, "the storage login wrote to learn it")
 }
 
-func TestTheStorageLoginReadsNoPresence(t *testing.T) {
+func TestTheStorageLoginAsksThePresencesStreamOnlyForItsStateAndSingleValues(t *testing.T) {
 	t.Parallel()
 	s := startStorageLogin(t)
 	record := instanceRecord(t)
@@ -134,17 +134,32 @@ func TestTheStorageLoginReadsNoPresence(t *testing.T) {
 	}))
 	js, err := jetstream.New(s.conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	require.Error(t, refusedRequest(t, s.errs, `Publish to "$JS.API.STREAM.INFO.KV_`+native.PresenceBucket+`"`, func(ctx context.Context) error {
-		_, err := presence.ReadSession(ctx, js, record.SessionID)
+	var session presence.SessionPresence
+	require.NoError(t, granted(t, s.errs, "the storage login's read of a presence", func(ctx context.Context) error {
+		session, err = presence.ReadSession(ctx, js, record.SessionID)
 		return err
 	}))
+	require.Len(t, session.Entries, 1)
+	require.Equal(t, &record, session.Entries[0].Record)
+
 	key, err := native.PresenceKeySubject(record.SessionID, record.ClientInstanceID)
 	require.NoError(t, err)
-	get := "$JS.API.DIRECT.GET.KV_" + native.PresenceBucket + "." + key
-	require.Error(t, refusedRequest(t, s.errs, `Publish to "`+get+`"`, func(ctx context.Context) error {
-		_, err := s.conn.RequestWithContext(ctx, get, nil)
-		return err
-	}))
+	refused := []string{directGet, directGet + "." + key, "$JS.API.CONSUMER.CREATE." + presenceStream + ".c." + key}
+	for _, verb := range []string{"CREATE", "UPDATE", "DELETE", "PURGE", "SNAPSHOT", "RESTORE", "MSG.DELETE", "PEER.REMOVE", "PEER.EVACUATE", "LEADER.STEPDOWN", "CANCEL_MOVE"} {
+		refused = append(refused, "$JS.API.STREAM."+verb+"."+presenceStream)
+	}
+	for _, verb := range []string{"CREATE", "NAMES", "LIST"} {
+		refused = append(refused, "$JS.API.CONSUMER."+verb+"."+presenceStream)
+	}
+	for _, verb := range []string{"DURABLE.CREATE", "INFO", "DELETE", "PAUSE", "MSG.NEXT", "RESET", "UNPIN", "LEADER.STEPDOWN", "PEER.REMOVE", "PEER.EVACUATE"} {
+		refused = append(refused, "$JS.API.CONSUMER."+verb+"."+presenceStream+".c")
+	}
+	for _, subject := range refused {
+		require.Error(t, refusedRequest(t, s.errs, `Publish to "`+subject+`"`, func(ctx context.Context) error {
+			_, err := s.conn.RequestWithContext(ctx, subject, nil)
+			return err
+		}))
+	}
 }
 
 func instanceRecord(t *testing.T) native.Presence {
