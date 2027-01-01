@@ -239,6 +239,7 @@ go_library(
         "related_terms.go",
         "reply_blocks.go",
         "request_keys.go",
+        "request_store.go",
         "result_role_refusal.go",
         "results.go",
         "results_ci.go",
