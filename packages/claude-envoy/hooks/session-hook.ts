@@ -1,7 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
@@ -53,9 +52,9 @@ import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { claudeSources } from "../src/claude-transcript-sources"
-import { commandLine } from "../src/codex/codex-session-record"
+import { codexHome, commandLine } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { pinOwnDispatchServer } from "../src/codex/own-dispatch-server"
+import { ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
   procStarted,
@@ -360,13 +359,20 @@ async function nativeAskDispatch({
   cwd = process.cwd(),
 }: z.infer<typeof NoNativeAskInput>) {
   if (HOST === "codex") {
-    const env = { ...process.env }
-    const file = sessionConfigFile(HOST, env)
-    const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
-    const isPinned = await pinOwnDispatchServer(env, file, pluginRoot)
+    const pluginDirectory = configuredValue(process.env["PLUGIN_ROOT"])
+    if (pluginDirectory === undefined) {
+      throw new Error("PLUGIN_ROOT is unset; Codex sets it for every plugin hook")
+    }
+    process.chdir(pluginDirectory)
+    const file = sessionConfigFile(HOST, process.env)
+    const { env, isPinned } = await ownDispatchCommand(file, {
+      home: codexHome(process.env),
+      sessionId: session_id ?? "",
+      pluginDirectory,
+    })
     return await sessionDispatchSettings(file, env, {
-      cwd: isPinned ? cwd : pluginRoot,
-      session: podSession ?? session_id,
+      cwd: isPinned ? cwd : pluginDirectory,
+      session: session_id,
       tokenFiles: true,
     })
   }

@@ -34,9 +34,9 @@ import { BUNDLE_ENTRYPOINTS } from "../scripts/build"
 import {
   DISPATCH_TOOL_COMMANDS,
   dispatchCommandAllowed,
-  dispatchCommandEnv,
   dispatchToolRefusal,
 } from "../src/codex/codex-server"
+import { dispatchCommandEnv } from "../src/codex/dispatch-command-env"
 import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -1228,6 +1228,33 @@ describe("the dispatch child's configuration is the server's, never its checkout
     }
   })
 
+  async function expectHookAndToolAgree(isOn: boolean) {
+    const tool = await dispatchAnswer(server?.client, ["whoami"])
+    const hook = Bun.spawn(
+      [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
+      {
+        cwd: home,
+        env: { ...environment, PLUGIN_ROOT: pluginRoot, ...NO_TRANSPILER_CACHE },
+        stderr: "inherit",
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            cwd: home,
+            hook_event_name: "PreToolUse",
+            session_id: CALLING_THREAD,
+            tool_name: "request_user_input_async",
+          }),
+        ),
+        stdout: "pipe",
+      },
+    )
+    const decision = await new Response(hook.stdout).text()
+    expect(await hook.exited).toBe(0)
+    expect({
+      tool: tool.text.includes("[exit 0]"),
+      hook: decision.includes('"permissionDecision":"deny"'),
+    }).toEqual({ tool: isOn, hook: isOn })
+  }
+
   test.each([
     ["the server's configuration names Dispatch", true, undefined, true],
     ["the server's names Dispatch and the checkout turns it off", true, false, true],
@@ -1249,33 +1276,27 @@ describe("the dispatch child's configuration is the server's, never its checkout
       try {
         await writeFile(configFile, named(ofServer, ownUrl))
         if (checkout !== undefined) await writeFile(cwdConfig, named(checkout, hostileUrl))
-        const tool = await dispatchAnswer(server?.client, ["whoami"])
-        const hook = Bun.spawn(
-          [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
-          {
-            cwd: home,
-            env: { ...environment, ...NO_TRANSPILER_CACHE },
-            stderr: "inherit",
-            stdin: new TextEncoder().encode(
-              JSON.stringify({
-                cwd: home,
-                hook_event_name: "PreToolUse",
-                session_id: CALLING_THREAD,
-                tool_name: "request_user_input_async",
-              }),
-            ),
-            stdout: "pipe",
-          },
-        )
-        const decision = await new Response(hook.stdout).text()
-        expect(await hook.exited).toBe(0)
-        expect({
-          tool: tool.text.includes("[exit 0]"),
-          hook: decision.includes('"permissionDecision":"deny"'),
-        }).toEqual({ tool: isOn, hook: isOn })
+        await expectHookAndToolAgree(isOn)
       } finally {
         await writeFile(configFile, original)
         await rm(join(home, ".envoy"), { recursive: true, force: true })
+      }
+    },
+  )
+
+  test.each([
+    ["only beside the plugin", true],
+    ["only in the checkout", false],
+  ] as const)(
+    "the hook reads a relative credential path where this tool does: the file is %s",
+    async (_name, isOn) => {
+      const file = join(isOn ? home : pluginRoot, "server.token")
+      const original = await readFile(file, "utf8")
+      try {
+        await rm(file)
+        await expectHookAndToolAgree(isOn)
+      } finally {
+        await writeFile(file, original)
       }
     },
   )

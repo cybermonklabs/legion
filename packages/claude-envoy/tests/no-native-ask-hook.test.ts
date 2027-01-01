@@ -51,7 +51,7 @@ async function runHook(
   const home = makeDirectory()
   return await run(
     [process.execPath, hookEntry, "no-native-ask", ...hostArguments],
-    { HOME: home, ...env },
+    { HOME: home, PLUGIN_ROOT: packageRoot, ...env },
     home,
     typeof input === "string" ? input : JSON.stringify({ cwd: home, ...input }),
   )
