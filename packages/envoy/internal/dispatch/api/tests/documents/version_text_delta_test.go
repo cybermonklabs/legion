@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -532,6 +533,23 @@ func (w *deltaWorld) Read(t *testing.T, rig *deltaRig, read deltaRead) apitest.A
 	return rig.get(t, target, read.trees)
 }
 
+const deltaReadsAtOnce = 4
+
+func (w *deltaWorld) ReadAll(t *testing.T, rig *deltaRig, reads []deltaRead) []apitest.AsOfAnswer {
+	t.Helper()
+	answers := make([]apitest.AsOfAnswer, len(reads))
+	var reading sync.WaitGroup
+	for first := range deltaReadsAtOnce {
+		reading.Go(func() {
+			for index := first; index < len(reads); index += deltaReadsAtOnce {
+				answers[index] = w.Read(t, rig, reads[index])
+			}
+		})
+	}
+	reading.Wait()
+	return answers
+}
+
 type deltaVolatile struct {
 	route  string
 	path   []string
@@ -684,14 +702,9 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	}
 	reads := world.Reads(t, mux)
 
-	for _, read := range reads {
-		world.Read(t, rig, read)
-	}
+	world.ReadAll(t, rig, reads)
 	rig.Settle(t)
-	whole := make([]apitest.AsOfAnswer, len(reads))
-	for index, read := range reads {
-		whole[index] = world.Read(t, rig, read)
-	}
+	whole := world.ReadAll(t, rig, reads)
 	rig.Settle(t)
 	ids := make([]string, 0, len(world.artifacts))
 	for _, artifact := range world.artifacts {
@@ -850,6 +863,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	})
 
+	delta := world.ReadAll(t, rig, reads)
 	byRoute := map[string][]int{}
 	for index, read := range reads {
 		route := deltaRouteOf(mux, read.target)
@@ -872,7 +886,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 						read.row, name, whole[index].Status, apitest.AbbreviateAnswer(whole[index].Body), read.want)
 					continue
 				}
-				if difference := deltaDifference(route, whole[index], world.Read(t, rig, read)); difference != "" {
+				if difference := deltaDifference(route, whole[index], delta[index]); difference != "" {
 					t.Errorf("%s: %s %s", read.row, name, difference)
 				}
 			}
