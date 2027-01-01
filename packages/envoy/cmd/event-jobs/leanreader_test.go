@@ -353,7 +353,7 @@ func runLeanReader(t *testing.T, toolchain, native, project, file string) reader
 		cmd := fixtureLeanCommand(t, toolchain, project, command, slices.Concat(reader, args)...)
 		if native != "" {
 			sysroot := filepath.Dir(filepath.Dir(toolchain))
-			cmd.Env = append(cmd.Env, "LD_LIBRARY_PATH="+filepath.Join(sysroot, "lib", "lean")+":"+filepath.Join(sysroot, "lib"))
+			cmd.Env = append(cmd.Env, "LEAN_SYSROOT="+sysroot, "LD_LIBRARY_PATH="+filepath.Join(sysroot, "lib", "lean")+":"+filepath.Join(sysroot, "lib"))
 		}
 		return cmd
 	}
