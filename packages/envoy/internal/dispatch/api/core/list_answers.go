@@ -49,13 +49,14 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 // ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
 // hidden is kept and written plain, since the route's layers still take the origins of hidden
 // agents out of it.
-func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
+func ListAnswerKeyFor(r *http.Request, route, owner, etag string, begun ListReadBegun) ListAnswerKey {
 	sight := ListAnswerSight(r.Context())
 	return ListAnswerKey{
 		Route: route,
 		Owner: owner,
 		Etag:  etag,
 		Sight: sight,
+		Begun: begun,
 		Gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
 }
