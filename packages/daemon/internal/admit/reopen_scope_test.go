@@ -189,33 +189,56 @@ func TestAReopenedIssueIsNoLongerStoppedForItsPod(t *testing.T) {
 			admission := quiet(t, 2)
 			tc.seed(t, pool)
 			before := issue(t, pool, tc.issue).Generation
-			stopped := func() (stopped bool) {
-				t.Helper()
-				inTx(t, pool, func(tx pgx.Tx) {
-					var err error
-					if stopped, err = record.PodTriesStopped(t.Context(), tx, tc.issue); err != nil {
-						t.Fatal(err)
-					}
-				})
-				return stopped
-			}
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.StopPodTries(t.Context(), tx, tc.issue, fixedNow); err != nil {
-					t.Fatal(err)
-				}
-			})
-			if !stopped() {
-				t.Fatal("the seeded stop of the closed issue does not stand")
-			}
+			stopForItsPod(t, pool, tc.issue)
 
 			tc.reopen(t, pool, admission)
 
 			if after := issue(t, pool, tc.issue).Generation; after != before+1 {
 				t.Fatalf("the reopened issue is at generation %d, want %d: it did not come back into the workflow", after, before+1)
 			}
-			if stopped() {
+			if stoppedForItsPod(t, pool, tc.issue) {
 				t.Error("the daemon still starts nothing of the reopened issue, want its stop ended")
 			}
 		})
 	}
+}
+
+func TestAnIssueThatOnlyLeavesItsTreeStaysStoppedForItsPod(t *testing.T) {
+	t.Parallel()
+	pool, admission, engine, _ := seedLeavingTree(t, 3)
+	seedMirrorChild(t, pool, ltMember, "in_progress", ltRoot)
+	stopForItsPod(t, pool, ltMember)
+
+	applyMirrored(t, pool, admission, "moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "in_progress", Title: ltMember, ParentKnown: true, Ancestors: []string{}, AncestorsKnown: true, Rank: "B", HandedOver: true}, engine)
+
+	if moved := issue(t, pool, ltMember); moved.Tree != ltMember || moved.Generation != 2 {
+		t.Fatalf("the issue without its parent is in tree %s at generation %d, want a tree of its own at 2", moved.Tree, moved.Generation)
+	}
+	if !stoppedForItsPod(t, pool, ltMember) {
+		t.Error("the move out of its tree ended the stop, want it to stand: nobody reopened the issue or let it go on")
+	}
+}
+
+func stopForItsPod(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.StopPodTries(t.Context(), tx, key, fixedNow); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !stoppedForItsPod(t, pool, key) {
+		t.Fatalf("the seeded stop of %s does not stand", key)
+	}
+}
+
+func stoppedForItsPod(t *testing.T, pool *pgxpool.Pool, key string) (stopped bool) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if stopped, err = record.PodTriesStopped(t.Context(), tx, key); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return stopped
 }
