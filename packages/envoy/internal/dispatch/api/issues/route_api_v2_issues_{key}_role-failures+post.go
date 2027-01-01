@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "the agent failures"}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "the agent failures"}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Record one failure of an agent of one of this issue's roles, as the Legion daemon of "+
 			"the issue's project saw it, a bearer naming its session in actor: kind start_failed, a launch whose agent never "+
 			"started to run, or process_lost, an agent that ran and whose process the daemon lost; role a name of the role "+
@@ -35,17 +36,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 			maxRoleHolderSessionBytes, roleFailureDetailMax),
 		Handler:  (&Server{Server: s}).recordRoleFailure,
-		Resource: "role-failures", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: roleFailureInput{}},
+		Resource: "role-failures", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: roleFailureInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: roleFailureRecorded{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: roleFailureRecorded{}}}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, OwnProjectOnly: true,
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: roleFailureRecorded{}}}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
 		NoCommand: "program-only:role-failures",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleFailureNotTheDaemon, Code: apicode.StepWriter},
 			{Condition: apicode.RoleFailureInvalid, Code: apicode.InvalidBody},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -146,6 +146,13 @@ NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 API = DISPATCH + '/api'
 SERVED_ROUTES = API + '/tests/routes'
+# The larger tests of an API package stand apart from it, in api/tests/<subject>, since they run the whole API, so a
+# change of the package alone would select none of them. A row names the test packages of a subject where they are not
+# the one of its own name ('' is the root of the API). One that the tested tree lacks is left out.
+API_SUBJECT_TESTS = {
+    '': ('routes', 'requests'), 'core': ('routes', 'requests'), 'access': ('access', 'sight'),
+    'documents': ('documents', 'artifacts'), 'legion': ('legion', 'workflow'), 'rest': ('rest', 'capabilities'),
+}
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
@@ -182,6 +189,9 @@ API_DOCUMENT_READERS = {
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
+# What the server's operations are declared in, and the versions of the modules that render them.
+PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
+    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -546,6 +556,13 @@ def path_targets(path_patterns, definitions):
     return set().union(*(labels_in(PATH_READERS[pattern], definitions) for pattern in path_patterns))
 
 
+def api_subject_tests(changed, definitions):
+    """The packages in definitions that hold the larger tests of the changed packages of Dispatch's API."""
+    subjects = {name.removeprefix(API).lstrip('/').partition('/')[0] for name in changed if within(name, API)}
+    return {f'{API}/tests/{tests}' for subject in subjects
+            for tests in API_SUBJECT_TESTS.get(subject, (subject,))} & definitions.keys()
+
+
 def vet_status_pipe():
     value = os.environ.pop('LEGION_VET_STATUS_FD', None)
     if value is None:
@@ -686,10 +703,27 @@ def route_tests(commit, definitions):
 
 
 def public_test(label):
-    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name>, which runs
-    shard 1, and <name>_shard_<n> from n = 2 (bazel/go/defs.bzl), so a selection that takes the test takes each
-    of its shards."""
-    return re.sub(r'_shard_(?:[2-9]|[1-9][0-9]+)$', '', label)
+    """The label of the test that label is a shard of, or label itself, so a selection that takes the test takes
+    each of its shards, <name>_shard_<n> (bazel/go/defs.bzl)."""
+    return re.sub(r'_shard_[1-9][0-9]*$', '', label)
+
+
+# The selector asks for these tests, or looks for them in the graph, by this label alone.
+EXACT_TESTS = {GAZELLE_TEST, NOTE_CHECK, *GRAPH_TESTS,
+               *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
+
+
+def other_name(label):
+    """The second of the two names that the first part of a split test can have, <name> and <name>_shard_1."""
+    return label.removesuffix('_shard_1') if label.endswith('_shard_1') else f'{label}_shard_1'
+
+
+def head_name(label, base_tests, head_tests):
+    """The label in the head of the test that the base or the selector calls label. Its two names are one test, unless
+    a tree has a test at both."""
+    other = other_name(label)
+    moved = label not in head_tests and other in head_tests and not {label, other} <= base_tests
+    return other if moved and label not in EXACT_TESTS else label
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
@@ -1258,21 +1292,23 @@ def check_dispatch_graph(base):
         sys.exit(broken)
 
 
-def check_demotions(missing, packages, protected):
-    refuse_missing_extra_tests(missing & protected)
+def check_demotions(missing, base_tests, packages, protected):
+    """Refuse the change where a required test of the base, a key of missing, is still a rule of the head by the name
+    that missing gives it, or where the selector names it."""
+    refuse_missing_extra_tests(missing.keys() & protected)
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
     refused = False
-    for label in sorted(missing):
-        if label not in present and label not in NAMED_LABELS:
+    for label, name in sorted(missing.items()):
+        if name not in present and NAMED_LABELS.isdisjoint({label, other_name(label)} - (base_tests - {label})):
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'
         else:
             refused = True
-            message = ('Required test is no longer small and nonmanual' if label in present else
+            message = ('Required test is no longer small and nonmanual' if name in present else
                        'Removed or renamed a required test that the selector names')
-        print(f'{message}: {label}', file=sys.stderr)
+        print(f'{message}: {label}' + (f', now {name}' if name != label else ''), file=sys.stderr)
     if refused:
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
                  'approved and merged separately on main, or for a label that RELATED_TESTS names, merge a selector '
@@ -1381,6 +1417,8 @@ def select(base, head, mode='required'):
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
+    if mode == 'larger':
+        whole = api_subject_tests(before | packages, new_tree)
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label for label, selected in triggered.items() if selected}
@@ -1425,8 +1463,15 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
-        unlisted = {name for name in related - labels - DEMOTION_EXCEPTIONS if not fnmatch.filter(labels, name)}
+        missing = {name for name in (previous | related) - labels if not fnmatch.filter(labels, name)}
+        affected = {label[2:].partition(':')[0] for label in missing}
+        tests_before = query_labels(affected & old_tree.keys(), 'test rules', cwd=comparison_workspace(base))
+        tests = query_labels(affected & new_tree.keys(), 'test rules')
+        names = {label: head_name(label, tests_before, tests) for label in missing}
+        missing = {label for label in missing if names[label] not in labels}
+        check_demotions({label: names[label] for label in missing & previous}, tests_before, new_tree.keys(),
+                        triggered.keys())
+        unlisted = (missing & related) - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         shards = {label for label in labels if public_test(label) in guarded} - related - reached

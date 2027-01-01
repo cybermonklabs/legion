@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type Retirement struct {
@@ -43,7 +44,7 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 	if !owner.Retired {
 		return nil
 	}
-	latest, err := savedVersionNumber(ctx, tx, artifactID)
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -207,7 +208,7 @@ func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model
 	if err != nil || approval == nil {
 		return nil, err
 	}
-	latest, err := savedVersionNumber(ctx, tx, artifactID)
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the latest version of the document to retire: %w", err)
 	}

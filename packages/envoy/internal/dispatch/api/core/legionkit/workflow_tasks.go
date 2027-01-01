@@ -338,7 +338,7 @@ func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 		return ErrMergerReportShape
 	}
 	source, pull, failed := workflow.MergerReturnChecks(attempt)
-	if source == nil && workflowstore.ConvertedMerger(attempt) {
+	if source == nil && workflow.ConvertedMerger(attempt) {
 		return core.Errorf(apicode.RunReportConflict, "no single producer's result binds this merger's pull request, so it has no work to return")
 	}
 	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {

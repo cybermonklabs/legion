@@ -14,7 +14,6 @@ tests=(
   "workflow rig_world_test.go TestRigWorld"
   "daemon rig_launch_test.go TestRigLaunch"
   "api rig_plan_test.go TestRigPlanCheck"
-  "daemon rig_daemon_test.go TestRigDaemon"
   "daemon rig_daemon_live_test.go TestRigDaemonLive"
 )
 
@@ -28,6 +27,21 @@ require_tests() {
     fi
   done
   [ "$missing" -eq 0 ] || exit 2
+}
+
+check_built_tests() {
+  local entry pkg name binary listed
+  local -a test_env
+  test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
+  for entry in "${tests[@]}"; do
+    read -r pkg _ name <<<"$entry"
+    binary=$(require_binary "$pkg") || return
+    listed=$(cd "$daemon/internal/$pkg" && "${test_env[@]}" "$binary" -test.list "^$name\$") || return
+    if ! grep -Fxq -- "$name" <<<"$listed"; then
+      echo "label-texts: $binary has no $name" >&2
+      return 1
+    fi
+  done
 }
 
 require_bin() {
@@ -244,7 +258,7 @@ run_daemon() {
 compile() {
   local bin=$1
   cd "$daemon" || return 1
-  go test -c $("$label/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
+  go test -c $("$label/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -count=1 -p 4 -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
 }
 
 build() {
@@ -287,11 +301,12 @@ build() {
     touch "$bin/built"
     mv -T -- "$bin" "$out" 2>/dev/null || rm -rf -- "$bin"
   fi
+  check_built_tests
   [ "$only_compile" = no ] || return 0
   local entry pkg name
   for entry in "${tests[@]}"; do
     read -r pkg _ name <<<"$entry"
-    [ "$name" = TestRigDaemonLive ] || [ "$name" = TestRigDaemon ] || run_test "$pkg" "$name"
+    [ "$name" = TestRigDaemonLive ] || run_test "$pkg" "$name"
   done
 }
 

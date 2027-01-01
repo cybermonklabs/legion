@@ -39,6 +39,26 @@ func appendTuple(t *testing.T, database *store.Store, tuple graphstore.Tuple) {
 	}
 }
 
+func overtake(t *testing.T, database *store.Store, block string) {
+	t.Helper()
+	ctx := context.Background()
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, block)
+	if err != nil || !found {
+		t.Fatalf("read the node of %s: found %t, %v", block, found, err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write of the block's state: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := graphstore.WriteState(ctx, tx, []graphstore.Node{node}, graphstore.StateOvertaken, time.Now().UTC(), censusWriter); err != nil {
+		t.Fatalf("overtake %s: %v", block, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the block's state: %v", err)
+	}
+}
+
 func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -47,11 +67,27 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		lose func(t *testing.T, database *store.Store, seeded agreeingStore)
 		node bool
 	}{{
-		name: "a block whose in_document tuple is missing",
+		name: "a block whose in_document and part_of tuples are missing",
 		kind: "block",
 		at:   func(seeded agreeingStore) string { return "block " + seeded.outer },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
 			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, refs.TupleInDocument)
+			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.TuplePartOf)
+		},
+	}, {
+		name: "a block whose in_document and state tuples are missing and whose first part_of has no event",
+		kind: "block",
+		at:   func(seeded agreeingStore) string { return "block " + seeded.outer },
+		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
+			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, refs.TupleInDocument)
+			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.AttributeState)
+		},
+	}, {
+		name: "a block whose part_of tuple is missing",
+		kind: "block",
+		at:   func(seeded agreeingStore) string { return "block " + seeded.outer },
+		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
+			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.TuplePartOf)
 		},
 	}, {
 		name: "a comment whose owned_by is retracted",
@@ -149,6 +185,80 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A block that states neither a first in_document nor a first live state, and whose first part_of has an event, is in the
+// document that its address names. A block that states the live state alone has lost its join. A block is in its document
+// once: a stored join stands alone, be it older than the part_of and of another event, or later than a first join that
+// the block left out.
+func TestTheStoreCensusAgreesOnABlockThatStatesItsParentAlone(t *testing.T) {
+	database := storetest.Open(t)
+	seeded := seedAgreeingStore(t, database)
+	blocks := []string{seeded.outer, seeded.inner}
+	if tag, err := database.Pool.Exec(context.Background(), `
+		with caused as (
+			insert into events (seq, type, actor, payload, notify) values (0, 'test.tuple', $1, '{}', false) returning id
+		)
+		update graph_tuples placed set source_event = caused.id from caused, graph_tuples joined
+		where placed.from_kind = 'block' and placed.from_id = any($2) and placed.kind = 'part_of'
+		  and joined.from_kind = placed.from_kind and joined.from_id = placed.from_id and joined.kind = 'in_document'
+		  and joined.at < placed.at and joined.source_event <> caused.id
+	`, censusWriter, blocks); err != nil || tag.RowsAffected() != int64(len(blocks)) {
+		t.Fatalf("give each part_of an event that its block's older join does not have: %d rows, %v", tag.RowsAffected(), err)
+	}
+	requireTheCensusAgrees(t, "the census of blocks that joined before their first part_of", storeCensusOf(t, database))
+
+	for _, block := range blocks {
+		deleteTuples(t, database, refs.BlockNodeKind, block, refs.TupleInDocument)
+	}
+	if lost := censusKind(t, storeCensusOf(t, database), refs.BlockNodeKind); lost.RowDifferences != int64(len(blocks)) {
+		t.Fatalf("the census of blocks that state a first live state and no in_document reads %d row difference(s) %+v, want one for each of %v",
+			lost.RowDifferences, lost.ReportedRows, blocks)
+	}
+	for _, block := range blocks {
+		deleteTuples(t, database, refs.BlockNodeKind, block, graphstore.AttributeState)
+	}
+	requireTheCensusAgrees(t, "the census of blocks that state no in_document and no first state", storeCensusOf(t, database))
+
+	overtake(t, database, seeded.outer)
+	requireTheCensusAgrees(t, "the census of a block that left its first state out and is overtaken now", storeCensusOf(t, database))
+
+	var placedBy, another int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		with caused as (
+			insert into events (seq, type, actor, payload, notify) values (0, 'test.tuple', $1, '{}', false) returning id
+		)
+		select placed.source_event, caused.id from caused, graph_tuples placed
+		where placed.from_kind = 'block' and placed.from_id = $2 and placed.kind = 'part_of'
+	`, censusWriter, seeded.outer).Scan(&placedBy, &another); err != nil {
+		t.Fatalf("read the event of the part_of of %s and write another: %v", seeded.outer, err)
+	}
+	causeTheState := func(event int64) {
+		t.Helper()
+		if tag, err := database.Pool.Exec(context.Background(), `
+			update graph_tuples set source_event = $2
+			where from_kind = 'block' and from_id = $1 and kind = 'state' and to_id = 'overtaken'
+		`, seeded.outer, event); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("give the one state of %s the event %d: %d rows, %v", seeded.outer, event, tag.RowsAffected(), err)
+		}
+	}
+	causeTheState(another)
+	requireTheCensusAgrees(t, "the census of a block whose first state is overtaken, by another event than its part_of's", storeCensusOf(t, database))
+	causeTheState(placedBy)
+	lost := censusKind(t, storeCensusOf(t, database), refs.BlockNodeKind)
+	t.Logf("the census of a block whose first state is overtaken, by the event of its part_of: %d row difference(s) %+v", lost.RowDifferences, lost.ReportedRows)
+	if lost.RowDifferences != 1 || !hasDifference(lost.ReportedRows, "block "+seeded.outer, "the row and its node disagree") {
+		t.Fatalf("the census of a block that states no in_document, and whose first state is overtaken by the event of its part_of, reads %d row difference(s) %+v, want one at %s",
+			lost.RowDifferences, lost.ReportedRows, seeded.outer)
+	}
+
+	for _, block := range blocks {
+		appendTuple(t, database, graphstore.Tuple{
+			FromKind: refs.BlockNodeKind, FromID: block, Kind: refs.TupleInDocument,
+			ToKind: graphstore.KindArtifact, ToID: seeded.document.refKey, Asserted: true,
+		})
+	}
+	requireTheCensusAgrees(t, "the census of blocks that left their first join out and joined again", storeCensusOf(t, database))
 }
 
 func TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject(t *testing.T) {

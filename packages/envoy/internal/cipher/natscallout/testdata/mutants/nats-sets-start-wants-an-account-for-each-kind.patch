@@ -10,6 +10,6 @@
 +						if !placed && user == entry.User() {
 +							return Decision{}, false, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: user})
 +						}
- 						return decision, placed && !watchUnplaced(entry.Kind, decision), nil
+ 						return decision, placed, nil
  					}})
  				}

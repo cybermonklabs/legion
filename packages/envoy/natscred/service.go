@@ -71,7 +71,8 @@ const ConnectionCutUser = "connection-cut"
 
 // OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
 // of the account layout, operator-<account word>, which the auth service admits only while the
-// hold row reads held, in that account.
+// hold row reads held, in that account. On a server with the tag envoy-layout-native, which has no hold, it
+// admits that user at all times.
 const OperatorUserPrefix = "operator-"
 
 // ReaderUserPrefix begins the CONNECT user of the diagnostic reader of one store account on a server with the

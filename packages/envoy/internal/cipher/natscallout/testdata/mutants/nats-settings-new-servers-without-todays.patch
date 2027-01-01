@@ -11,4 +11,4 @@
 +	if urls != nil && todays == nil && raw == "" {
  		return nil, fmt.Errorf("%s is set, and BROKER_NATS_URLS is not: the auth service answers the new servers beside today's, so name today's too", NativeNATSURLsVariable)
  	}
- 	for index, entry := range urls {
+ 	todays = natsurl.Named(todays)

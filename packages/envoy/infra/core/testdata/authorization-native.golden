@@ -5,6 +5,10 @@ accounts {
   MAILBOXES {
     jetstream: enabled
     exports: [
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
       {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
@@ -199,6 +203,10 @@ accounts {
   # The read service's login for its stores alone, since a login that also answered sessions could aim a store's answer at one.
   CATCHUP_STORE {
     imports: [
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
       {"service": {"account": "STORE", "subject": "$KV.envoy_session_records.>"}}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}, "share": true}

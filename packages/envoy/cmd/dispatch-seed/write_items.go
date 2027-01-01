@@ -147,7 +147,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			}
 			opened = append(opened, []any{
 				r.askOpenedEventID(index), issueKey, artifactID, nil, seqs[index],
-				"ask.opened", seedActor, payload, false, ask.CreatedAt, ask.CreatedAt,
+				"ask.opened", seedActor, payload, false, ask.CreatedAt,
 			})
 		}
 		if err := writeFollowerNodes(ctx, tx, followerNodes, followedBy); err != nil {
@@ -157,7 +157,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			[]string{"ask_id", "session_id", "since", "node_kind", "node_address"}, pgx.CopyFromRows(followers)); err != nil {
 			return fmt.Errorf("ask followers: %w", err)
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(opened)); err != nil {
+		if err := r.copyEvents(ctx, tx, opened, unaddressed(len(opened))); err != nil {
 			return fmt.Errorf("ask opening events: %w", err)
 		}
 		return mentions.write(ctx, tx)

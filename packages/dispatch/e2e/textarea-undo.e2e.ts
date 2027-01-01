@@ -1,5 +1,5 @@
 /** @stack real each Dispatch box that is a textarea keeps its own undo history
- *  (`features/conversation/textarea-history.ts`), so one undo takes back a typed run and leaves
+ *  (`hooks/textarea-history.ts`), so one undo takes back a typed run and leaves
  *  the text and caret as they stood before it, alike in Chromium, Firefox and WebKit, whatever the
  *  page changes between two keys: a list beside the box that narrows, closes or opens again, a
  *  refusal line, a reference's answer, a status, a read mark, a turn of the session's, a read that

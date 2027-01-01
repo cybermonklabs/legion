@@ -272,6 +272,9 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []cl
 		switch {
 		case state == closer.Finished:
 			finished = append(finished, row.Number)
+		case open[i].Answered:
+			// The servers that the settings named before have answered for it, so it is asked about again only
+			// because the settings have changed, and a server that says nothing yet is no fault.
 		case l.overdue[row.Number]:
 			counted[row.Number] = true
 		case state != closer.Waiting && row.Age+took >= rowOverdue:

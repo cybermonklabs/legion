@@ -5,7 +5,6 @@
 ["TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInJudgementOrder"]	300
 ["TestDayQueueReadsAnswersOnlyThatUTCDaysReadsOfTheRepositoryInOrder"]	300
 ["TestDayStagingLeftReadsTellStateForTheExactHeadAndStaging"]	300
-["TestDayTreeChecksReadsTheWholeStateWithinTheUTCDay"]	300
 ["TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted"]	300
 ["TestEndStagingRefusesStaleStateAndRollsBackLeftFailure"]	300
 ["TestExcludedHeadsReadOnlyCurrentCandidatesWithoutExpiringOldFailures"]	300

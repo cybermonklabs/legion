@@ -122,6 +122,7 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	}
 	for _, row := range []struct{ name, entry, named string }{
 		{"a-call", "$JS.API.STREAM.INFO.KV_envoy_zz", "KV_envoy_zz"},
+		{"another-call-on-the-removed-store", "$JS.API.STREAM.CREATE.KV_envoy_privacy_answer", "KV_envoy_privacy_answer"},
 		{"a-call-on-every-store", "$JS.API.STREAM.INFO.*", "$JS.API.STREAM.INFO.*"},
 		{"a-call-whose-answers-nobody-knows", "$JS.API.STREAM.RESTORE.KV_envoy_role_leases", "$JS.API.STREAM.RESTORE.KV_envoy_role_leases"},
 		{"flow-control", "$JS.FC.KV_envoy_zz.>", "KV_envoy_zz"},
@@ -138,6 +139,12 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 		t.Parallel()
 		_, err := nativeStores(append(streamsOfNewServers(), "KV_envoy_zz"))
 		require.ErrorContains(t, err, "KV_envoy_zz")
+	})
+	t.Run("the-info-of-the-removed-store-is-left-out", func(t *testing.T) {
+		t.Parallel()
+		role, err := cross(t, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
+		require.NoError(t, err)
+		require.Empty(t, role.ServiceImports)
 	})
 	for _, entry := range []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "$KV.envoy_presence.>", "notifications.envoy.notice.*.*"} {
 		t.Run("todays-store-is-left-out/"+entry, func(t *testing.T) {

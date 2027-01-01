@@ -15,7 +15,7 @@ import { EVENTS, type OrderEvent, type OrderLibrary } from "../../test/native/ro
 import { endTimes, hasEnded } from "../native/role";
 import { RoleActor } from "../native/role-actor";
 
-const DEPTH = Number(process.env.LEGION_TEST_ROLE_DEPTH ?? 1);
+const DEPTH = Number(process.env["LEGION_TEST_ROLE_DEPTH"] ?? 1);
 
 const library: OrderLibrary = { RoleActor, endTimes, hasEnded };
 

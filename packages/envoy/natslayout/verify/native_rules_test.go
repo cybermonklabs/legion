@@ -94,6 +94,8 @@ func nativeHoles() []nativeHole {
 		outcomesPurge                        = "$JS.API.STREAM.PURGE.KV_envoy_role_outcomes"
 		leasesCreate                         = "$JS.API.STREAM.CREATE.KV_envoy_role_leases"
 		mailCreate                           = "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.>"
+		oldMailNext                          = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"
+		everyReadersNext                     = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.*"
 		daemonsAnswers                       = "_INBOX_envoy.daemon.example.role.>"
 	)
 	catchupStore := natslayout.Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}
@@ -232,6 +234,10 @@ func nativeHoles() []nativeHole {
 		{"a-call-that-gets-one-answer-of-many", reviewedCrossing, func(t *testing.T, in *Input) {
 			serviceExport(t, &in.Layout, store, fanoutNext).Response = natslayout.Response{}
 		}, RuleReviewedCrossing, fanoutNext},
+		{"old-mail-that-gets-one-copy-of-many", reviewedCrossing, func(t *testing.T, in *Input) {
+			serviceExport(t, &in.Layout, mailboxes, oldMailNext).Response = natslayout.Response{}
+		}, RuleReviewedCrossing, oldMailNext},
+		{"the-read-service-pulls-from-every-reader-of-mail", reviewedCrossing, service(readService, mailboxes, everyReadersNext), RuleReviewedCrossing, everyReadersNext},
 		{"a-right-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, readService, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES")
 		}, RuleRightWithoutCrossing, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},

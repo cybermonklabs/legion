@@ -87,8 +87,8 @@ func parseNATSServerNames(raw string, services []NATSService) ([]string, error) 
 // NativeNATSURLsVariable names the new servers, a set of their own beside those of BROKER_NATS_URLS.
 const NativeNATSURLsVariable = "BROKER_NATIVE_NATS_URLS"
 
-// parseNativeHubURLs refuses an address that today's list names too. The auth service would else answer a part
-// of today's sign-ins by the rules of the new servers, and refuse their sessions.
+// parseNativeHubURLs refuses an address that today's list names too. The auth service would else refuse a part
+// of today's sign-ins, as those at a server without the new servers' layout.
 func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 	urls, err := parseHubURLs(NativeNATSURLsVariable, raw, "BROKER_NATS_SEED_FILE")
 	if err != nil {
@@ -97,7 +97,8 @@ func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 	if urls != nil && todays == nil {
 		return nil, fmt.Errorf("%s is set, and BROKER_NATS_URLS is not: the auth service answers the new servers beside today's, so name today's too", NativeNATSURLsVariable)
 	}
-	for index, entry := range urls {
+	todays = natsurl.Named(todays)
+	for index, entry := range natsurl.Named(urls) {
 		if slices.ContainsFunc(todays, func(today string) bool { return hubAddress(today) == hubAddress(entry) }) {
 			return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, index+1)
 		}
@@ -106,9 +107,6 @@ func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 }
 
 func hubAddress(entry string) string {
-	if !strings.Contains(entry, "://") {
-		entry = "nats://" + entry
-	}
 	parsed, err := url.Parse(entry)
 	if err != nil {
 		return entry

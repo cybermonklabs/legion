@@ -124,9 +124,9 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, RetractionUnchangedBy(body, actor)); !ok {
 		return
 	}
-	result, err := checkkit.ScanCheckResult(s.Deps.Store.Pool.QueryRow(r.Context(), checkkit.CheckResultSelect+` where id = $1`, id))
+	result, err := readCheckResult(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the retracted result %s: %w", id, err))
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)

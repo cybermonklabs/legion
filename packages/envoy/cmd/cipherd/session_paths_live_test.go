@@ -118,7 +118,7 @@ func (s *pathStand) start(t *testing.T, settings ...[]string) {
 		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, own)}))
 	}
 	for _, broker := range s.brokers {
-		broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": s.hub})
 	}
 }
 

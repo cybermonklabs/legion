@@ -1,7 +1,6 @@
 package natscallout
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -12,9 +11,9 @@ import (
 )
 
 // layoutUnknownReason is the refusal of a request whose server's tags name a layout step this
-// release does not carry, two steps, or none where Deps.NeedsLayout asks for one; its label in the
-// decision counter is labelLayoutUnknown.
-const layoutUnknownReason = "layout_unknown: the server's tags name no one layout step this auth service carries"
+// release does not carry, two steps, or what no server of this set names (Deps.NeedsLayout); its label
+// in the decision counter is labelLayoutUnknown.
+const layoutUnknownReason = "layout_unknown: the server's tags do not name what this auth service answers on this set of servers"
 
 // carriedSteps are the layout steps this release carries.
 var carriedSteps = []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment, natslayout.StepNative}
@@ -84,18 +83,18 @@ func withPublish(grant natsgrant.Permissions, rows []string) natsgrant.Permissio
 // (natslayout.StepFromTags), the one carrier of a server's step: each server's render writes its
 // own, so during a roll each server's connections follow the step that server renders. A server
 // that names no step, the default render's, gets the empty layout, which places no one, so every
-// user is placed in the account Settings.Account names (admit); where Deps.NeedsLayout is set it is
-// refused layout_unknown instead. So are a tag of the step prefix that names no step this release
-// carries, and two such tags.
+// user is placed in the account Settings.Account names (admit). Refused layout_unknown are a server of
+// the other set (Deps.NeedsLayout), a tag of the step prefix that names no step this release carries,
+// and two such tags.
 func (d Deps) requestLayout(req Request) (natslayout.Layout, *Refusal) {
 	step, err := natslayout.StepFromTags(req.ServerTags)
 	if err != nil {
 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
 	}
+	if d.NeedsLayout != (step == natslayout.StepNative) {
+		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(fmt.Errorf("the server names the layout step %q: each of the new servers names %q, and no other server does", step, natslayout.StepNative))
+	}
 	if step == natslayout.StepNone {
-		if d.NeedsLayout {
-			return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(errors.New("the server names no layout step, and every server of the new set names its own"))
-		}
 		return natslayout.Layout{}, nil
 	}
 	layouts, err := stepLayouts()

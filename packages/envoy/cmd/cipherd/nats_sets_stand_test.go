@@ -178,14 +178,18 @@ func (h *nativeHub) makeStores(t *testing.T) {
 	h.stop(t)
 }
 
+// makeOver makes the store with the readers of fan-out and of old mail on it. Each has one copy, since each set of this
+// stand is one server, and that copy on disk, since the new server starts again once its stores are made.
 func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err == nil {
 		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}})
 	}
-	for _, reader := range topology.FanoutReaders() {
+	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
+	for _, reader := range readers {
 		if err == nil && reader.Stream == store.stream {
+			reader.Consumer.Config.Replicas, reader.Consumer.Config.MemoryStorage = 1, false
 			_, err = js.AddConsumer(store.stream, &reader.Consumer.Config)
 		}
 	}
@@ -390,17 +394,6 @@ func everyProgramAs() []program {
 		}
 	}
 	return programs
-}
-
-// requireAnswerOfToday holds today's servers to let each kind in but the session watch. That one gets in only where
-// the layout step of a server places it in CLIENTS, and these servers name no step.
-func (s *setsStand) requireAnswerOfToday(t *testing.T, p program) {
-	t.Helper()
-	if p.kind == config.NATSSessionWatch {
-		s.requireRefused(t, s.hub, "", p, "session_watch_unplaced", "on today's servers")
-		return
-	}
-	s.requireIn(t, s.hub, p)
 }
 
 func (s *setsStand) begin(t *testing.T, settings ...string) *brokerProcess {

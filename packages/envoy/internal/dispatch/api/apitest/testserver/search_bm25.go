@@ -224,8 +224,15 @@ func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 		}
 	}
 	_, names := searchkit.SearchParametersBm25ReadForTest(parameters, path)
+	arguments := searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)
+	if *searchkit.SearchParametersListsForTest(&parameters) == searchkit.SearchOneKeywordListForTest {
+		arguments, _, err = searchkit.KeywordListArgumentsForTest(ctx, tx, parameters, engine, path, names, nil, time.Now().Add(searchkit.SearchStatementBound))
+		if err != nil {
+			t.Fatalf("read the arguments of the one list for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
+		}
+	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
 	if _, err := tx.Exec(ctx, searchkit.SearchBM25ReadPlanResetForTest); err != nil {
@@ -245,7 +252,7 @@ func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchkit.Search
 
 func StartSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
-	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.SearchQueueChannel)[0]
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
 		search.RunSearchItemsWorker(ctx, database, wake)
 	})

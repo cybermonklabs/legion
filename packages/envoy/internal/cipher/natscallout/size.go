@@ -32,7 +32,7 @@ var measuredContext = strings.Repeat("0", sha256.Size*2)
 const measuredID = "measured"
 
 var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
-	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID,
 }}
 
 type answerSubject struct {
@@ -198,7 +198,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 					}
 					clients = append(clients, admittedClient{subject, service, func(layout natslayout.Layout) (Decision, bool, error) {
 						decision, placed := serviceDecision(entry, user, grant, layout)
-						return decision, placed && !watchUnplaced(entry.Kind, decision), nil
+						return decision, placed, nil
 					}})
 				}
 			}
