@@ -116,8 +116,7 @@ func (s *Server) projectScopeRefusal(
 	// A restricted member's token is held to what its person reads on a private target, so a private
 	// project they are not listed on gets the refusal of a missing one whatever the token lists. A
 	// full member's token writes by its list there (R3).
-	if (route.HidesRow != nil || private && requestkit.ReadsDocumentByID(*route, documentRowOf(*route)) || private && reads.Restricted) &&
-		!reads.Reads(belongsTo) {
+	if (route.HidesRow != nil || private && reads.Restricted) && !reads.Reads(belongsTo) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.SecondProjectResolverFor(*route); second != nil {

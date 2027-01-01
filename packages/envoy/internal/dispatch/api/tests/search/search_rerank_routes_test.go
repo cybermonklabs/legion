@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -535,7 +536,7 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 			query := fmt.Sprintf("q=navigation&limit=2&offset=%d", fused.Total)
 			response := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search", query))
 			release()
-			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_TIMEOUT"`) || calls.Load() != 0 {
+			if response.Code != http.StatusServiceUnavailable || apitest.GateRefusalOf(response).Code != apicode.SearchTimeout.V1Name() || calls.Load() != 0 {
 				t.Errorf("%s, past the %d hits of its words, answered %d %s after %d reranker calls; want 503 SEARCH_TIMEOUT and no call",
 					query, fused.Total, response.Code, response.Body.String(), calls.Load())
 			}

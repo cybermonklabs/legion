@@ -9,7 +9,7 @@ const DIAL_MS = 20_000;
 
 export class MailDial {
   #tries = 0;
-  #pathQuestions = 0;
+  #refusals = 0;
   #cancelPause: (() => void) | undefined;
   #cancelDial: (() => void) | undefined;
 
@@ -22,8 +22,8 @@ export class MailDial {
     this.#tries = 0;
   }
 
-  pathKnown(): void {
-    this.#pathQuestions = 0;
+  accepted(): void {
+    this.#refusals = 0;
   }
 
   close(): void {
@@ -61,9 +61,9 @@ export class MailDial {
     return this.#wait((most / 2) * (1 + this.random()));
   }
 
-  pauseForPath(): Promise<void> {
-    this.#pathQuestions += 1;
-    return this.#wait(repeatPause(this.#pathQuestions, this.random));
+  pauseAfterRefusal(): Promise<void> {
+    this.#refusals += 1;
+    return this.#wait(repeatPause(this.#refusals, this.random));
   }
 
   #wait(ms: number): Promise<void> {

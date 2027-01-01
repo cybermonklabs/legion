@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
@@ -382,6 +383,7 @@ type router struct {
 	pageScripts     pageScripts
 	pageLogin       func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	askAtCommit     func(context.Context, http.ResponseWriter, *http.Request) context.Context
+	sourceMap       http.HandlerFunc
 	cspReportRate   *rate.Limiter
 	passkeyBegins   *passkeyLimiter
 	passkeyFinishes *passkeyLimiter
@@ -462,6 +464,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	}
 	r.pageLogin = background.PageLogin
 	r.askAtCommit = background.AskAtCommit
+	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
@@ -773,8 +776,12 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
-	if underAPIV1(req) || underAPI(req, apiV2Roots) || isReservedPath(normalized, serverRoots) {
+	if underAPIV1(req) || underAPI(req, problemRoots) || isReservedPath(normalized, serverRoots) {
 		accesslog.Unserved(unmatchedRoute, addressWords(), r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		return
+	}
+	if platform.NamesSourceMap(req) {
+		r.sourceMap(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
@@ -1120,7 +1127,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		code = apicode.APIRouteEnded
 		message, hint = endedV2Refusal(call, successor)
 	case underAPI(req, internalRoots):
-		code, hint = apicode.NoRoute, "GET "+api.OpenAPIInternalPath+" describes every call"
+		code, hint = apicode.NoRoute, "GET "+requestkit.OpenAPIInternalPath+" describes every call"
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
 	case endedV1:
@@ -1238,12 +1245,12 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 }
 
 var (
-	apiV2Roots    = []string{"/api/v2", core.InternalPrefix}
+	problemRoots  = []string{"/api/v2", core.InternalPrefix}
 	internalRoots = []string{core.InternalPrefix}
 )
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
-	if underAPI(req, apiV2Roots) {
+	if underAPI(req, problemRoots) {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V1
