@@ -2357,7 +2357,7 @@ judge_run_docker() {
     -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
     "${route[@]}" \
     -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
-    -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+    -w "$dir" "${extra[@]}" "${judge_image%@*}:latest" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
   if [ "$rig_docker_complete" != yes ]; then
     docker_refusal="docker run $judge_image returned $status (${rig_docker_reason:-unreported}, bound $run_timeout s: SKILL_SCENARIOS_DOCKER_TIMEOUT=$docker_timeout plus SKILL_SCENARIOS_TIMEOUT=$omp_timeout)"
   fi
