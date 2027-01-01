@@ -401,6 +401,44 @@ func TestBuildSecondRunReadsTheFirstRunsBase(t *testing.T) {
 	}
 }
 
+// The first run's comparison reads one base build, also when the base fails none of the first
+// run's failures. A second run that fails a test that this base build already fails leaves that
+// failure out, as the first run would have, when main lists no build at the base by then.
+func TestBuildSecondRunReadsTheBaseBuildThatTheFirstRunChose(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.baseFails("//b:b_test")
+	parts := r.toParts(jobRun{})
+	failedA := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
+	failedA[BuildFailedObject] = mustJSON(r.failureOf("//a:a_test"))
+	r.run(parts[0], jobRun{objects: failedA})
+	other := r.partObjects(2, 0, nil)
+	delete(other, "testlogs/b/b_test/test.xml")
+	r.run(parts[1], jobRun{objects: other})
+	b, stagings := r.bot()
+	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"b/b.go"}}}}
+	r.stepBot(b)
+	if !fullSecondRun(stagings) {
+		t.Fatalf("ends %v %v, pushes %+v; want a full second run for the missing output of //b:b_test", stagings.ended, stagings.unknown, stagings.pushes)
+	}
+	r.push = stagings.pushes[0]
+	r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) { return nil, nil }
+	at := slices.IndexFunc(r.plan().Parts, func(part buildPlanPart) bool { return slices.Contains(part.Targets, "//b:b_test") })
+	if at < 0 {
+		t.Fatalf("the second run's plan %+v holds no part of //b:b_test", r.plan())
+	}
+	failedB := r.partObjects(at+1, 3, map[string]string{"//b:b_test": "failed"})
+	failedB[BuildFailedObject] = mustJSON(r.failureOf("//b:b_test"))
+	if read := r.partsRun(map[int]jobRun{at + 1: {objects: failedB}}); read.State != BuildFailed {
+		t.Fatalf("second run: state %v (%s); want a failure", read.State, read.Reason)
+	}
+	r.stepBot(b)
+	if !slices.Equal(stagings.ended, []StagingVerdict{StagingLands}) || slices.ContainsFunc(stagings.left, func(left []StagingLeft) bool { return len(left) > 0 }) {
+		t.Fatalf("ends %v %v, departures %+v; want the group to land: the base build that the first run compared already fails //b:b_test",
+			stagings.ended, stagings.unknown, stagings.left)
+	}
+}
+
 // A failed first run that an earlier release recorded with one missing output, and no list of
 // them, runs a full second run: the record cannot say which other tests lack output, also when the one
 // it names is a failed test that the second run would cover.

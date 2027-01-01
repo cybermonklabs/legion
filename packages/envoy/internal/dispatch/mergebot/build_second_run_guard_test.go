@@ -144,24 +144,37 @@ func TestBuildFullSecondRunIsTheSecondRun(t *testing.T) {
 }
 
 // TestBuildSecondRunFailureSeenFirstThereProvesNoCause: a second run, full or named, confirms only
-// the failures of the first run. A target that fails there and did not fail in the first run,
-// because its output was missing or Bazel blocked it, has failed once, so it makes no member
-// leave: the group splits.
+// the first run's failures that the base did not already have. A target that fails there and did
+// not fail so in the first run, because its output was missing, Bazel blocked it or the base has
+// the same failure, has failed once, so it makes no member leave: with no confirmed failure the
+// group splits, and beside a confirmed failure only that failure's member leaves.
 func TestBuildSecondRunFailureSeenFirstThereProvesNoCause(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		named []string
+		base  bool
+		again []string
+		ended StagingVerdict
+		left  []int
 	}{
-		{name: "full_second_run_after_missing_output"},
-		{name: "named_second_run_after_a_blocked_target", named: []string{"//a:a_test", "//b:b_test"}},
+		{name: "full_second_run_after_missing_output", again: []string{"//b:b_test"}, ended: StagingSplits},
+		{name: "named_second_run_after_a_blocked_target", named: []string{"//a:a_test", "//b:b_test"}, again: []string{"//b:b_test"}, ended: StagingSplits},
+		{name: "full_second_run_after_a_base_failure", base: true, again: []string{"//a:a_test"}, ended: StagingSplits},
+		{name: "confirmed_failure_beside_a_first_one", again: []string{"//a:a_test", "//b:b_test"}, ended: StagingLeaves, left: []int{1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
+			if row.base {
+				r.baseFails("//a:a_test")
+			}
 			parts := r.toParts(jobRun{})
 			failedA := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
 			failedA[BuildFailedObject] = rigFailedTargetFile("//a:a_test", "FAILED", "", "", false)
+			if row.base {
+				failedA[BuildFailedObject] = mustJSON(r.failureOf("//a:a_test"))
+			}
 			r.run(parts[0], jobRun{objects: failedA})
 			other := r.partObjects(2, 0, nil)
 			if row.named != nil {
@@ -178,19 +191,31 @@ func TestBuildSecondRunFailureSeenFirstThereProvesNoCause(t *testing.T) {
 				t.Fatalf("ends %v %v, pushes %+v; want one second run of %v after push 1", stagings.ended, stagings.unknown, stagings.pushes, row.named)
 			}
 			r.push = stagings.pushes[0]
-			at := slices.IndexFunc(r.plan().Parts, func(part buildPlanPart) bool { return slices.Contains(part.Targets, "//b:b_test") })
-			if at < 0 {
-				t.Fatalf("the second run's plan %+v holds no part of //b:b_test", r.plan())
+			runs := map[int]jobRun{}
+			for _, label := range row.again {
+				at := slices.IndexFunc(r.plan().Parts, func(part buildPlanPart) bool { return slices.Contains(part.Targets, label) })
+				if _, taken := runs[at+1]; at < 0 || taken {
+					t.Fatalf("the second run's plan %+v gives %s no part of its own", r.plan(), label)
+				}
+				objects := r.partObjects(at+1, 3, map[string]string{label: "failed"})
+				file := r.failureOf(label)
+				file.Targets[0].Records = []string{label + " failed another way"}
+				objects[BuildFailedObject] = mustJSON(file)
+				runs[at+1] = jobRun{objects: objects}
 			}
-			failedB := r.partObjects(at+1, 3, map[string]string{"//b:b_test": "failed"})
-			failedB[BuildFailedObject] = rigFailedTargetFile("//b:b_test", "FAILED", "", "", false)
-			if read := r.partsRun(map[int]jobRun{at + 1: {objects: failedB}}); read.State != BuildFailed {
+			if read := r.partsRun(runs); read.State != BuildFailed {
 				t.Fatalf("second run: state %v (%s); want a failure", read.State, read.Reason)
 			}
 			r.stepBot(b)
-			if len(stagings.pushes) != 1 || !slices.Equal(stagings.ended, []StagingVerdict{StagingSplits}) || len(stagings.left[0]) != 0 {
-				t.Fatalf("pushes %+v, ends %v %v, departures %+v; want a split with no departure: //b:b_test failed first in the second run",
-					stagings.pushes, stagings.ended, stagings.unknown, stagings.left)
+			var left []int
+			for _, departures := range stagings.left {
+				for _, l := range departures {
+					left = append(left, l.Number)
+				}
+			}
+			if len(stagings.pushes) != 1 || !slices.Equal(stagings.ended, []StagingVerdict{row.ended}) || !slices.Equal(left, row.left) {
+				t.Fatalf("pushes %+v, ends %v %v, departures %+v; want %s with the departures %v after %v failed in the second run",
+					stagings.pushes, stagings.ended, stagings.unknown, stagings.left, row.ended, row.left, row.again)
 			}
 		})
 	}
@@ -211,28 +236,45 @@ func TestBuildFullSecondRunWritesFlakyTests(t *testing.T) {
 
 // TestBuildFullSecondRunWritesTheFlakyTestsOfAnOlderFirstRun: a first run that an earlier release
 // recorded, with its failed-target files and no target lists, gives the failed tests of those
-// files as the flaky tests of a full second run that passes them.
+// files as the flaky tests of a full second run that passes them. A part that stored no
+// failed-target file has only the bot's placeholder, whose statuses do not say that a test ran,
+// so a target that only failed to build there is never flaky.
 func TestBuildFullSecondRunWritesTheFlakyTestsOfAnOlderFirstRun(t *testing.T) {
 	t.Parallel()
-	r := newBuildRig(t)
-	failed := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
-	failed[BuildFailedObject] = rigFailedTargetFile("//a:a_test", "FAILED", "", "", false)
-	r.recordRun(r.push, map[int]jobRun{1: {objects: failed}}, BuildFailed)
-	r.jr.mu.Lock()
-	for i, e := range r.jr.events {
-		if e.Kind == BuildResult && e.Staging == r.s.ID && e.Push == 1 {
-			parts := slices.Clone(e.FailedParts)
-			for k := range parts {
-				parts[k].Failed, parts[k].Blocked, parts[k].Tests = nil, nil, nil
+	for _, row := range []struct {
+		name   string
+		result string
+		file   bool
+		flaky  bool
+	}{
+		{name: "failed_test_in_the_file", result: "failed", file: true, flaky: true},
+		{name: "build_failure_without_a_file", result: "build_failed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			failed := r.partObjects(1, 3, map[string]string{"//a:a_test": row.result})
+			if row.file {
+				failed[BuildFailedObject] = rigFailedTargetFile("//a:a_test", "FAILED", "", "", false)
 			}
-			r.jr.events[i].FailedParts = parts
-		}
-	}
-	r.jr.mu.Unlock()
-	second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, NamedOf: 1}
-	r.recordRun(second, nil, BuildPassed)
-	if flaky := r.writeFlakyTests(second); len(flaky) != 1 || flaky["//a:a_test"] == "" {
-		t.Fatalf("flaky tests = %v; want //a:a_test from the older first run's failed-target file", flaky)
+			r.recordRun(r.push, map[int]jobRun{1: {objects: failed}}, BuildFailed)
+			r.jr.mu.Lock()
+			for i, e := range r.jr.events {
+				if e.Kind == BuildResult && e.Staging == r.s.ID && e.Push == 1 {
+					parts := slices.Clone(e.FailedParts)
+					for k := range parts {
+						parts[k].Failed, parts[k].Blocked, parts[k].Tests = nil, nil, nil
+					}
+					r.jr.events[i].FailedParts = parts
+				}
+			}
+			r.jr.mu.Unlock()
+			second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, NamedOf: 1}
+			r.recordRun(second, nil, BuildPassed)
+			if flaky := r.writeFlakyTests(second); (flaky["//a:a_test"] != "") != row.flaky || len(flaky) > 1 {
+				t.Fatalf("flaky tests = %v; want //a:a_test flaky: %t", flaky, row.flaky)
+			}
+		})
 	}
 }
 
@@ -273,7 +315,8 @@ func TestBuildNamedTargetsFitTheJobCommand(t *testing.T) {
 			settings.RemoteCache = "grpcs://remote-cache.example.invalid:443"
 			settings.CacheCredentialHelper = "remote-cache.example.invalid=/usr/local/bin/bazel-cache-credential"
 			pin := WriterPin{URL: "https://storage.googleapis.com/bucket/writer/failed-target-writer.tar.gz", SHA256: strings.Repeat("a", 64)}
-			settings.WriterPin = map[string]WriterPin{BuildArchNative: pin, BuildArchArm: pin}
+			arm := WriterPin{URL: "https://storage.googleapis.com/bucket/writer/" + strings.Repeat("arm64/", 100) + "failed-target-writer.tar.gz", SHA256: strings.Repeat("b", 64)}
+			settings.WriterPin = map[string]WriterPin{BuildArchNative: pin, BuildArchArm: arm}
 			settings.BazelOptions = row.options
 			if row.name == "ordinary_options" && !plans(settings, shaped) {
 				t.Fatalf("a failure of %d targets of the repository's shape runs as a full run; want a named run", len(shaped))
