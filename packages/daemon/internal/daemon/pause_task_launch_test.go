@@ -254,6 +254,68 @@ func inIssueWorkspace(c supervise.Claim) supervise.Claim {
 	return c
 }
 
+func TestPauseListsWorkWaitingToBeReturned(t *testing.T) {
+	t.Parallel()
+	for _, row := range heldReturnHolders {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			g := newHeldReturnRig(t, row.outside, func(take dispatch.TaskTake) (int, any) {
+				return http.StatusOK, dispatch.TaskGrant{Task: "a", Attempt: heldReturnRepaired, TeamRun: take.TeamRun}
+			})
+			w := g.daemon(nil)
+			service, err := pause.New(pause.Options{Store: g.st, Records: record.NewStore(), Project: "LEGION", Log: quietLogger()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.pauses = &projectPause{service: service}
+			operator := store.PauseActor{Kind: store.PauseByOperator}
+			held, err := service.Pause(ctx, operator, "hold every start")
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := func() []record.PauseHeldRow {
+				t.Helper()
+				rows, err := store.ReadOnly(ctx, g.st.Pool(), "read the pause's held starts", func(ctx context.Context, tx pgx.Tx) ([]record.PauseHeldRow, error) {
+					return pause.AppendHeldTaskStarts(ctx, tx, nil, held.ID, time.Now())
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+
+			if err := g.reconcile(w, g.source); err != nil {
+				t.Fatalf("reconcile the settled failure round during the pause: %v", err)
+			}
+			if sent := g.dispatch.requests(); len(sent) != 0 {
+				t.Fatalf("Dispatch received %+v during the pause, want no return", sent)
+			}
+			if rows := view(); len(rows) != 1 || rows[0].Issue != g.source.Issue || rows[0].Kind != record.OutboxKindSupervise {
+				t.Fatalf("the pause view lists %+v, want one held start for %s", rows, g.source.Issue)
+			}
+
+			if _, _, err := service.Resume(ctx, operator); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.reconcile(w, g.source); err != nil {
+				t.Fatalf("reconcile the settled failure round after resume: %v", err)
+			}
+			if err := g.reconcile(w, heldReturnGranted(g.source)); err != nil {
+				t.Fatalf("reconcile the granted return: %v", err)
+			}
+			sent := g.dispatch.requests()
+			if len(sent) != 1 || sent[0].status != http.StatusOK {
+				t.Fatalf("Dispatch received %+v after resume, want one granted return", sent)
+			}
+			g.requireReturn(sent[0], 4)
+			if rows := view(); len(rows) != 0 {
+				t.Fatalf("the ended pause still lists %+v", rows)
+			}
+		})
+	}
+}
+
 var errHeldStartTeamRead = errors.New("the team's workflow could not be read")
 
 // heldStartTeamReadFails fails every read of an executing team's workflow, so the check of an outside

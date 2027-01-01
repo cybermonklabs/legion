@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -450,6 +451,84 @@ func TestOutsideTaskTakesReadyReplacementInsteadOfObservingTheOldGrant(t *testin
 	got, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", source, slot.Key, check, ctx.Err)
 	if err != nil || got.Attempt != nextAttempt || got.TeamRun != run {
 		t.Fatalf("ready replacement returned %+v, %v", got, err)
+	}
+}
+
+func TestATaskOfAnotherIssueStartsAtItsPacedTurn(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][]string{{firstReservationSource, custodyTestIssue}, {custodyTestIssue, firstReservationSource}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			t.Parallel()
+			const ownAttempt = "5e0c2a4b-7d1f-4c55-9a1e-6b0d3f8a2c71"
+			st, take := newOutsideBeforeReservation(t)
+			source := outsideBeforeReservationSnapshot(take, true)
+			source.Repository = new(pacedLaunchRepo)
+			held, err := st.ReserveTaskTake(t.Context(), custodyTestIssue, "build", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(t.Context(), held, ownAttempt); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(t.Context(), "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, pacedLaunchRevision); err != nil {
+				t.Fatal(err)
+			}
+			build := dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo}
+			p := runPacedLaunchRig(t, st, &source, take.Task, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
+				return p.w.runSelectedTask(ctx, p.dispatch, read, read.Tasks[0], read.Attempts[0])
+			})
+			p.dispatch.own = &dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: pacedLaunchRevision,
+				Attempts: []dispatch.WorkflowAttempt{{ID: ownAttempt, TaskKey: build.ID, TeamRun: held.TeamRun, Definition: build, Current: true}},
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: build.ID, Key: build.ID, Role: build.Role, TeamRun: held.TeamRun, Attempt: ownAttempt,
+					LaunchReady: true, ReadinessRevision: pacedLaunchRevision}}}
+			clock := &heldClock{at: time.Now().UTC()}
+			p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
+			p.w.life = t.Context()
+
+			machines := make(map[string]*supervise.Machine)
+			for _, issue := range order {
+				p.issue = issue
+				p.deliverSettled()
+				task, attempt := take.Task, custodyTestAttempt
+				if issue == custodyTestIssue {
+					task, attempt = build.ID, ownAttempt
+				}
+				launch, found, err := st.LatestTaskLaunch(t.Context(), issue, task, attempt)
+				if err != nil || !found {
+					t.Fatalf("read the launch of %s: found %t, %v", issue, found, err)
+				}
+				machine, unpin, found, err := p.sup.MachineOf(t.Context(), launch.Claim)
+				if err != nil || !found {
+					t.Fatalf("the claim of %s: found %t, %v", issue, found, err)
+				}
+				t.Cleanup(unpin)
+				machines[issue] = machine
+			}
+			if spawned := len(p.rt.CallsOf("Spawn")); spawned != 0 {
+				t.Fatalf("%d processes started before their turn, want none", spawned)
+			}
+			for turn, issue := range order {
+				waiting := machines[issue].View().WakeWaiting
+				if waiting == nil {
+					t.Fatalf("before turn %d the task of %s waits for no turn", turn+1, issue)
+				}
+				clock.advance(waiting.At.Sub(clock.Now()))
+				if fired := clock.fireAt(waiting.At); fired != 1 {
+					t.Fatalf("turn %d fired %d timers, want one", turn+1, fired)
+				}
+				testwait.Eventually(t, fmt.Sprintf("the task of %s to start at turn %d", issue, turn+1), func() bool {
+					return len(p.rt.CallsOf("Spawn")) > turn
+				})
+				testwait.Receive(t, "the turn to read the team's own issue", p.applied)
+				if issue != custodyTestIssue {
+					testwait.Receive(t, "the turn to read the issue of the waiting task", p.applied)
+				}
+				calls := p.rt.CallsOf("Spawn")
+				if len(calls) != turn+1 || calls[turn].Spec.Claim != machines[issue].Claim().Token {
+					t.Fatalf("after turn %d of %v the runtime started %+v, want one process for each turn, the last for the task of %s", turn+1, order, calls, issue)
+				}
+			}
+		})
 	}
 }
 
