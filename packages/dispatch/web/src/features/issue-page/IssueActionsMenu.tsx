@@ -41,7 +41,13 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
         >
           <MenuTrigger
             ref={control}
-            render={<IconButton icon="dots" label={CONTROL_LABELS.issue_actions} variant="ghost" />}
+            render={
+              <IconButton
+                icon="dots"
+                label={CONTROL_LABELS.issue_actions}
+                variant="secondary-small"
+              />
+            }
           />
           <MenuPopup
             align="start"
@@ -80,7 +86,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
 
 export interface IssueAction {
   readonly disabled?: boolean;
-  readonly id: "agents" | "copy" | "parent" | "reopen";
+  readonly id: "pin" | "close" | "reopen" | "parent";
   readonly opensField?: boolean;
   readonly refused?: string;
   readonly run: () => void;

@@ -262,6 +262,8 @@ function unsubscribing(
   return { directory, registry, reports, lists, options, open, isSavedAs, reported }
 }
 
+const SAVES_END_FIRST = { savesAtStopMs: 30_000 }
+
 function heldFollowSaves(configDir: string) {
   const held: PromiseWithResolvers<void>[] = []
   let isHolding = false
@@ -312,15 +314,14 @@ function heldFollowSaves(configDir: string) {
   }
 }
 
-const UNTIL_SAVED = { savesAtStopMs: 600_000 } as const
-
-async function listBehindTheClaim(extra: Parameters<typeof sessionOptions>[2] = {}) {
+async function listBehindTheClaim() {
   const { directory, registry, options, open } = unsubscribing(async () => [])
   registry.releasable(false)
   const saves = heldFollowSaves(directory)
   const nats = new FakeNats()
   const session = await startChannelSession({
-    ...options(nats, extra),
+    ...options(nats),
+    ...SAVES_END_FIRST,
     hostRecords: saves.hostRecords,
   })
   const end = async () => {
@@ -366,7 +367,7 @@ const CHANGES = ["follow", "unfollow"] as const
 
 async function changeBehindASave(
   change: (typeof CHANGES)[number],
-  ending: Parameters<typeof sessionOptions>[2] = {},
+  atStop: Partial<typeof SAVES_END_FIRST> = {},
 ) {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 7704)
@@ -391,7 +392,7 @@ async function changeBehindASave(
     handoffPid: 7704,
     heartbeatMs: 25,
     startSignal: stopping.signal,
-    ...ending,
+    ...atStop,
   })
   const stop = async (): Promise<void> => {
     stopping.abort()
@@ -435,7 +436,7 @@ test.each(
   async ({ change, end }) => {
     const { saves, clear, stop, topicsAtTheNextStart } = await changeBehindASave(
       change,
-      UNTIL_SAVED,
+      SAVES_END_FIRST,
     )
     try {
       if (end === "/clear") await clear()
@@ -683,7 +684,7 @@ test("a list of follows that waited behind the save of an unsubscribe brings the
 })
 
 test("a list of follows that a stop saves behind the save of an unsubscribe brings the topic back at no later start", async () => {
-  const { topicsAtTheNextStart, end } = await listBehindTheClaim(UNTIL_SAVED)
+  const { topicsAtTheNextStart, end } = await listBehindTheClaim()
   await end()
   const topics = await topicsAtTheNextStart()
   expect(topics).toContain(TEAM)

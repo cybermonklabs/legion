@@ -61,19 +61,13 @@ function stoppedCorrection(title: string): string {
 
 export function CorrectTitle({
   artifact,
-  draft,
-  menuOpener,
-  onDraftChange,
   refusal = null,
 }: {
   readonly artifact: Artifact;
-  readonly draft: string | undefined;
-  readonly menuOpener?: (() => HTMLElement | null) | undefined;
-  readonly onDraftChange: (draft: string | undefined) => void;
   readonly refusal?: string | null;
 }): ReactNode {
-  const title = draft ?? artifact.name;
-  const close = () => onDraftChange(undefined);
+  const [correcting, setCorrecting] = useState(false);
+  const [title, setTitle] = useState(artifact.name);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const rename = useKeyedWrite({
@@ -85,7 +79,7 @@ export function CorrectTitle({
       api.renameArtifact(corrected.id, { name }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (_result, { artifact: corrected }) => {
-      close();
+      setCorrecting(false);
       void refreshArtifact(queryClient, corrected);
     },
     onError: (error, { artifact: corrected }) => {
@@ -96,7 +90,7 @@ export function CorrectTitle({
     event.preventDefault();
     const name = title.trim();
     if (name === "" || name === artifact.name || refusal !== null) {
-      close();
+      setCorrecting(false);
       return;
     }
     submitGuard.guard(() => rename.mutate({ artifact, name }));
@@ -111,27 +105,32 @@ export function CorrectTitle({
     <TitleForm
       busyLabel="Saving…"
       formLabel="Correct title"
-      onCancel={close}
+      onCancel={() => {
+        setCorrecting(false);
+        setTitle(artifact.name);
+      }}
       onSubmit={submit}
-      onTitleChange={onDraftChange}
-      open={draft !== undefined}
-      opener={menuOpener}
+      onTitleChange={setTitle}
+      open={correcting}
       pending={rename.isPending}
       problem={problem}
       refusal={refusal}
       submitLabel="Save"
       title={title}
     >
-      {menuOpener === undefined ? (
-        <Button
-          data-acts-at-once=""
-          onClick={heldPress(false, () => onDraftChange(artifact.name)).onClick}
-          refused={refusal ?? undefined}
-          variant="secondary-compact"
-        >
-          Correct title
-        </Button>
-      ) : null}
+      <Button
+        data-acts-at-once=""
+        onClick={
+          heldPress(false, () => {
+            setTitle(artifact.name);
+            setCorrecting(true);
+          }).onClick
+        }
+        refused={refusal ?? undefined}
+        variant="secondary-compact"
+      >
+        Correct title
+      </Button>
     </TitleForm>
   );
 }

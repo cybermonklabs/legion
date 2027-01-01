@@ -12,17 +12,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
@@ -88,8 +87,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
 		problems.file(credentialErr)
 	}
-	boot.NativeNATSURLs, err = config.NativeNATSURLs(env.lookup)
-	problems.invalid(config.NativeNATSURLsVariable, err)
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
 	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
@@ -178,7 +175,7 @@ func onOffSetting(env settingValues, name string) (string, error) {
 	}
 }
 
-func roleHolderWindows(env settingValues, problems *settingProblems) roleresolution.Windows {
+func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
 	lookup := env.lookup
 	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
 	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
@@ -192,7 +189,7 @@ func roleHolderWindows(env settingValues, problems *settingProblems) roleresolut
 		})
 	}
 	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
-	return roleresolution.Windows{Live: live, Horizon: horizon}
+	return roles.Windows{Live: live, Horizon: horizon}
 }
 
 var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}

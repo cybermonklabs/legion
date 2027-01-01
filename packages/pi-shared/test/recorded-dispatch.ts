@@ -28,7 +28,6 @@ export class RecordedDispatch {
   refusesTakes: { readonly status: 401 | 503; readonly code: string } | undefined;
   readonly refusedReplies: { readonly code: string; readonly body: Reply }[] = [];
   readsWaitFor: Promise<void> | undefined;
-  repliesWaitFor: Promise<void> | undefined;
   oncePerMessage: boolean;
   refusesWithdrawn: boolean;
   readonly #attempts: Map<string, StoredAttempt>;
@@ -242,8 +241,7 @@ export class RecordedDispatch {
         this.refusedReplies.push({ code, body });
         return Response.json({ code, error: "the reply is refused" }, { status, headers });
       }
-      const reply = (): Response => this.#reply(url.pathname, id, body, key, headers);
-      return this.repliesWaitFor?.then(reply) ?? reply();
+      return this.#reply(url.pathname, id, body, key, headers);
     }
     if (path[2] === undefined) return this.#read(id, headers);
     return Response.json({ code: "NOT_FOUND", error: "no message" }, { status: 404, headers });

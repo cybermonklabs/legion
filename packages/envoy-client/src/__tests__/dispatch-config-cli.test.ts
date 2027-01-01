@@ -49,6 +49,7 @@ beforeEach(() => {
         return page([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
       if (path === "/api/v2/projects/CORE/architecture-sources") return page([]);
       if (path === "/api/v1/projects/CORE/spec-sources") return Response.json([]);
+      if (path === "/api/v2/settings/delivery") return Response.json(null);
       if (path === "/api/v2/settings/new-issue") return Response.json({ label: "", session: "" });
       if (path !== "/api/v2/projects/CORE/legion/daemon") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
@@ -251,6 +252,13 @@ describe("dispatch config through the CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  test("help explains that setting delivery replaces the whole record", async () => {
+    const result = await run("config", "--help");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Delivery JSON replaces the whole record");
+    expect(result.stdout).toContain("read the current value first");
+  });
+
   test("a project setting does not infer its project from LEGION_ISSUE", async () => {
     legionIssue = "CORE-10";
     const result = await run("config", "get", "legion-daemon");
@@ -263,9 +271,7 @@ describe("dispatch config through the CLI", () => {
     { args: ["set", "not-a-setting", "value", "--project", "CORE"] },
     { args: ["set", "legion-daemon", "https://daemon.internal.example"] },
     { args: ["set", "architecture-sources/owner/repo", " ", "--project", "CORE"] },
-    { args: ["set", "new-issue", "[]"] },
-    { args: ["get", "delivery"] },
-    { args: ["set", "delivery", "{}"] },
+    { args: ["set", "delivery", "[]"] },
     { args: ["unset", "default-assignee", "--project", "CORE"] },
   ])("refuses invalid config inputs before making a request: %j", async ({ args }) => {
     const result = await run("config", ...args);
@@ -285,9 +291,11 @@ describe("dispatch config through the CLI", () => {
       { setting: "architecture-sources", scope: "project" },
       { setting: "spec-sources", scope: "project" },
       { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
+      { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(result.stderr).toContain("--project KEY");
-    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+    expect(requests.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
+      "GET /api/v2/settings/delivery",
       "GET /api/v2/settings/new-issue",
     ]);
   });
@@ -314,6 +322,7 @@ describe("dispatch config through the CLI", () => {
       { setting: "architecture-sources", scope: "project", value: [] },
       { setting: "spec-sources", scope: "project", value: [] },
       { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
+      { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(requests.filter((request) => request.path === "/api/v2/projects")).toHaveLength(2);
   });
@@ -346,7 +355,7 @@ describe("dispatch config through the CLI", () => {
         error?: string;
         value?: unknown;
       }[];
-      expect(rows).toHaveLength(8);
+      expect(rows).toHaveLength(9);
       for (const row of rows) {
         expect(["project", "deployment"]).toContain(row.scope);
         if (row.scope === "deployment" || args.length > 0) {

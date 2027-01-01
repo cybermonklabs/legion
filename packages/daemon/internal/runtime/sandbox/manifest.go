@@ -83,7 +83,7 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
-		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true, "CODEGRAPH_BUILD_LOCK": true,
+		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
@@ -543,9 +543,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && !claim.ByCommand(spec.Role) {
-		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
-			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
+	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
+			spec.Role, claim.RoleImplementer, spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}

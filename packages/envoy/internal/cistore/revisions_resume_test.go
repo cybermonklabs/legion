@@ -234,19 +234,14 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			silenceAt := start.Add(kvwatch.BackoffScanIdleTimeout)
 			timers.AwaitArmedAt(t, "the limit on the silence of the read that resumed", silenceAt)
 			before, attempt := timers.Arms(), attempts.Load()
-			unattached := func(at string, armsFrom, resets int) {
+			unattached := func(at string, armsFrom, resets int, probeAt, silentAt time.Time) {
 				t.Helper()
-				times := strconv.Itoa(resets) + " times"
-				if resets == 1 {
-					times = "once"
-				}
-				testwait.Until(t, "the read to begin the limit on its silence again "+times+", up to "+at, func() (int, bool) {
+				testwait.Until(t, "the read to begin the limit on its silence again "+strconv.Itoa(resets)+" times, up to "+at, func() (int, bool) {
 					got := timers.Arms() - armsFrom
 					return got, got >= resets
 				})
-				silentAt := timers.Now().Add(kvwatch.BackoffScanIdleTimeout)
 				timers.Advance(revisionsProbeEvery)
-				armed := timers.AwaitArmedAt(t, "the next probe of the read after "+at, timers.Now().Add(revisionsProbeEvery))
+				armed := timers.AwaitArmedAt(t, "the next probe of the read after "+at, probeAt)
 				if attempts.Load() != attempt {
 					t.Fatalf("the watch began again while the test counted the resets of the limit on its silence up to %s", at)
 				}
@@ -261,7 +256,7 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			t.Cleanup(fourth.Release)
 			again.Release()
 			testwait.Receive(t, "the delivery of the fourth record by the consumer made again to be held", fourth.Held())
-			unattached("the early end-of-scan marker", before, 3)
+			unattached("the early end-of-scan marker", before, 3, start.Add(2*revisionsProbeEvery), silenceAt)
 			changed := client.ConnectionChanged()
 			if row.purged {
 				js, err := conn.JetStream(testnats.MaxWait(t))
@@ -290,7 +285,7 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			} else {
 				armsBefore := timers.Arms()
 				third.Release()
-				unattached("the third record", armsBefore, 1)
+				unattached("the third record", armsBefore, 1, start.Add(3*revisionsProbeEvery), start.Add(revisionsProbeEvery+kvwatch.BackoffScanIdleTimeout))
 				fourth.Release()
 			}
 			var version string

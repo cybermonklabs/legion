@@ -25,6 +25,11 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 		worker.Token, worker.Project, worker.Tree, worker.Issue, worker.Role, worker.Generation, worker.Session, worker.SessionFile, worker.State); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.Pool().Exec(ctx, `alter table task_agent_launches
+		add column settled boolean not null default false,
+		add column sandbox_worktree text not null default ''`); err != nil {
+		t.Fatal(err)
+	}
 	start := func(task string, session bool) SavedTaskLaunch {
 		t.Helper()
 		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
@@ -35,15 +40,8 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
 			t.Fatal(err)
 		}
-		saved := SavedTaskLaunch{
-			TaskLaunch:      claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1},
-			TaskLaunchProof: claim.TaskLaunchProof{TeamRun: take.TeamRun},
-			Claim:           worker.Token,
-		}
-		if err := st.Pool().QueryRow(ctx, `insert into task_agent_launches
-			(issue, task_key, team_run, attempt, launch, claim_token)
-			values ($1, $2, $3, $4, 1, $5) returning binding_id::text`,
-			saved.Issue, saved.Task, saved.TeamRun, saved.Attempt, saved.Claim).Scan(&saved.BindingID); err != nil {
+		saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if session {

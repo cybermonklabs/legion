@@ -136,9 +136,7 @@ func (probeLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
 }
 
-func (probeLookup) mentionOutcomes(string) (mentionOutcomes, error) {
-	return mentionOutcomes{}, nil
-}
+func (probeLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
 
 func (probeLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
@@ -381,7 +379,6 @@ const (
 	worldPrevious    = "session-v"
 	worldProposer    = "session-o"
 	worldActing      = "session-i"
-	worldPoster      = "session-q"
 	worldRole        = "r"
 )
 
@@ -442,7 +439,7 @@ var declaredPayloads = map[string]any{
 	"architecture.sync_failed":                  model.ArchitectureSyncFailedEventPayload{},
 	"architecture.synced":                       model.ArchitectureSyncedEventPayload{},
 	"deploy.recorded":                           model.DeployRecordedEventPayload{},
-	"deploy.written":                            model.DeployWrittenEventPayload{},
+	"deploy.written":                            model.Deploy{},
 	"github_repository.invalidated":             wireevents.GitHubRepositoryInvalidatedEventPayload{},
 	"merge_bot.group_recorded":                  model.GroupRecordedPayload{},
 	"merge_window.stack_lending_changed":        model.StackLendingChangedPayload{},
@@ -491,9 +488,6 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 			{Kind: "session", ID: worldWriter},
 		} {
 			nodes = append(nodes, model.ChangedNode{Kind: "requirement", Text: "Writes keep their order.", Act: model.NodeActEdited, Author: author})
-		}
-		for _, moved := range []string{"ask", "comment"} {
-			nodes = append(nodes, model.ChangedNode{Kind: moved, Text: "Which order do writes keep?", Act: model.NodeActMoved, Author: model.Actor{Kind: "session", ID: worldPoster}})
 		}
 		return []namedPayload{
 			{"nodes a person changed", model.NodeChangedEventPayload{Nodes: nodes, ByPerson: true}},

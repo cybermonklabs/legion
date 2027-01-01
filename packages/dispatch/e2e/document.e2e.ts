@@ -1,7 +1,5 @@
 /** @stack real collaboration, uploads, marks, and the live connection dot */
 import {
-  createIssue,
-  createIssueArtifact,
   createProject,
   createProjectDocument,
   getArtifact,
@@ -253,25 +251,20 @@ test("a document's connection dot stays beside its version actions on a narrow s
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Ask blocks" });
-  const input = {
+  await createProjectDocument("CORE", {
     content: "# Ask blocks design\n\nThe ask is a node.\n",
     name: "ask-blocks-design.md",
-  };
-  await createProjectDocument("CORE", input);
-  await createIssueArtifact(issue.key, input);
+  });
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  const ofIssue = `/issues/${issue.key}/artifacts/ask-blocks-design-md`;
+  const path = "/projects/CORE/documents/ask-blocks-design-md";
   try {
-    await page.goto(ofIssue);
+    await page.goto(path);
     await expectDotBeside(page, "Name version");
     await page.setViewportSize({ height: 800, width: 320 });
     await expectDotBeside(page, "Name version");
-    await page.goto(`${ofIssue}?v=1`);
+    await page.goto(`${path}?version=1`);
     await expectDotBeside(page, "Diff vs current");
-    await page.goto("/projects/CORE/documents/ask-blocks-design-md");
-    await expectDotBeside(page, "More");
   } finally {
     await context.close();
   }

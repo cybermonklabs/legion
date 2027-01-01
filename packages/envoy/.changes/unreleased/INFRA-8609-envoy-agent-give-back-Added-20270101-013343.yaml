@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  On SIGTERM `envoy-agent` ends its agent's registration, which also frees the agent's role, and exits with status 0 only when Envoy has done that. A message to the agent or its role then makes Envoy ask for the agent to be woken. With `AGENT_ACP_RESUMED=1` the program takes its role again at once instead of after the agent's first turn. Nothing sends the signal yet.
-time: 2027-01-01T01:33:43Z
-custom:
-  Issue: INFRA-8609

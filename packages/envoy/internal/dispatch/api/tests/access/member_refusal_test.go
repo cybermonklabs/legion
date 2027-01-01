@@ -3,7 +3,6 @@
 package access_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTheMemberRefusalTellsAnAdministratorNothingOfHiddenProjects(t *testing.T) {
@@ -27,7 +25,6 @@ func TestTheMemberRefusalTellsAnAdministratorNothingOfHiddenProjects(t *testing.
 	f := testserver.AccessFixture{Handler: handler, Database: database, Deps: deps}
 	testserver.SeedMember(t, database, deps, apitest.AccessAdmin, "full", "")
 	testserver.SeedMember(t, database, deps, apitest.AccessOwner, "full", "")
-	storetest.TurnRowSecurityOn(t, database)
 	refusal := func() string {
 		t.Helper()
 		tx, err := database.Pool.Begin(t.Context())
@@ -40,8 +37,7 @@ func TestTheMemberRefusalTellsAnAdministratorNothingOfHiddenProjects(t *testing.
 		if !errors.As(err, &owns) {
 			t.Fatalf("make the owner restricted: %v, want the refusal of a member who owns projects", err)
 		}
-		mounted := context.WithValue(t.Context(), core.MountKey{}, &core.Mount{Version: core.ApiV2})
-		request := core.AdmitCaller(httptest.NewRequestWithContext(mounted, http.MethodPut, "/api/v2/members/"+apitest.AccessOwner, nil),
+		request := core.AdmitCaller(httptest.NewRequest(http.MethodPut, "/api/v2/members/"+apitest.AccessOwner, nil),
 			core.ResolvedCaller{Actor: model.BrowserActor(apitest.AccessAdmin), Human: true})
 		response := httptest.NewRecorder()
 		api.ServerWriteMemberOwnsForTest(served, response, request, owns)

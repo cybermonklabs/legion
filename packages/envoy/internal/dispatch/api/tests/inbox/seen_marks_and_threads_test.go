@@ -124,11 +124,7 @@ func (rig seenRig) issue(t *testing.T, project string) string {
 
 func (rig seenRig) document(t *testing.T, project string) string {
 	t.Helper()
-	name := "The " + seenWords[project] + " runbook"
-	if standing := apitest.ArtifactIDNamed(t, rig.handler, "/api/v1/projects/"+project+"/artifacts", name); standing != "" {
-		return standing
-	}
-	return testserver.CreateProjectDocument(t, rig.handler, project, name, "# Runbook\n\nStep one.\n").ID
+	return testserver.CreateProjectDocument(t, rig.handler, project, "The "+seenWords[project]+" runbook", "# Runbook\n\nStep one.\n").ID
 }
 
 func (rig seenRig) comments(t *testing.T, path, word string, thread map[string]any) string {

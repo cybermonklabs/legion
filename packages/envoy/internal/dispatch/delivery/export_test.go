@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -17,10 +16,6 @@ var (
 	MapRunConclusionPtr = mapRunConclusionPtr
 	MapJobConclusion    = mapJobConclusion
 )
-
-func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (bool, []partFailure) {
-	return in.routeWithinHold(ctx, ctx, settings, envelope)
-}
 
 // TestIntake is one intake of the merge window's repositories, for a test outside the package:
 // Route routes an envelope through it as a running intake routes each envelope delivered to it.

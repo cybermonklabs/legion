@@ -1348,10 +1348,9 @@ func TestAnUploadsVersionHoldsTheTokenOfTheDocumentItWrote(t *testing.T) {
 			service, artifactID := newResidentReadService(t, seed)
 			placeUploadAnchors(t, service, artifactID, test.anchors)
 			alice := model.Actor{Kind: "user", ID: "alice"}
-			base := liveDocumentToken(t, service, artifactID)
 			var written WrittenText
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
-				written, err = WriteDocumentText(ctx, service, artifactID, test.upload, alice, nil, false, base)
+				written, err = WriteDocumentText(ctx, service, artifactID, test.upload, alice, nil, false, nil)
 				return err
 			}); err != nil {
 				t.Fatalf("upload: %v", err)
@@ -1389,11 +1388,7 @@ func TestEachStoredVersionHoldsTheTokenOfItsDocument(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writeText := func(markdown string, created bool) func(ctx context.Context) error {
 		return func(ctx context.Context) error {
-			var base *model.EditPrecondition
-			if !created {
-				base = liveDocumentToken(t, service, artifactID)
-			}
-			_, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, created, base)
+			_, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, created, nil)
 			return err
 		}
 	}

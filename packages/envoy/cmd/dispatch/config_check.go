@@ -207,7 +207,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	app := collectAppCredentials(boot, env, &problems)
 	collectMergeBotNeeds(boot, app, env, &problems)
 	if !boot.NATSDisabled {
-		collectNATSSettings(env, cfg, boot, &problems)
+		collectNATSSettings(env, cfg, boot.NATSCredential, &problems)
 	}
 	return boot, cfg, problems.found
 }
@@ -323,7 +323,7 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 	return ""
 }
 
-func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, boot bootConfig, problems *settingProblems) {
+func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential natscred.Credential, problems *settingProblems) {
 	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
@@ -336,12 +336,14 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, boot bootCo
 		urls, _, why := natsurl.Check(cfg.Envoy.NatsURLs)
 		if why != "" {
 			problems.invalid("NATS_URLS", fmt.Errorf("%s", why))
-		} else if !allowRemote && namesRemoteNATS(urls) {
-			problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
+		} else if !allowRemote {
+			for _, server := range urls {
+				if !natsurl.LocalNATSURL(server) {
+					problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
+					break
+				}
+			}
 		}
-	}
-	if !allowRemote && namesRemoteNATS(boot.NativeNATSURLs) {
-		problems.add(config.NativeNATSURLsVariable, "conflict", natsurl.ErrRemoteNATS)
 	}
 	var credentials []string
 	services := 0
@@ -362,12 +364,8 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, boot bootCo
 	}
 	name := credentials[0]
 	if !problems.has(name) {
-		if _, _, err := boot.NATSCredential.Option(); err != nil {
+		if _, _, err := credential.Option(); err != nil {
 			problems.invalid(name, fmt.Errorf("unusable NATS credential"))
 		}
 	}
-}
-
-func namesRemoteNATS(urls []string) bool {
-	return slices.ContainsFunc(urls, func(server string) bool { return !natsurl.LocalNATSURL(server) })
 }

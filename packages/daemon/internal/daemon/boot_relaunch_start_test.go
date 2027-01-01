@@ -85,10 +85,7 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 				t.Fatalf("reserve the previous daemon's task launch of %s: %v", relaunched, err)
 			}
 			snapshot := *boards[unfinished].snapshot
-			binding, err := taskLaunchBinding(snapshot, taken, snapshot.Tasks[0], reserved, taskAgentKey(snapshot, taken))
-			if err != nil {
-				t.Fatal(err)
-			}
+			binding := taskLaunchBinding(snapshot, taken, snapshot.Tasks[0], reserved, taskAgentKey(snapshot, taken))
 			if _, err := confirmTaskLaunch(ctx, boards[unfinished], reserved.TaskLaunch, binding); err != nil {
 				t.Fatalf("confirm the previous daemon's task launch of %s in Dispatch: %v", relaunched, err)
 			}

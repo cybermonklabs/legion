@@ -1,12 +1,16 @@
 import { useLayoutEffect, useRef } from "react";
 
 import { changedAskOf, changeEndPress } from "../../features/inbox/answer-changes";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import { pressOfWrite, type WritePress } from "../focus-place";
-import type { KeepBegun, ListRow } from "./selection-place";
 
-export function useKeepStart<Row extends ListRow>(
-  keptRow: () => Row | undefined,
-  idOf: (row: Row) => string
+export interface KeepBegun {
+  readonly askId: string | undefined;
+  readonly press: WritePress;
+}
+
+export function useKeepStart(
+  keptRow: () => InboxListRow | undefined
 ): (id: string) => KeepBegun | undefined {
   const renders = useRef(0);
   renders.current += 1;
@@ -21,7 +25,7 @@ export function useKeepStart<Row extends ListRow>(
       else if (start.endedIn !== thisRender) record.current = null;
       return;
     }
-    const id = idOf(row);
+    const id = rowId(row);
     if (start !== null && start.endedIn === undefined && start.id === id) return;
     record.current = {
       id,

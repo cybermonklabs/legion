@@ -1378,7 +1378,6 @@ func main() {
 			}
 			delivery.checkCounters = checkCounters
 			delivery.rewrites = rewrites
-			delivery.sessions = sessions
 			delivery.registrationCallBudget = storeRequestWait()
 			delivery.interestRowHeld = interestRowHeld
 			delivery.consumerCounts = deliverySeries.consumers
@@ -1392,7 +1391,6 @@ func main() {
 				delivery.close()
 				return nil, err
 			}
-			delivery.followMarks()
 			relays.setLog(relayLog)
 			return relays, nil
 		})

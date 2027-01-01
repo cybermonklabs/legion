@@ -16,7 +16,7 @@ import (
 // recipients.Arms and recipients.Statement passes.
 var StaticRecipientsRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
-	MentionTaken:        func(row string) string { return row + ".state in " + model.DeliveryTakenStatesSQL },
+	MentionAbandoned:    model.MentionAbandonedSQL,
 	PersonWords:         model.PersonWordsSQL,
 	RoleRoutePattern:    model.RoleRoutePattern,
 	SessionRoutePattern: model.SessionRoutePattern,

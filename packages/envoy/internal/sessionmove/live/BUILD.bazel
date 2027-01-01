@@ -10,7 +10,6 @@ _KILLED_AND_PLACED = [
 ]
 
 _OTHER_MOVES = [
-    "TestNothingIsServedWhileAMoveIsOpen",
     "TestAMoveGoesBackThoughNobodyFinishesACreate",
     "TestAMoveEndsThoughTheAnswerToTheDeleteIsLost",
     "TestARestartThatHangsDuringAMoveMakesNoConsumer",

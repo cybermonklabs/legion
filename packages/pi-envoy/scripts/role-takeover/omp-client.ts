@@ -27,8 +27,7 @@ const cwd = ROLE_TAKEOVER_CWD ?? process.cwd();
 const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 
 let sessionID = "";
-const armed = Promise.withResolvers<() => void>();
-let heartbeatPass = armed.promise;
+let heartbeatPass: (() => void) | undefined;
 let heartbeatTimer: Timer | undefined;
 let ticking: Timer | undefined;
 
@@ -39,14 +38,15 @@ const runPlainInterval = plainTimers.setInterval;
 const stopPlainInterval = plainTimers.clearInterval;
 plainTimers.setInterval = (run: () => void, delayMs: number): Timer => {
   if (delayMs !== heartbeatMs) return runPlainInterval(run, delayMs);
-  armed.resolve(run);
-  heartbeatPass = Promise.resolve(run);
+  heartbeatPass = () => {
+    run();
+  };
   heartbeatTimer = runPlainInterval(() => undefined, delayMs);
   return heartbeatTimer;
 };
 plainTimers.clearInterval = (handle: Timer): void => {
   if (handle === heartbeatTimer) {
-    heartbeatPass = Promise.resolve(() => undefined);
+    heartbeatPass = undefined;
     heartbeatTimer = undefined;
   }
   stopPlainInterval(handle);
@@ -174,15 +174,15 @@ async function run(command: Command): Promise<Record<string, unknown>> {
       await handlerFor("session_shutdown")({}, context);
       return { session: sessionID };
     case "heartbeat": {
-      const pass = await heartbeatPass;
-      pass();
+      if (heartbeatPass === undefined) throw new Error("the extension armed no heartbeat yet");
+      heartbeatPass();
       return { session: sessionID };
     }
     case "heartbeats": {
+      if (heartbeatPass === undefined) throw new Error("the extension armed no heartbeat yet");
       if (ticking !== undefined) throw new Error("heartbeats are already ticking");
-      await armed.promise;
-      const beat = (): void => void heartbeatPass.then((pass) => pass());
-      ticking = setInterval(beat, command.everyMs ?? heartbeatMs);
+      const pass = heartbeatPass;
+      ticking = setInterval(() => pass(), command.everyMs ?? heartbeatMs);
       return { session: sessionID };
     }
     case "heartbeats-stop": {

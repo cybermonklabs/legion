@@ -22,7 +22,7 @@
       "type": "string"
     },
     "definition": {
-      "$ref": "#/components/schemas/AttemptPlanTaskWithTrees"
+      "$ref": "#/components/schemas/AttemptPlanTask"
     },
     "delivered": {
       "type": "boolean"

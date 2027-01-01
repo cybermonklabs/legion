@@ -370,10 +370,8 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
     await expect(summary).toBeFocused();
     await page.keyboard.type("way");
     await expect(summary).toHaveValue("Halfway typed");
-    for (const _letter of "Halfway typed") {
-      await page.keyboard.press("ControlOrMeta+z");
-      if (!(await summary.inputValue()).includes("typed")) break;
-    }
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await expect(summary).not.toHaveValue(/typed/);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);

@@ -1,11 +1,10 @@
-import { WITHHELD_EVENT_TYPE } from "@legion/contracts/dispatch-api-constants";
-import { type InfiniteData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, DispatchEvent, DisplayTree } from "../../api/types";
-import { LoadingLine } from "../../components/LoadingLine";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -21,7 +20,7 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
-import { pinnedEventQueries } from "../margin/useMarginItems";
+import { fetchPinnedEvents } from "../margin/useMarginItems";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
@@ -31,11 +30,9 @@ import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
+import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
-
-const PIN_WORDS = "min-w-0 flex-1 [overflow-wrap:anywhere]";
 
 export function IssuePins({
   dismissed,
@@ -60,24 +57,13 @@ export function IssuePins({
     log.data === undefined
       ? []
       : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
-  const fetchedEventPins = useQueries({
-    queries:
-      missingEventPins.length > 0
-        ? pinnedEventQueries(issueKey, eventPins).map((query) => ({ ...EVENT_FRESH, ...query }))
-        : [],
-    combine: (reads) => ({
-      events: reads.flatMap(({ data }) => data ?? []),
-      fetching: reads.some(({ isFetching }) => isFetching),
-    }),
+  const fetchedEventPins = useQuery({
+    ...EVENT_FRESH,
+    enabled: missingEventPins.length > 0,
+    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
+    queryKey: ["events", issueKey, "margin-pinned", eventPins],
   });
-  const readEvents = [...logEvents, ...fetchedEventPins.events];
-  const events = shownEvents(readEvents);
-  const withheld = new Set(
-    readEvents
-      .filter((one) => (one.type as string) === WITHHELD_EVENT_TYPE)
-      .map((one) => String(one.id))
-  );
-  const eventsReading = log.isFetching || fetchedEventPins.fetching;
+  const events = shownEvents([...logEvents, ...(fetchedEventPins.data ?? [])]);
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);
@@ -187,25 +173,10 @@ export function IssuePins({
             {drawnEventPins.map((eventId) => {
               const id = eventItemId({ id: Number(eventId) });
               const event = events.find((one) => String(one.id) === eventId);
-              const unread = withheld.has(eventId)
-                ? "withheld"
-                : eventsReading
-                  ? "loading"
-                  : undefined;
               return (
                 <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
-                  {event === undefined ? (
-                    unread === "withheld" ? (
-                      <span className={`${PIN_WORDS} ${pageQuietText}`} {...pageChrome}>
-                        {ANSWER_LINES.pin_event_withheld}
-                      </span>
-                    ) : unread === "loading" ? (
-                      <LoadingLine className={PIN_WORDS} tone="quiet" {...pageChrome}>
-                        {ANSWER_LINES.pin_event_loading}
-                      </LoadingLine>
-                    ) : null
-                  ) : (
-                    <span className={`${PIN_WORDS} ${pageMutedText}`}>
+                  {event === undefined ? null : (
+                    <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageMutedText}`}>
                       <span data-node-words="" {...authorText}>
                         <SentenceParts
                           parts={[{ actor: event.actor }, " ", ...eventDescription(event)]}
@@ -218,7 +189,7 @@ export function IssuePins({
                     </span>
                   )}
                   <Link
-                    className={`${event === undefined && unread === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
+                    className={`${event === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
                     to={buildIssuePath({ key: issueKey, kind: "activity" })}
                     {...pageChrome}
                   >

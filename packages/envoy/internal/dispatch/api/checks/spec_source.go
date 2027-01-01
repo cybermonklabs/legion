@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,7 +64,7 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := access.RequireProject(r.Context(), pool, key); err != nil {
+	if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -146,7 +145,7 @@ func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(sources) == 0 {
-		if err := access.RequireProject(r.Context(), pool, key); err != nil {
+		if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

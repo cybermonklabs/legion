@@ -91,9 +91,6 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 		"POST /api/v2/issues/{key}/nodes/{id}/findings": {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {releasesRefusals: true},
 		"PUT /api/v2/issues/{key}/nodes/{id}/state":     {releasesRefusals: true},
-		"GET /api/v2/issues":                            {answersAsOf: true},
-		"GET /api/v2/issues/{key}":                      {answersAsOf: true},
-		"GET /api/v2/projects/{key}/issues":             {answersAsOf: true},
 	} {
 		have, listed := got[name]
 		if !listed {

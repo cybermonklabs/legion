@@ -32,7 +32,6 @@ go_test(
     size = "small",
     srcs = [
         "conversation_test.go",
-        "giveback_test.go",
         "hub_test.go",
         "local_test.go",
         "mail_test.go",

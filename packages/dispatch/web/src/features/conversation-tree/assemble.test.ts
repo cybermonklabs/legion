@@ -33,9 +33,8 @@ const POST = rowIdOf("comment", IDS.post);
 
 beforeAll(warmMarkdownRenderer);
 
-const worded = (text: string): Pick<TreeRow, "chosen" | "chosenTrees" | "text" | "tree"> => ({
+const worded = (text: string): Pick<TreeRow, "chosen" | "text" | "tree"> => ({
   chosen: [],
-  chosenTrees: undefined,
   text,
   tree: displayTree(text),
 });
@@ -731,19 +730,16 @@ test("a row's first line is its first sentence in the first block of its words, 
     ["x".repeat(81), `${"x".repeat(79)}…`],
   ] as const) {
     expect(firstLineIn(tree, worded(text)), text).toBe(line);
-    expect(firstLineIn(tree, { ...worded(text), tree: undefined }), `${text}, no tree yet`).toBe(
+    expect(firstLineIn(tree, { chosen: [], text, tree: undefined }), `${text}, no tree yet`).toBe(
       line
     );
   }
   expect(firstLineIn(tree, worded("x".repeat(61)), 60)).toBe(`${"x".repeat(59)}…`);
   expect(firstLineIn(tree, worded(`${"x".repeat(58)}😀yy`), 60)).toBe(`${"x".repeat(58)}…`);
-  const chosen = ["**Write** order", "`Read` order"];
-  for (const chosenTrees of [undefined, chosen.flatMap((label) => displayTree(label) ?? [])]) {
-    expect(firstLineIn(tree, { ...worded(""), chosen, chosenTrees })).toBe(
-      "Write order, Read order"
-    );
-  }
-  expect(firstLineIn(tree, { ...worded("Typed just now. More."), tree: undefined })).toBe(
+  expect(firstLineIn(tree, { ...worded(""), chosen: ["Write order", "Read order"] })).toBe(
+    "Write order, Read order"
+  );
+  expect(firstLineIn(tree, { chosen: [], text: "Typed just now. More.", tree: undefined })).toBe(
     "Typed just now."
   );
 });

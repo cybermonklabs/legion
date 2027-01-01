@@ -104,9 +104,8 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	passes := func(recipient expiryRecipient) bool {
 		return m.expiry.floors[recipient.record.SessionID].floor >= c.next.Sequence
 	}
-	moved := func(recipient expiryRecipient) bool { return m.delivery.hasMoved(recipient.record.SessionID) }
 	reaches := func(recipient expiryRecipient) bool {
-		return !moved(recipient) && expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
+		return expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
 	}
 	var beaten []error
 	owe := func(owed []expiryRecipient) (bool, error) {
@@ -144,7 +143,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		for _, recipient := range window {
 			if passes(recipient) {
 				passed = append(passed, recipient)
-			} else if !moved(recipient) {
+			} else {
 				owed = append(owed, recipient)
 			}
 		}

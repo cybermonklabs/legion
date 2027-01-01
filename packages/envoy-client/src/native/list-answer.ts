@@ -10,25 +10,20 @@ import {
   isHostAsked,
   isRecoveryOpen,
   type ListCall,
-  type ListDebts,
   owe,
-  paysFresh,
   paysSignIn,
   signIn,
   type TakenList,
   tell,
   withoutTopics,
 } from "./follows";
-import { keepRights, settleWords } from "./lost-projects";
 import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./removals";
-import { namesAnswered, newLeftOut } from "./replaced-names";
 import { chain, ownFollow, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
 import { isOwnName } from "./session-names";
 import {
   isMarkedAfter,
   isOfKnownTopic,
   isSameBase,
-  type ListAt,
   listAt,
   listBase,
   listOnceSaved,
@@ -197,16 +192,15 @@ export function afterList(state: Follows, taken: TakenList, addsBack: boolean): 
   const { list } = taken;
   const told = stillTold(state, list, taken);
   const removals = newRemovals(told, list.taken_off);
-  const heard = differences(state, list, { told, removals, addsBack });
   const news = {
     answered: endedBy(state, removals),
-    ...heard,
-    ...listNews(state, { told, removals, ...heard }, list),
+    ...differences(state, list, { told, removals, addsBack }),
+    ...listNews(state, { told, removals }, list),
   };
   const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
   const known = holdOther(isOtherLog ? signIn(state, "start") : state, taken);
-  const next = tell(adopt(known, list, known.firstList), told, removals, list, taken);
+  const next = tell(adopt(known, list, false), told, removals, list, taken);
   return queueList(next, news, { gap: lossOf(state, taken), holds: isAddedBack ? "list" : "host" });
 }
 
@@ -271,32 +265,15 @@ function takeStored(
   const { list, added } = answer;
   const told = stillTold(state, list, call, call.add);
   const removals = newRemovals(told, list.taken_off);
-  const { own } = state.under;
-  const isFresh = paysFresh(state, call);
-  const { firstList } = state;
-  const isFirst =
-    firstList?.log_id !== list.log_id || (isFresh && list.list_seq > firstList.list_seq);
-  const first = isFirst ? listBase(listAt(list)) : firstList;
-  const adopted = tell(adopt(state, list, first), told, removals, list, call);
-  const settled = isFresh && own ? settleWords(state.projects, own.rights, now) : state.projects;
+  const adopted = tell(adopt(state, list, true), told, removals, list, call);
   const { changes, answered, made } = settle(state, call, answer, now, random);
-  const stored = { call, answer };
-  const heard = differences(state, list, { told, removals, stored });
-  const news = listNews(state, { told, removals, stored, ...heard }, list);
-  const { names, news: replaced } = namesAnswered(
-    adopted.names,
-    call,
-    answer.replaced,
-    now,
-    random
-  );
-  const next = queueList(
+  const news = listNews(state, { told, removals }, list);
+  return queueList(
     projectsBack(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts: debtsAfter(state, call),
-        projects: own ? keepRights(settled, own.rights, now) : settled,
+        debts: paysSignIn(state, call) ? {} : { start: state.debts.start },
         changes,
         saved: new Map(
           [...adopted.saved].filter(
@@ -309,49 +286,37 @@ function takeStored(
           ...withoutTopics(adopted.refusals, [...added, ...(answer.later?.topics ?? [])]),
           ...answer.refused.map((refusal) => [refusal.topic, refusal] as const),
         ]),
-        names,
         isNew: false,
       },
-      own,
+      state.under.own,
       now
     ),
     {
       answered: [...new Set([...answered, ...endedBy(state, removals)])],
       ...(made.length === 0 ? {} : { changes: made }),
       refused: newRefusals(state, call, answer, answered),
-      ...heard,
+      ...differences(state, list, { told, removals, stored: { call, answer } }),
       ...news,
-      ...(replaced.length === 0 ? {} : { replaced }),
       ...(answer.path_change_saved === undefined
         ? {}
         : { pathChangeSaved: answer.path_change_saved }),
     },
     { gap: lossOf(state, answer), holds: "host" }
   );
-  return names.isAllWanted && next.debts.start === undefined ? signIn(next, "start") : next;
 }
 
-function debtsAfter(state: Follows, call: ListCall): ListDebts {
-  const { start, fresh } = state.debts;
-  return {
-    ...(paysSignIn(state, call) ? {} : { start }),
-    ...(fresh === undefined || paysFresh(state, call) ? {} : { fresh }),
-  };
-}
-
-function adopt(state: Follows, list: SessionList, first: SessionListBase | undefined): Follows {
+function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   const { log_id } = list;
   const base = listBase(listAt(list));
   const { firstList, lostList, ...rest } = state;
-  const leftOut = newLeftOut(state.names, list);
+  const isFirst = isStored && firstList?.log_id !== log_id;
   return {
     ...rest,
-    ...(leftOut === undefined ? {} : { names: { ...state.names, leftOut } }),
     wordsOut: new Map(),
     askedLogs: new Set([...state.askedLogs].filter((log) => log !== log_id)),
     refusals: withoutTopics(state.refusals, list.topics),
     base,
-    ...(first === undefined ? {} : { firstList: first }),
+    ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
   };
 }
 
@@ -433,9 +398,7 @@ function differences(
   const now = new Set(list.topics);
   const known = comparable(state, list.came_by);
   const before = new Set(known);
-  const savedList = listOnceSaved(state);
-  const saved = new Set(savedList?.topics);
-  const untold = new Set(savedList?.at.untold);
+  const saved = new Set(listOnceSaved(state)?.topics);
   const own = new Set(
     stored?.call.changes.filter((word) => isLeft(state, word)).map(({ topic }) => topic)
   );
@@ -463,10 +426,10 @@ function differences(
   const come = [...now].filter(
     (topic) =>
       !told.has(topic) &&
+      !before.has(topic) &&
       (moved.has(topic)
-        ? !saved.has(topic) || untold.has(topic)
-        : !before.has(topic) &&
-          (known !== undefined || state.told.has(topic)) &&
+        ? !saved.has(topic)
+        : (known !== undefined || state.told.has(topic)) &&
           !own.has(topic) &&
           !asksTo(state, "follow", topic))
   );
@@ -483,45 +446,15 @@ function differences(
   };
 }
 
-interface Heard extends Pick<SessionNews, "takenOn"> {
-  readonly told: ToldRemovals;
-  readonly removals: readonly TakenOff[];
-  readonly stored?: { readonly call: ListCall; readonly answer: Stored };
-}
-
-function untoldTopics(
-  state: Follows,
-  { told, takenOn, stored }: Heard,
-  { topics, came_by }: SessionList
-): Pick<ListAt, "untold"> {
-  if (came_by === undefined || stored?.answer.path_change_saved !== undefined) return {};
-  const saved = listOnceSaved(state);
-  const heard = new Set([
-    ...told.keys(),
-    ...takenOn.map(({ topic }) => topic),
-    ...(stored?.call.add ?? []),
-  ]);
-  const untold = topics
-    .filter((topic) => saved?.at.untold?.includes(topic) || !saved?.topics.includes(topic))
-    .filter((topic) => !heard.has(topic) && !asksTo(state, "follow", topic))
-    .filter((topic) => !isOwnName(state.session, topic));
-  return untold.length === 0 ? {} : { untold };
-}
-
 function listNews(
   state: Follows,
-  heard: Heard,
+  { told, removals }: { readonly told: ToldRemovals; readonly removals: readonly TakenOff[] },
   list: SessionList
-): Pick<SessionNews, "list" | "leftOut"> {
+): Pick<SessionNews, "list"> {
   const { topics, leaves_out: leavesOut } = list;
-  const leftOut = newLeftOut(state.names, list);
-  const off = new Set([...heard.told.keys(), ...heard.removals.map(({ topic }) => topic)]);
-  const at = { ...listAt(list), ...untoldTopics(state, heard, list) };
-  const next = withTopics({ topics, leavesOut, at }, (topic) => !off.has(topic));
-  return {
-    ...(isSameList(listOnceSaved(state), next) ? {} : { list: next }),
-    ...(leftOut === undefined ? {} : { leftOut }),
-  };
+  const off = new Set([...told.keys(), ...removals.map(({ topic }) => topic)]);
+  const next = withTopics({ topics, leavesOut, at: listAt(list) }, (topic) => !off.has(topic));
+  return isSameList(listOnceSaved(state), next) ? {} : { list: next };
 }
 
 const isLeft = (state: Follows, { topic, id }: Pick<TopicChange, "topic" | "id">): boolean =>

@@ -20,7 +20,6 @@ import {
   type Reads,
   type SentRead,
 } from "./referenced-by-list-fixture";
-import { Asked } from "./referenced-by-model-asked-fixture";
 import type { Setup } from "./referenced-by-model-catalogue-fixture";
 
 const ROWS = 20;
@@ -118,7 +117,6 @@ export type ModelEvent =
   | { readonly kind: "edit" }
   | { readonly kind: "evict" }
   | { readonly kind: "mount" }
-  | { readonly kind: "move-last" }
   | { readonly kind: "open" }
   | { readonly kind: "press" }
   | { readonly kind: "remove-first" }
@@ -145,7 +143,6 @@ export function readName(read: Pick<SentRead, "kind" | "offset" | "seq">): strin
 const REFRESHES: readonly ModelEvent["kind"][] = [
   "add-first",
   "add-last",
-  "move-last",
   "remove-first",
   "refresh",
 ];
@@ -172,7 +169,6 @@ function editOf(row: number, edit: number): DispatchEvent {
 class Server {
   list: number[];
   skew = 0;
-  readonly addedAfter = new Map<number, number>();
   #next = 1000;
 
   constructor(rows: number) {
@@ -187,14 +183,9 @@ class Server {
     return this.list.length + this.skew;
   }
 
-  added(sent: number): number {
+  added(): number {
     this.#next += 1;
-    this.addedAfter.set(this.#next, sent);
     return this.#next;
-  }
-
-  listedSince(read: number): number[] {
-    return this.list.filter((row) => (this.addedAfter.get(row) ?? 0) < read);
   }
 }
 
@@ -228,7 +219,7 @@ function heldPages(client: QueryClient, form: Setup["form"]): HeldPages | undefi
 }
 
 function covers(pages: HeldPages | undefined, window: number): boolean {
-  return pages !== undefined && (pages.rows.length >= window || !pages.follows);
+  return pages !== undefined && (pages.seqs.length * ROWS >= window || !pages.follows);
 }
 
 export class ModelFailure extends Error {
@@ -272,42 +263,16 @@ interface Press {
 
 interface Again {
   readonly rowsBefore: number;
+  readonly seqBefore: number;
   readonly acted: number | undefined;
 }
 
 interface Failure {
   readonly seq: number;
   readonly restart: number;
-  readonly again: Again | undefined;
+  readonly again: boolean;
   readonly refresh: boolean;
-  readonly target: number | undefined;
-}
-
-class ReaderModel {
-  window = ROWS;
-  latestCount: { readonly seq: number; readonly value: number } | undefined;
-  readonly countAnswers = new Map<number, number>();
-  countFailed: number | undefined;
-  readonly latestPage = new Map<number, number>();
-  failure: Failure | undefined;
-  refreshWalk: number | undefined;
-  openedWalk: number | undefined;
-  neededWalk: number | undefined;
-  upTo: number | undefined;
-  readonly reach = new Map<number, number>();
-  refetch: { readonly seq: number; next: number; readonly extent: number } | undefined;
-  walkOffsets = new Set<number>();
-  press: Press | undefined;
-  again: Again | undefined;
-  end: End | undefined;
-  lifted = false;
-  owePage: number | undefined;
-  oweCount: number | undefined;
-  stale: number | undefined;
-  sinceClose = { answered: false, refreshed: false };
-  lastRefresh = 0;
-
-  constructor(readonly since = 0) {}
+  readonly target: number;
 }
 
 export class Model {
@@ -315,9 +280,29 @@ export class Model {
   readonly setup: Setup;
   readonly server: Server;
   checking = false;
-  readonly #asks = new Asked();
-  #reader = new ReaderModel();
+  #window = ROWS;
+  #latestCount: { readonly seq: number; readonly value: number } | undefined;
+  readonly #countAnswers = new Map<number, number>();
+  #countFailed: number | undefined;
+  readonly #latestPage = new Map<number, number>();
+  #failure: Failure | undefined;
+  #refreshWalk: number | undefined;
+  #joinedWalk: number | undefined;
+  #upTo: number | undefined;
+  #refetch: { readonly seq: number; next: number; readonly extent: number } | undefined;
+  #walkOffsets = new Set<number>();
+  #press: Press | undefined;
+  #again: Again | undefined;
+  #end: End | undefined;
+  #lifted = false;
+  #acted: number | undefined;
+  #owePage: number | undefined;
+  #oweCount: number | undefined;
+  #stale: number | undefined;
+  #sinceClose = { answered: false, refreshed: false };
+  #lastRefresh = 0;
   #edits = 0;
+  #reader = 0;
   #margins = 0;
 
   constructor(driver: Driver, setup: Setup, rows: number) {
@@ -327,7 +312,7 @@ export class Model {
   }
 
   get window(): number {
-    return this.#reader.window;
+    return this.#window;
   }
 
   snapshot(): Snapshot {
@@ -341,7 +326,7 @@ export class Model {
 
   answered(pages: HeldPages | undefined): number | undefined {
     const first = pages?.seqs[0];
-    const latest = this.#reader.latestCount;
+    const latest = this.#latestCount;
     if (latest === undefined) return undefined;
     return first === undefined || latest.seq > first ? latest.value : undefined;
   }
@@ -352,7 +337,7 @@ export class Model {
     if (observed.mounted && !observed.open) events.push({ kind: "open" });
     if (observed.open) events.push({ kind: "close" });
     events.push({ kind: observed.mounted ? "unmount" : "mount" });
-    const idle = this.#reader.press === undefined;
+    const idle = this.#press === undefined;
     if (observed.open && observed.more !== undefined && !observed.more.disabled && idle) {
       events.push({ kind: "press" });
     }
@@ -360,7 +345,7 @@ export class Model {
       events.push({ kind: "retry" });
     }
     events.push({ kind: "add-first" }, { kind: "add-last" });
-    if (this.server.list.length > 1) events.push({ kind: "remove-first" }, { kind: "move-last" });
+    if (this.server.list.length > 1) events.push({ kind: "remove-first" });
     events.push({ kind: "count-refresh" });
     if (pageReads(pending).length > 0 && pages?.rows[0] !== undefined) {
       events.push({ kind: "edit" });
@@ -401,19 +386,11 @@ export class Model {
         await this.driver.run(() => undefined);
         break;
       case "add-first":
-        this.server.list.unshift(this.server.added(before.sent.length));
+        this.server.list.unshift(this.server.added());
         await this.driver.run(refresh);
         break;
       case "add-last":
-        this.server.list.push(this.server.added(before.sent.length));
-        await this.driver.run(refresh);
-        break;
-      case "move-last":
-        this.server.list = [
-          this.server.added(before.sent.length),
-          ...this.server.list.slice(-1),
-          ...this.server.list.slice(0, -1),
-        ];
+        this.server.list.push(this.server.added());
         await this.driver.run(refresh);
         break;
       case "remove-first":
@@ -463,10 +440,7 @@ export class Model {
         break;
       }
     }
-    const after = this.snapshot();
-    const broken = this.#asks.after(event, before, after);
-    if (this.checking && broken !== undefined) fail(broken.check, broken.message);
-    this.#update(event, before, after);
+    this.#update(event, before, this.snapshot());
   }
 
   #update(event: ModelEvent, before: Snapshot, after: Snapshot): void {
@@ -475,105 +449,91 @@ export class Model {
     const fresh = after.sent.slice(before.sent.length);
     const settledRead =
       event.kind === "answer" || event.kind === "fail" ? this.#sentAt(after, event.seq) : undefined;
-    const refreshWalkBefore = this.#reader.refreshWalk;
-    const latestCountBefore = this.#reader.latestCount;
+    const refreshWalkBefore = this.#refreshWalk;
+    const latestCountBefore = this.#latestCount;
     const latestPageBefore =
       event.kind === "answer" && settledRead?.kind === "page"
-        ? (this.#reader.latestPage.get(settledRead.offset ?? 0) ?? 0)
+        ? (this.#latestPage.get(settledRead.offset ?? 0) ?? 0)
         : 0;
-    const pressBefore = this.#reader.press;
+    const pressBefore = this.#press;
     const replaced = event.kind === "edit";
-    if (event.kind === "sign-out") this.#reader = new ReaderModel(before.sent.length);
+    if (event.kind === "sign-out") this.#signedOut(before.sent.length);
 
     if (REFRESHES.includes(event.kind) || replaced) {
-      this.#reader.owePage = before.sent.length;
-      this.#reader.stale = before.sent.length;
-      this.#reader.lastRefresh = before.sent.length;
-      this.#reader.sinceClose.refreshed = true;
+      this.#owePage = before.sent.length;
+      this.#stale ??= before.sent.length;
+      this.#lastRefresh = before.sent.length;
+      this.#sinceClose.refreshed = true;
     }
     if (REFRESHES.includes(event.kind) || event.kind === "count-refresh") {
-      this.#reader.oweCount = before.sent.length;
-      this.#reader.sinceClose.refreshed = true;
+      this.#oweCount = before.sent.length;
+      this.#sinceClose.refreshed = true;
     }
     if (event.kind === "close" || event.kind === "unmount") {
-      this.#reader.sinceClose = { answered: false, refreshed: false };
-      this.#reader.upTo = undefined;
+      this.#sinceClose = { answered: false, refreshed: false };
+      this.#joinedWalk = undefined;
+      this.#upTo = undefined;
     }
-    if ((event.kind === "close" || event.kind === "unmount") && this.#reader.press !== undefined) {
-      this.#reader.press.gone = true;
+    if ((event.kind === "close" || event.kind === "unmount") && this.#press !== undefined) {
+      this.#press.gone = true;
     }
     if (event.kind === "mount") this.#margins += 1;
-    if (event.kind === "mount" && details) this.#reader.window = ROWS;
-    if (event.kind === "open" && !details) this.#reader.window = ROWS;
-    if (event.kind === "open" && this.#reader.failure?.target !== undefined) {
-      this.#reader.upTo = Math.max(this.#reader.window, this.#reader.failure.target);
-    }
+    if (event.kind === "mount" && details) this.#window = ROWS;
+    if (event.kind === "open" && !details) this.#window = ROWS;
     if ((event.kind === "press" || event.kind === "retry") && pressBefore === undefined) {
       const press = this.#pressOf(event.kind, before);
-      this.#reader.press = press;
+      this.#press = press;
       if (press.again) {
-        this.#reader.again = press.retry
-          ? this.#reader.failure?.again
-          : { acted: this.answered(before.pages), rowsBefore: press.rowsBefore };
+        if (!press.retry) this.#acted = this.answered(before.pages);
+        this.#again = {
+          acted: this.#acted,
+          rowsBefore: press.rowsBefore,
+          seqBefore: press.seqBefore,
+        };
       }
     }
 
     if (event.kind === "evict") {
-      this.#reader.refetch = undefined;
-      this.#reader.walkOffsets = new Set();
-      this.#reader.again = undefined;
-      if (this.#reader.failure?.refresh === true) this.#reader.failure = undefined;
-      else if (this.#reader.failure !== undefined)
-        this.#reader.failure = { ...this.#reader.failure, restart: 0 };
+      this.#refetch = undefined;
+      this.#walkOffsets = new Set();
+      this.#again = undefined;
+      if (this.#failure?.refresh === true) this.#failure = undefined;
+      else if (this.#failure !== undefined) this.#failure = { ...this.#failure, restart: 0 };
     }
     for (const read of pageReads(before.pending)) {
       if (this.#sentAt(after, read.seq).outcome !== "aborted") continue;
-      if (this.#reader.refetch !== undefined && read.seq >= this.#reader.refetch.seq)
-        this.#reader.refetch = undefined;
-      if (this.#reader.refreshWalk !== undefined && read.seq >= this.#reader.refreshWalk) {
-        this.#reader.refreshWalk = undefined;
-        this.#reader.neededWalk = undefined;
+      if (this.#refetch !== undefined && read.seq >= this.#refetch.seq) this.#refetch = undefined;
+      if (this.#refreshWalk !== undefined && read.seq >= this.#refreshWalk) {
+        this.#refreshWalk = undefined;
       }
-      this.#reader.walkOffsets = new Set();
-      if (this.#reader.press?.gone === true && !after.observed.open) {
-        this.#reader.press = undefined;
-        this.#reader.again = undefined;
-      }
+      this.#walkOffsets = new Set();
     }
 
     let countAnswer: { readonly seq: number; readonly value: number } | undefined;
-    if (settledRead !== undefined && settledRead.seq > this.#reader.since) {
+    if (settledRead !== undefined && settledRead.seq > this.#reader) {
       const read = settledRead;
-      this.#reader.sinceClose.answered ||= event.kind === "answer";
+      this.#sinceClose.answered ||= event.kind === "answer";
       if (read.kind === "count" && event.kind === "answer") {
         countAnswer = { seq: read.seq, value: this.server.count() };
-        this.#reader.countAnswers.set(read.seq, countAnswer.value);
-        if (this.#reader.latestCount === undefined || read.seq > this.#reader.latestCount.seq) {
-          this.#reader.latestCount = countAnswer;
+        this.#countAnswers.set(read.seq, countAnswer.value);
+        if (this.#latestCount === undefined || read.seq > this.#latestCount.seq) {
+          this.#latestCount = countAnswer;
         }
-        if (this.#reader.countFailed !== undefined && read.seq > this.#reader.countFailed) {
-          this.#reader.countFailed = undefined;
+        if (this.#countFailed !== undefined && read.seq > this.#countFailed) {
+          this.#countFailed = undefined;
         }
       }
       if (read.kind === "count" && event.kind === "fail") {
-        if ((this.#reader.latestCount?.seq ?? 0) < read.seq) {
-          this.#reader.countFailed = Math.max(this.#reader.countFailed ?? 0, read.seq);
+        if ((this.#latestCount?.seq ?? 0) < read.seq) {
+          this.#countFailed = Math.max(this.#countFailed ?? 0, read.seq);
         }
       }
-      if (
-        read.kind === "count" &&
-        this.#reader.end !== undefined &&
-        this.#reader.end.countSeq === read.seq
-      ) {
-        this.#reader.end.count =
-          event.kind === "answer" ? this.server.count() : this.#reader.end.acted;
+      if (read.kind === "count" && this.#end !== undefined && this.#end.countSeq === read.seq) {
+        this.#end.count = event.kind === "answer" ? this.server.count() : this.#end.acted;
       }
       if (read.kind === "page" && event.kind === "answer") {
         const offset = read.offset ?? 0;
-        this.#reader.latestPage.set(
-          offset,
-          Math.max(this.#reader.latestPage.get(offset) ?? 0, read.seq)
-        );
+        this.#latestPage.set(offset, Math.max(this.#latestPage.get(offset) ?? 0, read.seq));
       }
       if (read.kind === "page" && event.kind === "fail") {
         this.#pageFailed(read, before, after, refreshWalkBefore, pressBefore, check);
@@ -587,7 +547,7 @@ export class Model {
         before.pages.seqs.some((seq, index) => seq !== after.pages?.seqs[index]));
     if (committed && after.pages !== undefined) this.#took(after.pages, after.sent);
     this.#sends(event, before, after, fresh, check);
-    const held = this.#reader.end;
+    const held = this.#end;
     if (
       held?.count === "pending" &&
       typeof held.countSeq === "number" &&
@@ -598,6 +558,7 @@ export class Model {
     this.#liftOnCount();
 
     this.#resolvePress(event, before, after, committed, check);
+    if (this.#refreshWalk === undefined) this.#joinedWalk = undefined;
 
     if (!check) return;
     this.#checkState(event, before, after, latestCountBefore, latestPageBefore, countAnswer);
@@ -613,12 +574,9 @@ export class Model {
   ): void {
     const walk = refreshWalkBefore;
     const refreshRead = walk !== undefined && read.seq >= walk && before.pages !== undefined;
-    const pressOut = pressBefore !== undefined;
-    const openWaiting =
-      (walk !== undefined && walk === this.#reader.neededWalk) ||
-      (before.observed.open &&
-        !covers(before.pages, Math.max(this.#reader.window, this.#reader.upTo ?? 0)) &&
-        walk !== this.#reader.openedWalk);
+    const pressOut =
+      pressBefore !== undefined || (this.#joinedWalk !== undefined && read.seq >= this.#joinedWalk);
+    const openWaiting = before.observed.open && !covers(before.pages, this.#window);
     const silent = refreshRead && !pressOut && !openWaiting;
     if (check && silent && !sameList(before.observed.rows, after.observed.rows)) {
       fail(
@@ -626,81 +584,70 @@ export class Model {
         `a refresh's failed ${readName(read)} over held pages moved the rows drawn from [${before.observed.rows.join(",")}] to [${after.observed.rows.join(",")}]`
       );
     }
-    const inWalk = this.#reader.refetch !== undefined && read.seq >= this.#reader.refetch.seq;
-    const standing = this.#reader.failure?.refresh === false ? this.#reader.failure : undefined;
+    const inWalk = this.#refetch !== undefined && read.seq >= this.#refetch.seq;
+    const loud = this.#failure !== undefined && !this.#failure.refresh;
+    this.#upTo = undefined;
     const restart = refreshRead || inWalk || read.offset === 0 ? 0 : (read.offset ?? 0);
-    const kept =
-      standing?.target !== undefined
-        ? standing
-        : silent || before.pages === undefined
-          ? { again: undefined, target: undefined }
-          : {
-              again: this.#reader.again,
-              target: Math.max(
-                this.#reader.reach.get(read.seq) ?? 0,
-                before.observed.open ? this.#reader.window : 0,
-                this.#reader.upTo ?? 0,
-                pressBefore?.target ?? 0
-              ),
-            };
-    this.#reader.upTo = undefined;
-    this.#reader.failure = {
-      again: kept.again,
-      refresh: silent && standing === undefined,
+    this.#failure = {
+      again: this.#again !== undefined,
+      refresh: silent && !loud,
       restart,
       seq: read.seq,
-      target: kept.target,
+      target:
+        restart === 0
+          ? Math.max(
+              this.#window,
+              pressOut ? (pressBefore?.target ?? 0) : 0,
+              this.#failure?.target ?? 0
+            )
+          : restart + ROWS,
     };
-    this.#reader.refetch = undefined;
-    this.#reader.walkOffsets = new Set();
-    this.#reader.again = undefined;
-    if (this.#reader.refreshWalk === refreshWalkBefore) {
-      this.#reader.refreshWalk = undefined;
-      this.#reader.neededWalk = undefined;
-    }
+    this.#refetch = undefined;
+    this.#walkOffsets = new Set();
+    this.#again = undefined;
+    if (this.#refreshWalk === refreshWalkBefore) this.#refreshWalk = undefined;
   }
 
   #took(pages: HeldPages, sent: readonly SentRead[]): void {
     const newest = Math.max(...pages.seqs.map((seq) => seq ?? 0));
-    const failure = this.#reader.failure;
-    if (failure !== undefined && newest > failure.seq) this.#reader.failure = undefined;
-    if (this.#reader.upTo !== undefined && covers(pages, this.#reader.upTo))
-      this.#reader.upTo = undefined;
-    const first = pages.seqs[0] ?? 0;
-    if (this.#reader.refreshWalk !== undefined && first >= this.#reader.refreshWalk) {
-      this.#reader.refreshWalk = undefined;
-      this.#reader.neededWalk = undefined;
+    const failure = this.#failure;
+    if (failure !== undefined && newest > failure.seq) {
+      this.#failure = undefined;
+      this.#upTo = failure.target;
     }
-    if (this.#reader.refetch !== undefined && first >= this.#reader.refetch.seq)
-      this.#reader.refetch = undefined;
-    if (this.#reader.stale !== undefined && first > this.#reader.stale)
-      this.#reader.stale = undefined;
-    const end = this.#reader.end;
+    if (this.#upTo !== undefined && covers(pages, this.#upTo)) this.#upTo = undefined;
+    const first = pages.seqs[0] ?? 0;
+    if (this.#refreshWalk !== undefined && first >= this.#refreshWalk) {
+      this.#refreshWalk = undefined;
+    }
+    if (this.#refetch !== undefined && first >= this.#refetch.seq) this.#refetch = undefined;
+    if (this.#stale !== undefined && first > this.#stale) this.#stale = undefined;
+    const end = this.#end;
     if (
       end !== undefined &&
       first > end.first &&
       (pages.follows || !sameList(pages.rows, end.rows))
     ) {
-      this.#reader.end = undefined;
-      this.#reader.lifted = true;
+      this.#end = undefined;
+      this.#lifted = true;
     }
-    const again = this.#reader.again;
-    this.#reader.again = undefined;
+    const again = this.#again;
+    this.#again = undefined;
     if (
       again !== undefined &&
-      this.#reader.failure === undefined &&
+      this.#failure === undefined &&
       !pages.follows &&
       pages.rows.length <= again.rowsBefore
     ) {
       const counted = sent.find((read) => read.kind === "count" && read.seq > first);
-      this.#reader.lifted = false;
-      this.#reader.end = {
+      this.#lifted = false;
+      this.#end = {
         acted: again.acted,
         boundary: Math.max(newest, counted?.seq ?? 0),
         count:
           counted === undefined || counted.outcome === "pending"
             ? "pending"
-            : (this.#reader.countAnswers.get(counted.seq) ?? again.acted),
+            : (this.#countAnswers.get(counted.seq) ?? again.acted),
         countSeq: counted?.seq ?? "next",
         first,
         rows: pages.rows,
@@ -709,16 +656,12 @@ export class Model {
   }
 
   #liftOnCount(): void {
-    const end = this.#reader.end;
-    if (end === undefined || end.count === "pending") return;
-    if (end.count === undefined) {
-      this.#reader.end = undefined;
-      return;
-    }
-    for (const [seq, value] of this.#reader.countAnswers) {
+    const end = this.#end;
+    if (end === undefined || typeof end.count !== "number") return;
+    for (const [seq, value] of this.#countAnswers) {
       if (seq > end.first && seq !== end.countSeq && value !== end.count) {
-        this.#reader.end = undefined;
-        this.#reader.lifted = true;
+        this.#end = undefined;
+        this.#lifted = true;
         return;
       }
     }
@@ -731,7 +674,7 @@ export class Model {
     committed: boolean,
     check: boolean
   ): void {
-    const press = this.#reader.press;
+    const press = this.#press;
     if (press === undefined) return;
     const made = event.kind === "press" || event.kind === "retry";
     const pending = pageReads(after.pending).length > 0;
@@ -743,7 +686,8 @@ export class Model {
       (!press.again || press.joined || first > press.seqBefore) &&
       (!made || !this.#needsRead(press, before));
     const sentNone = made && pageReads(after.sent.slice(before.sent.length)).length === 0;
-    if (made && took && sentNone) {
+    if (made && took && sentNone && (press.joined || !pending)) {
+      if (press.joined && pending) this.#joinedWalk = this.#refreshWalk;
       this.#done(press, after, true, check);
       return;
     }
@@ -764,7 +708,7 @@ export class Model {
     }
     if (!pending) {
       if (press.gone) {
-        this.#reader.press = undefined;
+        this.#press = undefined;
         return;
       }
       if (check) {
@@ -781,7 +725,7 @@ export class Model {
   }
 
   #done(press: Press, after: Snapshot, answered: boolean, check: boolean): void {
-    this.#reader.press = undefined;
+    this.#press = undefined;
     if (press.gone) {
       if (
         answered &&
@@ -789,12 +733,37 @@ export class Model {
         after.observed.open &&
         press.margin === this.#margins
       ) {
-        this.#reader.window = Math.max(this.#reader.window, press.target);
+        this.#window = Math.max(this.#window, press.target);
       }
       return;
     }
-    if (answered) this.#reader.window = Math.max(this.#reader.window, press.target);
+    if (answered) this.#window = Math.max(this.#window, press.target);
     if (check) this.#checkPress(press, after);
+  }
+
+  #signedOut(reader: number): void {
+    this.#reader = reader;
+    this.#window = ROWS;
+    this.#latestCount = undefined;
+    this.#countAnswers.clear();
+    this.#countFailed = undefined;
+    this.#latestPage.clear();
+    this.#failure = undefined;
+    this.#refreshWalk = undefined;
+    this.#joinedWalk = undefined;
+    this.#upTo = undefined;
+    this.#refetch = undefined;
+    this.#walkOffsets = new Set();
+    this.#press = undefined;
+    this.#again = undefined;
+    this.#end = undefined;
+    this.#lifted = false;
+    this.#acted = undefined;
+    this.#owePage = undefined;
+    this.#oweCount = undefined;
+    this.#stale = undefined;
+    this.#sinceClose = { answered: false, refreshed: false };
+    this.#lastRefresh = 0;
   }
 
   #sentAt(snapshot: Snapshot, seq: number): SentRead {
@@ -808,54 +777,36 @@ export class Model {
     const answered = this.answered(before.pages);
     const again =
       kind === "retry"
-        ? this.#reader.failure?.again !== undefined
+        ? this.#failure?.again === true
         : this.setup.form === DETAILS &&
           before.pages !== undefined &&
           !before.pages.follows &&
           before.pages.rows.length === rows &&
-          ((answered !== undefined && answered > rows) || this.#mayMissARow(before.pages));
+          answered !== undefined &&
+          answered > rows;
     return {
       again,
       gone: false,
-      joined:
-        this.#reader.refreshWalk !== undefined ||
-        this.#reader.refetch !== undefined ||
-        (before.pages === undefined && pageReads(before.pending).length > 0),
+      joined: this.#refreshWalk !== undefined,
       margin: this.#margins,
       retry: kind === "retry",
       rowsBefore: rows,
       seqBefore: before.sent.length,
-      target:
-        kind === "retry"
-          ? (this.#reader.failure?.target ?? this.#reader.window)
-          : this.#reader.window + ROWS,
+      target: kind === "retry" ? (this.#failure?.target ?? this.#window) : this.#window + ROWS,
     };
   }
 
-  #reach({ observed }: Snapshot): number {
-    const press = this.#reader.press;
-    return Math.max(
-      observed.open ? Math.max(this.#reader.window, this.#reader.upTo ?? 0) : 0,
-      press !== undefined && (!press.gone || observed.open) ? press.target : 0
-    );
-  }
-
   #firstPageCalled(event: ModelEvent, before: Snapshot): boolean {
-    if (this.#reader.owePage !== undefined) return true;
+    if (this.#owePage !== undefined) return true;
     if (before.pages === undefined) return true;
     const opened = event.kind === "open";
     const pressed = event.kind === "press" || event.kind === "retry";
-    if (opened && (this.#reader.stale !== undefined || this.#reader.sinceClose.answered))
-      return true;
-    if (
-      (opened || pressed) &&
-      this.#reader.failure !== undefined &&
-      this.#reader.failure.restart === 0
-    ) {
+    if (opened && (this.#stale !== undefined || this.#sinceClose.answered)) return true;
+    if ((opened || pressed) && this.#failure !== undefined && this.#failure.restart === 0) {
       return true;
     }
-    if (pressed && this.#reader.press?.again === true) return true;
-    if (event.kind === "press" && this.#reader.failure?.refresh === true) return true;
+    if (pressed && this.#press?.again === true) return true;
+    if (event.kind === "press" && this.#failure?.refresh === true) return true;
     return false;
   }
 
@@ -869,14 +820,13 @@ export class Model {
     const pagesSent = pageReads(fresh);
     const countsSent = fresh.filter((read) => read.kind === "count");
     const calledFirst = this.#firstPageCalled(event, before);
-    const owedPage = this.#reader.owePage !== undefined;
-    const owed = owedPage || this.#reader.stale !== undefined;
+    const owedPage = this.#owePage !== undefined;
+    const owed = owedPage || this.#stale !== undefined;
     for (const read of countsSent) {
-      if (this.#reader.oweCount !== undefined && read.seq > this.#reader.oweCount)
-        this.#reader.oweCount = undefined;
-      if (this.#reader.end?.countSeq === "next") {
-        this.#reader.end.countSeq = read.seq;
-        this.#reader.end.boundary = Math.max(this.#reader.end.boundary, read.seq);
+      if (this.#oweCount !== undefined && read.seq > this.#oweCount) this.#oweCount = undefined;
+      if (this.#end?.countSeq === "next") {
+        this.#end.countSeq = read.seq;
+        this.#end.boundary = Math.max(this.#end.boundary, read.seq);
       }
     }
     for (const read of pagesSent) {
@@ -890,19 +840,9 @@ export class Model {
         }
         const held = after.pages ?? before.pages;
         const byRefresh =
-          this.#reader.owePage !== undefined ||
-          (event.kind === "open" && this.#reader.stale !== undefined);
-        this.#reader.refreshWalk = byRefresh && held !== undefined ? read.seq : undefined;
-        this.#reader.openedWalk =
-          this.#reader.refreshWalk !== undefined && event.kind === "open" ? read.seq : undefined;
-        this.#reader.neededWalk =
-          this.#reader.refreshWalk !== undefined &&
-          event.kind !== "open" &&
-          before.observed.open &&
-          !covers(held, Math.max(this.#reader.window, this.#reader.upTo ?? 0))
-            ? read.seq
-            : undefined;
-        this.#reader.refetch =
+          this.#owePage !== undefined || (event.kind === "open" && this.#stale !== undefined);
+        this.#refreshWalk = byRefresh && held !== undefined ? read.seq : undefined;
+        this.#refetch =
           held === undefined
             ? undefined
             : {
@@ -910,20 +850,15 @@ export class Model {
                 next: ROWS,
                 seq: read.seq,
               };
-        this.#reader.walkOffsets = new Set([0]);
-        this.#reader.reach.set(
-          read.seq,
-          this.#reader.openedWalk === read.seq ? 0 : this.#reach(after)
-        );
-        if (this.#reader.owePage !== undefined && read.seq > this.#reader.owePage)
-          this.#reader.owePage = undefined;
+        this.#walkOffsets = new Set([0]);
+        if (this.#owePage !== undefined && read.seq > this.#owePage) this.#owePage = undefined;
         continue;
       }
-      if (check && this.#reader.walkOffsets.has(offset)) {
+      if (check && this.#walkOffsets.has(offset)) {
         fail("I2", `offset ${offset} was read twice in one walk (${readName(read)})`);
       }
-      this.#reader.walkOffsets.add(offset);
-      const walk = this.#reader.refetch;
+      this.#walkOffsets.add(offset);
+      const walk = this.#refetch;
       if (walk !== undefined) {
         if (check && (offset !== walk.next || offset >= walk.extent)) {
           fail(
@@ -932,18 +867,21 @@ export class Model {
           );
         }
         walk.next = offset + ROWS;
-        this.#reader.reach.set(read.seq, this.#reader.reach.get(walk.seq) ?? 0);
         continue;
       }
-      const reach = this.#reach(after);
-      this.#reader.reach.set(read.seq, reach);
       if (!check) continue;
       const next = (after.pages?.seqs.length ?? 0) * ROWS;
       if (offset !== next) {
         fail("I2", `${readName(read)} is not the page after the ${next / ROWS} pages held`);
       }
-      if ((after.pages?.rows.length ?? 0) >= reach) {
-        fail("I2", `${readName(read)} reads past the window (it reads up to ${reach} rows)`);
+      const press = this.#press;
+      const bound = Math.max(
+        after.observed.open ? Math.max(this.#window, this.#upTo ?? 0) : 0,
+        press !== undefined && (!press.gone || after.observed.open) ? press.target : 0,
+        this.#failure === undefined ? 0 : this.#failure.restart + ROWS
+      );
+      if (offset >= bound) {
+        fail("I2", `${readName(read)} reads past the window (it reads up to ${bound} rows)`);
       }
     }
 
@@ -951,7 +889,7 @@ export class Model {
 
     if (event.kind === "open") this.#checkOpen(before, pagesSent, countsSent, owed);
 
-    const failure = this.#reader.failure;
+    const failure = this.#failure;
     if (event.kind === "retry" && failure !== undefined && before.pending.length === 0 && !owed) {
       const first = pagesSent[0];
       if (first !== undefined && first.offset !== failure.restart) {
@@ -967,7 +905,7 @@ export class Model {
       if (
         read.kind === "page" &&
         !owedPage &&
-        read.seq > this.#reader.lastRefresh &&
+        read.seq > this.#lastRefresh &&
         pagesSent.length > 0
       ) {
         fail(
@@ -977,11 +915,7 @@ export class Model {
       }
     }
 
-    if (
-      event.kind === "mount" &&
-      this.#reader.latestCount !== undefined &&
-      this.#reader.stale === undefined
-    ) {
+    if (event.kind === "mount" && this.#latestCount !== undefined && this.#stale === undefined) {
       if (pagesSent.length > 0) {
         fail("I13", `a remount sent page reads ${pagesSent.map(readName).join(", ")}`);
       }
@@ -1000,7 +934,7 @@ export class Model {
   ): void {
     const idle = before.pending.length === 0;
     if (!idle) return;
-    const failure = this.#reader.failure;
+    const failure = this.#failure;
     if (failure !== undefined) {
       const first = pagesSent[0];
       if (first === undefined) {
@@ -1014,21 +948,20 @@ export class Model {
       }
       return;
     }
-    if (!covers(before.pages, this.#reader.window)) {
+    if (!covers(before.pages, this.#window)) {
       if (pagesSent.length === 0) {
         fail("I9", "an open with the window not covered and nothing in flight sent no page read");
       }
       return;
     }
-    if (refreshOwed || this.#reader.sinceClose.answered || this.#reader.sinceClose.refreshed)
-      return;
+    if (this.#sinceClose.answered || this.#sinceClose.refreshed) return;
     if (pagesSent.length > 0) {
       fail(
         "I9",
         `an open with the window covered, nothing in flight, no failure and no new answer sent ${pagesSent.map(readName).join(", ")}`
       );
     }
-    const counts = this.#reader.countFailed === undefined ? 0 : 1;
+    const counts = this.#countFailed === undefined ? 0 : 1;
     if (countsSent.length !== counts) {
       fail(
         "I9",
@@ -1038,22 +971,16 @@ export class Model {
   }
 
   #silent(): boolean {
-    return this.#reader.failure?.refresh === true && this.setup.form === DETAILS;
-  }
-
-  #mayMissARow(pages: HeldPages): boolean {
-    return this.#silent() && pages.seqs.length > 1;
+    return this.#failure?.refresh === true && this.setup.form === DETAILS;
   }
 
   #checkPress(press: Press, after: Snapshot): void {
     const { observed, pages } = after;
     const drew = observed.rows.length > press.rowsBefore;
-    const failed =
-      this.#reader.failure !== undefined && !this.#silent() && observed.retry !== undefined;
-    const cleared =
-      press.retry && this.#reader.failure === undefined && observed.retry === undefined;
+    const failed = this.#failure !== undefined && !this.#silent() && observed.retry !== undefined;
+    const cleared = press.retry && this.#failure === undefined && observed.retry === undefined;
     const exhausted =
-      this.#reader.failure === undefined &&
+      this.#failure === undefined &&
       pages !== undefined &&
       !pages.follows &&
       pages.rows.length <= press.rowsBefore;
@@ -1077,58 +1004,42 @@ export class Model {
     const { observed, pages, pending } = after;
     const rows = observed.rows.length;
     const answered = this.answered(pages);
-    const failure = this.#reader.failure !== undefined;
+    const failure = this.#failure !== undefined;
     const loud = failure && !this.#silent();
-    const formed = this.#reader.end !== undefined;
-    const end = formed && this.#reader.failure?.restart !== 0;
-    const ended = end && pages !== undefined && rows >= pages.rows.length;
+    const end = this.#end !== undefined;
     const details = this.setup.form === DETAILS;
     const control = details ? "the margin" : "the header's control";
-    const pressing = this.#reader.press !== undefined && !this.#reader.press.gone;
+    const pressing = this.#press !== undefined && !this.#press.gone;
 
     if (this.driver.wholeReadTouched()) {
       fail("R8", "the whole read's query cache entry was written");
     }
 
     if (observed.open || (details && observed.mounted)) {
-      if (observed.window !== this.#reader.window) {
+      if (observed.window !== this.#window) {
         fail(
           "press",
-          `the window is ${observed.window} where the presses and Retries answered so far set it to ${this.#reader.window}`
+          `the window is ${observed.window} where the presses and Retries answered so far set it to ${this.#window}`
         );
       }
     }
 
     if (observed.open) {
-      const drawn = (pages?.rows ?? []).slice(0, this.#reader.window);
+      const drawn = (pages?.rows ?? []).slice(0, this.#window);
       if (!sameList(observed.rows, drawn)) {
         fail(
           "rows",
-          `the rows drawn are [${observed.rows.join(",")}], not the first ${drawn.length} held rows [${drawn.join(",")}] (window ${this.#reader.window})`
+          `the rows drawn are [${observed.rows.join(",")}], not the first ${drawn.length} held rows [${drawn.join(",")}] (window ${this.#window})`
         );
       }
     }
 
     if (observed.open && pending.length === 0 && !failure) {
-      const expected = this.server.list.slice(
-        0,
-        Math.min(this.#reader.window, this.server.list.length)
-      );
+      const expected = this.server.list.slice(0, Math.min(this.#window, this.server.list.length));
       if (!sameList(observed.rows, expected)) {
         fail(
           "I1",
-          `with nothing in flight and no failure the rows drawn are [${observed.rows.join(",")}], not the first ${expected.length} of the server's list [${expected.join(",")}] (window ${this.#reader.window})`
-        );
-      }
-    }
-
-    const first = pages?.seqs[0];
-    if (observed.open && first !== undefined && pageReads(pending).length === 0) {
-      const missing = this.server.listedSince(first).filter((row) => !observed.rows.includes(row));
-      if (missing.length > 0 && observed.more === undefined && observed.retry === undefined) {
-        fail(
-          "I14",
-          `with no page read out the list does not draw [${missing.join(",")}], listed since the first held page was sent, and offers neither Show more nor Retry`
+          `with nothing in flight and no failure the rows drawn are [${observed.rows.join(",")}], not the first ${expected.length} of the server's list [${expected.join(",")}] (window ${this.#window})`
         );
       }
     }
@@ -1150,7 +1061,7 @@ export class Model {
     }
 
     if (observed.open && loud && observed.retries === 1 && pages !== undefined) {
-      const place = this.#reader.failure?.refresh === true ? "line" : "footer";
+      const place = this.#failure?.refresh === true ? "line" : "footer";
       if (observed.failedAt !== place) {
         const where = (at: Observed["failedAt"]) =>
           at === "line" ? "above the rows" : at === "footer" ? "in Show more's place" : "nowhere";
@@ -1181,11 +1092,11 @@ export class Model {
       fail("header", `the header's Show more names ${observed.more.left}`);
     }
 
-    if (details && observed.open && pages !== undefined && !ended && !loud) {
+    if (details && observed.open && pages !== undefined && !end && !loud) {
       if (answered !== undefined && answered > rows) {
         if (observed.more?.left !== answered - rows) {
           fail(
-            (formed && !end) || this.#reader.lifted ? "I10" : "I4",
+            this.#lifted ? "I10" : "I4",
             `the answered count ${answered} less the ${rows} rows drawn is ${answered - rows}, and Show more ${observed.more === undefined ? "is not drawn" : `names ${observed.more.left ?? "no number"}`}`
           );
         }
@@ -1226,14 +1137,21 @@ export class Model {
       }
     }
 
-    const firstPage = this.#reader.latestPage.get(0) ?? 0;
+    const firstPage = this.#latestPage.get(0) ?? 0;
     if (firstPage > lastCountOf(after.sent)) {
       const waiting = pending.some((read) => read.kind === "count" && read.seq < firstPage);
       if (!waiting)
         fail("I8", `the answered first-page read #${firstPage} is followed by no count read`);
     }
 
-    if (details && observed.open && ended && observed.more !== undefined) {
+    if (
+      details &&
+      observed.open &&
+      end &&
+      pages !== undefined &&
+      rows >= pages.rows.length &&
+      observed.more !== undefined
+    ) {
       fail(
         "I10",
         `after the read again ended the control, Show more stands again (${observed.more.left ?? "no number"}) with ${rows} rows drawn and no later answer that differs`
@@ -1255,23 +1173,13 @@ export class Model {
       }
     }
 
-    if (details && observed.open && pages !== undefined && !ended && !loud) {
+    if (details && observed.open && pages !== undefined && !end && !loud) {
       const follows = pages.rows.length > rows || pages.follows;
-      const again = this.#mayMissARow(pages);
-      const above = answered !== undefined && answered > rows;
-      if (!follows && !again && !above && observed.more !== undefined) {
-        fail(
-          "I11",
-          `Show more stands with all ${rows} held rows drawn, no page after them, no count above them and no failed refresh over more than one page`
-        );
-      }
-      if ((follows || again) && !above) {
+      if (follows && (answered === undefined || answered <= rows)) {
         if (observed.more === undefined) {
           fail(
             "I11",
-            follows
-              ? `the held pages say a row follows the ${rows} rows drawn, and no Show more stands`
-              : `a failed refresh stands over the ${pages.seqs.length} pages held, and no Show more stands`
+            `the held pages say a row follows the ${rows} rows drawn, and no Show more stands`
           );
         }
         if (observed.more.left !== undefined) {
@@ -1287,9 +1195,8 @@ export class Model {
     }
 
     if (observed.open && pending.length === 0 && !failure) {
-      if (this.#reader.owePage !== undefined)
-        fail("I12", "a refresh's first-page read was never sent");
-      if (this.#reader.oweCount !== undefined) fail("I12", "a refresh's count read was never sent");
+      if (this.#owePage !== undefined) fail("I12", "a refresh's first-page read was never sent");
+      if (this.#oweCount !== undefined) fail("I12", "a refresh's count read was never sent");
     }
 
     if (event.kind === "answer") {
@@ -1315,81 +1222,62 @@ export class Model {
     };
     for (const seq of pages?.seqs ?? []) mark(seq);
     for (const read of pending) mark(read.seq);
-    const end = this.#reader.end;
-    const walk =
-      pageReads(pending).length > 0
-        ? pageReads(sent)
-            .filter((read) => read.offset === 0)
-            .at(-1)?.seq
-        : undefined;
-    const paired =
-      walk === undefined
-        ? undefined
-        : sent.find((read) => read.kind === "count" && read.seq > walk);
-    const from = Math.min(end?.first ?? sent.length, walk ?? sent.length);
-    const counts = [...this.#reader.countAnswers].filter(([seq]) => seq > from);
+    const end = this.#end;
     for (const value of [
-      this.#reader.latestCount?.seq,
-      this.#reader.countFailed,
-      this.#reader.failure?.seq,
-      this.#reader.refreshWalk,
-      this.#reader.openedWalk,
-      this.#reader.neededWalk,
-      this.#reader.refetch?.seq,
-      this.#reader.press?.seqBefore,
+      this.#latestCount?.seq,
+      this.#countFailed,
+      this.#failure?.seq,
+      this.#refreshWalk,
+      this.#joinedWalk,
+      this.#refetch?.seq,
+      this.#press?.seqBefore,
+      this.#again?.seqBefore,
       typeof end?.countSeq === "number" ? end.countSeq : undefined,
       end?.boundary,
       end?.first,
-      this.#reader.owePage,
-      this.#reader.oweCount,
-      this.#reader.stale,
-      this.#reader.lastRefresh,
-      this.#reader.since,
+      this.#owePage,
+      this.#oweCount,
+      this.#stale,
+      this.#lastRefresh,
+      this.#reader,
       lastCountOf(sent),
       sent.length,
-      ...this.#reader.latestPage.values(),
-      walk,
-      paired?.seq,
-      ...counts.map(([seq]) => seq),
+      ...this.#latestPage.values(),
+      ...[...this.#countAnswers.keys()].filter((seq) => end !== undefined && seq > end.first),
     ]) {
       mark(value);
     }
     const ordered = [...marks].sort((a, b) => a - b);
     const rank = (value: number | undefined) =>
       value === undefined ? null : ordered.indexOf(value);
-    const press = this.#reader.press;
+    const press = this.#press;
     return JSON.stringify([
       observed,
       pages === undefined ? null : [pages.rows, pages.follows, pages.seqs.map(rank)],
       pending.map((read) => [read.kind, read.offset ?? null, rank(read.seq)]),
       this.server.list,
-      [pages?.seqs[0], walk].map((read) =>
-        read === undefined ? null : this.server.list.length - this.server.listedSince(read).length
-      ),
       this.server.skew,
-      this.#reader.window,
-      this.#reader.latestCount === undefined
+      this.#window,
+      this.#latestCount === undefined
         ? null
-        : [this.#reader.latestCount.value, rank(this.#reader.latestCount.seq)],
-      rank(this.#reader.countFailed),
-      this.#reader.failure === undefined
+        : [this.#latestCount.value, rank(this.#latestCount.seq)],
+      rank(this.#countFailed),
+      this.#failure === undefined
         ? null
         : [
-            rank(this.#reader.failure.seq),
-            this.#reader.failure.again ?? null,
-            this.#reader.failure.refresh,
-            this.#reader.failure.restart,
-            this.#reader.failure.target ?? null,
+            rank(this.#failure.seq),
+            this.#failure.again,
+            this.#failure.refresh,
+            this.#failure.restart,
+            this.#failure.target,
           ],
-      rank(this.#reader.refreshWalk),
-      rank(this.#reader.openedWalk),
-      rank(this.#reader.neededWalk),
-      this.#reader.upTo ?? null,
-      pageReads(pending).map((read) => this.#reader.reach.get(read.seq) ?? null),
-      this.#reader.refetch === undefined
+      rank(this.#refreshWalk),
+      rank(this.#joinedWalk),
+      this.#upTo ?? null,
+      this.#refetch === undefined
         ? null
-        : [rank(this.#reader.refetch.seq), this.#reader.refetch.next, this.#reader.refetch.extent],
-      [...this.#reader.walkOffsets].sort((a, b) => a - b),
+        : [rank(this.#refetch.seq), this.#refetch.next, this.#refetch.extent],
+      [...this.#walkOffsets].sort((a, b) => a - b),
       press === undefined
         ? null
         : [
@@ -1411,24 +1299,20 @@ export class Model {
             typeof end.countSeq === "number" ? rank(end.countSeq) : (end.countSeq ?? null),
             rank(end.boundary),
             rank(end.first),
+            [...this.#countAnswers]
+              .filter(([seq]) => seq > end.first)
+              .map(([seq, value]) => [rank(seq), value]),
           ],
-      [rank(walk), rank(paired?.seq), paired?.outcome ?? null],
-      counts.map(([seq, value]) => [rank(seq), value]),
-      [
-        rank(this.#reader.owePage),
-        rank(this.#reader.oweCount),
-        rank(this.#reader.stale),
-        rank(this.#reader.lastRefresh),
-      ],
-      rank(this.#reader.since),
+      [rank(this.#owePage), rank(this.#oweCount), rank(this.#stale), rank(this.#lastRefresh)],
+      rank(this.#reader),
       [rank(lastCountOf(sent)), rank(sent.length)],
-      [...this.#reader.latestPage.entries()]
+      [...this.#latestPage.entries()]
         .sort(([a], [b]) => a - b)
         .map(([offset, seq]) => [offset, rank(seq)]),
-      this.#reader.sinceClose,
-      this.#reader.lifted,
-      this.#reader.again ?? null,
-      this.#asks.key(),
+      this.#sinceClose,
+      this.#lifted,
+      this.#acted ?? null,
+      this.#again === undefined ? null : [this.#again.rowsBefore, rank(this.#again.seqBefore)],
     ]);
   }
 }

@@ -194,9 +194,8 @@ func TestOwnerTaskUsesArchitectIdentityAndKeepsItsAlreadyConfirmedBinding(t *tes
 		want   string
 	}{{1, "owner"}, {2, "architect"}} {
 		saved := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Launch: tc.number}}
-		binding, err := taskLaunchBinding(snapshot, attempt, slot, saved, agent)
-		if err != nil || binding.AgentKey != tc.want {
-			t.Errorf("launch %d sends agent key %q (%v), want %q", tc.number, binding.AgentKey, err, tc.want)
+		if got := taskLaunchBinding(snapshot, attempt, slot, saved, agent).AgentKey; got != tc.want {
+			t.Errorf("launch %d sends agent key %q, want %q", tc.number, got, tc.want)
 		}
 	}
 }

@@ -30,13 +30,13 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 	if !slices.Equal(embedded, decoded) {
 		t.Fatalf("the embedded files are %q, and the decoders read %q", embedded, decoded)
 	}
-	for i, file := range fileDecoders {
+	for _, file := range fileDecoders {
 		t.Run(file.name, func(t *testing.T) {
 			raw, err := files.ReadFile(file.name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := file.decode(raw, decodedBefore(t, i)); err != nil {
+			if err := file.decode(raw, &reviewedData{}); err != nil {
 				t.Fatalf("the reviewed file does not decode: %v", err)
 			}
 			mutants := fieldMutants(t, raw)
@@ -44,7 +44,7 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 				t.Fatal("the file's first row holds no field to mutate")
 			}
 			for _, mutant := range mutants {
-				if err := file.decode(mutant.raw, decodedBefore(t, i)); err == nil {
+				if err := file.decode(mutant.raw, &reviewedData{}); err == nil {
 					t.Errorf("%s: decoded", mutant.name)
 				}
 			}
@@ -93,21 +93,6 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 			t.Error("no supported operation is topology's CI durable create")
 		}
 	})
-}
-
-func decodedBefore(t *testing.T, count int) *reviewedData {
-	t.Helper()
-	data := &reviewedData{}
-	for _, file := range fileDecoders[:count] {
-		raw, err := files.ReadFile(file.name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := file.decode(raw, data); err != nil {
-			t.Fatalf("%s does not decode: %v", file.name, err)
-		}
-	}
-	return data
 }
 
 type mutant struct {
@@ -507,7 +492,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindFanoutAnswer, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,
-		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut, natsgrant.KindSessionWatch,
+		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")
 	for _, step := range steps {

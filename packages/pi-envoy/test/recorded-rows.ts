@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
-import { STOP_WITHDREW } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
@@ -199,17 +198,9 @@ export async function bringTo(
   return { inbox, letGo: () => picture?.letGo() };
 }
 
-const replyPath = (id: string, post: boolean): string =>
-  post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`;
-
 export const toldNotKnown = (id = RECORDED_MESSAGE, post = false, attempt = 1) => ({
-  path: replyPath(id, post),
+  path: post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`,
   body: expect.objectContaining({ attempt, error: expect.stringContaining("not known") }),
-});
-
-export const toldWithdrawn = (post = false) => ({
-  path: replyPath(RECORDED_MESSAGE, post),
-  body: expect.objectContaining({ attempt: 1, error: STOP_WITHDREW }),
 });
 
 export async function leftOut(host: StoppedHost, post = false): Promise<void> {

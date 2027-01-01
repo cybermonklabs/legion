@@ -71,7 +71,7 @@ type Found int
 
 const (
 	// Unread is a read without an answer, a record that the leader lists and does not return, and one
-	// that this listener cannot read, since it is damaged or has a version on which it does not act.
+	// that does not decode.
 	Unread Found = iota
 	// NoStore says that the hub refused the right to read the records, or has no bucket for them.
 	NoStore

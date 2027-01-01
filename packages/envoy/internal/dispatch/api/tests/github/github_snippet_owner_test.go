@@ -52,7 +52,7 @@ func processUnderRowSecurity(t *testing.T, rig *testserver.SnippetRig) (http.Han
 	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(served))) = snippetClock
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Pattern != "/api/v2/snippets" && !strings.HasSuffix(route.Pattern, "/repositories/{owner}/{repo}/snippet") {
+		if !strings.HasSuffix(route.Pattern, "/repositories/{owner}/{repo}/snippet") {
 			continue
 		}
 		handler := api.ServerRouteHandlerForTest(served, route)
@@ -98,10 +98,8 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 
 			read := func(process http.Handler, login, repository, ref string, shown bool) {
 				t.Helper()
-				ofRepository := apitest.SnippetTarget(repository, ref, "main.go", 10, 12)
-				for _, target := range []string{
-					ofRepository, strings.Replace(ofRepository, "/api/v2", "/api/v1", 1), apitest.SnippetsTarget(repository, ref, "main.go", 10, 12),
-				} {
+				for _, version := range []string{"/api/v2", "/api/v1"} {
+					target := strings.Replace(apitest.SnippetTarget(repository, ref, "main.go", 10, 12), "/api/v2", version, 1)
 					request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 					request.Header.Set("If-None-Match", "*")
 					response := httptest.NewRecorder()

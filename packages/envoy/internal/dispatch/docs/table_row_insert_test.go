@@ -256,27 +256,12 @@ func generatedCell(random *rand.Rand, depth int) string {
 
 var generatedDelimiters = []string{"---", ":--", ":-:", "--:"}
 
-// rowInsertTable is the table the generated inserts write into: a header row h1, h2, ... over
-// delimiters, then bodyRows rows whose cells name their row and column (r1c1, r1c2, ...).
-func rowInsertTable(delimiters []string, bodyRows int) []string {
-	header := make([]string, len(delimiters))
-	for column := range header {
-		header[column] = fmt.Sprintf("h%d", column+1)
-	}
-	table := []string{"| " + strings.Join(header, " | ") + " |", "| " + strings.Join(delimiters, " | ") + " |"}
-	for row := range bodyRows {
-		cells := make([]string, len(delimiters))
-		for column := range cells {
-			cells[column] = fmt.Sprintf("r%dc%d", row+1, column+1)
-		}
-		table = append(table, "| "+strings.Join(cells, " | ")+" |")
-	}
-	return table
-}
-
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
-	const insertsPerHost, storedPerHost = 1200, 1000
+	insertsPerHost, storedPerHost := 1200, 1000
+	if raceEnabled {
+		insertsPerHost, storedPerHost = 300, 250
+	}
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {
 		parsed, err := strconv.ParseUint(given, 10, 64)
@@ -290,17 +275,27 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	started := time.Now()
 	misread, refused, refusedOtherwise, storedAll, inserts := 0, 0, 0, 0, 0
 	for _, host := range rowInsertHosts {
+		bases := make(map[string]*pmdoc.Node)
 		stored := 0
 		for range insertsPerHost {
 			inserts++
 			width, bodyRows := 1+random.IntN(4), 1+random.IntN(3)
-			delimiters := make([]string, width)
+			header, delimiters := make([]string, width), make([]string, width)
 			aligned := random.IntN(width)
 			for column := range width {
+				header[column] = fmt.Sprintf("h%d", column+1)
 				delimiters[column] = generatedDelimiters[random.IntN(len(generatedDelimiters))]
 				if column == aligned {
 					delimiters[column] = generatedDelimiters[1+random.IntN(3)]
 				}
+			}
+			table := []string{"| " + strings.Join(header, " | ") + " |", "| " + strings.Join(delimiters, " | ") + " |"}
+			for row := range bodyRows {
+				cells := make([]string, width)
+				for column := range width {
+					cells[column] = fmt.Sprintf("r%dc%d", row+1, column+1)
+				}
+				table = append(table, "| "+strings.Join(cells, " | ")+" |")
 			}
 			cells := make([]string, 1+random.IntN(width))
 			for column := range cells {
@@ -317,10 +312,15 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 			} else {
 				op.After = quote
 			}
-			document := host.write(rowInsertTable(delimiters, bodyRows))
-			tree, err := parseInput(document)
-			if err != nil {
-				t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
+			document := host.write(table)
+			tree := bases[document]
+			if tree == nil {
+				var err error
+				tree, err = parseInput(document)
+				if err != nil {
+					t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
+				}
+				bases[document] = tree
 			}
 			out, err := applyAlone(tree, op)
 			var invalid *ErrInvalidOp

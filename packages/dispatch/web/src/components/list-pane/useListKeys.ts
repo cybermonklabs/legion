@@ -4,6 +4,7 @@ import { focusAnswerField } from "../../features/inbox/answer-place";
 import { outsideAskCard } from "../../features/inbox/ask-card";
 import { askCardActions, useAskCardKeys } from "../../features/inbox/ask-card-keys";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
+import { type InboxListRow, rowDocumentAddress } from "../../features/inbox/list-row";
 import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "../../features/inbox/option-digits";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "../../features/inbox/PaneDocument";
 import { PANE_READER_MOVE } from "../../features/inbox/pane-placement";
@@ -26,29 +27,21 @@ import {
 import { useAddressNavigate } from "../../lib/page-address";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
-import { rowPaneKeys } from "./row-pane-keys";
-import type { ListRow } from "./selection-place";
+import { ROW_OWNER_SELECTOR, rowPaneKeys } from "./row-pane-keys";
 import type { InboxMode } from "./useInboxLayout";
 import { focusedRow, rowAround } from "./useListFocus";
 
-export interface RowFacts {
-  readonly answers: boolean;
-  readonly copyOpens: boolean;
-  readonly options: number;
-  readonly replies: boolean;
-}
-
-export function useListKeys<Row extends ListRow>({
+export function useListKeys({
   BULK_PICKER_SELECTOR,
   bulkBarShown,
   composing,
-  documentAddress,
   done,
-  facts,
+  focusedOptionCount,
   focusInList,
   focusInPane,
   hand,
   handRow,
+  inbox,
   inHand,
   keymapScope,
   keysOnShownRow,
@@ -58,7 +51,6 @@ export function useListKeys<Row extends ListRow>({
   move,
   openFocused,
   openPhoneSearch,
-  ownPage,
   paneIsBehind,
   paneRef,
   paneReturn,
@@ -70,19 +62,19 @@ export function useListKeys<Row extends ListRow>({
   rowFocusPlace,
   rows,
   scroller,
-  searchAvailable,
   searchRef,
+  viewer,
 }: {
   BULK_PICKER_SELECTOR: string;
   bulkBarShown: boolean;
   composing: boolean;
-  documentAddress: (row: Row) => string | undefined;
   done: boolean;
-  facts: (row: Row) => RowFacts;
+  focusedOptionCount: () => number;
   focusInList: () => boolean;
   focusInPane: () => boolean;
   hand: () => HTMLElement | null;
-  handRow: () => Row | undefined;
+  handRow: () => InboxListRow | undefined;
+  inbox: { readonly isSuccess: boolean };
   inHand: (selector: string) => HTMLElement | null;
   keymapScope: KeymapScope;
   keysOnShownRow: boolean;
@@ -92,26 +84,20 @@ export function useListKeys<Row extends ListRow>({
   move: (delta: 1 | -1, event: Event, onFocus?: (id: string) => void, deferPane?: boolean) => void;
   openFocused: (target?: ReadingViewTarget, event?: Event) => void;
   openPhoneSearch: () => void;
-  ownPage: (() => string | undefined) | undefined;
   paneIsBehind: () => boolean;
   paneRef: RefObject<HTMLDivElement | null>;
   paneReturn: RefObject<string | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: PaneSelection<Row>;
+  paneSelection: PaneSelection;
   paneWayBack: () => (() => void) | null;
   phonePage: boolean;
   rowFocus: RefObject<HTMLElement | null>;
   rowFocusPlace: RefObject<number>;
   rows: () => HTMLElement[];
   scroller: RefObject<HTMLElement | null> | undefined;
-  searchAvailable: () => boolean;
   searchRef: RefObject<HTMLInputElement | null>;
+  viewer: string | undefined;
 }) {
-  const handFacts = (): RowFacts | undefined => {
-    const row = handRow();
-    return row === undefined ? undefined : facts(row);
-  };
-  const focusedOptionCount = (): number => handFacts()?.options ?? 0;
   /** Where the answer keys - Enter and 1-9 - act: the selected question's own card, not the
    *  whole column. The column of a question written as a decision block draws the whole live
    *  document, and `ProofDocument` hosts an answerable card for every open block of it
@@ -335,17 +321,14 @@ export function useListKeys<Row extends ListRow>({
         },
         when: () =>
           (!phonePage || !bulkBarShown) &&
-          (searchRef.current !== null || (phonePage && searchAvailable())) &&
+          (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
           mode !== "reading",
       },
     },
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
-    copyOpensRow: () => mode === "list" && handFacts()?.copyOpens === true,
-    documentAddress: () => {
-      const row = handRow();
-      return row === undefined ? undefined : documentAddress(row);
-    },
+    copyOpensRow: () => mode === "list" && handRow()?.kind === "ask",
+    documentAddress: () => rowDocumentAddress(handRow(), undefined),
     focusInList,
     focusedRow,
     hand,
@@ -353,16 +336,25 @@ export function useListKeys<Row extends ListRow>({
     navigate: (address) => navigate(address, { replace: false }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (event, target) => {
+      const row = handRow();
       if (target !== undefined) openFocused({ kind: target }, event);
-      else if (handFacts()?.answers === true) openFocused({ kind: "answer" }, event);
-      else openFocused(undefined, event);
+      else if (row?.kind === "ask" && row.ask.kind !== "approval") {
+        openFocused({ kind: "answer" }, event);
+      } else openFocused(undefined, event);
     },
     opensRow: () => mode === "list" && focusedRow() !== null,
-    ownPage,
+    ownPage: () => {
+      const owner = inHand(ROW_OWNER_SELECTOR);
+      const row = handRow();
+      if (owner === null) return row?.kind === "answered" ? row.answered.entries[0].ref : undefined;
+      return mode === "list" && row?.kind !== "ask" && owner instanceof HTMLAnchorElement
+        ? owner.href
+        : undefined;
+    },
     reply: {
       box: INBOX_REPLY_BOX,
       opensRow: mode === "list",
-      takes: () => handFacts()?.replies === true,
+      takes: () => handRow()?.kind === "thread",
     },
     scroller: paneScroller,
     searchLabel: "Search asks",
@@ -370,20 +362,5 @@ export function useListKeys<Row extends ListRow>({
     step: (delta, event, letter) =>
       move(delta, event, undefined, letter && mode === "columns" && !done),
   });
-  const openOption: KeyBinding = {
-    // The short row has no option controls until its reading view opens.
-    effect: "moves the reader",
-    id: "open-option",
-    keys: ASK_OPTION_KEYS,
-    label: `Pick an option of the ${keysOnShownRow ? "selected" : "focused"} ask`,
-    suppressRepeat: true,
-    run: (event) => {
-      const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
-      if (offered.some((key) => key === event.key)) {
-        openFocused({ key: event.key, kind: "option" }, event);
-      }
-    },
-    when: () => mode === "list" && focusedOptionCount() > 0,
-  };
-  return { backApplies, cardHand, cardScope, keys: { ...keys, openOption }, listKeys };
+  return { backApplies, cardHand, cardScope, keys, listKeys };
 }

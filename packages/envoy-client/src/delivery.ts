@@ -33,12 +33,10 @@ import {
   type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
-  parseRoleClaimKey,
   perSessionForm,
   publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
-  roleSubject,
   type SessionAnswerRelation,
   SubscriptionRemovedEventPayloadSchema as SubscriptionRemovedPayloadSchema,
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
@@ -1226,7 +1224,6 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
   readonly late?: boolean;
-  readonly namesRoleProject?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1541,14 +1538,13 @@ export type DispatchCardContext = {
   readonly toReader: boolean;
   readonly skipNothing: boolean;
   readonly late: boolean;
-  readonly namesRoleProject: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false, late = false, namesRoleProject = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
   const topic = subject ?? envelope.topic;
   return {
@@ -1558,7 +1554,6 @@ export function dispatchCardContext(
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
     late,
-    namesRoleProject,
   };
 }
 
@@ -1738,12 +1733,6 @@ export type InboundCardRecord = {
   readonly unrecognised?: string;
 };
 
-function roleAddress(claim: string, { namesRoleProject }: DispatchCardContext): string {
-  if (!namesRoleProject) return `${ROLE_TOPIC_PREFIX}${claim}`;
-  const { project, role } = parseRoleClaimKey(claim);
-  return roleSubject(project, role);
-}
-
 export function inboundCardRecord(
   envelope: InboundEnvelope,
   context: DispatchCardContext,
@@ -1795,7 +1784,7 @@ export function inboundCardRecord(
       : {
           reply_role: {
             tool: "envoy_publish",
-            args: { topic: roleAddress(role, context), message: "..." },
+            args: { topic: `notifications.role.${role}`, message: "..." },
           },
         }),
     ...(dispatch === undefined
@@ -1863,13 +1852,13 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  options: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
-  const reading = readInboundEnvelope(raw, subject, options);
+  const reading = readInboundEnvelope(raw, subject, { skipNothing });
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
   if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
-  const context = dispatchCardContext(envelope, sessionID, subject, options);
+  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

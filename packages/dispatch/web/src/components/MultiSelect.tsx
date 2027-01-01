@@ -146,7 +146,6 @@ interface SharedProps {
   readonly triggerTextClassName?: string;
   readonly triggerTitle?: string;
   readonly wholeWords?: boolean;
-  readonly wide?: boolean;
 }
 
 interface MultipleProps extends SharedProps {
@@ -215,7 +214,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     triggerTextClassName = "",
     triggerTitle,
     wholeWords,
-    wide = false,
   } = props;
   const single = props.mode === "single";
   const { menuKeys, optionShortcut, restoreFocusTo }: Partial<SingleProps> =
@@ -559,7 +557,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Enter" && activeRow !== undefined) {
       event.preventDefault();
-      if (event.repeat) return;
       if (activeRow === createValue) {
         create(activeRow);
       } else {
@@ -684,7 +681,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         {open ? (
           <PanelPopover
             anchorRef={anchorRef ?? triggerRef}
-            className={`${wide ? "max-h-[min(28rem,var(--available-height))] w-[min(26rem,var(--available-width))]" : "max-h-[min(18rem,var(--available-height))] w-[294px]"} ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : ON_PAGE.panel}`}
+            className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : ON_PAGE.panel}`}
             childrenAtOnce
             dialog={anchorRef !== undefined}
             focusOnOpen={focusOnOpen}

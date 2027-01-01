@@ -653,6 +653,7 @@ func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
+// body was read (RefuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key})
@@ -717,9 +718,9 @@ const UploadPreconditionRefusalText = "A stale token is 409 PRECONDITION_FAILED 
 
 const ArtifactUploadPreconditionText = "To replace a document, precondition {document} names the token " +
 	"GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), " +
-	"which Dispatch checks under the write lock; a replacement naming none is 400 PRECONDITION_REQUIRED and " +
-	"writes nothing. A repair of a document outside the Proof schema has no token to name and is counted " +
-	"(envoy_dispatch_document_repairs_total on /metrics). " +
+	"which Dispatch checks under the write lock; a replacement naming none is taken for now and counted " +
+	"(envoy_dispatch_document_replacements_unguarded_total on /metrics). A repair of a document outside the " +
+	"Proof schema has no token to name and is counted apart (envoy_dispatch_document_repairs_total). " +
 	FileReplacementText + " " + UploadPreconditionRefusalText
 
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +

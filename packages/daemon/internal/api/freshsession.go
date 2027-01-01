@@ -212,13 +212,9 @@ func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *s
 	case supervise.ProcessUnanswered:
 		s.refuseUnreadableProcess(w, r, token, op)
 	case supervise.ProcessRuns:
-		switch state := m.View().State; {
-		case state != supervise.StateWorking:
+		if state := m.View().State; state != supervise.StateWorking {
 			s.refuseNoLongerWorking(w, r, token, op, state)
-		case s.agentRun != nil && s.agentRun(token, m.Claim().Generation):
-			s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
-				"%s is in a turn, and %s. %s", token, op.cutsTheTurn, s.waysOutOfTheTurn(token)))
-		default:
+		} else {
 			s.refuseInATurn(w, r, token, op)
 		}
 	case supervise.ProcessReplacedByLaunch:

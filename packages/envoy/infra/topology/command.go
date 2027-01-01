@@ -62,7 +62,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     An unknown name exits 2. A grant that refuses the question refuses it like any other request.
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), each store's name, kind, byte and
+    more for Raft; an unbounded bucket adds nothing), each store's name, kind, owner, byte and
     message limits, age, copies, durables and subjects, and readers: for each stream the table does
     not declare and on which apply makes readers, its name and their durables.
   --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard.

@@ -3,7 +3,7 @@ import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
-import type { RegistrationAnswer } from "@legion/envoy-client/host/session-registry";
+import type { SubscribeResult } from "@legion/envoy-client/transport";
 import {
   ChildRefusedError,
   type ChildRefusal,
@@ -12,7 +12,7 @@ import {
 } from "./ended-subagent-mail";
 import type { FollowSaves } from "./follow-saves";
 
-export type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
+type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
 
 type SubagentDirectRender = RenderInboundResult & {
   readonly subagentIdentity?: HandledIdentity;
@@ -44,7 +44,7 @@ export interface SubagentTopicRelay {
     saves?: FollowSaves,
     askedAt?: number
   ): Promise<{
-    readonly answer: RegistrationAnswer;
+    readonly answer: SubscribeResult;
     readonly added: string[];
     readonly already: string[];
     readonly refused: ReadonlyMap<string, string>;

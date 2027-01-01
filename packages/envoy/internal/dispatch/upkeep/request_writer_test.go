@@ -43,13 +43,9 @@ func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
 }
 
 const (
-	hideTheIssueAlone = `alter table artifacts disable row level security; alter table artifact_versions disable row level security;`
-	hideTheState      = `alter table search_upkeep_state enable row level security;
-		drop policy if exists dispatch_row_security on search_upkeep_state; drop policy if exists dispatch_other_roles on search_upkeep_state;`
-	hideTheDocuments = `alter table artifacts enable row level security;
-		drop policy if exists dispatch_row_security on artifacts; drop policy if exists dispatch_other_roles on artifacts;`
-	hideTheVectors = `alter table embeddings enable row level security;
-		drop policy if exists dispatch_row_security on embeddings; drop policy if exists dispatch_other_roles on embeddings;`
+	hideTheState     = `alter table search_upkeep_state enable row level security;`
+	hideTheDocuments = `alter table artifacts enable row level security;`
+	hideTheVectors   = `alter table embeddings enable row level security;`
 )
 
 func enqueueWindow(text string) string {
@@ -102,7 +98,7 @@ func beginWrite(t *testing.T, writer context.Context, request *store.Pool, role,
 	must(t, err)
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(writer)) })
 	for _, statement := range []string{`set local role none`, prepare, `set local role ` + role} {
-		if _, err := storetest.ConnOf(tx).Exec(writer, statement); err != nil {
+		if _, err := tx.Exec(writer, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
@@ -173,8 +169,7 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 			control: []string{"+ count document_version items=1"},
 		},
 		{
-			name:  "a new version of the primary document of a hidden issue",
-			hides: hideTheIssueAlone,
+			name: "a new version of the primary document of a hidden issue",
 			write: `insert into artifact_versions (id, artifact_id, number, markdown) values
 				('e0000000-0000-4000-8000-000000000003', 'd0000000-0000-4000-8000-000000000002', 2, 'New text.')`,
 			want:    []string{"+ count document_version items=1", "+ issue_text issue HIDDEN-1 title=Hidden version=e0000000-0000-4000-8000-000000000003/2"},
@@ -182,14 +177,12 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 		},
 		{
 			name:    "the deletion of the versions of a hidden issue's document",
-			hides:   hideTheIssueAlone,
 			write:   `delete from artifact_versions where artifact_id = 'd0000000-0000-4000-8000-000000000002'`,
 			want:    []string{"+ count document_version items=-1", "+ issue_text issue HIDDEN-1 title=Hidden"},
 			control: []string{"+ count document_version items=-1", "+ issue_text issue HIDDEN-1"},
 		},
 		{
 			name:  "the move of a primary document to a hidden issue",
-			hides: hideTheIssueAlone,
 			write: `update artifacts set issue_key = 'HIDDEN-2', project_key = 'HIDDEN' where id = 'd0000000-0000-4000-8000-000000000001'`,
 			want: []string{"+ issue_text issue HIDDEN-2 title=Without a document version=e0000000-0000-4000-8000-000000000001/1",
 				"+ issue_text issue SEEN-1 title=Seen"},
@@ -240,7 +233,7 @@ func TestTheCountsStandForTheirSourceAfterARequestsWrites(t *testing.T) {
 		t.Run(rights.name, func(t *testing.T) {
 			t.Parallel()
 			f, w, request, writer := openRequestWriter(t)
-			for _, statement := range []string{hideTheIssueAlone, hideTheState, hideTheDocuments, hideTheVectors} {
+			for _, statement := range []string{hideTheState, hideTheDocuments, hideTheVectors} {
 				exec(t, f.Pool, statement)
 			}
 			if rights.change != nil {

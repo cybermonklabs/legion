@@ -101,8 +101,6 @@ func HasTaskImport(ctx context.Context, tx pgx.Tx, issue string) (imported bool,
 	return imported, err
 }
 
-const insertAttemptInputSQL = `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, $4)`
-
 func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflowImport, actor model.Actor, at time.Time) (TaskWorkflowImportReceipt, bool, error) {
 	answer := TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID}
 	body, err := json.Marshal(input)
@@ -255,7 +253,8 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 			if edge.Attempt == attempt.ID || attempts[edge.Attempt].ID == "" {
 				return answer, false, ErrTaskStale
 			}
-			if _, err := tx.Exec(ctx, insertAttemptInputSQL, w.Issue, attempt.ID, edge.Attempt, edge.Attests); err != nil {
+			if _, err := tx.Exec(ctx, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests)
+				values ($1, $2::uuid, $3::uuid, $4)`, w.Issue, attempt.ID, edge.Attempt, edge.Attests); err != nil {
 				return answer, false, err
 			}
 		}
@@ -609,7 +608,8 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 		return answer, false, err
 	}
 	for _, edge := range inputs {
-		if _, err := tx.Exec(ctx, insertAttemptInputSQL, w.Issue, a.ID, edge.Attempt, edge.Attests); err != nil {
+		if _, err := tx.Exec(ctx, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests)
+			values ($1, $2::uuid, $3::uuid, $4)`, w.Issue, a.ID, edge.Attempt, edge.Attests); err != nil {
 			return answer, false, err
 		}
 	}

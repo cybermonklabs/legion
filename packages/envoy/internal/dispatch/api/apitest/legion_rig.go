@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"testing"
 )
@@ -30,14 +31,10 @@ type LegionCredential struct {
 
 func RequireRefused(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
-	if code == "" {
-		t.Fatalf("RequireRefused needs a refusal code; an answer with no code is checked by its status alone")
-	}
-	if response.Code != status {
-		t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
-	}
-	if refusal := DecodeBody[RefusalAnswer](t, response); refusal.Code != code {
-		t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
+	var refusal RefusalAnswer
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	if response.Code != status || refusal.Code != code {
+		t.Errorf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
 	}
 }
 

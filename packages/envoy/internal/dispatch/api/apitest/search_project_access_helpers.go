@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var EveryProjectViewer = *model.ServerViewer
@@ -22,7 +21,18 @@ func WithoutViewer[T any](arguments []T) []T {
 
 func AccessWrite(t testing.TB, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
-	storetest.WriteAccess(t, database, what, write)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", what, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %s: %v", what, err)
+	}
 }
 
 func SeedConversationFileComment(t testing.TB, database *store.Store) string {

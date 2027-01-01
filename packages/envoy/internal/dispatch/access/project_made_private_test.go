@@ -2,7 +2,6 @@ package access
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -39,10 +38,9 @@ func TestTheMadePrivateTriggerIsTheBodyGoRenders(t *testing.T) {
 	if held, rendered := words(source), words(projectMadePrivateFunctionBody()); held != rendered {
 		t.Errorf("record_project_made_private's body differs from projectMadePrivateFunctionBody: a migration must replace the function\nheld:     %s\nrendered: %s", held, rendered)
 	}
-	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
-		t.Errorf("record_project_made_private runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
+	if len(settings) > 0 {
+		t.Errorf("record_project_made_private sets %v on each of its calls, want none", settings)
 	}
-
 	var deferrable, deferred bool
 	if err := database.Pool.QueryRow(ctx, `
 		select tgdeferrable, tginitdeferred from pg_trigger

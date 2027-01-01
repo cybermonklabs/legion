@@ -108,13 +108,13 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 func (s *laneScene) requireUnmarked(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readDelivery(t, s.database, event.ID)
+		row := readRefusedRow(t, s.database, event.ID)
 		if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it unmarked with nothing scheduled",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
 		}
-		if len(row.destinations) != 0 {
-			t.Fatalf("event %d records %v reached, want nothing", event.ID, row.destinations)
+		if _, _, reached := eventState(t, s.database, event.ID); len(reached) != 0 {
+			t.Fatalf("event %d records %v reached, want nothing", event.ID, reached)
 		}
 	}
 }

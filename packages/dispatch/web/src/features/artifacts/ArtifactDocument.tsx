@@ -54,9 +54,7 @@ function useSelectedItem(owner: MarginOwner, item: SelectedItem | undefined): Se
 export function ArtifactDocument({
   artifact,
   askId,
-  closeComparison,
   commentId,
-  factsInHeader,
   firstTextTiming,
   onEditorHandle,
   onFirstText,
@@ -72,9 +70,7 @@ export function ArtifactDocument({
 }: {
   artifact: Artifact;
   askId?: string;
-  closeComparison?: ProofDocumentProps["closeComparison"];
   commentId?: string;
-  factsInHeader?: boolean;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
@@ -158,8 +154,6 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
-        closeComparison={closeComparison}
-        factsInHeader={factsInHeader}
         firstTextTiming={firstTextTiming}
         onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}

@@ -156,15 +156,7 @@ const fieldAt = (value: string): FieldState => ({
   queued: null,
 });
 
-export interface IssueDraftsOptions {
-  readonly sendQueuedAfterFailure?: boolean;
-}
-
-export function useIssueDrafts(
-  issue: Issue,
-  updateIssue: IssueUpdateMutation,
-  options: IssueDraftsOptions = {}
-): IssueDrafts {
+export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): IssueDrafts {
   const states = useRef<Record<Field, FieldState>>({
     title: fieldAt(issue.title),
     route: fieldAt(issue.route ?? ""),
@@ -190,9 +182,8 @@ export function useIssueDrafts(
     drawAgain();
   }, []);
 
-  function drainPendingSubmits(held: readonly Field[] = []): void {
+  function drainPendingSubmits(): void {
     for (const field of fields) {
-      if (held.includes(field)) continue;
       const value = states.current[field].queued;
       if (value === null) continue;
       updateIssueGuard.guard(() => {
@@ -227,11 +218,11 @@ export function useIssueDrafts(
     }
   };
   const onIssueSettled = (error: unknown) => {
-    const ended = fields.filter((field) => states.current[field].out !== null);
     for (const field of fields) apply(field, { type: "settled", landed: error === null });
     updateIssueGuard.release();
-    if (error === null) drainPendingSubmits();
-    else if (options.sendQueuedAfterFailure === true) drainPendingSubmits(ended);
+    if (error === null) {
+      drainPendingSubmits();
+    }
   };
   const retry = () => {
     const { variables } = updateIssue;

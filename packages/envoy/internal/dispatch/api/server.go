@@ -401,7 +401,6 @@ func (s *server) background() Background {
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
-		SourceMap:                 s.routeHandler(platform.SourceMapRoute(s.Server)),
 		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.prepareOpenAPI,
@@ -488,9 +487,7 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (TimeAuth). A
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
-	TimeAuth func(http.HandlerFunc) http.HandlerFunc
-	// SourceMap answers the requests that platform.NamesSourceMap accepts, behind the gates of an API read.
-	SourceMap   http.HandlerFunc
+	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
 	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
@@ -690,12 +687,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.ApproveRefusal = requestkit.ApproveOnlyRefusalFor(routes)
 	s.ReadOnlyRefusal = readOnlyRefusalFor(routes)
 	s.PublisherRefusal = legionPublisherRefusalFor(routes)
-	checked := slices.Concat(routes, []core.ApiRoute{platform.SourceMapRoute(s.Server)})
-	if refused := apiusecases.CallerRuleRefusals(checked, core.SocketMounts); len(refused) > 0 {
+	if refused := apiusecases.CallerRuleRefusals(routes, core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
 	}
 	if set.Has(roles.API) {
-		s.mountRouteTable(mux, routes, checked)
+		s.mountRouteTable(mux, routes)
 	}
 	if set.Has(roles.Rooms) {
 		s.mountDocumentSocket(mux)
@@ -706,11 +702,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	return s
 }
 
-func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) {
-	if refused := s.startRefusals(checked); len(refused) > 0 {
+func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
+	if refused := s.startRefusals(routes); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
 	}
-	if refused := apiusecases.SightClassRefusals(checked); len(refused) > 0 {
+	if refused := apiusecases.SightClassRefusals(routes); len(refused) > 0 {
 		// A route that states no sight class is one nobody has read for what it answers a caller
 		// that does not see its rows, so the table is refused rather than mounted with such a
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
@@ -761,7 +757,6 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 		slices.Concat(requestkit.DefaultRefusals(registries.Api.Module, registries.Api.Defaults),
 			requestkit.DefaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
 	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", apiusecases.Of(s.Server).UndecidableWrites(routes))
-	refuse("api.Register: the route table holds an internal address that breaks its row: ", requestkit.InternalAddressFaults(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", requestkit.ControllerRuleFaults(routes))
 	refuse("api.Register: the route table has invalid read classes or caller-introspection marks: ", readClassRefusals(routes))
 	refuse("api.Register: the route table holds a row with no request and response shape: ", requestkit.ShapelessRoutes(routes))

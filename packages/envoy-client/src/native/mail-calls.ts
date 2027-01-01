@@ -73,10 +73,7 @@ export function sessionCallBody(
         ...call.request,
         request_id,
         ...("start" in call.request && call.request.start
-          ? {
-              ...(presence === undefined ? {} : { presence }),
-              ...(pathChange === undefined ? {} : { path_change: pathChange }),
-            }
+          ? { presence, ...(pathChange === undefined ? {} : { path_change: pathChange }) }
           : {}),
       });
     case "mail":

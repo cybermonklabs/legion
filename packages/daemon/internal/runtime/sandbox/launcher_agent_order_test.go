@@ -179,28 +179,20 @@ func TestAPodThatMountsProviderKeysTellsTheirDirectoryInTheOrder(t *testing.T) {
 	}
 }
 
-func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testing.T) {
+func TestAnOrderOfTheNewWayIsRefusedForEachRoleButTheImplementer(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for role, taken := range map[claim.Role]bool{
-		claim.RolePlanner: true, claim.RoleImplementer: true, claim.RoleTester: true, claim.RoleReviewer: true, claim.RoleMerger: true,
-		claim.RoleArchitect: false, "critic": false,
-	} {
-		token, err := claim.NewToken("legion", testTree, role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		spec := testSpec(t, token, role, testTree)
+	for _, spec := range []runtime.SpawnSpec{claudeWorkerSpec(t), rootSpec(t)} {
 		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
-		switch _, err := r.prepare(spec); {
-		case taken && err != nil:
-			t.Errorf("an order of the new way for the %s = %v, want none", role, err)
-		case !taken && (err == nil || !strings.Contains(err.Error(), "the "+string(role)+" ")):
-			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", role, err)
+		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the "+string(spec.Role)+" ") {
+			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", spec.Role, err)
 		}
+	}
+	if _, err := r.prepare(agentOrderSpec(t)); err != nil {
+		t.Errorf("an order of the new way for the implementer = %v, want none", err)
 	}
 }
 

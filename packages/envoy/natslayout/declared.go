@@ -193,8 +193,7 @@ func why(step Step, account string) string {
 	return whys[account]
 }
 
-// Declared is step's declaration with in: StepNone's is the empty layout and StepNative's the same one,
-// whatever in holds. An
+// Declared is step's declaration with in: StepNone's is the empty layout, whatever in holds. An
 // unknown step, an edge machine id whose inbox prefix is no one subject token, a malformed input
 // row and a layout its own check refuses (validate) are refused, naming what is wrong.
 func Declared(step Step, in Inputs) (Layout, error) {
@@ -204,8 +203,6 @@ func Declared(step Step, in Inputs) (Layout, error) {
 	case StepFirstHold, StepContainment:
 	default:
 		return Layout{}, fmt.Errorf("natslayout: %q is no layout step", step)
-	case StepNative:
-		return declareNative()
 	}
 	if err := checkInputs(in); err != nil {
 		return Layout{}, err
@@ -421,10 +418,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	if step == StepContainment {
+		stepDowns := slices.DeleteFunc(natsgrant.StepDown().Publish, func(call string) bool {
+			return holder(calledStream(call)) != JetStreamAccount
+		})
 		for _, account := range storeAccounts {
 			reads := natsgrant.JSRead().Publish
 			if account == JetStreamAccount {
-				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
+				reads = append(reads, stepDowns...)
 			}
 			for _, read := range reads {
 				b.service(account, ReaderAccount(account), read, readResponse)
@@ -582,7 +582,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
-		place(natsgrant.KindSessionWatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 	)
 	for _, kind := range []string{
@@ -740,8 +739,7 @@ func validate(l Layout) error {
 		}
 	}
 	declared := func(name string) bool { _, ok := accounts[name]; return ok }
-	native := func(account string) bool { return l.Step == StepNative && account == GlobalAccount }
-	if !declared(l.CalloutAccount) && !native(l.CalloutAccount) {
+	if !declared(l.CalloutAccount) {
 		return fmt.Errorf("natslayout: %s's callout account %q is no account it declares", l.Step, l.CalloutAccount)
 	}
 	placed := map[Occupant]bool{}
@@ -750,7 +748,7 @@ func validate(l Layout) error {
 			return fmt.Errorf("natslayout: %s places %s/%s twice", l.Step, p.Kind, p.User)
 		}
 		placed[p.Occupant] = true
-		if !declared(p.Account) && p.Account != SystemAccount && !native(p.Account) {
+		if !declared(p.Account) && p.Account != SystemAccount {
 			return fmt.Errorf("natslayout: %s places %s/%s in %s, an account it does not declare", l.Step, p.Kind, p.User, p.Account)
 		}
 	}

@@ -12,6 +12,7 @@ import {
 import { SESSION } from "../../test/native/session-judge/context";
 import type { SessionItem } from "../../test/native/session-judge/types";
 import { type OrderEvent, play } from "../../test/native/session-orders/events";
+import { tells } from "../../test/native/session-orders/host-side";
 import { startAt } from "../../test/native/session-orders/starts";
 import { World } from "../../test/native/session-orders/world";
 
@@ -83,7 +84,7 @@ test("a message that the host has taken is no standstill", () => {
   expect(b.judge.faults).toEqual([untold]);
 });
 
-test("mail stands still since its sign-in is owed, whether that hears `no_list` or `changed`", () => {
+test("a sign-in that hears `no_list` may stand still since the try before it, and one that hears `changed` may not", () => {
   const changed = { status: "changed", list: { ...list, list_seq: 2n } } as const;
   for (const answer of [{ status: "no_list", last_write: null } as const, changed]) {
     const b = new Bench();
@@ -96,7 +97,7 @@ test("mail stands still since its sign-in is owed, whether that hears `no_list` 
     b.answer(first, answer);
     b.now = NOW + 120_000;
     b.judge.silent(true, b.seen);
-    expect(b.judge.faults).not.toContain(untold);
+    expect(b.judge.faults.includes(untold)).toBe(answer === changed);
   }
 });
 
@@ -141,37 +142,36 @@ function asksForList(): Bench {
 test("mail that waits two minutes for the host's whole list is a standstill, and no sooner", () => {
   const soon = asksForList();
   soon.now += 119_999;
-  soon.judge.silent(true, soon.seen);
+  soon.judge.silent(true, soon.seen, true, true);
   expect(soon.judge.faults).toEqual([untold]);
   const due = asksForList();
   due.now += 120_000;
-  due.judge.silent(true, due.seen);
+  due.judge.silent(true, due.seen, true, true);
   due.judge.rests(due.seen);
   expect(due.judge.faults).toEqual([]);
 });
 
-test("mail that waits for its sign-in is told once after two minutes, also where a save then fails", () => {
-  const world = new World(startAt("a whole list beside an unsaved removal"));
-  const from = world.now;
-  const isSilent = (one: unknown) => (one as { kind?: string }).kind === "mail-silent";
-  const told: number[] = [];
-  const order: readonly OrderEvent[] = [
+test("mail that waits for a save counts as with the host for the five seconds after that save has failed, and no longer", () => {
+  const owed: readonly OrderEvent[] = [
     "time passes",
     "list is answered",
     "the rights shrink",
     "the old stay ends, and the session moves on its path",
     "time passes",
     "a connection stands",
-    "the host cannot save",
-    "time passes",
-    "time passes",
   ];
-  for (const event of order) {
-    world.outward = [];
-    expect([event, play(world, event)]).toEqual([event, true]);
-    told.push(...world.outward.filter(isSilent).map(() => world.now - from));
+  const before = new World(startAt("a whole list beside an unsaved removal"));
+  for (const event of owed) expect([event, play(before, event)]).toEqual([event, true]);
+  const since = before.now - 120_000;
+  for (const [left, faults] of [
+    [1, []],
+    [0, [untold]],
+  ] as const) {
+    const world = new World(before);
+    world.late = { ...world.late, save: undefined, againAt: world.now + left };
+    tells(world, { kind: "mail-silent", since }, false);
+    expect(world.judge.faults).toEqual([...faults]);
   }
-  expect([told, world.judge.faults]).toEqual([[120_000], []]);
 });
 
 test("the host has to hear that the mail waits two minutes for its whole list", () => {

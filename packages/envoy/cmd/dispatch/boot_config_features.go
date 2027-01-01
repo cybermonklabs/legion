@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,6 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -124,12 +124,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 }
 
 func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
-	var err error
-	if boot.RoleDelivery, err = envconf.RoleDelivery(env.lookup); err != nil {
-		problems.invalid(roleDeliverySetting, err)
+	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
+	switch boot.RoleDelivery {
+	case roleDeliveryListener:
 		return
-	}
-	if boot.RoleDelivery == roleDeliveryListener {
+	case roleDeliveryService:
+	default:
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s, %s or unset)", roleDeliverySetting, boot.RoleDelivery, roleDeliveryListener, roleDeliveryService))
 		return
 	}
 	if boot.NATSDisabled {

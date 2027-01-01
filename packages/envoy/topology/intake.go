@@ -31,6 +31,7 @@ const (
 )
 
 func Intake(copies int) [2]Store {
+	const owner = "Webhook intake"
 	const source = "The webhook intake storage contract (cmd/intake-receiver/README.md)"
 	durable := func(name, filter string, unacknowledged int) Consumer {
 		return Consumer{
@@ -39,7 +40,7 @@ func Intake(copies int) [2]Store {
 				DeliverPolicy: nats.DeliverAllPolicy, MaxDeliver: -1, AckWait: intakeAckWait,
 				MaxAckPending: unacknowledged, Replicas: copies,
 			},
-			Source: source,
+			Owner: owner, Source: source,
 		}
 	}
 	return [2]Store{
@@ -53,11 +54,11 @@ func Intake(copies int) [2]Store {
 				durable(IntakeGitHubDurable, IntakeGitHubSubjects, intakeGitHubUnacknowledged),
 				durable(IntakeSlackDurable, IntakeSlackSubjects, intakeSlackUnacknowledged),
 			},
-			Source: source, Global: StandsInGlobal,
+			Owner: owner, Source: source, Global: StandsInGlobal,
 		},
 		{
 			Object: &nats.ObjectStoreConfig{Bucket: IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: IntakeBodiesBytes},
-			Source: source, Global: StandsInGlobal,
+			Owner:  owner, Source: source, Global: StandsInGlobal,
 		},
 	}
 }

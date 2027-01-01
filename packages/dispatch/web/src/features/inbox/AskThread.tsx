@@ -9,11 +9,6 @@ import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../.
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import {
-  askSendReadKey,
-  useInboxAskForm,
-  useInboxSendHold,
-} from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -81,6 +76,7 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,

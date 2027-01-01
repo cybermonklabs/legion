@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -130,16 +129,15 @@ type userStateStale struct {
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
 func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, error) {
-	var value model.UserIssueState
-	var event model.Event
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		value, event, err = s.writeUserIssueStateIn(ctx, tx, actor, key, input)
-		return err
-	})
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.UserIssueState{}, err
 	}
 	defer tx.Rollback(ctx)
+	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input)
+	if err != nil {
+		return model.UserIssueState{}, err
+	}
 	if event, err = s.AppendEvent(ctx, tx, event); err != nil {
 		return model.UserIssueState{}, err
 	}
@@ -151,7 +149,8 @@ func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 }
 
 func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
-	project, err := issues.ProjectOf(ctx, tx, key)
+	var project string
+	err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !core.ProjectSeen(ctx)(project) {
 		return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
 	}

@@ -7,7 +7,6 @@ import {
   type HandledIdentity,
   namesOf,
 } from "@legion/envoy-client/host/identity";
-import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import { hostRecord, type RecordView } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
@@ -27,7 +26,7 @@ import { shownByEarlierBuild } from "../test/recorded-rows";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import type { RecordSlice } from "./host-records";
 import { CONSUMER_STATE_ENTRY, REPLAY_STATE_ENTRY } from "./missed-messages";
-import { createEntryRuntime, type EntryRuntime } from "./record-runtime";
+import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
@@ -57,7 +56,7 @@ function runtimeOver(
   journal: ConfirmedJournal,
   header: SessionHeader = null,
   paced: Paced = {}
-): EntryRuntime {
+): RecordRuntime {
   const { endsAfter, session, leaf, ...options } = paced;
   let parts = 0;
   const manager = {
@@ -68,7 +67,7 @@ function runtimeOver(
     getLeafId: leaf ?? (() => journal.rows.at(-1)?.id ?? null),
     getSessionId: session ?? (() => journal.sessionId),
   } as unknown as SessionContext["sessionManager"];
-  const runtime = createEntryRuntime({
+  const runtime = createRecordRuntime({
     host: {
       appendEntry: (customType, data) => {
         if (customType === HOST_RECORD_ENTRY && endsAfter !== undefined) {

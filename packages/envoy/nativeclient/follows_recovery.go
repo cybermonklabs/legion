@@ -101,8 +101,6 @@ type followMail struct {
 	slept      bool
 	answerGaps []string
 
-	ownWaitsUntil time.Time
-
 	isEnding, hasEnded, cannotRead, awaitsList bool
 }
 
@@ -163,7 +161,7 @@ func (f *follows) goes(now time.Time) bool {
 	case listGoesWhole, listOwesSignIn:
 		return true
 	case listRests:
-		return f.call.number != 0 || f.restate.is || f.reconcile.is || f.names.isDue || f.foreignRights() || len(f.savedTopics()) > 0 && !now.Before(f.savedPause.until) ||
+		return f.call.number != 0 || f.restate.is || f.reconcile.is || f.foreignRights() || len(f.savedTopics()) > 0 && !now.Before(f.savedPause.until) ||
 			slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) && !f.isHeld(c) })
 	}
 	return false
@@ -262,7 +260,7 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSe
 		f.rights = followRights{context: context}
 	}
 	f.takes(r.List)
-	n.list, n.isAdopted, n.leavesOut = &has, true, f.names.leavesOut(r.List)
+	n.list, n.isAdopted = &has, true
 	f.hearsRemovals(&n, listNumber{r.List.LogID, r.List.ListSeq}, sent, off)
 	f.judges(&n, r)
 	if r.Gap != nil && !f.gapped[r.List.SessionListBase] {
@@ -398,7 +396,7 @@ func (f *follows) foreignRights() bool {
 }
 
 func (f *follows) owesNothing() bool {
-	return f.state() == listRests && len(f.savedTopics()) == 0 && !f.names.isDue &&
+	return f.state() == listRests && len(f.savedTopics()) == 0 &&
 		!slices.ContainsFunc(f.changes, func(c *followChange) bool { return len(f.standing(c.topic)) > 0 })
 }
 
@@ -447,9 +445,8 @@ func (f *follows) mail() followMail {
 		signedIn: f.online && !isHeld,
 		listDue:  f.signs.is && !state.isTheEnd(),
 		sign:     f.sign, first: f.first,
-		slept:         f.recovering != 0,
-		ownWaitsUntil: f.names.ownWaitsUntil(),
-		isEnding:      state.isTheEnd(), hasEnded: state == listEnds,
+		slept:    f.recovering != 0,
+		isEnding: state.isTheEnd(), hasEnded: state == listEnds,
 		cannotRead: state.isTheEnd() && isHeld && (state == listEnds || !slices.ContainsFunc(f.tries, f.maySignIn)),
 		awaitsList: state == listWaitsToEnd && f.isASignInOut(),
 	}

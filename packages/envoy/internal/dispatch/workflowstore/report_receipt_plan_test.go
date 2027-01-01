@@ -20,7 +20,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const migration = 20261231232218
-	db := storetest.OpenWithout(t, migration)
+	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, migration))
 	pool := db.Pool
 	const issue = "LEG-1"
 	const task = "default/default"
@@ -143,7 +143,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 		}
 	}
 	check("before migration", false)
-	if _, err := storetest.MigrateVersions(ctx, db, []int{migration}); err != nil {
+	if err := storetest.MigrateThrough(ctx, db, migration); err != nil {
 		t.Fatalf("migrate the populated event log: %v", err)
 	}
 	if _, err := db.BuildOwedIndexes(ctx, nil, nil); err != nil {

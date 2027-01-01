@@ -1,6 +1,6 @@
 import { type EnvoyPresence, isNativeSessionId } from "@legion/contracts/envoy-native";
 import type { SessionMailHost, SessionMailOptions } from "./host";
-import type { SignIn } from "./mail-connection";
+import type { SignedIn } from "./mail-connection";
 import { MailLinks, type MailLinksOptions } from "./mail-links";
 import type { NativeMailOptions, SessionMail } from "./mail-options";
 import { NativeMail } from "./native-mail";
@@ -9,13 +9,13 @@ export { type BrokerSignInOptions, brokerSignIn } from "./broker-sign-in";
 export type { NativeClock } from "./clock";
 export type * from "./host";
 export type { TakeOrder } from "./mail-agent-stream";
-export type { PathNeed, SignedIn, SignIn } from "./mail-connection";
+export type { SignedIn } from "./mail-connection";
 export type { Ended, RoleHolder, SessionMail } from "./mail-options";
 
 export interface SessionMailOpening {
   readonly session: string;
   readonly process: string;
-  readonly signIn: SignIn;
+  readonly signIn: (signal: AbortSignal) => Promise<SignedIn>;
   readonly presence: () => EnvoyPresence;
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
   readonly host: SessionMailHost;
@@ -26,7 +26,7 @@ export interface SessionMailOpening {
 
 export type RoleMail = Pick<SessionMail, "want" | "take" | "release" | "holder" | "close">;
 
-type Opening = Pick<MailLinksOptions, "signIn" | "need" | "presence"> &
+type Opening = Pick<MailLinksOptions, "signIn" | "presence"> &
   Pick<NativeMailOptions, "session" | "process" | "log" | "clock" | "random">;
 
 export function openRoleMail(
@@ -39,7 +39,7 @@ export function openRoleMail(
 }
 
 export function openSessionMail({ start, ...options }: SessionMailOpening): SessionMail {
-  const links = linksOf({ ...options, need: "session-mail" });
+  const links = linksOf(options);
   const mail = new NativeMail({
     ...options,
     sessionMail: start,
@@ -52,7 +52,7 @@ export function openSessionMail({ start, ...options }: SessionMailOpening): Sess
     change: (changes) => mail.change(changes),
     status: () => mail.status(),
     close: (withinMs) => mail.close(withinMs),
-    end: (withinMs, why) => mail.end(withinMs, why),
+    end: (withinMs) => mail.end(withinMs),
     sendFrame: links.sendFrame,
     onOrder: links.onOrder,
     ...rolesOf(mail),

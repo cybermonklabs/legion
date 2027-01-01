@@ -122,6 +122,7 @@
 ["TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRunner"]	3600
 ["TestNoStartingPointIsTakenWhileAnEarlierBuildIsInTheFleet"]	3600
 ["TestOnlyAGoodWholeReadClearsTheHolderOfTheOwedRead"]	3600
+["TestPhaseWorkKeysIgnoresTheLegionDaemonsOwnEvents"]	3600
 ["TestPruneReadsDropsTheReadsPastTheirRetention"]	3600
 ["TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart"]	3600
 ["TestRefusedForGoodKeepsClasses22And23"]	3600

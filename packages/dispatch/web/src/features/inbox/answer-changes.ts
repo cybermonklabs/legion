@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { inboxRowOf, rowId } from "./list-row";
+import { type InboxListRow, rowId } from "./list-row";
 
 const changing = new Map<string, Set<symbol>>();
 const listeners = new Set<() => void>();
@@ -25,25 +25,20 @@ export function answerChangeUnderWay(askId: string): boolean {
   return changing.has(askId);
 }
 
-export function changedAskOf(row: { readonly kind: string }): string | undefined {
-  const inbox = inboxRowOf(row);
-  if (inbox === undefined) return undefined;
-  if (inbox.kind === "answered") return inbox.answered.id;
-  if (inbox.kind === "ask") return inbox.ask.id;
-  return inbox.thread.kind === "ask" ? inbox.thread.thread_id : undefined;
+export function changedAskOf(row: InboxListRow): string | undefined {
+  if (row.kind === "answered") return row.answered.id;
+  if (row.kind === "ask") return row.ask.id;
+  return row.thread.kind === "ask" ? row.thread.thread_id : undefined;
 }
 
 export function askMovedTo(
-  rows: Iterable<{ readonly kind: string }>,
+  rows: Iterable<InboxListRow>,
   ask: string | undefined,
   from: string
 ): string | undefined {
   if (ask === undefined) return undefined;
   for (const row of rows) {
-    const inbox = inboxRowOf(row);
-    if (inbox !== undefined && rowId(inbox) !== from && changedAskOf(inbox) === ask) {
-      return rowId(inbox);
-    }
+    if (rowId(row) !== from && changedAskOf(row) === ask) return rowId(row);
   }
   return undefined;
 }

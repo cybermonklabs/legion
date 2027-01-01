@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +65,9 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		return answer, refusal
 	}
 	if request.Kind == agentwire.KindDecision {
-		approved, err := goingplan.ApprovedPlanWaits(ctx, a.S.Deps.Store.Pool, request.Run)
+		var approved bool
+		err := a.S.Deps.Store.Pool.QueryRow(ctx, `select coalesce((select state = 'approved'
+			from going_plans where run_id = $1::uuid order by plan desc limit 1), false)`, request.Run).Scan(&approved)
 		if err != nil {
 			return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}

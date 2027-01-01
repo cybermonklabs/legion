@@ -159,7 +159,7 @@ func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[
 							t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
 						}
 						held.Lock()
-						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer, one.when)
+						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
 						held.Unlock()
 					}
 				})
@@ -295,28 +295,26 @@ func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader
 func makePrivate(t *testing.T, rig *testserver.AsOfRig, project string) {
 	t.Helper()
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	apitest.AccessWrite(t, rig.Database, "make "+project+" private", func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
 			return err
 		}
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, project, model.ProjectPrivate, by)
 		return err
-	})
+	}); err != nil {
+		t.Fatalf("make %s private: %v", project, err)
+	}
 	apitest.SeedExec(t, rig.Database, "list a member beside the owner of the private project",
 		`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, $2, $3, $4)`,
 		project, access.PrincipalPerson, apitest.AsOfOtherPerson, by)
 }
 
-func answerWithoutItsReadTime(answer apitest.AsOfAnswer, when string) string {
+func answerWithoutItsReadTime(answer apitest.AsOfAnswer) string {
 	var body any
 	if err := json.Unmarshal(answer.Body, &body); err != nil {
 		return fmt.Sprintf("%d %s", answer.Status, answer.Body)
 	}
-	members := []string{"took_ms", "search_id", "as_of", "asks.*.age_seconds", "*.claim_liveness.takeable_at"}
-	if when == "now" {
-		members = append(members, "items.*.claim_liveness.takeable_at")
-	}
-	for _, member := range members {
+	for _, member := range []string{"took_ms", "search_id", "as_of", "asks.*.age_seconds", "*.claim_liveness.takeable_at"} {
 		apitest.DropMember(body, strings.Split(member, "."))
 	}
 	held, _ := json.Marshal(body)

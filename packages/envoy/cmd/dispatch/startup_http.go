@@ -181,7 +181,7 @@ func (state *startupState) prepareServer() {
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
-	if boot.Roles.Has(dispatchroles.API) && openAPIAtBoot(boot) {
+	if boot.Roles.Has(dispatchroles.API) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 			cancel()

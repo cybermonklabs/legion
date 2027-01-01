@@ -35,13 +35,6 @@ afterEach(async () => {
 
 type Answer = Readonly<Record<string, unknown>>;
 
-/** The rows of the conversation. Only the other frames, which tell a state, say where the transcript comes from. */
-const ROWS: ReadonlySet<unknown> = new Set<AgentStreamFrame["kind"]>([
-  "conversation-cleared",
-  "message",
-  "tool-result",
-]);
-
 interface Session {
   readonly id: string;
   readonly file: string;
@@ -173,10 +166,7 @@ async function startHost(
         }
         const frames: Answer[] = [];
         const stream = bus.subscribe(`agentstream.${id}.frames`, {
-          callback: (_error, message) => {
-            const frame = message.json<Answer>();
-            if (!ROWS.has(frame.kind)) frames.push(frame);
-          },
+          callback: (_error, message) => void frames.push(message.json<Answer>()),
         });
         const replay = await until("the session's replay", () => ask(id, { type: "replay" }));
         const history = await until("the session's history", () =>

@@ -38,7 +38,7 @@ async function seedPendingMachineLogin(): Promise<void> {
 }
 
 async function machineLoginReady(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Machine logins" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Enter machine login code" })).toBeVisible();
 }
 
 async function lookUp(page: Page, code: string): Promise<void> {
@@ -48,6 +48,7 @@ async function lookUp(page: Page, code: string): Promise<void> {
 
 async function settingsReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
 }
 
 const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>

@@ -160,7 +160,7 @@ func (s *Server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 	}
 	if credential := actor.Credential; credential != nil && credential.Session != "" {
 		if named := core.RequestSession(r); named != "" && named != credential.Session {
-			s.WriteHandlerError(w, r, core.AnotherSessionError())
+			RefuseAnotherSession(w, r)
 			return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 		}
 	}

@@ -1,12 +1,23 @@
 package apicode
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 // Set is a set of the codes this package declares. It holds a bit for each, by the order the
 // package declares them.
 type Set struct {
 	bits string
 }
+
+var ordinals = sync.OnceValue(func() map[Code]int {
+	ordinal := make(map[Code]int, len(all))
+	for i, code := range all {
+		ordinal[code] = i
+	}
+	return ordinal
+})
 
 // NewSet is the set of codes. It panics on a code this package does not declare, such as a
 // Relayed one.
@@ -18,24 +29,20 @@ func NewSet(codes ...Code) Set {
 func (s Set) With(codes ...Code) Set {
 	bits := []byte(s.bits)
 	for _, code := range codes {
-		if code.ordinal == 0 {
+		i, declared := ordinals()[code]
+		if !declared {
 			panic(fmt.Sprintf("apicode: a Set holds only declared codes, not %s", code))
 		}
-		at, bit := code.place()
-		if need := at + 1; need > len(bits) {
+		if need := i/8 + 1; need > len(bits) {
 			bits = append(bits, make([]byte, need-len(bits))...)
 		}
-		bits[at] |= bit
+		bits[i/8] |= 1 << (i % 8)
 	}
 	return Set{bits: string(bits)}
 }
 
 // Has reports whether s holds code.
 func (s Set) Has(code Code) bool {
-	at, bit := code.place()
-	return at < len(s.bits) && s.bits[at]&bit != 0
-}
-
-func (c Code) place() (at int, bit byte) {
-	return c.ordinal / 8, 1 << (c.ordinal % 8)
+	i, declared := ordinals()[code]
+	return declared && i/8 < len(s.bits) && s.bits[i/8]&(1<<(i%8)) != 0
 }

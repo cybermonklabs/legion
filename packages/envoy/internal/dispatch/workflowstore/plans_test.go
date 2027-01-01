@@ -937,7 +937,9 @@ func TestIssuesPlansAnswersEachIssuesPlansOldestFirst(t *testing.T) {
 
 // One run keeps one plan node, whose made_at is its first write's, and a later version replaces the
 // node's tasks whole, with a value tuple of the new tasks at the moment of its write. So the read
-// answers each version of the run's plan at the moment its own write made it, oldest first.
+// answers each version of the run's plan at the moment its own write made it, oldest first: the
+// metrics' fallback timeline then reads each mark by the version in force at its time, not the
+// whole run by the newest.
 func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id, document := uuid.NewString(), uuid.NewString()

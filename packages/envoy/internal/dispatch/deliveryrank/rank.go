@@ -52,9 +52,11 @@ func CompareRanked(a, b Ranked) Order {
 	return Compare(a.Own, b.Own)
 }
 
-// Standing is an issue's place in admission: Active while it is started and in no status of
-// UnorderedStatuses, and Eligible while no blocker of it is unmet.
+// Standing is an issue's place in admission: Todo while it waits to start, Active while it is
+// started and waits for no slot of its own status (a status of UnorderedStatuses waits for none),
+// and Eligible while no blocker of it is unmet.
 type Standing struct {
+	Todo     bool
 	Active   bool
 	Eligible bool
 }
@@ -67,9 +69,8 @@ type Admission struct {
 }
 
 // CompareAdmission orders two issues of a project's committed order: by rank, and at one rank by
-// R48, which puts an eligible active issue before one in todo. It comes before every other issue at
-// that rank too, so three issues cannot each come before the next. Two issues that carry no rank
-// are at no rank, not at one rank, so they keep the order of their creation.
+// R48, which puts an eligible active issue before one in todo. Two issues that carry no rank are
+// at no rank, not at one rank, so they keep the order of their creation.
 func CompareAdmission(a, b Admission) Order {
 	if order := Order(strings.Compare(a.Ranked.Effective.Board, b.Ranked.Effective.Board)); order != Same {
 		return order
@@ -83,11 +84,10 @@ func CompareAdmission(a, b Admission) Order {
 }
 
 func compareStanding(a, b Standing) Order {
-	first, second := a.Active && a.Eligible, b.Active && b.Eligible
 	switch {
-	case first && !second:
+	case a.Eligible && a.Active && b.Todo:
 		return Higher
-	case second && !first:
+	case b.Eligible && b.Active && a.Todo:
 		return Below
 	}
 	return Same

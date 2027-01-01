@@ -40,17 +40,15 @@ func (p *silentConnection) Probe(time.Duration) error {
 	return fmt.Errorf("bus: %w: the flush probe failed: %w", envoybustest.ErrUnavailable, natsgo.ErrTimeout)
 }
 
-const batchRecord = "event_delivery_record("
+const batchRecord = "update events e set"
 
 type recordPastItsTimeout struct {
 	statementTracer
-	spared int
 }
 
 func (r *recordPastItsTimeout) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
-	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) ||
-		len(r.matching(batchRecord)) <= r.spared {
+	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})

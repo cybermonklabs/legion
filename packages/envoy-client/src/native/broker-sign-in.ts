@@ -27,8 +27,7 @@ import {
   untilReplaced,
 } from "../nats-credential";
 import { type NativeClock, systemClock } from "./clock";
-import type { PathNeed, SignedIn } from "./mail-connection";
-import { type OtherPath, OtherPathError, otherPathOf } from "./mail-path";
+import type { SignedIn } from "./mail-connection";
 
 export interface BrokerSignInOptions {
   readonly env: BrokerEnvironment;
@@ -48,7 +47,7 @@ interface Rights {
 
 export function brokerSignIn(
   options: BrokerSignInOptions
-): (signal?: AbortSignal, need?: PathNeed) => Promise<SignedIn> {
+): (signal?: AbortSignal) => Promise<SignedIn> {
   const { env, session, servers, connectionName, dial = connect } = options;
   const shared = options.tokens ?? sharedTokenFunctions(env, session);
   const warn = (text: string) => {
@@ -62,16 +61,10 @@ export function brokerSignIn(
   const open = async (
     broker: SessionNatsCredential,
     signal: AbortSignal | undefined,
-    isOver: () => boolean = () => false
+    isReplaced: () => boolean = () => false
   ) => {
     await broker.ready({ waitForReady: true, ...(signal === undefined ? {} : { life: signal }) });
-    let isListHeld = false;
-    const refused: SessionNatsCredential["refused"] = (error) => {
-      const refusal = broker.refused(error);
-      isListHeld ||= refusal?.listDiffers !== undefined;
-      return refusal;
-    };
-    const credential = { kind: "broker", broker: { ...broker, refused } } as const;
+    const credential = { kind: "broker", broker } as const;
     return connectNats(
       (opened) => {
         const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
@@ -88,12 +81,12 @@ export function brokerSignIn(
       {
         credential,
         clock: dialClock(clock),
-        stopped: () => signal?.aborted === true || isOver() || isListHeld,
+        stopped: () => signal?.aborted === true || isReplaced(),
       }
     );
   };
   let hasDropped = false;
-  return async (signal, need) => {
+  return async (signal) => {
     if (usesTokenFile(env)) {
       const connection = await open(sessionNatsCredential(env, session), signal);
       return { connection, rights: undefined, current: () => true };
@@ -101,7 +94,7 @@ export function brokerSignIn(
     for (;;) {
       signal?.throwIfAborted();
       let isOpen = false;
-      const own = tokensOfOneRights(shared, sessionName(session), clock, need, (token) => {
+      const own = tokensOfOneRights(shared, sessionName(session), clock, (token) => {
         if (!isOpen && hasDropped) return;
         if (!isOpen) hasDropped = true;
         shared.drop(token);
@@ -109,17 +102,10 @@ export function brokerSignIn(
       const credential = brokerNatsCredential(env, session, undefined, undefined, own.tokens);
       const current = () => own.areStill(shared.held(sessionName(session)));
       const isReplaced = () => shared.tradeBeforeRedial === true && !current();
-      const otherPath = () => (need === undefined ? undefined : own.otherPath());
       let connection: NatsConnection;
       try {
-        connection = await open(
-          credential,
-          signal,
-          () => isReplaced() || otherPath() !== undefined
-        );
+        connection = await open(credential, signal, isReplaced);
       } catch (error) {
-        const path = otherPath();
-        if (signal?.aborted !== true && path !== undefined) throw new OtherPathError(path);
         if (signal?.aborted !== true && isReplaced()) continue;
         throw error;
       }
@@ -136,12 +122,10 @@ export function brokerSignIn(
         connection,
         rights: own.rights(),
         pathChange: own.pathChange,
-        otherPath: own.otherPath,
         current,
         refresh: own.refresh,
-        follow: (changed, otherPath) => {
+        follow: (changed) => {
           own.onOthers(changed);
-          if (otherPath !== undefined) own.onOtherPath(otherPath);
           return keepNatsCredential(connection, credential, warn);
         },
       };
@@ -153,50 +137,31 @@ function tokensOfOneRights(
   shared: NatsTokenFunctions,
   session: string,
   clock: NativeClock,
-  need: PathNeed | undefined,
   drop: NatsTokenFunctions["drop"]
 ): {
   readonly tokens: NatsTokenFunctions;
   readonly rights: () => CanonicalScope | undefined;
   readonly pathChange: () => bigint | undefined;
-  readonly otherPath: () => OtherPath | undefined;
   readonly areStill: (token: NatsToken | undefined) => boolean;
   readonly onOthers: (tell: () => void) => void;
-  readonly onOtherPath: (tell: () => void) => void;
   readonly refresh: (signal: AbortSignal) => Promise<boolean>;
 } {
   let first: { readonly rights: Rights | undefined } | undefined;
   let onOthers: (() => void) | undefined;
-  let onOtherPath = () => {};
   let pending: Promise<NatsToken> | undefined;
   let newest: NatsToken | undefined;
-  const pathBeside = (token: NatsToken | undefined) =>
-    token === undefined || need === undefined ? undefined : otherPathOf(token.token);
-  const present = () => shared.held(session) ?? newest;
-  const hasFirstRights = (token: NatsToken) =>
-    first === undefined || rightsOf(token)?.text === first.rights?.text;
-  const tellOthers = () => {
-    const tell = onOthers;
-    onOthers = undefined;
-    tell?.();
-  };
   const trade = async (signal?: AbortSignal, waitForReady?: boolean): Promise<NatsToken> => {
     const request = shared.trade(signal, waitForReady);
     pending = request;
     try {
       newest = await request;
+      return newest;
     } finally {
       if (pending === request) pending = undefined;
     }
-    const other = pathBeside(newest);
-    if (other === undefined) return newest;
-    if (other.kind === "unknown") shared.drop(newest);
-    if (!hasFirstRights(newest)) tellOthers();
-    onOtherPath();
-    throw new OtherPathError(other);
   };
   const areStill = (token: NatsToken | undefined) =>
-    token === undefined || pathBeside(token) !== undefined || hasFirstRights(token);
+    token === undefined || first === undefined || rightsOf(token)?.text === first.rights?.text;
   const tradeAnew = async (signal: AbortSignal): Promise<boolean> => {
     const called = lastTradeBegun();
     if (pending !== undefined) {
@@ -225,7 +190,9 @@ function tokensOfOneRights(
       trade: async (signal, waitForReady) => {
         const token = await trade(signal, waitForReady);
         if (!areStill(token)) {
-          tellOthers();
+          const tell = onOthers;
+          onOthers = undefined;
+          tell?.();
           return untilReplaced(
             signal,
             "the session has other rights now, and no connection under them yet"
@@ -236,18 +203,14 @@ function tokensOfOneRights(
       },
       held: (name) => {
         const token = shared.held(name);
-        return pathBeside(token) === undefined && areStill(token) ? token : undefined;
+        return areStill(token) ? token : undefined;
       },
       drop,
     },
     rights: () => first?.rights?.scope,
     pathChange: () => {
-      const place = present()?.token.pathPlace ?? undefined;
+      const place = (shared.held(session) ?? newest)?.token.pathPlace ?? undefined;
       return place === undefined ? undefined : BigInt(place);
-    },
-    otherPath: () => {
-      const token = present();
-      return token && otherPathOf(token.token);
     },
     areStill,
     refresh: async (signal) => {
@@ -268,9 +231,6 @@ function tokensOfOneRights(
     },
     onOthers: (tell) => {
       onOthers = tell;
-    },
-    onOtherPath: (tell) => {
-      onOtherPath = tell;
     },
   };
 }

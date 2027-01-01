@@ -398,8 +398,8 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 }
 
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
-// repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
-// tasks to pull requests does before it reads them.
+// repos[i] in one statement, each key once and in the order of the keys, as the walk of stored
+// merged pull requests does before it locks their head rows.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))

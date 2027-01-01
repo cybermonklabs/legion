@@ -39,12 +39,7 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 	}
 	upload := func(markdown string) string {
 		t.Helper()
-		artifacts := "/api/v1/issues/" + key + "/artifacts"
-		body := map[string]any{"name": "quillwort-plan.md", "content": markdown}
-		if base := server.uploadBase(t, artifacts, "quillwort-plan.md"); base != nil {
-			body["precondition"] = base
-		}
-		return write(artifacts, body)
+		return write("/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "quillwort-plan.md", "content": markdown})
 	}
 	const kept = ":::requirement{#cut}\nIt holds.\n:::\n\n:::decision{#unread}\nWe keep one.\n:::\n"
 	document := upload(":::requirement{#gone}\nIt goes.\n:::\n\n" + kept)
