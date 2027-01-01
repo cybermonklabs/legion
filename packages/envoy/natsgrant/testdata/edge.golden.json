@@ -105,12 +105,9 @@
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>",
     "_INBOX_envoy._session_access_edge.m.>",
-<<<<<<< HEAD
+    "_INBOX_envoy._waiting_edge.m.>",
     "envoy.dispatch.edge-controller-claim-reply.m.*",
     "envoy.controller-feed.intake-answers.m.*"
-=======
-    "_INBOX_envoy._waiting_edge.m.>"
->>>>>>> e7843d88ed864bc96efd9ce0ca99d3059b100bc8
   ],
   "publish_deny": [
     "notifications.dispatch.>",
