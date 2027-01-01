@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"path"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -175,38 +176,116 @@ func TestEachCallThroughAtefake(t *testing.T) {
 
 func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 	t.Parallel()
+	type rpc struct {
+		method string
+		header []string
+	}
 	var mu sync.Mutex
-	sent := map[string][]string{}
-	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	var sent []rpc
+	_, addr := serve(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
 		mu.Lock()
-		sent[method(info)] = append(sent[method(info)], md.Get("ate-preview-allowed")...)
+		sent = append(sent, rpc{info.FullMethod, md.Get("ate-preview-allowed")})
 		mu.Unlock()
 		return handler(ctx, req)
 	}))
+	// The client interceptor runs on the goroutine that called the Client method, so the outermost
+	// Client method on its stack is the one that the test invoked and that sent the call.
+	client := reflect.TypeFor[Client]()
+	clientMethod := map[string]string{}
+	invoked := map[string]bool{}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			pcs := make([]uintptr, 64)
+			frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+			outermost := ""
+			for more := true; more; {
+				var frame runtime.Frame
+				frame, more = frames.Next()
+				if name, ok := clientMethod[frame.Function]; ok {
+					outermost = name
+				}
+			}
+			invoked[outermost] = true
+			return invoker(ctx, method, req, reply, cc, opts...)
+		}))
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	c := New(conn)
+	for i := range client.NumMethod() {
+		m, _ := reflect.TypeOf(c).MethodByName(client.Method(i).Name)
+		clientMethod[runtime.FuncForPC(m.Func.Pointer()).Name()] = m.Name
+	}
 	ctx := t.Context()
-	created := create(t, r.c, "infra-30-abcdefgh")
-	running, err := r.c.ResumeActor(ctx, created.Ref)
-	must(t, err)
-	if len(running.Volumes) != 1 {
-		t.Fatalf("an actor from a template with an external volume resumed with volumes %q, want one", running.Volumes)
+	var ref Ref
+	var version string
+	// needs names the Control calls that show that a step reaches its case; the header check
+	// covers every call that arrives, and the check after the loop covers every Client method.
+	steps := []struct {
+		what  string
+		call  func() error
+		needs []string
+	}{
+		{"a create", func() error {
+			a, err := c.CreateActor(ctx, space, "infra-30-abcdefgh", issue)
+			ref = a.Ref
+			return err
+		}, []string{ateapi.Control_CreateActor_FullMethodName}},
+		{"a read", func() error { _, err := c.GetActor(ctx, ref); return err }, nil},
+		{"a list", func() error { _, err := c.ListActors(ctx, space); return err }, nil},
+		{"a resume", func() error {
+			a, err := c.ResumeActor(ctx, ref)
+			if err == nil && len(a.Volumes) != 1 {
+				err = fmt.Errorf("an actor from a template with an external volume resumed with volumes %q, want one", a.Volumes)
+			}
+			return err
+		}, nil},
+		{"a policy write with no policy held", func() error { return c.PutEgressPolicy(ctx, ref, []Rule{exchangeRule()}) },
+			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName}},
+		{"a policy write over the held policy", func() error { return c.PutEgressPolicy(ctx, ref, nil) },
+			[]string{ateapi.Control_UpdateActorEgressPolicy_FullMethodName}},
+		{"a policy read", func() error { _, _, err := c.EgressPolicy(ctx, ref); return err }, nil},
+		{"a suspend", func() error { _, err := c.SuspendActor(ctx, ref); return err }, nil},
+		{"a revert", func() error {
+			a, err := c.RevertActor(ctx, ref)
+			version = a.Version
+			return err
+		}, nil},
+		{"an update", func() error { _, err := c.UpdateActor(ctx, ref, version, next); return err }, nil},
+		{"a delete", func() error { return c.DeleteActor(ctx, ref) }, nil},
+		{"a suspend of the deleted actor", func() error {
+			if _, err := c.SuspendActor(ctx, ref); !errors.Is(err, ErrGone) {
+				return fmt.Errorf("SuspendActor of the deleted actor = %v, want ErrGone after the client reads the actor again", err)
+			}
+			return nil
+		}, []string{ateapi.Control_GetActor_FullMethodName}},
 	}
-	must(t, r.c.PutEgressPolicy(ctx, created.Ref, []Rule{exchangeRule()}))
-	_, _, err = r.c.EgressPolicy(ctx, created.Ref)
-	must(t, err)
-	_, err = r.c.ListActors(ctx, space)
-	must(t, err)
-	_, err = r.c.SuspendActor(ctx, created.Ref)
-	must(t, err)
-	must(t, r.c.DeleteActor(ctx, created.Ref))
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(sent["CreateActor"], []string{"true"}) {
-		t.Errorf("CreateActor sent %s %q, want %q", previewHeader, sent["CreateActor"], []string{"true"})
+	for _, step := range steps {
+		mu.Lock()
+		sent = nil
+		mu.Unlock()
+		must(t, step.call())
+		mu.Lock()
+		got := slices.Clone(sent)
+		mu.Unlock()
+		for _, call := range got {
+			want := []string(nil)
+			if call.method == ateapi.Control_CreateActor_FullMethodName {
+				want = []string{"true"}
+			}
+			if !slices.Equal(call.header, want) {
+				t.Errorf("%s sent %s %q in %s, want %q", call.method, previewHeader, call.header, step.what, want)
+			}
+		}
+		for _, need := range step.needs {
+			if !slices.ContainsFunc(got, func(call rpc) bool { return call.method == need }) {
+				t.Errorf("%s reached the server as %v, with no %s", step.what, got, need)
+			}
+		}
 	}
-	for call, values := range sent {
-		if call != "CreateActor" && len(values) != 0 {
-			t.Errorf("%s sent %s %q, want no header", call, previewHeader, values)
+	for i := range client.NumMethod() {
+		if name := client.Method(i).Name; !invoked[name] {
+			t.Errorf("no call from Client.%s reached the server, so its header goes unchecked", name)
 		}
 	}
 }
@@ -754,12 +833,19 @@ func TestPolicyARuleCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-func TestAStateTheClientDoesNotKnowShowsItsNumber(t *testing.T) {
+func TestAStateShowsItsNameOrItsNumber(t *testing.T) {
 	t.Parallel()
+	if got := StateRunning.String(); got != "RUNNING" {
+		t.Errorf("StateRunning is %q, want \"RUNNING\"", got)
+	}
 	for number, name := range ateapi.ActorState_name {
 		if got, want := State(number).String(), strings.TrimPrefix(name, "ACTOR_STATE_"); got != want {
 			t.Errorf("State(%d) is %q, want %q", number, got, want)
 		}
+	}
+	wide := int64(1)<<32 | int64(StateRunning)
+	if got, want := State(wide).String(), fmt.Sprintf("State(%d)", wide); got != want {
+		t.Errorf("State(%d), whose low 32 bits are RUNNING's, is %q, want %q", wide, got, want)
 	}
 	a, err := toActor(&ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: space, Name: "infra-32-abcdefgh"},

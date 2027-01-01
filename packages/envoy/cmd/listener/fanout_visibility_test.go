@@ -253,7 +253,7 @@ func TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	ctx, cfg := testwait.Context(t), harness.config
 	const reader, role = "ses_named_relay_reader", "named-relay"
-	relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
+	relays := &sessionRelays{cfg: cfg, logger: cfg.logger, term: endlessTerm()}
 	own := contracts.AgentSubject("INFRA", reader)
 	judge := func(subject string, item contracts.Envelope, seq uint64) (frameVerdict, roleFrameResult) {
 		t.Helper()

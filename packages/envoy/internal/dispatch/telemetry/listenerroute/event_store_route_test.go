@@ -108,7 +108,6 @@ const eventStoreParts = 8
 
 const githubWebhookSecret = "ci-route-secret"
 
-// ciLaneSetting is the setting that the listener names in its log line.
 const ciLaneSetting = "ENVOY_CI_LANE"
 
 //nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.

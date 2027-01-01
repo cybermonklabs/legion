@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -86,12 +87,45 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 }
 
+// Each agents list says which sessions the listener knows by their records alone, both the list whose
+// read fetched the listener's answer and a later one that reads the stored copy of it.
+func TestAgentsSayWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T) {
+	t.Parallel()
+	listenerURL, calls := apitest.SessionsListener(t, `[
+		{"session_id":"recorded","title":"planner","machine_id":"box-a","state":"unresponsive","capabilities":[],"from_record":true,"last_seen":200},
+		{"session_id":"registered","title":"reviewer","machine_id":"box-b","state":"unresponsive","capabilities":[],"last_seen":100}
+	]`)
+	var database *store.Store
+	for _, reader := range []string{"the server that fetched the list", "a server that reads the stored list"} {
+		handler, opened, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+			Store: database, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		})
+		database = opened
+		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", reader, response.Code, response.Body.String())
+		}
+		rows := apitest.DecodeBody[[]map[string]any](t, response)
+		if len(rows) != 2 || rows[0]["session_id"] != "recorded" || rows[0]["from_record"] != true {
+			t.Fatalf("%s: rows = %v, want the recorded session first with from_record true", reader, rows)
+		}
+		if told, named := rows[1]["from_record"]; named {
+			t.Fatalf("%s: the registered row carries from_record %v, want the key left out", reader, told)
+		}
+	}
+	if asked := calls.Load(); asked != 1 {
+		t.Fatalf("the two servers asked the listener %d times, want 1", asked)
+	}
+}
+
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[
 			{"session_id":"planner","title":"Planner","dir":"/w/planner","machine_id":"host-a","roles":["planner"],"capabilities":["btw"],"last_seen":200},
-			{"session_id":"reviewer","title":"Reviewer","dir":"/w/reviewer","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":100}
+			{"session_id":"reviewer","title":"Reviewer","dir":"/w/reviewer","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":100},
+			{"session_id":"worker","title":"Worker","dir":"/w/worker","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":50}
 		]`))
 	}))
 	defer listener.Close()
@@ -107,8 +141,9 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 			('TEST-1', '{"kind":"session","id":"planner"}', 'Second open question', 'open'),
 			('TEST-2', '{"kind":"session","id":"planner"}', 'Closed issue question', 'open')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-			('TEST-1', 1, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T12:00:00Z'),
-			('TEST-1', 2, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T13:00:00Z')`,
+			('TEST-1', 1, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T13:00:00Z'),
+			('TEST-1', 2, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T12:00:00Z'),
+			('TEST-1', 3, 'message.created', '{"kind":"session","id":"reviewer"}', '{}', false, '2026-09-13T12:30:00Z')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, query); err != nil {
 			t.Fatalf("seed agent enrichment data: %v", err)
@@ -131,8 +166,8 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 		OpenAsks     int     `json:"open_asks"`
 		LastActivity *string `json:"last_activity"`
 	}](t, response)
-	if len(rows) != 2 {
-		t.Fatalf("rows = %#v, want two live sessions", rows)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %#v, want three live sessions", rows)
 	}
 	if rows[0].SessionID != "planner" || rows[0].OpenAsks != 2 {
 		t.Fatalf("planner row = %#v, want two open asks from the open issue", rows[0])
@@ -140,8 +175,14 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	if rows[0].LastActivity == nil || *rows[0].LastActivity != "2026-09-13T13:00:00Z" {
 		t.Fatalf("planner activity = %#v, want newest session event", rows[0].LastActivity)
 	}
-	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 || rows[1].LastActivity != nil {
-		t.Fatalf("reviewer row = %#v, want no open asks or activity", rows[1])
+	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 {
+		t.Fatalf("reviewer row = %#v, want no open asks", rows[1])
+	}
+	if rows[1].LastActivity == nil || *rows[1].LastActivity != "2026-09-13T12:30:00Z" {
+		t.Fatalf("reviewer activity = %#v, want its own event", rows[1].LastActivity)
+	}
+	if rows[2].SessionID != "worker" || rows[2].OpenAsks != 0 || rows[2].LastActivity != nil {
+		t.Fatalf("worker row = %#v, want no open asks or activity", rows[2])
 	}
 }
 

@@ -1,0 +1,15 @@
+# nats-visible-unread-protecting-projects-pass: an item whose list of protecting projects cannot be read counts as one without such a list.
+# package: ./internal/visible/
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/unreadable-list
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/post/unreadable-list
+--- a/packages/envoy/internal/frameprojects/text.go
++++ b/packages/envoy/internal/frameprojects/text.go
+@@ -148,7 +148,7 @@
+ 	}
+ 	var entries []string
+ 	if json.Unmarshal(raw, &entries) != nil || entries == nil {
+-		return native.ProtectedProjects{}, ErrProtectedProjectsUnread
++		return native.ProtectedProjects{}, nil
+ 	}
+ 	protected, err := native.ParseProtectedProjects(entries)
+ 	if err != nil {

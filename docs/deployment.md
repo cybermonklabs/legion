@@ -293,10 +293,7 @@ daemon's own state, never one read from the pane's directory. Each token reaches
 its owner's installation holds. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
-(`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the
-deployment's `prepush_repositories` list, read-only to every role ([Anatomy of a Sandbox
-pod](kubernetes/anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)); a pane's bundle holds none, since no pre-push hook
-runs in a pane. `legion gh` runs the real gh with the token from
+(`ghconfig.PairsFile`). `legion gh` runs the real gh with the token from
 the one directory every repository the command targets is routed to: its
 owner's, or for a repository a configured rename moved, the directory of the owner it moved to,
 each repository routed on its own and an owner the command names alone routed to its own
@@ -502,6 +499,11 @@ While a call sends an attempt, it holds a lock on that attempt, `<id>.sending` b
 A call opens and locks that file, and the next call's journal sweep removes it once no call holds it, both only under the journal directory's lock, so the file a call locks is always the one the next call finds.
 A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is posted unkeyed, as the agent wrote it: its answer cannot be rebuilt, so a key could only hold a run of it again for nothing.
 A read of the comments that did not reach GitHub, that GitHub answered with a 5xx, or whose GraphQL answer holds an error with no `type` (GitHub's own timeout) is no answer, and the relay reads again in the same way until the bound of its look. GitHub's refusal of a read ends the look at once: a 4xx, or a GraphQL answer whose every error carries a `type`, as GitHub answers its GraphQL rate limit (`RATE_LIMITED`) with a 200. A comment whose journal could not be written goes out unkeyed, and one whose earlier attempt could not be read for within the bound, or whose read GitHub refused, is posted again; the relay reports each on standard error.
+With `LEGION_GH_KEYED_EVENTS=1` in the call's environment (off by default), the relay does not read every 5 seconds. It runs `legion events wait` once, from the attempt's first send less a minute until the latest send is 3 minutes old, for a `created` comment whose body holds the attempt's marker (`--match kind=comment --match action=created --contains body=<marker>`), on the comment's Envoy subject: `notifications.github.<owner>.<repo>.*.<n>.comment` for a REST post; for a GraphQL `addComment`, which names no issue, `notifications.github.<owner>.<repo>.*.*.comment` where the call names a repository, and `notifications.github.<owner>.*.*.*.comment` where it does not (an edge listener refuses that subject, so such a wait fails).
+An event whose comment body ends with the marker makes the relay read the comments once, when the event comes or when the send is 15 seconds old, whichever is later; the relay takes no other event as the comment's.
+Where that read finds no comment with the marker, or no such event comes by the bound, the relay reads once at the bound, and posts again where that read finds none. The relay starts `legion events wait` only where its own binary has that command. Where it has none, where the wait fails, as where an edge listener refuses its subject, and where the call gives no subject to wait on, the relay reports a failure on standard error and reads every 5 seconds from 15 seconds after the send until the bound, exactly as with `LEGION_GH_KEYED_EVENTS` unset, so it posts again only where that loop would.
+After a wait that ran, a read that is no answer is made again 5 seconds after it ends, past the bound where it must, until the look's reads and the 5-second gaps between them have taken as long as the 5-second loop had left when the look started (165 seconds for a look that starts within 15 seconds of the send, none for one that starts after the bound), so it makes no more reads than that loop would make from the same start.
+An owner or repository spelled in another case than GitHub's own name, whose subject matches no event, and a comment whose body the event cut short before its marker, get the read at the bound alone.
 
 The relay keys a workflow dispatch (`POST /repos/{owner}/{repo}/actions/workflows/{id}/dispatches`, as `gh workflow run` sends it) the same way, by the session, the repository, the workflow, the ref and the inputs, where the workflow at that ref declares a `request_id` input under `on.workflow_dispatch.inputs` as a string (its `type` left out or `string`) and its top-level `run-name` carries `inputs.request_id`, since the relay finds the run by its title.
 GitHub refuses a dispatch that carries an input its workflow does not declare, so the relay first reads the workflow's file at the ref (`GET /repos/{owner}/{repo}/contents/{path}?ref=`, and once before that `GET /repos/{owner}/{repo}/actions/workflows/{id}` for the file's path, which the journal keeps) and keeps what it read in the journal for 15 minutes, so a later dispatch at that ref reads nothing again.
@@ -522,6 +524,7 @@ A dispatch whose earlier attempt, made within 15 minutes, has no answer and is h
 It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch that asked for its run (the run's `workflow_run_id`, `run_url` and `html_url`).
 Where no run holds the id by then, or the list cannot be read by then or GitHub refuses its read, gh gets a 502 whose message says that the outcome is unknown and a run may have started, names the attempt's key, and says to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) for a run whose title holds the key before dispatching again.
 That answer settles the attempt, so the same dispatch made after it goes out at once, under an id of its own, and lists nothing.
+With `LEGION_GH_KEYED_EVENTS=1`, a dispatch's look waits in the same way, on `notifications.github.<owner>.<repo>.workflow.<file>.requested`, for a `workflow_dispatch` run at the ref whose title holds the id (`--match kind=workflow --match event=workflow_dispatch --match head_branch=<ref> --contains display_title=<id>`). Envoy's workflow event carries no run title yet, so such a look lists the runs once, at the bound.
 The relay keeps a lost dispatch from going out again only where a run of it finds the journaled attempt.
 A session with no journal, one with no session id or whose state home is not an absolute path, sends its dispatches unkeyed, as written. Where the journal cannot be opened or written, or the attempt's lock cannot be taken, the relay reports it on standard error and sends the dispatch unkeyed, with nothing journaled.
 Where the journal cannot be read or does not parse, the relay reports it on standard error with the journal's path and starts it empty, so the attempts it held are lost; this holds for comments too.
@@ -649,21 +652,19 @@ the shared check's own visibility read, which `legion gh` answers itself with th
 the shared check's fork-parent lookup, which `legion gh` runs with that token;
 the exact `gh api rate_limit`;
 and `gh auth git-credential`, which answers from the bundle.
-The guard's reads use the caller's token because a push made with the token writes the repository they read,
-and the bundle may hold no directory for that repository's owner.
 Without such a token, the leak guard's own REST read of a repository whose owner the bundle holds no directory for is refused before any gh runs, with the refusal that names that owner, which `legion gh` prints as
 `legion gh: the role's GitHub App is not installed on "<owner>": <LEGION_GH_OWNERS_DIR> holds no gh directory for it`, exit 2, where the read reaches it,
 and the guard then reads that repository's visibility with an unauthenticated `git ls-remote`, which makes no API request:
 its exit 0 alone reads public, and any other outcome refuses the write as a setup error naming both reads.
 The guard makes no unauthenticated REST read of it, because GitHub allows 60 of those an hour to one address.
 The shared check's own visibility read of such a repository, which `legion gh` answers with the guard's read, reads it the same way, so the check counts a public one's advertised commits as published.
-The shared check's fork-parent lookup of such a repository prints that refusal, exits 1 and starts no gh: the check reads that as a failed lookup, counts nothing of a fork parent as held, and reads the push as it would with no parent.
+The shared check's fork-parent lookup of such a repository prints that refusal, exits 1 and starts no gh: the check reads that as a failed lookup, counts nothing of a fork parent as held, and reads the payload as it would with no parent.
 The refusal of a repository a configured rename moved to an owner the bundle holds no directory for names the pair around that line, and stays a setup error.
 Where GitHub refuses the guard's REST visibility read for a spent rate limit, the guard waits for the reset GitHub names, at most 2 minutes, and reads again, but only where that wait and the reads after it end before the deadline the guard runs under; otherwise it reads the visibility another way at once, through GraphQL for a spent core limit.
 A caller with a bound of its own gives `legion gh` that deadline in `LEGION_GH_DEADLINE`, in Unix milliseconds (one that is unset, does not parse or has passed is no deadline, and gh is never handed it), and the capability report's `github` row gives it the end of its own 8 s.
 Where the real gh of a call whose output is the caller's, or the leak guard's own gh read, fails with `net/http: TLS handshake timeout`, `legion gh` writes one record line on its standard error, `legion-gh: tls handshake timeout recorded: host=<host> event=handshake_timeout …`, naming the host alone with a fresh Go and a `curl` handshake's phases to it (each probe bounded at 5 s), the process's CPU, gh's CPU for the call's real gh alone (the guard's read's record has none), and the cgroup's CPU quota, usage and process count, at most once a minute and, for the guard's read, once the call is over, changing neither the call's status nor what the guard allows; a role's command's standard error stays in the role's transcript and does not reach Cloud Logging (docs/kubernetes/the-deployments-capability-report.md, the capability report's `github` row, has every field).
-The leak guard's own gh read is recorded the same way, with `event=guard_bound`, where the guard's 8 s bound, and not a shorter one a caller's deadline made, stops it before GitHub sent any answer, since the real gh prints its timeout only at net/http's 10 s; `legion leak-check pre-push` records the guard's read as `legion gh` does, after its answer.
-That read goes on to `curl` after either event, so a record of it, a `guard_bound` one among them, can follow a call or a push that succeeded.
+The leak guard's own gh read is recorded the same way, with `event=guard_bound`, where the guard's 8 s bound, and not a shorter one a caller's deadline made, stops it before GitHub sent any answer, since the real gh prints its timeout only at net/http's 10 s.
+That read goes on to `curl` after either event, so a record of it, a `guard_bound` one among them, can follow a call that succeeded.
 Outside a terminal, gh's standard error reaches the caller through a pipe `legion gh` copies on at once, so where gh's standard output and standard error are one file, a line gh writes to its standard error can come out in another order against its standard output.
 The real gh runs with `GH_PATH`
 naming the pane's wrapper, so the git gh runs itself (a clone, the fetch of a fork's parent, `pr
@@ -1022,15 +1023,7 @@ command in a pane fails until the operator deletes it.
 So before you start the older daemon, remove `<state_dir>/bin/jj`. Before you run an older
 `legion controller start`, remove the `bin/jj` of its state directory too.
 
-No leak guard runs in a pane's `git` or `jj`.
-In a pod, the worker image's pre-push hook clears with no check a push that can only write to a
-local path, and runs the leak guard over every other push.
-Legion's leak-guard wrappers and its pre-push hook are the worker image's, root-owned under
-`/opt/legion` in a filesystem no role can write ([Worker image](kubernetes/worker-image.md#worker-image)), and
-a shared box has no such boundary: the daemon, its panes and the operator are one Unix user, so a
-wrapper put first on a pane's `PATH` would be one the pane can replace, and a `core.hooksPath`
-pinned for it one the pane can override.
-A copy of them here would read as a guard and hold nothing.
+No leak guard runs in a `git push` or a `jj git push`, in a pane or in a pod.
 What a pane does run the guard in is `legion gh`, the same binary, which resolves the shared
 public leak check from the pane's own `PUBLIC_LEAK_CHECK`.
 The daemon resolves the shared check once per launch in its own
@@ -1066,13 +1059,13 @@ and the digest found, so the check the machine's installer put there must be the
 names, whole.
 
 Under a checker digest, `legion gh` writes the files it hashed into a new 0700 directory before it runs the check, and removes that directory when the call ends. A role pod puts that directory under `/var/run/legion/private`, a memory-backed path only that role's mount namespace reaches. A tmux pane has no such mount: its fallback is a 0700 directory under `/tmp`. That fallback keeps other Unix users out and is removed on every normal call exit, but it does not isolate same-user panes and it is not the `/var/run/legion/private` boundary.
-Each run of the check, for a gh call, a text and a push, has that directory as its `TMPDIR` (`sharedRun.env`, `packages/daemon/internal/leakguard/check.go`): the check writes its rule files and the payload's parts under `TMPDIR`, and gitleaks reads them by path, so under the role's own `TMPDIR`, on the issue scratch every role of the pod can write, another role could change what gitleaks reads. With no digest told the check runs where it was found and keeps the role's `TMPDIR`.
+Each run of the check, for a gh call and a text, has that directory as its `TMPDIR` (`sharedRun.env`, `packages/daemon/internal/leakguard/check.go`): the check writes its rule files and the payload's parts under `TMPDIR`, and gitleaks reads them by path, so under the role's own `TMPDIR`, on the issue scratch every role of the pod can write, another role could change what gitleaks reads. With no digest told the check runs where it was found and keeps the role's `TMPDIR`.
 Where the check runs for a gh call, `legion gh` first copies these files the call names into a 0700 `gh-files-*` directory under the same base (`keepGhFiles`, `packages/daemon/internal/leakguard/gh.go`): a `--body-file`, `--notes-file`, `--input`, `--from-file`, `--field name=@file`, `--env-file` or `--recover`, the key file of `gh repo deploy-key add`, `gh ssh-key add` and `gh gpg-key add`, and each release asset of `gh release create` and `gh release upload`. The check reads those copies in place of the caller's files, though it reads no file of a `gh secret` call, and gh sends them: an asset by its copy's path, which keeps the file's name and its `#label`, and any other file as `/dev/fd/3` onward, so a file changed after the scan does not reach GitHub. A path that is not a regular file, such as a named pipe, `<(…)`, `/dev/null`, a device or a directory, is refused (exit 2), and so are files other than release assets that hold more than 64 MiB together, the bound of the check's own read of a call. Release assets count toward the same 64 MiB, because the base is memory: an asset that does not fit in what is left of them is refused (exit 2) before the check runs, naming the asset, its size and the bound, though the check itself reads an asset of any size. Send such an asset in a `gh release upload` call of its own, or upload one over 64 MiB from outside the role, such as from a release workflow. `gh gist create` (and `gh gist new`) is refused at the route, as the shared check refuses it. For a call with no release asset the directory is removed before gh runs, which reads the copies through open descriptors; for a call with one it is removed when gh exits.
 A broken setup on the machine is told to the pane all the same, as the path it is broken at: a
 stale `PUBLIC_LEAK_CHECK`, a `PUBLIC_LEAK_CHECK` or pointer file naming a directory or a file with
 no execute bit, a pointer file that names nothing or cannot be read, or, where nothing else names
 a check, a `public-leak-check.sh` on `PATH` that is a dangling link or has no execute bit. Its
-public writes, pushes included, are then refused under either setting, and the daemon logs a line
+public writes through `legion gh` are then refused under either setting, and the daemon logs a line
 per launch.
 With no setting, the daemon logs once at boot that the deployment leak check is not configured, and
 a pane's `legion gh` with no check named anywhere clears the call with nothing read.
@@ -1102,8 +1095,7 @@ the pane's wrapper, or that is another `legion gh` wrapper script, exits 2 befor
 every real gh it runs carries `LEGION_GH_RUN_BY_REAL_GH`, under which a `legion gh` that gh leads
 back to exits 2 and runs nothing.
 The leak guard blanks that variable for every child it runs but the real gh of its own visibility
-read, which carries it again, so a push the real gh makes still passes the pre-push hook's
-visibility read. Its help read of the real gh runs in a process group of its own, which a read past
+read, which carries it again. Its help read of the real gh runs in a process group of its own, which a read past
 its timeout stops whole, and a SIGINT, SIGTERM or SIGHUP that comes before the real gh starts stops
 that group and the leak guard's children whole.
 
@@ -1350,7 +1342,7 @@ so Dispatch refuses it the routes only the daemon writes (a step record, its rat
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
 (`isIssueDaemon`, `packages/envoy/internal/dispatch/api/core/issue_role_holders.go`): the daemon writes
 them with its own traded token, never with the file's. Nor may a personal token name a session
-that a secrets-broker token proved last for another person: Dispatch records whose each such session is
+that now acts for another person: when a secrets-broker token proves a session, Dispatch records whose it is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
 under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
 token names it from any machine. The shared token and a service token name no person, so this rule
@@ -1710,6 +1702,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GIT_TERMINAL_PROMPT` | sets | `0`: a git in a pane must fail rather than wait at a prompt for a credential, since nobody is there to answer it. |
 | `ENVOY_URL` | sets | The Envoy address the pane's client dials. |
 | `ENVOY_NATS_URL` | sets | The NATS address the pane's Envoy client dials. |
+| `ENVOY_NATIVE_NATS_URL` | sets | The NATS address the pane's Envoy client dials when the Envoy listener puts its session on the native path; told only where the file names `native_nats_urls`. |
 | `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
 | `DISPATCH_TOKEN_FILE` | sets | The file holding the shared Dispatch bearer `dispatch_token_file` names, `<state_dir>/secrets/dispatch-token`, which boot writes once; told only where the file names `dispatch_url`, and never to an Oh My Pi pane under `dispatch_token_broker`, which trades for a token of its own session ([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)). |
 | `DISPATCH_TOKEN_BROKER` | sets | `1` on an Oh My Pi pane under `dispatch_token_broker`: the pane's `dispatch` reads no bearer and trades at the secrets broker for a token of its own session. |
@@ -2086,14 +2079,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   `runtime.kubernetes.pod.env` are each refused for setting it.
   The loader refuses a name that is no `owner/name`, and a repository the list names twice,
   compared without case and through `repository_renames`.
-- **`prepush_repositories`**, a top-level list of repository URLs, names the repositories a push
-  from a Kubernetes pod runs the push step for, and a pane reads nothing of it: no pre-push hook
-  runs in a pane, and a pane's gh bundle holds no `prepush-repositories.txt`. A file that names no
-  key trusts no repository, as `prepush_repositories: []` does, so no push runs the step until a
-  repository is listed. The loader refuses an entry that is no repository URL, or that holds a
-  credential, under either runtime, naming the key and the entry's index and never the entry
-  (`docs/kubernetes/anatomy-of-a-sandbox-pod.md`, "Anatomy of a Sandbox pod", says what a URL is, which credential it
-  refuses and how a push's URL matches one).
+- **`prepush_repositories`** is retired: no push runs the trusted-list step, and the daemon hands no
+  pod the list. A `legion.yaml` that still sets it loads with one warning, whatever its value, and
+  the daemon reads nothing from it; remove the key.
 - **`take_over: kubernetes`** lets this daemon take over the claims a daemon running the project
   under `runtime: kubernetes` recorded on the same store ([Moving a project onto
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
@@ -2750,7 +2738,7 @@ A clone with only that fetch rule and no retained initialization operation keeps
 An intentional `gc.auto=0` plus `maintenance.auto=false` on a positively identified old issue clone is indistinguishable from the old provisioning settings.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; a below-floor pod is kept for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 A role of type `review` that the issue's plan defines starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
-The ordinary credential routing, commit trailers and push leak checks remain unchanged.
+The ordinary credential routing and commit trailers remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
 Before the daemon sends a review task or a conflict notice to the reviewer, it compares the recorded head with the head the review process received.
@@ -2825,11 +2813,9 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    with the daemon's own release of `legion`
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
-5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that
-   was running has relaunched in a pane, and no claim whose session the Kubernetes daemon ended is
-   left to wake. From then on a resume
-   over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
-   Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
+5. Remove `take_over` once every running claim has relaunched in a pane and no claim still needs to resume a session the Kubernetes daemon ended.
+   After that, the tmux daemon refuses to resume a session using a locator from the other runtime.
+   A tmux daemon pointed at a store a Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
 `legion project release` does not serve this move. It releases a project's pods for a move between
 Kubernetes clusters, and no test boots a daemon of the tmux runtime after a release, so take step 1

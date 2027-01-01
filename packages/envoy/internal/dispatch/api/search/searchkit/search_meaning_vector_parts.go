@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,30 +32,10 @@ type meaningVectorArmKind struct {
 	projection             string
 	exactWhenUnwalkable    bool
 	exactWhenShort         bool
-	atCut                  func(cut, credential string) string
-	cutReads               string
 	rowsJoins, rowsCounted string
 	graph                  store.MeaningGraphKind
 	relations              []string
 	itemLive               string
-}
-
-type meaningColumn struct{ name, typeName string }
-
-func meaningColumnsSQL(columns []meaningColumn) string {
-	typed := make([]string, len(columns))
-	for index, column := range columns {
-		typed[index] = column.name + " " + column.typeName
-	}
-	return strings.Join(typed, ", ")
-}
-
-func meaningColumnNames(columns []meaningColumn, alias string) string {
-	names := make([]string, len(columns))
-	for index, column := range columns {
-		names[index] = alias + "." + column.name
-	}
-	return strings.Join(names, ", ")
 }
 
 func meaningGraphKind(key string) store.MeaningGraphKind {
@@ -103,15 +82,16 @@ func meaningVectorTestNeutral(test string) string {
 	return `(nullif(` + test + `, false) is not null)`
 }
 
-func meaningVectorSourceRead(kind, model, cut string) string {
-	atCut := ""
-	if cut != "" {
-		atCut = " and e.embedded_at <= " + cut
-	}
+func meaningVectorTextUnchanged(kind, id, hash string) string {
+	return meaningVectorTestNeutral("not exists (select 1 from (select w.id, w.content_hash from embedding_queue w where w.kind = '" + kind + "' and w.id >= " + id + " order by w.id limit 1) w where w.id = " + id + " and w.content_hash <> " + hash + ")")
+}
+
+func meaningVectorSourceRead(kind, model string) string {
 	return `
     join lateral (select e.id, e.covers from embeddings e
-                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + atCut + `
+                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + `
                      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
+                     and ` + meaningVectorTextUnchanged(kind, "e.id", "e.embedded_hash") + `
                    limit 1) e on true`
 }
 
@@ -202,14 +182,10 @@ type meaningItemStatement struct {
 }
 
 type meaningItemArm struct {
-	arm       *meaningVectorArmKind
-	opener    string
-	prelude   string
-	window    searchWindow
-	seen      int
-	cut       string
-	projected string
-	columns   []meaningColumn
+	arm    *meaningVectorArmKind
+	opener string
+	window searchWindow
+	seen   int
 }
 
 func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects searchProjectScope) meaningItemArm {
@@ -217,7 +193,7 @@ func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects s
 	if window == searchUntil {
 		seen = searchMeaningSeenParamUntil
 	}
-	return meaningItemArm{arm: arm, opener: searchQOpenerIn(12, window, true, projects), window: window, seen: seen, projected: arm.name}
+	return meaningItemArm{arm: arm, opener: searchQOpenerIn(12, window, true, projects), window: window, seen: seen}
 }
 
 type meaningItemFormKey struct {
@@ -250,22 +226,12 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	tests := `
      and ` + k.live(credential) + `
      and ` + k.readable + k.filters(a.window)
-	if a.cut != "" {
-		tests += `
-     and ` + k.atCut(a.cut, credential)
-	}
-	source := meaningVectorSourceRead(k.kind, "$11", a.cut)
+	source := meaningVectorSourceRead(k.kind, "$11")
 	scope := ` and v.kind = '` + k.kind + `' and v.model = $11`
-	row := func(project, distance string) string {
-		if a.cut == "" {
-			return "v.id as meaning_id, v.owner_id as meaning_owner, " + project + " as meaning_project, " + distance + " as meaning_distance"
-		}
-		return "v.id as meaning_id, " + project + " as meaning_project, " + k.selection + ",\n         " + distance + " as meaning_distance"
+	row := func(distance string) string {
+		return "v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, " + distance + " as meaning_distance"
 	}
 	marker := "/* meaning " + meaningItemMarker[kind] + " " + k.graph.Key
-	if a.cut != "" {
-		marker += " cut"
-	}
 	var body, answer string
 	own := 0
 	switch kind {
@@ -276,8 +242,8 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
   ` + meaningGraphCurrentSQL("array["+project+"::text]", k.graph.Key) + `
 ),
 ` + k.name + `_walk as materialized (
-  select ` + row("v.project_key", "("+order+")::float8") + `
-    from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
+  select ` + row("("+order+")::float8") + `
+    from meaning_vectors v` + k.reads + source + `, q
    where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
    order by ` + order + `
    limit ` + param(2) + `
@@ -290,22 +256,14 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
             from meaning_vectors v
            where v.project_key` + projects + scope
-		exactSource, where := source, "true"
-		if a.cut != "" {
-			copies, exactSource = `select v.project_key, v.kind, v.id, v.model, v.covers, (v.embedding <=> $9::vector) + 0 as distance
-            from embeddings v
-           where v.project_key`+projects+scope+` and v.embedding is not null
-             and v.embedded_at <= `+a.cut+` and `+meaningVectorTestNeutral("v.embedded_hash = v.content_hash"), `
-    cross join lateral (select v.id, v.covers) e`
-		}
-		flag := "true"
+		flag, where := "true", "true"
 		if kind == meaningShortItem {
 			walked := param(1)
 			own = 2
 			body = `counted as materialized (
   select count(*) as n from (
     select 1
-      from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
+      from meaning_vectors v` + k.reads + source + `, q
      where v.project_key` + projects + scope + tests + `
      limit ` + walked + ` + 1) s
 ),
@@ -314,9 +272,9 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 			flag = "(select n from counted) > " + walked
 		}
 		body += k.name + `_exact as materialized (
-  select ` + row("v.project_key", "v.distance") + `
+  select ` + row("v.distance") + `
     from (` + copies + `
-           order by distance) v` + k.reads + exactSource + `, q` + k.cutReads + `
+           order by distance) v` + k.reads + source + `, q
    where ` + where + tests + `
    order by v.distance
    ` + searchWindowLimit + `
@@ -324,9 +282,8 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 `
 		answer = "select " + flag + ", " + meaningItemRows(k.name+"_exact")
 	case meaningCandidatesItem:
-		if a.cut == "" {
-			own = 8
-			body = `meaning_keyed as (
+		own = 8
+		body = `meaning_keyed as (
   select w.project_key, w.id, w.owner_id, m.embedding <=> $9::vector::halfvec(1536) as distance
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[]) as w(project_key, id, owner_id)
     cross join lateral (select m.embedding from meaning_vectors m
@@ -343,31 +300,9 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
    ` + searchWindowLimit + `
 ),
 ` + k.projection
-		} else {
-			own = 2
-			body = k.name + `_candidates as (
-  select * from (
-    select ` + meaningColumnNames(a.columns, "w") + `, s.embedding <=> $9::vector as distance
-      from jsonb_to_recordset(` + param(0) + `::jsonb) as w(meaning_id text, ` + meaningColumnsSQL(a.columns) + `)
-      cross join lateral (select s.embedding from embeddings s
-                           where s.kind = '` + k.kind + `' and s.id = w.meaning_id
-                          offset 0) s
-    union all
-    select ` + meaningColumnNames(a.columns, "x") + `, x.meaning_distance
-      from jsonb_to_recordset(` + param(1) + `::jsonb) as x(` + meaningColumnsSQL(a.columns) + `, meaning_distance float8)
-  ) u
-   order by distance
-   ` + searchWindowLimit + `
-),
-` + k.projection
-		}
-		answer = "select true, coalesce((select jsonb_agg(to_jsonb(a) order by " + meaningArmOrder + ") from " + a.projected + " a(" + meaningArmColumnNames + ")), '[]')::text"
+		answer = "select true, coalesce((select jsonb_agg(to_jsonb(a) order by " + meaningArmOrder + ") from " + k.name + " a(" + meaningArmColumnNames + ")), '[]')::text"
 	}
-	prelude := a.prelude
-	if kind == meaningCandidatesItem {
-		prelude = ""
-	}
-	text := marker + " */" + a.opener + prelude + body
+	text := marker + " */" + a.opener + body
 	unread := searchParamsUnread(text+answer, first+own-1)
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
 }

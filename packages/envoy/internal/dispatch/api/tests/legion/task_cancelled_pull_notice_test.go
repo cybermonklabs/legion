@@ -5,6 +5,7 @@ package legion_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -160,10 +161,23 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			serveTaskArchiveTag(t, rig, apitest.DispositionRepo, tag, apitest.TaskWorkflowHead)
 			amendment := map[string]any{
 				"source": "owner", "generation": 1, "artifact_id": doc, "version": 2, "tasks": []map[string]any{keeper},
-				"cancellations": []map[string]string{{"task": "obsolete", "reason": reason}},
-				"archives":      []workflowstore.TaskArchive{{Task: slot.Key, Repository: apitest.DispositionRepo, Tag: tag, Commit: apitest.TaskWorkflowHead}},
+				"cancellations":         []map[string]string{{"task": "obsolete", "reason": reason}},
+				"archives":              []workflowstore.TaskArchive{{Task: slot.Key, Repository: apitest.DispositionRepo, Tag: tag, Commit: apitest.TaskWorkflowHead}},
+				"production_check_role": "tester",
 			}
 			first := apitest.WantStatus(t, "cancel the original work", rig.Call(t, http.MethodPut, plan, rig.Daemon, amendment), http.StatusOK).Body.String()
+			if strings.Contains(first, "production_check_role") {
+				t.Fatalf("the cancellation answer echoed the retired role: %s", first)
+			}
+			var legacyRole *string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select request_body->>'production_check_role'
+				from workflow_plan_cancellation_answers where plan_id = $1 and plan_version = 2`,
+				strings.TrimPrefix(plan, "/plans/")).Scan(&legacyRole); err != nil || legacyRole != nil {
+				t.Fatalf("the cancellation stored the retired role: %v, %v", legacyRole, err)
+			}
+			apitest.SeedExec(t, rig.Database, "load the recorded body of a pre-upgrade cancellation", `update workflow_plan_cancellation_answers
+				set request_body = jsonb_set(request_body, '{production_check_role}', '"tester"') where plan_id = $1 and plan_version = 2`,
+				strings.TrimPrefix(plan, "/plans/"))
 			if cancelled := apitest.TaskSlotIn(t, *readTaskWorkflowOf(t, rig), "obsolete"); !cancelled.Cancelled || cancelled.Key != slot.Key ||
 				cancelled.CancelReason == nil || *cancelled.CancelReason != reason {
 				t.Fatalf("the original task was not cancelled with its reason: %+v", cancelled)
@@ -185,6 +199,7 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 					if again := apitest.WantStatus(t, label, rig.Call(t, http.MethodPut, plan, rig.Daemon, amendment), http.StatusOK).Body.String(); again != first {
 						t.Fatalf("%s answered %s, want the original answer %s", label, again, first)
 					}
+					delete(amendment, "production_check_role")
 				}
 				assertNotices(label, tc.want)
 				after, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, apitest.DispositionRepo, pull)
@@ -193,6 +208,9 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 						label, after, closes.Load(), err)
 				}
 			}
+			changed := apitest.WithFields(amendment, map[string]any{"cancellations": []map[string]string{{"task": "obsolete", "reason": "A different reason"}}})
+			apitest.WantStatus(t, "refuse a replay that changes the cancellation reason",
+				rig.Call(t, http.MethodPut, plan, rig.Daemon, changed), http.StatusBadRequest)
 		})
 	}
 }

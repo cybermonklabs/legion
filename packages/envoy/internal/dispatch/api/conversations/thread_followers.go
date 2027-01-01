@@ -16,7 +16,8 @@ import (
 
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
@@ -32,7 +33,7 @@ func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, 
 		)
 		select (select id::text from up where reply_to is null order by depth limit 1),
 		       (select ask_id::text from up where ask_id is not null order by depth limit 1)
-	`, commentID, threadreach.MaxDepth).Scan(&rootID, &ask); err != nil {
+	`, commentID, recipients.MaxDepth).Scan(&rootID, &ask); err != nil {
 		return "", "", fmt.Errorf("find the thread of comment %s: %w", commentID, err)
 	}
 	if ask != nil {
@@ -46,7 +47,7 @@ func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, 
 
 func ThreadRootless(commentID string) error {
 	return core.Errorf(apicode.ThreadRootless,
-		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth)
+		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth)
 }
 
 func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
@@ -107,15 +108,21 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
 const commentIssueReachQuery = `
-	select i.key, i.route, ` + threadreach.IssueSessionClaimantSQL + `
+	select i.key, i.route, ` + recipients.IssueSessionClaimantSQL + `
 	from comments c
 	join issues i on i.key = c.issue_key
 	where c.id = $1
 `
+
+var (
+	threadRecipientsQuery = recipients.Recipients("$1::uuid[]")
+	threadLeavesQuery     = recipients.Leaves("$1::uuid[]")
+	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
+)
 
 func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
 	followers := []CommentThreadFollower{}
@@ -124,7 +131,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 	var route *string
 	thread := []string{root}
 	batch := &pgx.Batch{}
-	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadRecipientsQuery, thread).Query(func(rows pgx.Rows) error {
 		var follower CommentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
@@ -132,7 +139,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 		})
 		return err
 	})
-	batch.Queue(threadreach.LeavesQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadLeavesQuery, thread).Query(func(rows pgx.Rows) error {
 		var sessionID string
 		_, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 			left[sessionID] = true
@@ -149,7 +156,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read who follows the thread of comment %s: %w", root, err)
 	}
-	if issueKey != "" && threadreach.ReachesSpecCredits(route, claimant) {
+	if issueKey != "" && recipients.ReachesSpecCredits(route, claimant) {
 		var err error
 		if followers, err = specCredits(ctx, q, issueKey, followers); err != nil {
 			return nil, err
@@ -175,7 +182,7 @@ func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers
 	for _, follower := range followers {
 		listed[follower.SessionID] = true
 	}
-	rows, err := q.Query(ctx, threadreach.PrimaryDocumentAuthorsQuery, []string{issueKey})
+	rows, err := q.Query(ctx, specCreditsQuery, []string{issueKey})
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
 	}
@@ -183,7 +190,7 @@ func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers
 	if _, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 		if !listed[sessionID] {
 			listed[sessionID] = true
-			followers = append(followers, CommentThreadFollower{SessionID: sessionID, How: threadreach.HowSpec})
+			followers = append(followers, CommentThreadFollower{SessionID: sessionID, How: recipients.HowSpec})
 		}
 		return nil
 	}); err != nil {

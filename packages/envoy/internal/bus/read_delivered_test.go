@@ -81,7 +81,7 @@ func TestReadDeliveredWaitsForTheRepliesItsConnectionReadWhenTheLinkDropsUnderIt
 	flush := hold.HoldFlush(marked)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
 	defer cancel()
-	if err := consumers.Publish(ctx, &nats.Msg{Subject: marked + ".mark"}); err != nil {
+	if err := consumers.Publish(ctx, &nats.Msg{Subject: marked + ".mark"}, nil); err != nil {
 		t.Fatalf("publish the mark whose next PING the reply hold keeps the PONG of: %v", err)
 	}
 	answer := make(chan error, 1)

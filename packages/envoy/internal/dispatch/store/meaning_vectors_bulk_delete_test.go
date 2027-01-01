@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,10 +24,36 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 	}
 	exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ('33333333-3333-4333-8333-333333333333'::uuid, 'LABL', 'bulk', 'Bulk', 'doc', '{"kind":"user","id":"alice"}')`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	const readSyncDefinition = `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`
+	var definition string
+	if err := db.Pool.QueryRow(ctx, readSyncDefinition).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	const seed = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select 'document_block', '33333333-3333-4333-8333-333333333333#b' || g, 'text ' || g, 'h' || g, 'h' || g,
 		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
-		  from generate_series(1, 2000) g`)
+		  from generate_series(1, 2000) g`
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`alter function public.meaning_vectors_sync(text, text, text) set plan_cache_mode = force_generic_plan`,
+			seed,
+			definition,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed bulk embeddings: %v", err)
+	}
+	var restored string
+	if err := db.Pool.QueryRow(ctx, readSyncDefinition).Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != definition {
+		t.Fatal("the removal must run with the original meaning_vectors_sync definition")
+	}
 	copies := func() int {
 		t.Helper()
 		var n int
@@ -38,10 +66,6 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 		t.Fatalf("setup: %d copies, want 2000", n)
 	}
 	exec(`create table public.test_bulk_sync_calls (n integer)`)
-	var definition string
-	if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&definition); err != nil {
-		t.Fatal(err)
-	}
 	const entry = "begin\n  if p_kind"
 	if !strings.Contains(definition, entry) {
 		t.Fatal("cannot instrument meaning_vectors_sync at its entry")

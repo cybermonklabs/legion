@@ -61,10 +61,8 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 }
 
 // SettleAtOnce writes a change of an ask's state at once, under the lock of the ask's row alone, and
-// appends no event. The decisions step and a seed of a test database call it, and nothing else does:
-// Settle is how the server changes a state.
-//
-// kept for one release: decisions-step
+// appends no event. A seed of a test database calls it, and no server does: Settle is how the server
+// changes a state.
 func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (Ask, error) {
 	held, err := readHeldAnswer(ctx, tx, askID, true)
 	if err != nil {

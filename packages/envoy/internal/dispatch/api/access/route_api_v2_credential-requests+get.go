@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/credential-requests", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/credential-requests", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/credential-requests"),
 		Description: "The credential requests waiting on the caller, from the secrets broker: those still pending, newest " +
 			"first, then the expired ones nobody has dismissed, newest first. They are those naming the caller or a " +
@@ -27,14 +28,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller Dispatch calls a restricted member is no approver of a secret or of a service's machine login, " +
 			"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
-			"full member within the hour. Needs the person scope. " +
+			"full member. Needs the person scope. " +
 			BrokerPageText + ". " + BrokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
 			"nothing waiting.",
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
-		Resource: "credential-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "credential-requests", Kind: routing.KindCollection, Key: "{id}",
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: BrokerRefusalAnswers(brokerPendingCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerPendingCall)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

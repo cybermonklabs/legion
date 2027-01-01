@@ -29,6 +29,7 @@ const (
 
 var (
 	errMeaningVectorPartitionsBusy = errors.New("another transaction held the partitions or the vectors of meaning_vectors")
+	errMeaningVectorProjectBusy    = errors.New("the project stayed busy for as long as a step of the meaning vectors waits for it")
 	errProjectNotHidden            = errors.New("the project is public and no privacy preparation of it stands")
 )
 
@@ -71,13 +72,7 @@ func (s *Store) dropMeaningVectorPartition(ctx context.Context, key string, batc
 }
 
 func (s *Store) meaningVectorStep(ctx context.Context, step func(pgx.Tx) error) error {
-	return meaningVectorStepOn(ctx, s.Pool, step)
-}
-
-func meaningVectorStepOn(ctx context.Context, db interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
-}, step func(pgx.Tx) error) error {
-	err := pgx.BeginFunc(ctx, db, step)
+	err := pgx.BeginFunc(ctx, s.Pool, step)
 	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return errMeaningVectorPartitionsBusy
 	}
@@ -98,12 +93,16 @@ func (part meaningVectorPartition) uncheckedSQL() string {
 }
 
 func endMeaningVectorVacuum(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
+	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
+		return err
+	}
+	return lockMeaningVectorTables(ctx, tx, part)
+}
+
+func lockMeaningVectorTables(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
 	tables := `public.meaning_vectors_default`
 	if part.stands {
 		tables = part.sql() + `, ` + tables
-	}
-	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
-		return err
 	}
 	_, err := tx.Exec(ctx, `lock table `+tables+` in share update exclusive mode`)
 	if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
@@ -124,11 +123,8 @@ func heldMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, excl
 	return lockMeaningVectorPartition(ctx, tx, key)
 }
 
-func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, owners ...Owner) (part meaningVectorPartition, err error) {
+func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (part meaningVectorPartition, err error) {
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
-		return part, err
-	}
-	if err := LockOwners(ctx, tx, owners...); err != nil {
 		return part, err
 	}
 	var held bool

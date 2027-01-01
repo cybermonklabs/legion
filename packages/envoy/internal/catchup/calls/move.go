@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -34,6 +35,7 @@ type moveRecord struct {
 	start      uint64
 	startKnown bool
 	topics     []string
+	lost       []native.TransferLoss
 }
 
 func readMove(ctx context.Context, store *stores.Store, session string) moveRecord {
@@ -68,6 +70,10 @@ func endedMove(opened time.Time, change *native.TransferChange) moveRecord {
 		if opened.Before(record.began) {
 			record.began = opened
 		}
+		if !start.At.IsZero() {
+			record.began = start.At
+		}
+		record.lost = start.Lost
 	}
 	return record
 }
@@ -97,9 +103,10 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 
 type stay struct {
 	mailrules.MoveDecision
-	move  uint64
-	old   []string
-	saved string
+	move     uint64
+	moveLost uint64
+	old      []string
+	saved    string
 }
 
 func stayOf(record moveRecord, request native.SessionListRequest, at lists.State) stay {
@@ -112,6 +119,9 @@ func stayOf(record moveRecord, request native.SessionListRequest, at lists.State
 		if out.GetsOldTopics {
 			out.old = record.topics
 		}
+	}
+	if len(record.lost) != 0 && !out.Gap {
+		out.moveLost = record.change
 	}
 	return out
 }
@@ -127,7 +137,7 @@ func moveFacts(record moveRecord, at lists.State, word string) mailrules.MoveFac
 		facts.LastFrom = &mailrules.LogPosition{LogID: from.LogID, LogSeq: from.LogSeq}
 	}
 	if at.RowStands {
-		facts.Newest.Seq, facts.CopyMove = newestCopy(at.Row, at.Mailboxes), at.Row.Change
+		facts.Newest.Seq, facts.CopyMove = chains.Index(at.Row, at.Mailboxes).Newest, at.Row.Change
 	}
 	return facts
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -146,7 +146,7 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(contracts.DispatchAsOfHeader, page.AsOf.UTC().Format(time.RFC3339Nano))
 	if page.Absent != nil {
 		asof.LeaveOut(ctx, page.Absent...)
-		core.WriteJSON(w, http.StatusOK, body)
+		routing.WriteJSON(w, http.StatusOK, body)
 		return
 	}
 	s.WriteMeInbox(w, r, body)
@@ -508,7 +508,7 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow)
 				return nil, nil, fmt.Errorf("read a thread's priority rank: %w", err)
 			}
 			if id != nil {
-				ranks[index] = &meInboxPriorityRank{ID: *id, Name: apiMoveCore.DerefString(title), Rank: apiMoveCore.DerefString(rank)}
+				ranks[index] = &meInboxPriorityRank{ID: *id, Name: core.DerefString(title), Rank: core.DerefString(rank)}
 			}
 		}
 	}

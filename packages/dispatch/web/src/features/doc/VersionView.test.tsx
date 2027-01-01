@@ -3,10 +3,14 @@ import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { issueSummary } from "../../__tests__/issue-picks";
+import { answerRequests } from "../../__tests__/network";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
@@ -14,7 +18,7 @@ import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
-import type { CreateEditor, EditorHandle } from "./editor";
+import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
 import { VersionView } from "./VersionView";
@@ -32,6 +36,7 @@ function createQueryClient(): QueryClient {
 const signedIn: AuthenticatedUser = { event_head: "7", kind: "user", login: "alice" };
 
 function renderVersionView({
+  address = "/",
   changeBaseline,
   createEditor,
   definePlace,
@@ -40,6 +45,7 @@ function renderVersionView({
   markdownTree,
   whoAmI = signedIn,
 }: {
+  address?: string;
   changeBaseline?: ChangeBaseline;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   definePlace?: DefinitionPlace;
@@ -69,7 +75,7 @@ function renderVersionView({
     summary: null,
   });
   const tree = (shown: { by: string; id: string; quote: string } | undefined) => (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
           <VersionView
@@ -190,6 +196,79 @@ test("VersionView renders the version read-only with the highlighted quote focus
   }
 });
 
+test("VersionView keeps a saved issue query visible where a comment quotes it", async () => {
+  const query = "dispatch://issues?label=triage";
+  const otherQuery = "dispatch://issues?label=follow-up";
+  const issues = [
+    { ...issueSummary, labels: ["triage"] },
+    {
+      ...issueSummary,
+      key: "CORE-2",
+      labels: ["follow-up"],
+      number: 2,
+      title: "Compare the notes",
+    },
+  ];
+  answerRequests(
+    http.get("/api/v1/me/state", () => Response.json({})),
+    http.get("/api/v2/issues", ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const label = params.get("label");
+      const items = issues.filter((issue) => label !== null && issue.labels.includes(label));
+      return Response.json({
+        items,
+        limit: Number(params.get("limit")),
+        offset: Number(params.get("offset")),
+        total: items.length,
+      });
+    })
+  );
+  const { view } = renderVersionView({
+    createEditor: () => createEditor,
+    highlight: { by: "user:alice", id: "comment-1", quote: query },
+    markdown: `${query}\n\n${otherQuery}`,
+  });
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  try {
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        if (this.dataset.testid === "list1-scroll" || this.dataset.testid === "list2-scroll") {
+          return 600;
+        }
+        return height?.get?.call(this) ?? 0;
+      },
+    });
+    const version = within(view.container).getByRole("region", { name: "Document version 1" });
+    const body = within(version);
+    const table = await body.findByRole("table", { name: "Issues: Label triage table" });
+    expect(
+      await within(table).findByRole("link", { name: "CORE-1 Review the spec" })
+    ).toBeVisible();
+    const otherTable = await body.findByRole("table", { name: "Issues: Label follow-up table" });
+    expect(
+      await within(otherTable).findByRole("link", { name: "CORE-2 Compare the notes" })
+    ).toBeVisible();
+
+    const marks = version.querySelectorAll('[data-proof="comment"][data-id="comment-1"]');
+    expect(marks).toHaveLength(1);
+    const mark = marks[0];
+    expect(mark).toHaveTextContent(query);
+    expect(mark?.closest("p")).toHaveTextContent(query);
+    expect(
+      (mark?.compareDocumentPosition(table) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(mark).toBeVisible();
+
+    const otherSource = body.queryByText(otherQuery);
+    if (otherSource !== null) expect(otherSource).not.toBeVisible();
+  } finally {
+    view.unmount();
+    if (height === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+  }
+});
+
 test("VersionView's Define names the version it draws", async () => {
   const definition: Definition = {
     agent: { state: "none" },
@@ -247,6 +326,27 @@ test("VersionView reveals the editor's root once the past version is drawn", asy
     view.unmount();
   }
 });
+
+for (const cameBack of [false, true]) {
+  test(`VersionView ${cameBack ? "leaves the reader where they came back to, not at" : "goes to"} the block its address names`, async () => {
+    jest.useFakeTimers();
+    const leave = cameBack ? comeBackFromAnotherPage() : undefined;
+    const { editors, view } = renderVersionView({
+      address: "/#b-block-1",
+      highlight: undefined,
+      markdown: "Read the past specification",
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.revealed).toBe(true));
+      await tick(20);
+      expect(editors[0]?.focusedBlocks.includes("block-1")).toBe(!cameBack);
+    } finally {
+      realClock();
+      view.unmount();
+      leave?.();
+    }
+  });
+}
 
 for (const { error, refused } of [
   { error: new ApiError(403, { error: "You no longer see this document." }), refused: true },

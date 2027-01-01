@@ -1,0 +1,14 @@
+# nats-account-gate-keeps-the-servers-of-its-first-look: the Job takes the names of the servers before its first reading and the count of the pods from each, so it passes without a server that another deploy adds meanwhile.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareCommandAsksForTheServersInEachReading
+--- a/packages/envoy/infra/accountgate/compare.go
++++ b/packages/envoy/infra/accountgate/compare.go
+@@ -87,7 +87,7 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if !slices.Equal(now, names) {
++			if len(now) == 0 {
+ 				end()
+ 				return nil, fmt.Errorf("the StatefulSet %s/%s %w", h.Namespace, h.StatefulSet, errOtherServers)
+ 			}
