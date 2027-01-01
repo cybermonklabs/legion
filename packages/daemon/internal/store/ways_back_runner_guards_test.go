@@ -1207,6 +1207,11 @@ func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 // rollback past 20261228153458_task_workflow_imports: a refusal of <PROJECT> alone would let the
 // operator run it by hand. The control selects 20261117023932_outbox_kinds_with_the_plan_record,
 // whose way back deletes only the rows of the project it runs for, and stays with LEGION alone.
+//
+// A queued row of a kind the target does not decode, whose issue is empty and so of no project
+// (outbox.issue has no check), goes too where the shared schema changes: the earlier release then
+// reads every row of the outbox, of a project or not. The census of projects holds no empty key,
+// so a delete of the rows of every project it names would leave that row.
 func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSchema(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1219,6 +1224,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 	)
 	st := migratedStore(t)
 	stageImportOfOther(t, st)
+	queueOutbox(t, st, "gateway_class", "", `{}`)
 	before := databaseState(t, st)
 	for _, tc := range []struct {
 		name   string
@@ -1240,10 +1246,16 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 					if !slices.Equal(result.Projects, []string{"LEGION"}) || strings.Contains(out, "OTHER") || strings.Contains(out, "--project names") {
 						t.Errorf("plan %t: the projects %q, and the output names OTHER or refuses --project; want LEGION alone, as the way back changes the rows of the project it runs for alone", plan, result.Projects)
 					}
+					if result.Deleted["gateway_class"] != 0 {
+						t.Errorf("plan %t: the run counts %v queued rows to delete, want none: the gateway_class row of no project is not LEGION's", plan, result.Deleted)
+					}
 					continue
 				}
 				if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, hardStop) || !strings.Contains(out, importedByReceipt) || !strings.Contains(out, "--project names LEGION") {
 					t.Errorf("plan %t: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q); a refusal of <PROJECT> alone sends the operator to run by hand a way back that changes the schema OTHER shares", plan, result.Projects, hardStop, importedByReceipt)
+				}
+				if result.Deleted["gateway_class"] != 1 {
+					t.Errorf("plan %t: the run counts %v queued rows to delete, want the gateway_class row of no project: the earlier release reads every row of the outbox", plan, result.Deleted)
 				}
 			}
 		})
