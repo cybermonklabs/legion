@@ -24,6 +24,7 @@ import {
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordClipboard } from "./clipboard";
+import { readsDocument } from "./document-reads";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
@@ -915,7 +916,7 @@ for (const { covers, width } of [
     const firstApproved = covers === "two documents, the first approved,";
     const { id } = await seedApproval({ specApproved: firstApproved, withVerification: two });
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
-    await page.route("**/api/v1/artifacts/**", async (route) => {
+    await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
       await held;
       await route.continue();
     });
@@ -2175,7 +2176,7 @@ for (const width of [1440, 390]) {
     page,
   }) => {
     const seeded = await seedType("decision");
-    const refusedRead = "**/api/v1/artifacts/*";
+    const refusedRead = (url: URL) => readsDocument(url);
     await page.route(refusedRead, (route) =>
       route.fulfill({
         body: JSON.stringify({

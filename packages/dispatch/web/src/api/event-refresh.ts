@@ -51,6 +51,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
+  ShownArtifact,
 } from "./types";
 import { isViewer } from "./write-events";
 
@@ -2062,7 +2063,10 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
-export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
+export function newVersionTargets(
+  document: ShownArtifact,
+  signedInLogin?: string
+): RefreshTarget[] {
   const version = {
     authors: [],
     created_at: document.created_at,
