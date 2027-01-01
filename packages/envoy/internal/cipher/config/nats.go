@@ -97,7 +97,8 @@ func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 	if urls != nil && todays == nil {
 		return nil, fmt.Errorf("%s is set, and BROKER_NATS_URLS is not: the auth service answers the new servers beside today's, so name today's too", NativeNATSURLsVariable)
 	}
-	for index, entry := range urls {
+	todays = natsurl.Named(todays)
+	for index, entry := range natsurl.Named(urls) {
 		if slices.ContainsFunc(todays, func(today string) bool { return hubAddress(today) == hubAddress(entry) }) {
 			return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, index+1)
 		}
@@ -106,9 +107,6 @@ func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 }
 
 func hubAddress(entry string) string {
-	if !strings.Contains(entry, "://") {
-		entry = "nats://" + entry
-	}
 	parsed, err := url.Parse(entry)
 	if err != nil {
 		return entry
