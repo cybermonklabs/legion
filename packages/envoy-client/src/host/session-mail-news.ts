@@ -39,6 +39,7 @@ export type NativeStep =
 
 interface NewsWriter {
   readonly newId: () => string;
+  readonly isRecordNew: boolean;
   readonly wordsOfGap: (gap: SessionGap) => string;
 }
 
@@ -53,6 +54,20 @@ export const recordLost = (recordLostAt: number) => ({
   recordLostAt,
   notices: [{ id: lossNotice(recordLostAt), text: RECORD_LOST }],
 });
+
+export const hasHandledMail = ({ completions }: RecordView): boolean =>
+  completions.some(({ logStoredAt }) => logStoredAt !== undefined);
+
+export const showsLostRecord = (
+  view: RecordView,
+  gap: Pick<SessionGap, "kind" | "session">,
+  knewList: boolean | undefined = view.native.knewList
+): boolean =>
+  knewList === true &&
+  gap.kind === "lost" &&
+  gap.session === view.binding.sessionId &&
+  view.native.recordLostAt === undefined &&
+  !hasHandledMail(view);
 
 const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
 
@@ -377,6 +392,7 @@ export function stepOfNews(
       : {}),
     ...(news.replaced === undefined ? {} : { replaced: news.replaced }),
     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
+    ...(news.knewList === true && writer.isRecordNew ? { knewList: true as const } : {}),
     ...(notices.length === 0 ? {} : { notices }),
   };
   const follows =

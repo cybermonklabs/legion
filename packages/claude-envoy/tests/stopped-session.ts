@@ -284,6 +284,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     findChangedRow: unless(reads, records.findChangedRow),
     findNamedRow: unless(reads, records.findNamedRow),
     isEmpty: unless(reads, records.isEmpty),
+    isNew: () => records.isNew?.() === true,
     append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
       await opening.beforeSave?.(batch)
       return await records.append(binding, batch)
