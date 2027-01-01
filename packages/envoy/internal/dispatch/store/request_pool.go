@@ -19,6 +19,7 @@ import (
 const requestPoolName = "request"
 
 type requestPart struct {
+	requestObservation
 	system *Pool
 	form   settingsForm
 }
@@ -69,14 +70,16 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 		return nil, fmt.Errorf("store: open the request pool: %w", err)
 	}
 	if form == asRequestRole {
-		if err := checkRequestRole(ctx, opened); err != nil {
-			opened.Close()
-			return nil, err
+		for _, role := range requestRoles {
+			if err := checkRoleOfRequests(ctx, opened, role); err != nil {
+				opened.Close()
+				return nil, err
+			}
 		}
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		turns: system.turns, request: &requestPart{system: system, form: form},
+		turns: system.turns, request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -85,9 +88,18 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	return request, nil
 }
 
-func checkRequestRole(ctx context.Context, q Queryer) error {
+func checkRoleOfRequests(ctx context.Context, pool *pgxpool.Pool, role string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, role); err != nil {
+			return fmt.Errorf("store: take the role %s, which a request can get: %w", role, err)
+		}
+		return checkRequestRole(ctx, tx, role)
+	})
+}
+
+func checkRequestRole(ctx context.Context, q Queryer, want string) error {
 	var role string
-	var superuser, bypasses, createsRoles, replicates, createsObjects, administersRoles, serverFiles, unfiltered, ownsFunctions bool
+	var superuser, bypasses, createsRoles, replicates, createsObjects, administersRoles, serverFiles, unfiltered, ownsFunctions, inheritsOpen bool
 	var owned, inherited int
 	if err := q.QueryRow(ctx, `select r.rolname::text, r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolreplication,
 		(select count(*) from pg_catalog.pg_class c where c.relowner = r.oid and c.relnamespace = 'public'::regnamespace),
@@ -96,14 +108,15 @@ func checkRequestRole(ctx context.Context, q Queryer) error {
 		exists (select from pg_catalog.pg_roles other where other.oid <> r.oid and pg_catalog.pg_has_role(r.oid, other.oid, 'MEMBER WITH ADMIN OPTION')),
 		exists (select from pg_catalog.pg_roles other where other.rolname in ('pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program') and pg_catalog.pg_has_role(r.oid, other.oid, 'USAGE')),
 		exists (select from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and (pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE, TRIGGER') or pg_catalog.has_any_column_privilege(r.oid, c.oid, 'REFERENCES'))),
-		exists (select from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_has_role(r.oid, p.proowner, 'USAGE'))
+		exists (select from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_has_role(r.oid, p.proowner, 'USAGE')),
+		exists (select from pg_catalog.pg_roles other where other.rolname = '`+OpenRole+`' and other.oid <> r.oid and pg_catalog.pg_has_role(r.oid, other.oid, 'USAGE'))
 		from pg_catalog.pg_roles r where r.rolname = current_user`).Scan(&role, &superuser, &bypasses, &createsRoles, &replicates,
-		&owned, &inherited, &createsObjects, &administersRoles, &serverFiles, &unfiltered, &ownsFunctions); err != nil {
+		&owned, &inherited, &createsObjects, &administersRoles, &serverFiles, &unfiltered, &ownsFunctions, &inheritsOpen); err != nil {
 		return fmt.Errorf("store: read the role that requests run as: %w", err)
 	}
 	var faults []string
-	if role != RequestRole {
-		faults = append(faults, "is not "+RequestRole)
+	if role != want {
+		faults = append(faults, "is not "+want)
 	}
 	if superuser {
 		faults = append(faults, "is a superuser")
@@ -137,6 +150,9 @@ func checkRequestRole(ctx context.Context, q Queryer) error {
 	}
 	if ownsFunctions {
 		faults = append(faults, "owns or inherits ownership of functions in schema public")
+	}
+	if inheritsOpen {
+		faults = append(faults, "inherits from "+OpenRole+", whose policy shows every row")
 	}
 	if len(faults) == 0 {
 		return nil
@@ -188,16 +204,19 @@ func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	if carried.viewer == nil {
 		return nil, nil, ErrNoViewer
 	}
+	form := p.request.form
+	if ctx.Value(ownerStatementKey{}) != nil {
+		ctx = context.WithValue(ctx, ownerStatementKey{}, nil)
+		if form == asRequestRole {
+			form = asOwner
+		}
+	}
 	viewer, err := carried.viewer(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	if viewer == nil {
 		return nil, nil, ErrNoViewer
-	}
-	form := p.request.form
-	if ctx.Value(ownerStatementKey{}) != nil && form == asRequestRole {
-		form = asOwner
 	}
 	return p, &viewerSettings{PreparedViewer: viewer, form: form}, nil
 }
@@ -223,13 +242,50 @@ func (p *Pool) routeTransaction(ctx context.Context, options pgx.TxOptions) (*Po
 
 var closedViewer, _ = Prepare(Viewer{})
 
-func (s *transactionState) runUnder(viewer *viewerSettings) {
+func (s *transactionState) runUnder(request *requestPart, viewer *viewerSettings) {
 	if viewer == nil {
 		return
 	}
 	s.viewed = true
 	if viewer.form == asRequestRole {
 		s.role = &txRole{}
+	}
+	s.observer = request.observer(viewer, s.role)
+}
+
+func restartingViewer[T any](ctx context.Context, source TransactionViewerSource, attempt func(context.Context, TransactionViewerSource) (T, error)) (T, error) {
+	if ctx.Value(transactionViewerAttemptKey{}) != nil {
+		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
+	}
+	opened, err := attempt(ctx, source)
+	var restart *TransactionViewerRestartError
+	if !errors.As(err, &restart) {
+		return opened, err
+	}
+	var none T
+	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
+	defer cancel()
+	ended := func() bool { return ctx.Err() == nil && work.Err() != nil }
+	for {
+		if work.Err() != nil {
+			return none, context.Cause(work)
+		}
+		if err := restart.AfterRollback(work); err != nil {
+			if ended() {
+				return none, context.Cause(work)
+			}
+			return none, err
+		}
+		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
+		opened, err = attempt(work, func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return source(sourceContext, tx, options)
+		})
+		if err != nil && ended() {
+			return none, context.Cause(work)
+		}
+		if !errors.As(err, &restart) {
+			return opened, err
+		}
 	}
 }
 
@@ -265,7 +321,7 @@ func (t *classedTx) resolveViewer(ctx context.Context, options pgx.TxOptions, in
 			return err
 		}
 	}
-	t.state.viewerContext = viewerContext
+	t.state.viewerContext, t.state.viewer = viewerContext, viewer
 	return nil
 }
 
@@ -281,6 +337,7 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements())
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
+	p.request.observeBatch(ctx, settings, queued)
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
 	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
 	conn, err := checkedConn(ctx, p.pool)
@@ -323,7 +380,7 @@ func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, viewer
 		return nil, err
 	}
 	state := &transactionState{readOnly: options.AccessMode == pgx.ReadOnly, release: func() {}}
-	state.runUnder(viewer)
+	state.runUnder(p.request, viewer)
 	tx, err := beginOn(ctx, conn, BeginOptions{TxOptions: options}.begins(viewer), state)
 	if err != nil || viewer == nil {
 		return tx, err

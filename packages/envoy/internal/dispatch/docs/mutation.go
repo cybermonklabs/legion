@@ -283,8 +283,6 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	before := read.tree
 	var readTree *pmdoc.Node
 	var places *settledPlaces
-	// An unchanged write drops the fork, and the places put on it with it, so what it answers as
-	// saved is the document as it was before them.
 	var stored *crdt.Snapshot
 	if opts.readSaved != nil {
 		stored = crdt.CaptureSnapshot(fork)
@@ -1045,10 +1043,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			if precondition.ChecksContent() {
 				return ErrPreconditionUnavailable
 			}
-		} else if precondition.ChecksContent() {
-			if err := checkEditPrecondition(current, *precondition); err != nil {
-				return err
-			}
+		} else if !precondition.ChecksContent() {
+			return ErrPreconditionRequired
+		} else if err := checkEditPrecondition(current, *precondition); err != nil {
+			return err
 		}
 		working := s.stillWorkingIn(ctx)
 		if err := working(); err != nil {
