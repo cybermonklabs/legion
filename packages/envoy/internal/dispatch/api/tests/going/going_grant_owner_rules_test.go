@@ -96,11 +96,6 @@ func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 	}
 }
 
-func proposeRename(t *testing.T, w testserver.CommandWitness, token, issue, title string) (string, agentwire.Client, error) {
-	t.Helper()
-	return proposeChange(t, w, token, apitest.E4Rename(t, issue, title))
-}
-
 func proposeChange(t *testing.T, w testserver.CommandWitness, token string, change agentwire.PlanChange) (string, agentwire.Client, error) {
 	t.Helper()
 	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "Change the chart"}, token)
@@ -117,7 +112,7 @@ func proposeChange(t *testing.T, w testserver.CommandWitness, token string, chan
 
 func requireRenamed(t *testing.T, w testserver.CommandWitness, token, issue, title string) {
 	t.Helper()
-	id, client, err := proposeRename(t, w, token, issue, title)
+	id, client, err := proposeChange(t, w, token, apitest.E4Rename(t, issue, title))
 	if err != nil {
 		t.Fatalf("propose to rename %s: %v", issue, err)
 	}
@@ -151,7 +146,7 @@ func TestARunKeepsItsTokensListOfProjects(t *testing.T) {
 	}
 	requireOutOfReach := func(t *testing.T, w testserver.CommandWitness, token, issue, title string) {
 		t.Helper()
-		_, _, err := proposeRename(t, w, token, issue, "Must not be written")
+		_, _, err := proposeChange(t, w, token, apitest.E4Rename(t, issue, "Must not be written"))
 		apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
 		apitest.E4IssueTitle(t, w.Alice, issue, "", title)
 	}

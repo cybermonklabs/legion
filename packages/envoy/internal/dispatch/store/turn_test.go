@@ -21,8 +21,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -32,7 +34,7 @@ type turnProcess struct {
 	pool *Pool
 }
 
-type turnCounts struct{ inMemory, inLine, loading, working int }
+type turnCounts struct{ inMemory, inLine, loading, working, kept int }
 
 type turnWriteResult struct {
 	what string
@@ -82,7 +84,10 @@ func (p *turnProcess) counts() turnCounts {
 			seen[writer] = true
 			switch writer.state {
 			case turnWaiting:
-				if writer.step || len(writer.waits) == len(writer.order) {
+				switch {
+				case writer.kept:
+					counts.kept++
+				case writer.step || len(writer.waits) == len(writer.order):
 					counts.inMemory++
 				}
 			case turnInLine:
@@ -250,7 +255,7 @@ func backendsAtAnAdvisoryLock(t *testing.T, database *Store, name string) int {
 	t.Helper()
 	var waiting int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-		where datname = current_database() and application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory'`, name).Scan(&waiting); err != nil {
+		where datname = current_database() and application_name = $1 and `+lockwaittest.WaitingOn("advisory"), name).Scan(&waiting); err != nil {
 		t.Fatalf("count the backends at a lock: %v", err)
 	}
 	return waiting
@@ -408,6 +413,32 @@ func TestTheNextWriterGoesHoweverATurnEnds(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestAWriterInLineEndsWithItsClientAndTheNextGoes(t *testing.T) {
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-client-leaves", defaultTurnLimits)
+	release := holdOutside(t, database, issues[0])
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		tx, err := process.pool.BeginInTurn(WithTurnRequest(ctx), lockEach(issues[0]))
+		if err == nil {
+			err = errors.Join(errors.New("the writer got its turn"), tx.Rollback(context.Background()))
+		}
+		return err
+	})
+	testwait.Eventually(t, "Postgres to hold the writer's statement at the lock", func() bool {
+		return backendsAtAnAdvisoryLock(t, database, process.name) == 1
+	})
+	next := process.start(turnRequestContext(t), "the next writer", lockEach(issues[0]))
+	process.awaitCounts("the next writer behind the one in line", turnCounts{inMemory: 1, inLine: 1})
+	request.End()
+	if err := request.Answer(t, "the writer whose client left"); !cancelRequested(err) {
+		t.Errorf("the writer whose client left the line answered %v, want the cancel of its statement", err)
+	}
+	release()
+	requireTurnCommit(t, process.granted(next, "the next writer"))
+	process.requireNobodyLeft()
+}
+
 func TestTheRanksOfTheOwnersFollowThePublishedLockOrder(t *testing.T) {
 	t.Parallel()
 	kinds := slices.Collect(maps.Keys(turnRanks))
@@ -418,6 +449,10 @@ func TestTheRanksOfTheOwnersFollowThePublishedLockOrder(t *testing.T) {
 	}
 	if !slices.IsSortedFunc(kinds, func(a, b OwnerKind) int { return cmp.Compare(place(a), place(b)) }) {
 		t.Errorf("a writer takes its owners in the order %v, and the published lock order is another", kinds)
+	}
+	if tree := slices.Index(advisorystore.Order, "dependency-tree"); tree == -1 || tree > place(kinds[0]) || turnRankTree >= turnRanks[kinds[0]] {
+		t.Errorf("a writer takes its issue trees at rank %d of its turn and place %d of the published order, want both before its first owner's (%d, %d)",
+			turnRankTree, tree, turnRanks[kinds[0]], place(kinds[0]))
 	}
 }
 
@@ -521,6 +556,42 @@ func TestACancelFromOutsideEndsNoWaitInLine(t *testing.T) {
 			process.requireNobodyLeft()
 		})
 	}
+}
+
+type contextEndsWithTheWait struct {
+	stepSight
+	end context.CancelFunc
+}
+
+func (c *contextEndsWithTheWait) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) {
+		c.end()
+	}
+}
+
+func TestAWriteWhoseContextEndsAsPostgresEndsItsWaitEndsWithTheContext(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	ctx, end := context.WithCancel(turnRequestContext(t))
+	defer end()
+	process := newTracedTurnProcess(t, database, "turn-ended-twice", limits, &contextEndsWithTheWait{end: end})
+	holdOutside(t, database, issues...)
+	writer := process.start(ctx, "the write", lockEach(issues...))
+	got := testwait.Until(t, "the write to end with its wait", func() (turnWriteResult, bool) {
+		process.cancelWait(database, time.Time{})
+		select {
+		case got := <-writer:
+			return got, true
+		default:
+			return turnWriteResult{}, false
+		}
+	})
+	if !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the write ended with %v, want the end of its context", got.err)
+	}
+	process.requireNobodyLeft()
 }
 
 func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
@@ -836,6 +907,124 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestAWriterWaitsAloneForTheLockThatItTakesLast(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		limits TurnLimits
+	}{{"that came just now", defaultTurnLimits}, {"that has waited long", releasingAfter(time.Millisecond)}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			requireWaitAloneForTheLastLock(t, test.limits)
+		})
+	}
+}
+
+func requireWaitAloneForTheLastLock(t *testing.T, limits TurnLimits) {
+	t.Helper()
+	database, issue, project := openTestStore(t), IssueOwner("TRN-1"), ProjectOwner("TRN")
+	process := newTurnProcess(t, database, "turn-last", limits)
+	last := AdvisoryLock{Key: "hashtext('turn-test-last:' || $1)", Arg: "TRN", Last: true}
+	free := func(tx pgx.Tx) bool {
+		t.Helper()
+		var taken bool
+		if err := tx.QueryRow(testwait.Context(t), `select pg_try_advisory_xact_lock(hashtext('turn-test-last:' || $1))`, last.Arg).Scan(&taken); err != nil {
+			t.Fatalf("try the last lock in the other process: %v", err)
+		}
+		return taken
+	}
+	awaitWaiters := func(want int) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("%d backends to wait for the last lock", want), func() (int, bool) {
+			var got int
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_locks, (select hashtext('turn-test-last:' || $1)::bigint as key) as last
+				where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())
+					and (classid::bigint << 32) | objid::bigint = last.key`, last.Arg).Scan(&got); err != nil {
+				t.Fatalf("count the backends at the last lock: %v", err)
+			}
+			return got, got == want
+		})
+	}
+
+	releaseProject := holdOutside(t, database, project)
+	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(LockOwner(ctx, tx, issue), LockAdvisory(ctx, tx, last), LockOwner(ctx, tx, project))
+	})
+	process.awaitCounts("the writer in line for the project", turnCounts{inLine: 1})
+	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
+	holder, err := database.Pool.Begin(turnBackground(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if !free(holder) {
+		t.Fatal("the writer holds the last lock while it stands in line for the project")
+	}
+
+	releaseProject()
+	awaitWaiters(1)
+	if err := LockOwners(testwait.Context(t), holder, issue, project); err != nil {
+		t.Fatalf("the holder of the last lock takes the owners that the writer had: %v", err)
+	}
+	order := make(chan string, 2)
+	go func() {
+		later, err := database.Pool.Begin(turnBackground(t))
+		if err != nil {
+			t.Errorf("begin the transaction that comes later: %v", err)
+			return
+		}
+		defer func() { _ = later.Rollback(context.Background()) }()
+		if _, err := later.Exec(turnBackground(t), `select pg_advisory_xact_lock(hashtext('turn-test-last:' || $1))`, last.Arg); err != nil {
+			t.Errorf("wait for the last lock behind the writer: %v", err)
+		}
+		order <- "the one that came later"
+	}()
+	awaitWaiters(2)
+	requireTurnCommit(t, holder)
+	tx := process.granted(writer, "the writer")
+	order <- "the writer"
+	requireTurnCommit(t, tx)
+	if first := testwait.Receive(t, "the first to get the last lock", order); first != "the writer" {
+		t.Errorf("%s got the last lock first, want the writer, which stood before it", first)
+	}
+	testwait.Receive(t, "the second to get the last lock", order)
+	process.requireNobodyLeft()
+}
+
+func TestAWriterThatWaitedForItsLastLockGivesItBackWhenAnotherIsBusy(t *testing.T) {
+	t.Parallel()
+	database, issue := openTestStore(t), IssueOwner("TRN-1")
+	process := newTurnProcess(t, database, "turn-last-back", defaultTurnLimits)
+	last := AdvisoryLock{Key: "hashtext('turn-test-back:' || $1)", Arg: "TRN", Last: true}
+	holder, err := database.Pool.Begin(turnBackground(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := LockAdvisory(testwait.Context(t), holder, last); err != nil {
+		t.Fatal(err)
+	}
+	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(LockOwner(ctx, tx, issue), LockAdvisory(ctx, tx, last))
+	})
+	process.awaitCounts("the writer in line for the last lock", turnCounts{inLine: 1})
+	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
+	releaseIssue := holdOutside(t, database, issue)
+	requireTurnCommit(t, holder)
+	next, err := database.Pool.Begin(turnBackground(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = next.Rollback(context.Background()) })
+	if err := LockAdvisory(testwait.Context(t), next, last); err != nil {
+		t.Fatalf("take the last lock once the writer found its issue busy: %v", err)
+	}
+	requireTurnCommit(t, next)
+	releaseIssue()
+	requireTurnCommit(t, process.granted(writer, "the writer"))
+	process.requireNobodyLeft()
+}
+
 func TestAWriterInLineTakesTheOwnersOfOneCallInThatCallsOrder(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -1113,6 +1302,9 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 		{"a commit beside the request's change", true, func(ctx context.Context) error {
 			return commits(write)(AsideFromRequest(ctx))
 		}},
+		{"a commit of work that outlives the request", true, func(ctx context.Context) error {
+			return commits(write)(WithoutAttempt(ctx))
+		}},
 		{"a rollback", true, func(ctx context.Context) error {
 			tx, err := begin(ctx, write)
 			if err != nil {
@@ -1178,8 +1370,13 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			t.Errorf("after %s the request's wait has a limit = %t, want %t", step.name, got, step.limited)
 		}
 	}
-	if turnRequestOf(AsideFromRequest(turnRequestContext(t))).limited() {
-		t.Error("a write beside the request's change has the request's limit")
+	for name, ctx := range map[string]context.Context{
+		"a write beside the request's change":       AsideFromRequest(turnRequestContext(t)),
+		"a write of work that outlives the request": WithoutAttempt(turnRequestContext(t)),
+	} {
+		if turnRequestOf(ctx).limited() {
+			t.Errorf("%s has the request's limit", name)
+		}
 	}
 }
 

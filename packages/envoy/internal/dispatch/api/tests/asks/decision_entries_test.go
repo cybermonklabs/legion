@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -473,7 +474,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if text.Code != http.StatusOK {
 		t.Fatalf("read the heavy spec's blocks: status=%d body=%s", text.Code, text.Body.String())
 	}
-	if blocks := apitest.DecodeBody[core.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
+	if blocks := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
 		t.Fatalf("the heavy spec holds %v blocks, want %d, one over the bound", blocks, apitest.BlocksOverTheBound)
 	}
 	var rows int
@@ -756,7 +757,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 
 	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice")
 	var slugs []string
-	for _, artifact := range apitest.DecodeBody[[]core.ArtifactReadForTest](t, listed) {
+	for _, artifact := range apitest.DecodeBody[[]documentkit.ArtifactReadForTest](t, listed) {
 		slugs = append(slugs, artifact.Slug)
 	}
 	sort.Strings(slugs)
@@ -775,7 +776,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 	keptHistory := func() (int, int) {
 		t.Helper()
-		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.TupleKeptBy)
+		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, graphstore.TupleKeptBy)
 		if err != nil {
 			t.Fatalf("read d1's kept_by history: %v", err)
 		}
@@ -786,7 +787,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		return len(by), len(sums)
 	}
 	byBefore, sumsBefore := keptHistory()
-	apitest.ExpectRefusal(t, "a Keep of the sum d1 had before its words changed", apitest.DispatchRequest(t, handler, http.MethodPost,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": first.sum}, "alice"),
 		http.StatusConflict, "DECISION_CHANGED")
 	if byAfter, sumsAfter := keptHistory(); byAfter != byBefore || sumsAfter != sumsBefore {

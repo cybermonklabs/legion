@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -276,6 +277,8 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Handed over", "A spec")
 	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Still needed?")
 	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Is this still needed?", "ask_id": ask.ID}, "alice")
+	storetest.LetThreadRowsLackAPart(t, database)
+	storetest.PlantSnoozeAlone(t, database, "dave", "ask", ask.ID)
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"status": "in_progress", "assignee": "bob",
 	}, "bob"); response.Code != http.StatusOK {
@@ -459,7 +462,7 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 }
 
 // GET /me answers every caller the OAuth scopes its own credential holds, which is what
-// decides the routes it may call (the caller gate, gateCallerRule): every scope of a person's own
+// decides the routes it may call (the caller gate, GateCallerRule): every scope of a person's own
 // credential for a person at a browser, p0 among them, the set its own row names for a personal
 // token, p0 where its maker gave it, none at all for the two credentials a deployment configures
 // rather than a person, and legion-status alone for a Legion daemon's own broker token, whose
@@ -573,7 +576,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:         "agent",
 			scopes:       []string{"legion-status"},
-			projectScope: ciphertoken.ProjectScopeNamed,
+			projectScope: cipheroauth.ProjectScopeNamed,
 		},
 		{
 			name: "a named broker token whose answer holds legion-status and names a person and no project",
@@ -586,7 +589,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:         "agent",
 			scopes:       []string{},
-			projectScope: ciphertoken.ProjectScopeNamed,
+			projectScope: cipheroauth.ProjectScopeNamed,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -632,7 +635,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 //
 // Each token is sent through the mounted handler, as a client sends it: the read-only gate lets
 // every read-only token through to GET /me, a token that carries a cut included, and the request
-// resolves its token once (decideBrokerToken), so the sign-in decision whoami answers reads the
+// resolves its token once (DecideBrokerToken), so the sign-in decision whoami answers reads the
 // same caller its scopes and cut are read from. A handler called with no such request would
 // resolve the token a second time on a spent proof and read no caller there at all.
 func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {

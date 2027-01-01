@@ -61,14 +61,26 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 	f.gitHome.Commit(t, "integration", map[string]string{"integration.txt": "temporary integration branch\n"}, "Create an intermediate integration branch")
 	intermediate := f.openDeliveryPull(listener, producer.Key, "intermediate-work", "integration")
 	wrongOwner := f.openDeliveryPull(listener, unrelated.Key, "unrelated-protected-work", "main")
-	producerDoc := f.document(producer.Key, "first", "second", "verification")
-	verification := composedTaskAs("verification", "reviewer", "dispatch://"+unrelated.Key)
+	verificationNeed := "dispatch://" + unrelated.Key
+	markdown := composedPlanMarkdown("first", "second", "verification") +
+		composedCheckMarkdown(producer.Key, "first-check", "first", verificationNeed) +
+		composedCheckMarkdown(producer.Key, "second-check", "second", verificationNeed)
+	producerDoc := f.home.uploadDocument(producer.Key, "plan.md", markdown)
+	verification := composedTaskAs("verification", "reviewer", verificationNeed)
+	firstCheck := composedCheckingTask("first-check", "first", verificationNeed)
+	secondCheck := composedCheckingTask("second-check", "second", verificationNeed)
 	planned := func(id string, pull composedPull) map[string]any {
 		task := composedOutsideTask(id)
 		task["merges"], task["repository"], task["pull_request"] = true, composedSourceRepo, pull.number
 		return task
 	}
-	f.selectAs("two-original-merges", composedTeam{rig: f.home}, producer.Key, uuid.NewString(), composedPlanBody("owner", producerDoc, 1, planned("first", first), planned("second", second), verification), http.StatusOK)
+	producerPlan := func(secondTask map[string]any, generation int) map[string]any {
+		body := composedPlanBody("owner", producerDoc, 1, planned("first", first), secondTask, verification, firstCheck, secondCheck)
+		body["generation"] = generation
+		return body
+	}
+	f.selectAs("two-original-merges", composedTeam{rig: f.home}, producer.Key, uuid.NewString(),
+		producerPlan(planned("second", second), 1), http.StatusOK)
 	consumer := composedTeam{rig: f.other}
 	f.selectAs("whole-issue-task-dependency", consumer, qualified.Key, uuid.NewString(), composedPlanBody("owner",
 		f.document(qualified.Key, "dependent", "independent"), 1,
@@ -173,9 +185,7 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 		team := f.planTeam(f.home, producer.Key)
 		noMerge := planned("second", second)
 		noMerge["merges"] = false
-		body := composedPlanBody("owner", producerDoc, 1, planned("first", first), noMerge, verification)
-		body["generation"] = 2
-		f.selectAs("remove-outstanding-planned-merge", team, producer.Key, uuid.NewString(), body, http.StatusOK)
+		f.selectAs("remove-outstanding-planned-merge", team, producer.Key, uuid.NewString(), producerPlan(noMerge, 2), http.StatusOK)
 		if actual := f.gitHome.Head(t, "main"); actual != landedFirst.Merge {
 			t.Fatalf("changing the plan also delivered another commit to main: %s", actual)
 		}
@@ -207,9 +217,8 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 		team := f.planTeam(f.home, producer.Key)
 		f.retakeWithCurrentDelivery(team, retake.Key, landedFirst, func() composedFinalization {
 			landed := f.landDeliveryPull(listener, "retake-new-protected", second, true)
-			body := composedPlanBody("owner", producerDoc, 1, planned("first", first), planned("second", second), verification)
-			body["generation"] = 3
-			f.selectAs("retake-restore-second-planned-merge", team, producer.Key, uuid.NewString(), body, http.StatusOK)
+			f.selectAs("retake-restore-second-planned-merge", team, producer.Key, uuid.NewString(),
+				producerPlan(planned("second", second), 3), http.StatusOK)
 			return landed
 		})
 	}

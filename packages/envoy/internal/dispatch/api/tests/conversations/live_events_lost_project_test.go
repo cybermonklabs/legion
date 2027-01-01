@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -66,7 +66,7 @@ func (page *feedPage) step(t *testing.T) {
 	}
 	page.frames = append(page.frames, arrived.Data)
 	switch frame := testserver.DecodeSocketFrame(t, arrived.Data).(type) {
-	case apiMoveAccess.LiveEventsStart:
+	case apiaccess.LiveEventsStart:
 		if !frame.ReplayComplete {
 			page.rereads++
 		}
@@ -84,9 +84,9 @@ func (page *feedPage) step(t *testing.T) {
 		}
 		page.events = append(page.events, event)
 		page.cursor = event.ID
-	case apiMoveAccess.LiveEnded:
-		if frame.Reason != apiMoveAccess.LiveEndedBehindForTest {
-			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, apiMoveAccess.LiveEndedBehindForTest)
+	case apiaccess.LiveEnded:
+		if frame.Reason != apiaccess.LiveEndedBehindForTest {
+			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, apiaccess.LiveEndedBehindForTest)
 		}
 		page.ends++
 		page.subscribe(t, &page.cursor)
@@ -169,12 +169,12 @@ func (rig *lostProjectRig) broker() *events.Broker { return api.ServerDepsForTes
 
 func (rig *lostProjectRig) passAccessRefresh(t *testing.T) {
 	t.Helper()
-	due := rig.fake.Now().Add(api.SocketAccessRefreshIntervalForTest)
+	due := rig.fake.Now().Add(apiaccess.SocketAccessRefreshIntervalForTest)
 	rig.fake.AwaitArmedAt(t, "the check of open sockets' access", due)
 	readers := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	rig.fake.Set(due)
 	testwait.Receive(t, "the end of the readers from before the check", readers)
-	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(api.SocketAccessRefreshIntervalForTest))
+	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(apiaccess.SocketAccessRefreshIntervalForTest))
 }
 
 func (rig *lostProjectRig) write(t *testing.T, what string, change func(tx pgx.Tx, broker *events.Broker, by model.Actor) error) {
@@ -231,6 +231,14 @@ func (rig *lostProjectRig) storeEvent(t *testing.T, project, kind, payload strin
 		t.Fatalf("store a %s of %s: %v", kind, project, err)
 	}
 	return id
+}
+
+func warnsOfEvent(logs *logtest.Recorder, message string, id int64, kind string) bool {
+	return slices.ContainsFunc(logs.Records(), func(record slog.Record) bool {
+		fields := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+		return record.Level == slog.LevelWarn && record.Message == message && fields["event_id"] == id && fields["event_type"] == kind && fields["error"] != nil
+	})
 }
 
 func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
@@ -438,16 +446,8 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		if got := page.through(t, last); slices.Contains(got, change) || page.ends != 0 {
 			t.Errorf("the page got the events %v and %d ends, want no event %d and no end", got, page.ends, change)
 		}
-		logged := 0
-		for _, record := range logs.Records() {
-			fields := map[string]any{}
-			record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
-			if record.Message == "dispatch: decode event payload" && fields["event_id"] == change && fields["event_type"] == "project.access_changed" {
-				logged++
-			}
-		}
-		if logged == 0 {
-			t.Errorf("no line of the log names the change %d that does not decode", change)
+		if !warnsOfEvent(logs, "dispatch: decode event payload", change, model.ProjectAccessChangedEventType) {
+			t.Errorf("no warning of the log names the change %d that does not decode", change)
 		}
 	})
 	t.Run("a page opened before the relay reaches the loss", func(t *testing.T) {

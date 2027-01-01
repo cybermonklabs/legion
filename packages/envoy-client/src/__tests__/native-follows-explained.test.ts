@@ -255,6 +255,30 @@ test.each([
 );
 
 test.each([
+  ["without the mark", follow("f", "T")],
+  ["with the mark", again],
+])(
+  "rule 10: a topic that was off while a follow of it waits has a save of its own for each list, and the follow goes out, %s",
+  (_name, word) => {
+    let state = change(follows(), [follow("x", "X")]);
+    for (const topics of [[], ["T"]]) {
+      const sent = send(state);
+      const result = changed(list(12 + topics.length, topics));
+      state = takeAnswer(sent.state, sent.call, result, 0, () => 0);
+      if (topics.length === 0) state = change(state, [word]);
+    }
+    expect(words(state)).toEqual([
+      [[elsewhere("T")], [], []],
+      [[], [], []],
+    ]);
+    const next = send(saved(state));
+    expect(next.call.add).toContain("T");
+    state = takeAnswer(next.state, next.call, stored(list(14, ["T", "X"])), 0, () => 0);
+    expect(state.news.at(-1)?.news.answered).toContain("f");
+  }
+);
+
+test.each([
   ["a follow that the host ended since", [], [follow("f", "T")], unfollow("e", "T"), ["T"]],
   ["an end that the host took back since", ["T"], [unfollow("e", "T")], follow("f", "T"), []],
 ] as const)(

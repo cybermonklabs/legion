@@ -105,7 +105,7 @@ func TestRunLeasedOnANilClockTicksOnTheWallClock(t *testing.T) {
 func TestRunLeasedAfterEachPassOnANilClockTicksOnTheWallClock(t *testing.T) {
 	t.Parallel()
 	requireNilClockTicks(t, "RunLeasedAfterEachPassOn", func(ctx context.Context, logger *slog.Logger, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) {
-		duty.RunLeasedAfterEachPassOn(ctx, nil, logger, leases, name, interval, func(ctx context.Context, _ time.Duration) time.Duration {
+		duty.RunLeasedAfterEachPassOn(ctx, nil, logger, leases, name, interval, duty.BetweenTicks{}, func(ctx context.Context, _ time.Duration) time.Duration {
 			pass(ctx)
 			return interval
 		})

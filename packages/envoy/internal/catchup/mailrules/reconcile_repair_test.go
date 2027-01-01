@@ -183,3 +183,81 @@ func TestFinishingWholeWantedReturnsItsMarkAndGapTogether(t *testing.T) {
 		t.Fatalf("an absent mark invented a finishing gap: mark %+v, gap %v", kept, gap)
 	}
 }
+
+func TestARowOfAnEarlierLogAsksOnceForAListThatNobodyHas(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		copied bool
+		record string
+		rowLog string
+		gap    bool
+	}{
+		{"the copy stands and the record names the present log", true, "new", "old", false},
+		{"fan-out has moved the row on in the present log", true, "new", "new", false},
+		{"the record names the log before", true, "old", "old", true},
+		{"no record of the session", true, "", "old", true},
+		{"no copy", false, "new", "old", true},
+		{"no copy and no record", false, "", "old", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ReconcileList(ReconcileFacts{LogID: "new", RecordLogID: tc.record, LogLast: 9, Row: LogPosition{"old", 5}, RowID: "P", RowLogID: tc.rowLog, Fanout: LogPosition{"new", 9}, Copied: tc.copied, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000})
+			if got.Status != "no_list" || got.Gap != tc.gap || got.WholeWanted != nil || got.NotedListLost != 0 {
+				t.Fatalf("got %+v; want no_list, gap %t", got, tc.gap)
+			}
+		})
+	}
+}
+
+func TestARowOfAnEarlierLogPassesNoListOver(t *testing.T) {
+	t.Parallel()
+	kept := ListEntry{LogID: "new", Number: 5, WriteID: "P", Count: 3, Kind: "list"}
+	before := kept
+	before.LogID = "old"
+	older := ListEntry{LogID: "new", Number: 3, WriteID: "O", Count: 2, Kind: "list"}
+	for _, tc := range []struct {
+		name   string
+		set    func(*ReconcileFacts)
+		status string
+		since  int64
+		alarm  bool
+	}{
+		{"the row names the list that stands", func(*ReconcileFacts) {}, "take", 0, false},
+		{"neither the copy nor the record names the present log", func(f *ReconcileFacts) { f.Finished, f.RecordLogID = &before, "old" }, "take_over", 77, false},
+		{"the record names the present log before the copy does", func(f *ReconcileFacts) { f.Finished = &before }, "take_over", 0, false},
+		{"the log has changed twice since the row was stored", func(f *ReconcileFacts) { f.Row.LogID, f.RowLogID = "older", "older" }, "take", 0, false},
+		{"a whole list is wanted", func(f *ReconcileFacts) { f.WholeWanted = &WholeWanted{Every: true, Since: 7} }, "no_list", 0, false},
+		{"a whole list is wanted and the list is gone", func(f *ReconcileFacts) {
+			f.WholeWanted, f.AtFinished = &WholeWanted{Every: true, Since: 7}, nil
+		}, "repair", 640800000, false},
+		{"fan-out has stored the row with this list", func(f *ReconcileFacts) { f.Row.LogID, f.RowLogID = "new", "new" }, "take", 0, false},
+		{"fan-out has stored the row with an older list", func(f *ReconcileFacts) {
+			f.Row, f.RowID, f.RowLogID, f.AtRow = LogPosition{"new", 3}, "O", "new", &older
+		}, "repair", 640800000, true},
+		{"the list is gone", func(f *ReconcileFacts) { f.AtFinished = nil }, "repair", 640800000, false},
+		{"the row names another list at that number", func(f *ReconcileFacts) { f.RowID = "Q" }, "repair", 640800000, true},
+		{"fan-out has moved the row on and kept its list", func(f *ReconcileFacts) { f.RowLogID = "new" }, "repair", 640800000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ReconcileFacts{LogID: "new", RecordLogID: "new", PreviousLogID: "old", Through: 60, LogLossAt: 77, LogLast: 60, Finished: &kept, AtFinished: &kept, Row: LogPosition{"old", 5}, RowID: "P", RowLogID: "old", Fanout: LogPosition{"new", 50}, Copied: true, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000}
+			tc.set(&f)
+			got := ReconcileList(f)
+			if got.Status != tc.status || got.Gap != (tc.since != 0) || got.GapSince != tc.since || got.Alarm != tc.alarm {
+				t.Fatalf("got %+v; want %s, a gap since %d, alarm %t", got, tc.status, tc.since, tc.alarm)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		rowLog string
+		row    string
+		taken  bool
+	}{{"the row names it", "old", "P", true}, {"the row names another one", "old", "Q", false}, {"fan-out has moved the row on", "new", "P", false}} {
+		t.Run("the log has the list that goes back/"+tc.name, func(t *testing.T) {
+			got := BeforeListRewrite(LandingFacts{LogID: "new", RecordLogID: "new", Finished: before, Landing: &kept, Row: LogPosition{"old", 5}, RowID: tc.row, RowLogID: tc.rowLog, Fanout: LogPosition{"new", 50}, LogLast: 60, PreviousRead: true, PreviousLogID: "old", Through: 60})
+			if got.Gap || (got.Take != nil) != tc.taken || tc.taken && *got.Take != kept || !tc.taken && got.Writing.Entry.WriteID != "P" {
+				t.Fatalf("got %+v; want the list that stands taken: %t", got, tc.taken)
+			}
+		})
+	}
+}

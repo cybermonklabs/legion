@@ -1,34 +1,46 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "text",
     srcs = [
         "anchored_diff.go",
         "bytes.go",
         "code.go",
+        "code_spans.go",
         "dashboard_pages.go",
         "diff.go",
         "digit_byte.go",
         "directive.go",
         "doc.go",
+        "drop_fences.go",
         "head_runes.go",
         "html_block.go",
+        "nohooks.go",
         "origins.go",
         "party_escape.go",
         "reference_images.go",
         "refs.go",
+        "refs_address.go",
+        "refs_extract.go",
+        "refs_page.go",
         "storable_text.go",
         "table_rows.go",
+        "testhooks.go",
         "units16.go",
+        "word_rune.go",
         "written_keys.go",
     ],
     embedsrcs = ["dashboard-pages.json"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/weborigin",
         "@com_github_pmezard_go_difflib//difflib",
+        "@org_golang_x_text//encoding/unicode",
     ],
 )
 
@@ -39,11 +51,13 @@ go_test(
         "code_test.go",
         "dashboard_pages_test.go",
         "diff_test.go",
+        "drop_fences_test.go",
         "fence_cases_test.go",
         "head_runes_test.go",
         "key_cases_test.go",
         "origins_test.go",
         "party_escape_test.go",
+        "refs_hooks_test.go",
         "refs_href_test.go",
         "refs_test.go",
         "storable_text_test.go",
@@ -53,6 +67,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/text_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
     ],
     embed = [":text"],
     deps = [

@@ -138,18 +138,23 @@ func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room str
 		return nil, err
 	}
 	defer accesslog.EditOf(ctx).Load()()
-	return a.LoadDoc(room)
+	return a.load(ctx, room)
 }
 
-func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
+func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
+	return a.load(context.Background(), room)
+}
+
+func (a *servicePersistenceAdapter) load(ctx context.Context, room string) (_ []byte, err error) {
 	defer a.service.logLoadFailure(room, "load_doc", &err)
-	load := a.service.beginRoomLoad(room)
+	attempt := store.RoomAttemptFrom(ctx)
+	load := a.service.beginRoomLoad(attempt, room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w: %v", errLoadPanic, recovered)
 		}
 		if err != nil {
-			a.service.failRoomLoad(room, load, err)
+			a.service.failRoomLoad(attempt, room, load, err)
 		}
 	}()
 	if loaded, rendered, ok := a.service.takePreload(room); ok {
@@ -214,7 +219,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			instance:       class.instance,
 		}}
 		started := time.Now()
-		err = a.service.failNextAppend(room)
+		err = a.service.safeDeleteHooks.BeforeAppend(room)
 		if err == nil {
 			_, err = a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates)
 		}
@@ -245,7 +250,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
 	started := time.Now()
-	err = a.service.failNextAppend(room)
+	err = a.service.safeDeleteHooks.BeforeAppend(room)
 	if err == nil {
 		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
 	}
@@ -293,10 +298,10 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 	return err
 }
 
-func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
+func (s *Service) failRoomLoad(attempt *store.Attempt, room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
 	if !errors.Is(cause, errLoadTimedOut) {
-		s.failRoom(room, cause)
+		s.failRoomOf(attempt, room, cause)
 	}
 }
 
@@ -375,9 +380,6 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 	if isOwnerVerified(ctx) {
 		return nil
 	}
-	if s.roomClosed(info.Room) {
-		return ErrIssueClosed
-	}
 	if open == nil {
 		read, err := s.issueOpen(ctx, s.queryFrom(ctx), info.Room)
 		if err != nil {
@@ -430,13 +432,17 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 	}()
 	if err := s.bootstrapLoadedState(room, doc, stored); err != nil {
+		attempt := store.RoomAttemptFrom(ctx)
 		if held {
-			s.failRoomLoad(room, load.(*roomLoad), err)
+			s.failRoomLoad(attempt, room, load.(*roomLoad), err)
 		} else {
-			s.failRoom(room, err)
+			s.failRoomOf(attempt, room, err)
 		}
 		return err
 	}
+	content, scanned := stateContentOf(stored), int64(len(stored))
+	s.logUnreadContent(room, content)
+	content.pieces, content.writers = piecesOf(doc)
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
 		return err
@@ -500,7 +506,8 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	}
-	s.countLoadedBytes(counted, int64(size))
+	content.valueBytes = max(0, content.valueBytes+int64(size)-scanned)
+	s.chargeLoaded(counted, int64(size), content, rows.clients)
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
@@ -514,6 +521,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	state := s.lockState(room)
 	settlementLoads := state.settleWarming > 0
+	state.opened = true
 	state.recordIssueLocked(issue)
 	if isSettlementLoad(ctx) && state.liveWriter == nil {
 		state.warmed = &warmedRoom{doc: doc, load: counted}
@@ -525,6 +533,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.askBlocks = nil
 	} else {
 		state.observeAskBlocks(loaded.askBlocks, nil)
+		if state.liveWriter == nil {
+			state.pendingAskAuthors = nil
+		}
 	}
 	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
@@ -550,7 +561,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		if repair, identityRepair := origin.(*identityClosureOrigin); identityRepair {
 			s.recordSuppressedCommit(repair.slot, update)
 		} else {
-			s.delayObserver()
+			s.safeDeleteHooks.DelayObserver()
 			s.serviceSeams.runBeforeObserveUpdate(room)
 		}
 		s.observeRoomUpdates(room, rendering)
@@ -563,6 +574,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
 	rendering.arm(doc)
 	resident = true
+	s.roomLoadSucceeded(counted)
 	return nil
 }
 
@@ -580,9 +592,10 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRefusedSuffixes(info); refusal != nil {
 		return refusal
 	}
+	instance := s.instanceOf(info.Doc)
+	s.placeBeforeFirstEdit(info, instance)
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
-	instance := s.instanceOf(info.Doc)
 	admission := socketAdmissionOf(info.Context)
 	instance.notePeer(info.Origin, admission)
 	instance.beginFrame(info.Origin, admission, info.Update)
@@ -653,7 +666,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	othersMeasured := instance.cursor.othersMeasured.Load()
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	if published && held {
-		s.countTakenBytes(instance.resident, int64(len(logged.Parked)+len(logged.Guarded)))
+		s.countTakenUpdates(room, instance.resident, logged.Parked, logged.Guarded)
 	}
 	if !published && !remote && held {
 		var entries []parkedBytes
@@ -675,7 +688,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		state.parked = append(state.parked, entries...)
 		for _, entry := range entries {
 			state.parkedUnstored += len(entry.update)
-			s.countTakenBytes(instance.resident, int64(len(entry.update)))
+			s.countTakenUpdates(room, instance.resident, entry.update)
 		}
 		s.unlockState(room, state)
 	}
@@ -780,9 +793,9 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	record := connectedCreditLocked(state)
-	record.seq = state.creditSeq.Add(1)
+	record.seq, record.askAuthors = state.creditSeq.Add(1), askAuthors
 	state.inflight[record.seq] = record
-	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
+	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold}
 }
 
 func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *UpdateCredit {
@@ -842,6 +855,10 @@ func (s *Service) settleLastPeer(_ context.Context, room string) {
 		s.unlockState(room, state)
 		return
 	}
+	s.settleAdmittedLocked(withSettlementLoad(context.Background()), room, state)
+}
+
+func (s *Service) settleAdmittedLocked(ctx context.Context, room string, state *roomState) {
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
@@ -851,5 +868,5 @@ func (s *Service) settleLastPeer(_ context.Context, room string) {
 		state.settling--
 		s.unlockState(room, state)
 	}()
-	s.followUpSettlement(room, s.settleRoomWithin(withSettlementLoad(context.Background()), room, generation, false))
+	s.followUpSettlement(room, s.settleRoomWithin(ctx, room, generation, false))
 }

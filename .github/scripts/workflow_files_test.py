@@ -164,7 +164,8 @@ class WorkflowFilesTest(unittest.TestCase):
             context = {"github": {"event_name": "pull_request", "job": name}, "matrix": matrix, "env": {}}
             self.assertTrue(workflow_value(base_check.get("if", "true"), context), name)
         self.assertEqual({"name": "build-service", "deployment": False}, prepare["environment"])
-        self.assertEqual({"contents": "read"}, prepare["permissions"])
+        # No OIDC token: the job runs the pull request's ci-merge.py. It reads whether a draft is ready now.
+        self.assertEqual({"contents": "read", "pull-requests": "read"}, prepare["permissions"])
         for job in (worker, ci):
             self.assertEqual("${{ needs.prepare-packages.outputs.build-service }}", job["env"]["LEGION_RUN_BUILD_SERVICE"])
         signs_in = []
@@ -176,6 +177,30 @@ class WorkflowFilesTest(unittest.TestCase):
                     self.assertIn("secrets.BUILD_SERVICE", step["env"]["BUILD_SERVICE"])
                     signs_in.append(step.get("id"))
         self.assertIn("tailnet", signs_in)
+
+    def test_a_workflow_that_calls_ci_grants_every_permission_ci_asks_for(self):
+        """A called workflow gets at most its caller's permissions, and GitHub refuses the whole run when
+        one of its jobs asks for more, even a job that would skip."""
+        level = {"none": 0, "read": 1, "write": 2}
+        called = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
+        asked = {}
+        for permissions in [called.get("permissions") or {}] + [job.get("permissions") or {} for job in called["jobs"].values()]:
+            for scope, value in permissions.items():
+                asked[scope] = max(asked.get(scope, "none"), value, key=level.__getitem__)
+        self.assertEqual("read", asked.get("pull-requests"))
+        callers = 0
+        for path in workflows(ROOT):
+            workflow = yaml.safe_load(path.read_text())
+            for name, job in workflow["jobs"].items():
+                if job.get("uses") != "./.github/workflows/ci.yaml":
+                    continue
+                callers += 1
+                granted = job.get("permissions", workflow.get("permissions"))
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertIsInstance(granted, dict, "the caller must name its permissions")
+                    for scope, value in asked.items():
+                        self.assertGreaterEqual(level[granted.get(scope, "none")], level[value], scope)
+        self.assertGreater(callers, 0, "no workflow calls ci.yaml")
 
     def test_prepare_packages_checkouts_do_not_keep_credentials(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
@@ -195,6 +220,18 @@ class WorkflowFilesTest(unittest.TestCase):
                         with self.subTest(filename=filename, job=job, path=step["with"].get("path")):
                             self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
                             self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
+
+    def test_the_merge_checkout_keeps_the_stall_limits(self):
+        # The merge checkout fetches with git, not actions/checkout; ci_trusted_helpers_test runs its retry.
+        for filename in ("ci.yaml", "main-cache.yaml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+            steps = [step for settings in workflow["jobs"].values() for step in settings["steps"]
+                     if step.get("name") == "Check out the pull request merge commit"]
+            with self.subTest(filename=filename):
+                self.assertTrue(steps, "no merge checkout step")
+                for step in steps:
+                    self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
+                    self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
 
     def test_an_unpinned_use_is_refused(self):
         for uses in (

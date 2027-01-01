@@ -7,14 +7,18 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -51,6 +55,7 @@ type RetractResultStateInput struct {
 }
 
 func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, apiissues.CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return
@@ -60,7 +65,7 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueChecksV2Query](r)
-	view := core.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
+	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
 	if query.Check != nil {
 		view.Check = *query.Check
 		if view.Standing || view.Check == "" {
@@ -72,12 +77,12 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
-	if query.At != core.NoCommitNamed && !commitid.Valid(query.At) {
+	if query.At != checkkit.NoCommitNamed && !commitid.Valid(query.At) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, view)
+	read, reader, err := checkkit.Of(s.Server).ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -87,12 +92,12 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
 	}
-	core.WriteJSON(w, http.StatusOK, issueChecksV2{
+	routing.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
 }
 
-func comparedNothingV2(ctx context.Context, reader *core.ComparisonReader, check displaymodel.CheckBlock) string {
+func comparedNothingV2(ctx context.Context, reader *checkkit.ComparisonReader, check displaymodel.CheckBlock) string {
 	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
 		return check.ComparedNothing
 	}
@@ -120,9 +125,9 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, RetractionUnchangedBy(body, actor)); !ok {
 		return
 	}
-	result, err := core.ScanCheckResult(s.Deps.Store.Pool.QueryRow(r.Context(), core.CheckResultSelect+` where id = $1`, id))
+	result, err := readCheckResult(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the retracted result %s: %w", id, err))
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)
@@ -135,5 +140,5 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result.Retracted = &retraction
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }

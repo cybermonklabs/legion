@@ -269,3 +269,35 @@ func TestAMintedGrantOfAnotherEntryIsNotLive(t *testing.T) {
 		t.Fatalf("%d tokens were minted for grants this broker does not serve; want none", n)
 	}
 }
+
+// TestAMintedGrantIsCheckedWithNoTokenMinted: the proxy's check of a live minted grant with no value
+// read answers the version AirlockValues answers, and mints no token, where AirlockValues, the
+// control, mints one. A grant no row holds, a grant of another entry and a grant of a kind this
+// broker does not serve are each ErrGrantNotLive, as AirlockValues answers them.
+func TestAMintedGrantIsCheckedWithNoTokenMinted(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
+	grants, tokens := &memoryGrants{}, &mintedTokens{}
+	withMintedKind(m, grants, tokens)
+	_, grant := grants.grant(t, testEntryDigest, time.Now().Add(15*time.Minute))
+	_, other := grants.grant(t, otherEntryDigest, time.Now().Add(15*time.Minute))
+	id := testMintedWord + ":" + grant.ID
+	if version, err := m.AirlockCheck(t.Context(), id); err != nil || version != m.PolicyVersion() {
+		t.Fatalf("AirlockCheck(%s) = %q, %v; want the live policy version %q", id, version, err, m.PolicyVersion())
+	}
+	for _, row := range []struct{ name, id string }{
+		{"a grant no row holds", testMintedWord + ":" + uuid.NewString()},
+		{"a grant of another entry", testMintedWord + ":" + other.ID},
+		{"a grant of a kind no one serves", "otherkind:" + uuid.NewString()},
+	} {
+		if version, err := m.AirlockCheck(t.Context(), row.id); !errors.Is(err, ErrGrantNotLive) || version != "" {
+			t.Fatalf("AirlockCheck(%s) = %q, %v; want ErrGrantNotLive and no version", row.name, version, err)
+		}
+	}
+	if n := tokens.count(); n != 0 {
+		t.Fatalf("the checks minted %d tokens; want none", n)
+	}
+	if _, _, err := m.AirlockValues(t.Context(), id); err != nil || tokens.count() != 1 {
+		t.Fatalf("AirlockValues(%s), the control, = %v after %d mints; want one mint, or this count sees none", id, err, tokens.count())
+	}
+}

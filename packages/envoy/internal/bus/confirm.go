@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -17,6 +18,10 @@ import (
 var ErrPublishDenied = errors.New("NATS denied the publish")
 
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
+
+type notSent struct{ error }
+
+func (e notSent) Unwrap() error { return e.error }
 
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
@@ -60,16 +65,27 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 		}
 		return c.refused(err, msg)
 	}
-	return confirmFlushed(ctx, c.ownFlushClock(), conn, msg.Subject, before, deadline)
+	return c.confirmFlushed(ctx, c.ownFlushClock(), conn, msg.Subject, before, deadline)
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
+	_, err := c.publishConfirmedNoting(ctx, requestCtx, watch, msg)
+	return err
+}
+
+func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) (wentOut bool, err error) {
 	c.beforeConfirmedPublishForTest(requestCtx)
-	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
-		return publishUnder(requestCtx, watch.conn, msg)
+	sent, watched := ctx.Value(requestSentKey{}).(*atomic.Bool)
+	err = c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
+		err := publishUnder(requestCtx, watch.conn, msg)
+		wentOut = err == nil || mayHaveGoneOut(err)
+		if watched && wentOut {
+			sent.Store(true)
+		}
+		return err
 	})
 	if errors.Is(err, errHeldStateUnread) {
-		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+		return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
 	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
@@ -79,21 +95,21 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 	}
 	unsent := errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(requestCtx)
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
-		return err
+		return wentOut, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if unsent || (flushed && errors.Is(err, nats.ErrConnectionClosed)) {
-			return fmt.Errorf("%w: %w", ctxErr, err)
+			return wentOut, fmt.Errorf("%w: %w", ctxErr, err)
 		}
-		return err
+		return wentOut, err
 	}
 	if unsent {
-		return c.unsentAtLoss(ctx, watch.conn, msg.Subject)
+		return wentOut, c.unsentAtLoss(ctx, watch.conn, msg.Subject)
 	}
 	if !lost && !watch.closedUnder(err) {
-		return err
+		return wentOut, err
 	}
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
 func windowSpent(ctx context.Context, deadline time.Time) error {
@@ -106,7 +122,7 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-func confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+func (c *Client) confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return maybeSent{errWindowElapsed(subject)}
@@ -114,7 +130,11 @@ func confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Con
 	if err := flushWithin(ctx, timeouts, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}
 	}
-	return confirmPublished(ctx, conn, subject, before)
+	err := confirmPublished(ctx, conn, subject, before)
+	if denied, ok := errors.AsType[*publishDenied](err); ok {
+		c.noteDenialReadBeforeItsReport(denied)
+	}
+	return err
 }
 
 type flushFailed struct {
@@ -157,9 +177,13 @@ func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
 	return err
 }
 
-func errWindowElapsed(subject string) error {
-	return fmt.Errorf("bus: window elapsed before the publish to %q was flushed", subject)
+type windowElapsed struct{ subject string }
+
+func (e windowElapsed) Error() string {
+	return fmt.Sprintf("bus: window elapsed before the publish to %q was flushed", e.subject)
 }
+
+func errWindowElapsed(subject string) error { return windowElapsed{subject} }
 
 type connState struct {
 	at         time.Time

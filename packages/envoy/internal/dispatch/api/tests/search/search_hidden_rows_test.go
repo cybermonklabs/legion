@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -186,8 +188,9 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 	}
 }
 
-func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
+func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
+	requireEagerUser(t, hiddenRowsBaseUsers)
 	return storetest.Filled{
 		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -201,9 +204,9 @@ func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
+func hiddenRowsVectorBaseFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	base := hiddenRowsBaseFilled(t)
+	requireEagerUser(t, hiddenRowsVectorUsers)
 	return storetest.Filled{
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,
@@ -216,7 +219,7 @@ func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
+func writeHiddenRowsBase(t testing.TB, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
 	t.Helper()
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 	apitest.CreateSearchIssue(t, handler, "HOME", hiddenRowsIssueTitle, "")
@@ -241,7 +244,7 @@ func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Sto
 	apitest.CreateIssueMessage(t, handler, relay, map[string]any{"body": hiddenRowsRelayMessage}, "alice")
 	apitest.CreateInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "")
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
-	apitest.NewDuplicateVocabulary(t, handler, "LIKE", (core.DuplicateNudgeScoreForTest+core.DuplicateRefuseScoreForTest)/2)
+	apitest.NewDuplicateVocabulary(t, handler, "LIKE", (graphkit.DuplicateNudgeScoreForTest+graphkit.DuplicateRefuseScoreForTest)/2)
 
 	testserver.SeedMember(t, database, deps, hiddenRowsReader, "full", "")
 	testserver.SeedMember(t, database, deps, hiddenRowsScopedReader, "full", "PRIV")
@@ -343,19 +346,19 @@ type hiddenTwinWorld struct {
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
-	lists    core.SearchKeywordListsForTest
+	lists    searchkit.SearchKeywordListsForTest
 }
 
-func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
-		filled = hiddenRowsVectorBaseFilled(t)
+		filled = hiddenRowsVectorBaseFilled(t, filled)
 	}
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }
 
-func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
@@ -371,7 +374,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 		labels: map[string]string{}, meaning: meaning, lists: lists, walked: map[string]bool{}, read: map[string]bool{},
 	}
 	if meaning != hiddenRowsArmsOff {
-		core.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
+		searchkit.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
 		indexes, err := store.ReadMeaningVectorIndexes(t.Context(), database.Pool, nil)
 		if err != nil || len(indexes) == 0 {
 			t.Fatalf("%s: read the prewarmed graphs: %v (found %d)", side, err, len(indexes))
@@ -462,7 +465,7 @@ func hiddenRowsMeaningBounds(t *testing.T, worlds ...*hiddenTwinWorld) {
 func (w *hiddenTwinWorld) sawItem(_ context.Context, item core.MeaningItemSeenForTest) []string {
 	w.itemsMu.Lock()
 	defer w.itemsMu.Unlock()
-	if core.MeaningItemSeenKindForTest(&item) == core.MeaningWalkItemForTest {
+	if core.MeaningItemSeenKindForTest(&item) == searchkit.MeaningWalkItemForTest {
 		w.walked[core.MeaningItemSeenGraphForTest(&item)] = true
 	}
 	for _, project := range core.MeaningItemSeenProjectsForTest(&item) {
@@ -707,7 +710,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 		results, total, reachable, capped, degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -729,9 +732,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 			t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
 		}
 		if w.meaning != hiddenRowsArmsOff {
-			if ran := oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape; !strings.HasSuffix(ran, core.SearchShapeVectorsForTest) {
-				t.Errorf("%s ran the shape %q, want one ending in %s: its vector arms did not run", what, ran, core.SearchShapeVectorsForTest)
-			}
+			requireVectorArms(t, target, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape, true)
 		}
 	}
 	switch shape {
@@ -801,21 +802,24 @@ func (w *hiddenTwinWorld) viewer(t *testing.T, login string) model.Viewer {
 
 func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, drop bool) hiddenTwinAnswer {
 	t.Helper()
-	picked, err := api.ServerPickRelatedTermsForTest(w.served, t.Context(), w.database.Pool, "HOME", text, title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}), w.viewer(t, login), drop)
+	picked, err := api.ServerPickRelatedTermsForTest(w.served, t.Context(), w.database.Pool, "HOME", text, title, *searchkit.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}), w.viewer(t, login), drop)
 	if err != nil {
 		t.Fatalf("%s: pick the terms of %q as %s: %v", w.side, title, login, err)
 	}
+	return hiddenTwinAnswer{exact: relatedTermsExact(picked)}
+}
+
+func relatedTermsExact(picked searchkit.RelatedTermsForTest) string {
 	terms := make([]string, len(picked.Terms))
 	for index, term := range picked.Terms {
 		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
 	}
-	return hiddenTwinAnswer{exact: fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v",
-		picked.Items, picked.TextLexemes, picked.NoLexemes, terms)}
+	return fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v", picked.Items, picked.TextLexemes, picked.NoLexemes, terms)
 }
 
 func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {
 	t.Helper()
-	gate := core.ServerDuplicateGateForTest(w.served.Server, core.WithHeldViewerForTest(t.Context(), w.viewer(t, login)), model.Actor{Kind: "user", ID: login}, "HOME", title, spec, nil)
+	gate := graphkit.ServerDuplicateGateForTest(w.served.Server, core.WithHeldViewerForTest(t.Context(), w.viewer(t, login)), model.Actor{Kind: "user", ID: login}, "HOME", title, spec, nil)
 	var answer hiddenTwinAnswer
 	candidates := make([]string, len(gate.Candidates))
 	for index, candidate := range gate.Candidates {
@@ -823,11 +827,11 @@ func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hi
 		candidates[index] = fmt.Sprintf("%s %.9f", candidate.Key, candidate.Score)
 	}
 	var refused []string
-	for _, refusal := range core.DuplicateGateResultRefusalsForTest(gate) {
+	for _, refusal := range graphkit.DuplicateGateResultRefusalsForTest(gate) {
 		refused = append(refused, refusal.Key)
 	}
 	nudged := ""
-	if nudge := core.DuplicateGateResultNudgeForTest(gate); nudge != nil {
+	if nudge := graphkit.DuplicateGateResultNudgeForTest(gate); nudge != nil {
 		nudged = nudge.Key
 	}
 	answer.exact = fmt.Sprintf("not_made=%q refused=%v nudged=%q candidates=%v", gate.NotMade, refused, nudged, candidates)
@@ -875,7 +879,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 	for _, hit := range found.Hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
 	}
-	if len(found.Hits) < core.SearchDefaultLimitForTest {
+	if len(found.Hits) < searchkit.SearchDefaultLimitForTest {
 		answer.set = slices.Sorted(slices.Values(answer.named))
 	}
 	return answer
@@ -884,7 +888,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
-	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 	search := func(name, target string, shape hiddenRowsSearchShape, login, path string) hiddenRowsRead {
 		route, _, _ := strings.Cut(target, "?")
 		return hiddenRowsRead{name: name, reader: login, route: route, family: hiddenRowsSearchFamily(shape),
@@ -976,11 +980,11 @@ func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
 	return []hiddenRowsRead{
 		{name: login + "'s related-item check's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, core.DropUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, searchkit.DropUnheldTermsForTest)
 			}},
 		{name: login + "'s near-copy gate's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsLetInTitle, core.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), core.PriceUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsLetInTitle, graphkit.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), searchkit.PriceUnheldTermsForTest)
 			}},
 		{name: login + "'s near-copy gate, the create no readable row copies", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
@@ -1003,7 +1007,7 @@ func hiddenRowsPastReads(cut func(w *hiddenTwinWorld) asof.Cut, family hiddenRow
 				return w.searchAnswer(t, testserver.WithAsOf(t, target, cut(w)), hiddenRowsReader, shape, hiddenRowsNoRead)
 			}}
 	}
-	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 	reads := []hiddenRowsRead{
 		past("keywords_only", "/api/v1/search/results?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords),
 		past("full", "/api/v1/search/results?q="+query+limit, hiddenRowsFused),
@@ -1184,45 +1188,57 @@ func (w *hiddenTwinWorld) deleteReadablePosts(t *testing.T) {
 	w.hideFromBoth("hidden: deleted", "comment "+w.base.deletedComment, "message "+w.base.deletedMessage)
 }
 
-func currentXid(t *testing.T, database *store.Store) string {
+// rewriteDropsDeletes rewrites search_items (VACUUM, then VACUUM FULL) until the rewrite takes as
+// many row versions into the table and its indexes as there are live rows. A snapshot taken in its
+// database, by an automatic ANALYZE or any other backend, can reach back to a transaction that
+// another database holds, and both vacuums then keep the deleted versions while it lasts
+// (docs/testing/a-vacuum-keeps-the-rows-that-an-older-snapshot-may-read.md): so the rewrite is
+// tried again, and a snapshot of its database that never ends fails the wait at its bound. The
+// count reads reltuples, which an autovacuum pass would write again from the live rows alone, so
+// it holds only while autovacuum is off for the table (storetest's searchItemsStatistics).
+func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 	t.Helper()
-	var xid string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
-		t.Fatalf("take a transaction id: %v", err)
+	var autovacuumOff bool
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select coalesce(reloptions @> array['autovacuum_enabled=false'], false) or current_setting('autovacuum') = 'off'
+		  from pg_class where oid = 'search_items'::regclass`).Scan(&autovacuumOff); err != nil {
+		t.Fatalf("%s: read whether autovacuum may run on search_items: %v", w.side, err)
 	}
-	return xid
-}
-
-func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string) {
-	t.Helper()
-	began, first := time.Now(), ""
-	testwait.Until(t, w.side+": no transaction older than id "+drained+" running on the server, and no older snapshot in its database",
-		func() (string, bool) {
-			var running bool
-			var holders []string
-			if err := w.database.Pool.QueryRow(t.Context(), `
-				select pg_snapshot_xmin(pg_current_snapshot()) <= $1::xid8,
-				       coalesce((select array_agg(format('pid %s (%s) of %s at %s', pid, coalesce(backend_type, 'type not visible'), coalesce(datname, 'no database'),
-				                                         case when age(backend_xid) > age($1::xid8::xid) then 'xid ' || backend_xid else 'xmin ' || backend_xmin end) order by pid)
-				                   from pg_stat_activity
-				                  where pid <> pg_backend_pid()
-				                    and (age(backend_xid) > age($1::xid8::xid) or datname = current_database() and age(backend_xmin) > age($1::xid8::xid))), '{}')`,
-				drained).Scan(&running, &holders); err != nil {
-				t.Fatalf("%s: read the transactions older than id %s: %v", w.side, drained, err)
+	if !autovacuumOff {
+		t.Fatalf("%s: autovacuum may run on search_items, and its pass writes reltuples from the live rows alone, so the count of the row versions the rewrite takes cannot see a kept one", w.side)
+	}
+	began, tries, first := time.Now(), 0, ""
+	testwait.Until(t, w.side+": a rewrite of search_items that keeps no deleted version", func() (string, bool) {
+		tries++
+		for _, statement := range []string{`vacuum search_items`, `vacuum full search_items`} {
+			if _, err := w.database.Pool.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %s: %v", w.side, statement, err)
 			}
-			reading := fmt.Sprintf("an older transaction running: %t; the backends holding one or an older snapshot: %v", running, holders)
-			done := !running && len(holders) == 0
-			if !done && first == "" {
-				first = reading
-			}
-			return reading, done
-		})
+		}
+		var taken float64
+		var live int64
+		var holders []string
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			select c.reltuples, (select count(*) from search_items),
+			       coalesce((select array_agg(format('pid %s (%s) at xmin %s', a.pid, coalesce(a.backend_type, 'type not visible'), a.backend_xmin) order by a.pid)
+			                   from pg_stat_activity a
+			                  where a.pid <> pg_backend_pid() and a.datname = current_database() and a.backend_xmin is not null), '{}')
+			  from pg_class c where c.oid = 'search_items'::regclass`).Scan(&taken, &live, &holders); err != nil {
+			t.Fatalf("%s: read the row versions the rewrite of search_items took: %v", w.side, err)
+		}
+		reading := fmt.Sprintf("the rewrite took %.0f row versions into the table and its indexes, and %d rows are live; the backends of its database holding a snapshot: %v", taken, live, holders)
+		done := taken == float64(live)
+		if !done && first == "" {
+			first = reading
+		}
+		return reading, done
+	})
 	if first != "" {
-		t.Logf("%s: the rewrite of search_items waited %v, first for %s", w.side, time.Since(began).Round(time.Millisecond), first)
+		t.Logf("%s: the rewrite of search_items kept a deleted version until try %d, %v in; first: %s", w.side, tries, time.Since(began).Round(time.Millisecond), first)
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists core.SearchKeywordListsForTest) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordListsForTest) {
 	meaning := hiddenRowsArmsOff
 	if family != hiddenRowsKeywordReaders {
 		meaning = hiddenRowsExactSlices
@@ -1238,7 +1254,6 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 	if !stopped {
 		walk.pastReads = routes.of(hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family))
 	}
-	var drained string
 	vacuum := func(step hiddenRowsStep) {
 		if !step.vacuumed || family != hiddenRowsMeaningReaders || routes != hiddenRowsResultsRoute {
 			return
@@ -1273,7 +1288,6 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
 			apitest.DrainSearchItems(t, t.Context(), w.database)
 		})
-		drained = currentXid(t, walk.fixture.database)
 		walk.read(t, step.name+", after the search items worker takes it", walk.reads, false)
 		if index == 0 {
 			walk.onBoth(t, "take the cut", func(t *testing.T, w *hiddenTwinWorld) {
@@ -1296,10 +1310,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		return
 	}
 	walk.onBoth(t, "both sides rewrite search_items", func(t *testing.T, w *hiddenTwinWorld) {
-		w.awaitRewriteDropsDeletes(t, drained)
-		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
-			t.Fatalf("%s: rewrite search_items: %v", w.side, err)
-		}
+		w.rewriteDropsDeletes(t)
 	})
 	walk.read(t, "after both sides rewrite search_items", walk.reads, true)
 }
@@ -1365,7 +1376,7 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList(t *t
 	hiddenRowsMadeReadableAppear(t, oneList)
 }
 
-func hiddenRowsMadeReadableAppear(t *testing.T, lists core.SearchKeywordListsForTest) {
+func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs, lists)
 	hiddenRowsMeaningBounds(t, w)
@@ -1500,7 +1511,7 @@ func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched
 	t.Helper()
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
-	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		since := hiddenRowsSince(route)
 		for _, search := range []struct {
@@ -1544,13 +1555,13 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	}
 	path, reads, fallback := hiddenRowsNoRead, 0, false
 	for _, step := range steps {
-		if step.Name == core.SearchStepBM25ReadForTest {
+		if step.Name == searchkit.SearchStepBM25ReadForTest {
 			if reads == 0 {
 				path = step.Path
 			}
 			reads++
 		}
-		fallback = fallback || step.Name == core.SearchStepKeywordFallbackForTest
+		fallback = fallback || step.Name == searchkit.SearchStepKeywordFallbackForTest
 	}
 	most := 1
 	if fallback {
@@ -1562,7 +1573,7 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	return path
 }
 
-func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists core.SearchKeywordListsForTest) {
+func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	wide, narrow := pathOf(lists, hiddenRowsWide), pathOf(lists, hiddenRowsNarrow)
 	if paths[wide] == 0 || paths[narrow] == 0 {

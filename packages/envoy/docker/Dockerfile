@@ -75,11 +75,11 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/envoy-probe ./cmd/envoy-admin ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs ./cmd/role-service ./cmd/audit-reader ./cmd/catchup \
+      ./cmd/listener ./cmd/envoy-probe ./cmd/envoy-admin ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs ./cmd/role-service ./cmd/audit-reader ./cmd/catchup ./cmd/merge-bot-fault-proxy \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-admin, envoy-dispatch, envoy-broker, agent-secrets, event-jobs, envoy-role-service, envoy-audit-reader and envoy-catchup" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-admin, envoy-dispatch, envoy-broker, agent-secrets, event-jobs, envoy-role-service, envoy-audit-reader, envoy-catchup and envoy-merge-bot-fault-proxy" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
       "The plain-words rules embedded in envoy-dispatch: Legion's plain-words skill, adapted from ce-noslop (EveryInc/compound-engineering-plugin)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
@@ -110,6 +110,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "$build" -o /out/envoy-audit-reader ./cmd/audit-reader \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-catchup ./cmd/catchup \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/envoy-merge-bot-fault-proxy ./cmd/merge-bot-fault-proxy \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     bash -c 'mapfile -t flags < <(../scripts/nats-server-stamp.sh "$1") && go build "${flags[@]}" -o /out/envoy-infra ./cmd/envoy-infra' _ "$build"
 
@@ -126,8 +128,8 @@ ENTRYPOINT ["/out/dispatchd-test"]
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
-LABEL org.cybermonklabs.envoy.role-rules=0
-LABEL org.cybermonklabs.envoy.login-levels='{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}},{"level":4,"settings":{}}]}'
+LABEL org.cybermonklabs.envoy.role-rules=1
+LABEL org.cybermonklabs.envoy.login-levels='{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}},{"level":4,"settings":{}},{"level":5,"settings":{}},{"level":6,"settings":{}},{"level":7,"settings":{}},{"level":8,"settings":{}}]}'
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \
@@ -145,6 +147,7 @@ COPY --from=build /out/event-jobs /usr/local/bin/event-jobs
 COPY --from=build /out/envoy-role-service /usr/local/bin/envoy-role-service
 COPY --from=build /out/envoy-audit-reader /usr/local/bin/envoy-audit-reader
 COPY --from=build /out/envoy-catchup /usr/local/bin/envoy-catchup
+COPY --from=build /out/envoy-merge-bot-fault-proxy /usr/local/bin/envoy-merge-bot-fault-proxy
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem

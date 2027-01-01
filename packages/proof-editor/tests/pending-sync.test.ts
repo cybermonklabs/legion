@@ -6,6 +6,8 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { keptEntries } from "../src/kept-text";
+import { documentContainsSnapshot } from "../src/parking";
 import {
   discardPendingEdits,
   listKeptForInbox,
@@ -76,6 +78,54 @@ afterEach(() => {
 
 afterEach(() => {
   setSystemTime();
+});
+
+test("a later insert cannot stand in for a held deletion dependency", () => {
+  const author = new Y.Doc();
+  const writer = new Y.Doc();
+  const editor = new Y.Doc();
+  const lagging = new Y.Doc();
+  author.clientID = 1;
+  writer.clientID = 2;
+  try {
+    author.getText("decision").insert(0, "obsolete");
+    const dependency = Y.encodeStateAsUpdate(author);
+    Y.applyUpdate(writer, dependency);
+    const before = Y.encodeStateVector(writer);
+    writer.getMap("witness").set("rewrite", true);
+    const inserted = Y.encodeStateAsUpdate(writer, before);
+    writer.getText("decision").delete(0, 8);
+    const deletion = Y.encodeStateAsUpdate(writer, Y.encodeStateVector(writer));
+    const update = Y.mergeUpdates([inserted, deletion]);
+    const witness = Uint8Array.of(1, 1, 1, 0, 8, 2, 2, 1, 1, 8).toBase64();
+    Y.applyUpdate(lagging, update);
+    expect(lagging.getMap("witness").get("rewrite")).toBe(true);
+    expect(documentContainsSnapshot(lagging, witness)).toBe(false);
+    Y.applyUpdate(lagging, dependency);
+    expect(lagging.getText("decision").toString()).toBe("");
+    expect(documentContainsSnapshot(lagging, witness)).toBe(true);
+
+    Y.applyUpdate(editor, dependency);
+    Y.applyUpdate(editor, inserted);
+    expect(Y.decodeStateVector(Y.encodeStateVector(editor))).toEqual(
+      new Map([
+        [1, 8],
+        [2, 1],
+      ])
+    );
+    expect(editor.getText("decision").toString()).toBe("obsolete");
+    expect(documentContainsSnapshot(editor, witness)).toBe(false);
+    Y.applyUpdate(editor, deletion);
+    expect(editor.getText("decision").toString()).toBe("");
+    expect(documentContainsSnapshot(editor, witness)).toBe(true);
+    editor.getText("decision").insert(0, "newer wording");
+    expect(documentContainsSnapshot(editor, witness)).toBe(true);
+  } finally {
+    lagging.destroy();
+    editor.destroy();
+    writer.destroy();
+    author.destroy();
+  }
 });
 
 function quietConsoleError() {
@@ -2463,6 +2513,42 @@ test("a restored row the server refuses as rebuilt stays kept in this tab and is
   expect(await rowsOf(artifact)).toEqual([key]);
 });
 
+const recoveryEndings: [string, (sync: PendingSync, refusedAt: number) => Promise<unknown>][] = [
+  ["the server has rebuilt the document", (sync) => sync.rebuilt()],
+  ["the server names a part that it refuses", (sync, at) => refuse(sync, [[8221, at]])],
+];
+for (const [answer, end] of recoveryEndings) {
+  test(`the list shows all the text of a refused recovery row while the browser's storage fails, where ${answer}`, async () => {
+    const logged = quietConsoleError();
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const recovered = browserDoc(8221, server);
+    typeInto(recovered, " recovered");
+    const refusedAt = Y.getState(recovered.store, 8221);
+    appendParagraph(recovered, "refused");
+    const key = await storedRecovery(artifact, 8221, Y.encodeStateAsUpdate(recovered));
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    const provided = sentByProvider(page.doc);
+    await admit(page.sync, false);
+    page.sync.socketOpened();
+    page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+    await page.sync.frameReceived(syncStatusFrame(false));
+    const failing = failEveryTransaction();
+    try {
+      await end(page.sync, refusedAt);
+
+      const { rows, storageFailed } = await listKeptRows(artifact, undefined);
+      expect(storageFailed).toBe(true);
+      expect(keptEntries(rows).map((entry) => [entry.keys, entry.summary.insertedText])).toEqual([
+        [[key], "shared recovered\nrefused"],
+      ]);
+    } finally {
+      failing.mockRestore();
+      logged.mockRestore();
+    }
+  });
+}
+
 test("the document keeps what the page's own unanswered edit deleted, and lets it go once the server answers 1", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -3034,6 +3120,49 @@ test("an unrefused restored row the server never took is sent by the next admiss
   }
 });
 
+test("what only the second of two overlapping recovery rows holds is sent by the next admission in this tab after a refusal of what both hold, on a store whose rows were deleted", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const first = browserDoc(9681, server);
+    appendParagraph(first, "refused");
+    const firstKey = await storedRecovery(artifact, 9681, Y.encodeStateAsUpdate(first));
+    const second = browserDoc(9682, server);
+    appendParagraph(second, "own");
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    const secondKey = await storedRecovery(artifact, 9682, Y.encodeStateAsUpdate(second));
+    const { close, page } = await closablePage(artifact, 9683, server);
+    expect(shown(page.doc)).toContain(">own<");
+    expect(shown(page.doc)).toContain(">refused<");
+    close();
+    await deleteStoredRowsOf(artifact);
+    await refuseStep2(page, server);
+
+    expect(await refuse(page.sync, [[9681, 0]])).toEqual(outcome(0, true));
+
+    const { rows } = await listKeptRows(artifact, keptWriter.login);
+    expect(
+      keptEntries(rows).map((entry) => [entry.keys, entry.summary.insertedText.split("\n").sort()])
+    ).toEqual([
+      [[firstKey], ["refused", "shared"]],
+      [[secondKey], ["own", "refused", "shared"]],
+    ]);
+
+    const next = await writerPage(artifact, 9684, server);
+    const provided = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    const sent = [...provided, ...next.sent];
+    expect(sent.some((update) => carries(update, 9682))).toBe(true);
+    expect(sent.some((update) => carries(update, 9681))).toBe(false);
+    expect(shown(next.doc)).toContain(">own<");
+    expect(shown(next.doc)).not.toContain(">refused<");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 for (const unrefused of ["its write failed", "its row was deleted with the site's data"] as const) {
   test(`an unrefused edit the server never took is sent by the next admission in this tab after a refusal on a store that cannot be read: ${unrefused}`, async () => {
     const logged = quietConsoleError();
@@ -3260,6 +3389,39 @@ test("an unrefused edit whose write failed is sent by the next admission in this
         .filter((row) => row.clientId === client)
         .map((row) => [row.seq, row.parked])
     ).toEqual([[2, true]]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("what a recovery row holds beside refused content is sent by the next admission in this tab when the refusal's store transaction fails", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const refused = browserDoc(9691, server);
+    appendParagraph(refused, "refused");
+    const earlier = browserDoc(9692, server);
+    appendParagraph(earlier, "own");
+    Y.applyUpdate(earlier, Y.encodeStateAsUpdate(refused));
+    await storedRecovery(artifact, 9692, Y.encodeStateAsUpdate(earlier));
+    const page = await writerPage(artifact, 9693, server, abortingReplace);
+    await admit(page.sync, false);
+    expect(shown(page.doc)).toContain(">own<");
+    expect(shown(page.doc)).toContain(">refused<");
+    await refuseStep2(page, server);
+
+    expect(await refuse(page.sync, [[9691, 0]])).toEqual(outcome(0, true));
+
+    const next = await writerPage(artifact, 9694, server);
+    const provided = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    const sent = [...provided, ...next.sent];
+    expect(sent.some((update) => carries(update, 9692))).toBe(true);
+    expect(sent.some((update) => carries(update, 9691))).toBe(false);
+    expect(shown(next.doc)).toContain(">own<");
+    expect(shown(next.doc)).not.toContain(">refused<");
   } finally {
     logged.mockRestore();
   }

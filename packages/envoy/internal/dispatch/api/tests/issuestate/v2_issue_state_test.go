@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -192,7 +193,7 @@ func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {
 	}
 
 	t.Run("a real child authority refusal leaves the allowed named step untouched", func(t *testing.T) {
-		rig := childStatusRig(t)
+		rig := testserver.ChildStatusRig(t)
 		root := rig.Issue(t, []string{"legion"}, "", "triage")
 		child := rig.Issue(t, nil, root, "triage")
 		rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
@@ -570,7 +571,7 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 			t.Fatal(err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-		if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), tx); err != nil {
+		if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), tx); err != nil {
 			t.Fatal(err)
 		}
 		return tx
@@ -815,7 +816,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	options.Settle, options.BrowserPeers = time.Hour, true
 	rig := testserver.NewLegionStatusRigOn(t, options)
 	documents := rig.Deps.Docs.(*docs.Service)
-	parent := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+	parent := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 	child := rig.Issue(t, nil, parent, "todo")
 	sibling := rig.Issue(t, nil, parent, "todo")
 	initial := apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)
@@ -842,7 +843,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	response := rig.AsPerson(t, http.MethodPut, apitest.IssueStatePath(parent), map[string]any{
 		"state": "done", "include_children": true, "reason": "This must wait for the new check.",
 	})
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing,
+	apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing,
 		refused, "dispatch results --issue "+child)
 	apitest.AssertUnchanged(t, "the pending Verification's refused atomic close", before, apitest.DatabaseFingerprint(t, rig.Database))
 	if after := versionHashes(t, rig.Database, artifact); !slices.Equal(after, versions) {
@@ -907,21 +908,21 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 		rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{Tracer: reads})
 		parent := rig.Issue(t, nil, "", "in_progress")
 		children := []string{rig.Issue(t, nil, parent, "todo")}
-		for range core.CloseCheckAttempts {
+		for range issuekit.CloseCheckAttempts {
 			children = append(children, rig.Issue(t, nil, parent, "done"))
 		}
 		var held map[string]int
 		joined := 0
 		reads.Arm(core.IssueStatusReadForTest, func(issue any) {
-			if joined < core.CloseCheckAttempts && issue == children[joined] {
+			if joined < issuekit.CloseCheckAttempts && issue == children[joined] {
 				joined++
 				moveTo(t, rig, children[joined], "todo")
 				held = issueLastSeqs(t, rig.Database, append(children, parent)...)
 			}
 		}, nil)
 		requireMovingCloseRefused(t, rig, reads, parent, children, &held, http.StatusConflict, "PARENT_CONTENDED")
-		if joined != core.CloseCheckAttempts {
-			t.Errorf("%d issues joined the refused close, want one in each of its %d lookups", joined, core.CloseCheckAttempts)
+		if joined != issuekit.CloseCheckAttempts {
+			t.Errorf("%d issues joined the refused close, want one in each of its %d lookups", joined, issuekit.CloseCheckAttempts)
 		}
 	})
 	t.Run("an issue is closed only while each lookup reads it", func(t *testing.T) {
@@ -944,8 +945,8 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 			}
 		})
 		requireMovingCloseRefused(t, rig, reads, parent, []string{child}, &held, http.StatusConflict, "PARENT_CONTENDED")
-		if lookups != core.CloseCheckAttempts {
-			t.Errorf("the refused close looked the issue up %d times, want %d", lookups, core.CloseCheckAttempts)
+		if lookups != issuekit.CloseCheckAttempts {
+			t.Errorf("the refused close looked the issue up %d times, want %d", lookups, issuekit.CloseCheckAttempts)
 		}
 	})
 	t.Run("a result is recorded during each lookup", func(t *testing.T) {
@@ -955,7 +956,7 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 			func(string, string) (int, string) { return http.StatusOK, "diverged" })
 		options.Tracer = reads
 		rig := testserver.NewLegionStatusRigOn(t, options)
-		issue := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+		issue := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 		apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 		head := apitest.CloseCheckStoredMerge(t, rig.Database, issue)
 		testserver.CloseCheckResult(t, rig.Handler, issue, "k1", "pass", head)
@@ -968,8 +969,8 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 			held = issueLastSeqs(t, rig.Database, issue)
 		})
 		requireMovingCloseRefused(t, rig, reads, issue, nil, &held, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED")
-		if lookups != core.CloseCheckAttempts {
-			t.Errorf("the refused close read its check inputs %d times, want %d", lookups, core.CloseCheckAttempts)
+		if lookups != issuekit.CloseCheckAttempts {
+			t.Errorf("the refused close read its check inputs %d times, want %d", lookups, issuekit.CloseCheckAttempts)
 		}
 	})
 }
@@ -986,7 +987,7 @@ func requireMovingCloseRefused(
 	}
 	refused := send()
 	reads.armed.Store(false)
-	apitest.CloseCheckRefusal(t, refused, status, code, named)
+	apitest.RequireRefused(t, refused, status, code, named)
 	for issue, seq := range *held {
 		if now := apitest.IssueLastSeq(t, rig.Database, issue); now != seq {
 			t.Errorf("the refused close moved the last event of %s from %d to %d", issue, seq, now)
@@ -1048,13 +1049,17 @@ func TestIssueStateCloseDefersARealUnloadableDocument(t *testing.T) {
 	if corrupted := testserver.MakeDocumentUnloadable(t, fixture, document); corrupted != 1 {
 		t.Fatalf("the uploaded document holds %d updates, want one genuinely corrupted update", corrupted)
 	}
+	if _, err := fixture.Database.Pool.Exec(context.Background(), `insert into doc_settlements_pending (artifact_id) values ($1)`, document); err != nil {
+		t.Fatalf("mark the unreadable document as one that owes a settlement: %v", err)
+	}
 	answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-		map[string]any{"state": "done", "reason": "The unreadable document is left to the close sweep."}, "alice"), issue.Key, "done")
+		map[string]any{"state": "done", "reason": "The unreadable document stays as it is."}, "alice"), issue.Key, "done")
 	if len(answer.Changed) != 1 {
 		t.Fatalf("close with real fallback answered changes %+v, want the named close", answer.Changed)
 	}
 	testserver.RequireWithdrawn(t, fixture.Handler, issue.Key, ask, model.Actor{Kind: "user", ID: "alice", Proven: true})
-	requireIssueStateReason(t, fixture.Database, issue.Key, "The unreadable document is left to the close sweep.", "alice")
+	requireIssueStateReason(t, fixture.Database, issue.Key, "The unreadable document stays as it is.", "alice")
+	apitest.AwaitOwedSettlement(t, fixture.Database, document)
 }
 
 func TestIssueStateCloseWithdrawsPendingBlocksFromAnotherProcess(t *testing.T) {
@@ -1402,7 +1407,7 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 	}
 }
 
-func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T) {
+func TestTheSettlementAfterAnIssueStateCloseCorrectsABrowserBlockWrittenAfterPreparation(t *testing.T) {
 	t.Parallel()
 	wrapper := &peerInsertDocs{}
 	var documents *docs.Service
@@ -1425,17 +1430,18 @@ func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T)
 		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, `#late-state urgency="low" multiple="false" state="open"}`)
 	}
 	requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-		map[string]any{"state": "done", "reason": "The browser's later block belongs to the close sweep."}, "bob"), issue.Key, "done")
+		map[string]any{"state": "done", "reason": "The browser's later block belongs to the settlement after the close."}, "bob"), issue.Key, "done")
 	testserver.RequireWithdrawn(t, handler, issue.Key, original, model.Actor{Kind: "user", ID: "bob", Proven: true})
 	if ask := testserver.ReadBlockAsk(t, handler, original); !ask.Author.SameAs(author) {
 		t.Errorf("close replaced original author %+v with %+v", author, ask.Author)
 	}
-	requireLiveTree(t, documents, issue.PrimaryArtifactID,
-		`#close-decision urgency="med" multiple="false" state="resolved"`, `#late-state urgency="low" multiple="false"}`)
+	requireLiveTree(t, documents, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="resolved"`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`, `#late-state state="resolved"`)
 	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
-		t.Fatal(err)
+		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
+	requireLiveTree(t, documents, issue.PrimaryArtifactID,
+		`#close-decision urgency="med" multiple="false" state="resolved"`, `#late-state urgency="low" multiple="false"}`)
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "late-state"); id != "" {
 		t.Fatalf("the browser's after-fork block opened ask %s on a closed issue", id)
@@ -1483,7 +1489,7 @@ func TestIssueStateLocksInheritedDescendantsAndReopenedAncestorsBeforeWriting(t 
 			if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, answer); answered {
 				t.Fatalf("state request answered while the plan's owner was held: %d %s", early.Code, early.Body)
 			}
-			if apitest.HoldsTransactionID(t, holder, pid) {
+			if apitest.HoldsTransactionID(t, holder, pid()) {
 				t.Fatal("the atomic state request wrote before acquiring its complete owner-lock union")
 			}
 			if err := holder.Commit(t.Context()); err != nil {

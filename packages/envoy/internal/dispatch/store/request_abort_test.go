@@ -372,8 +372,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		awaitIdle(t, watch, backend)
 		proxy.Forward(t, held)
 		err := request.Answer(t, "the statement's own timeout")
-		pgErr, ok := errors.AsType[*pgconn.PgError](err)
-		if !ok || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+		if state := ReadSQLState(err); !state.Is(pgerrcode.QueryCanceled) || state.PgError().Message != "canceling statement due to statement timeout" {
 			t.Fatalf("the statement answered %v, want statement_timeout's 57014", err)
 		}
 		if next := backendRunning(t, pool.pool); next != backend {
@@ -1582,8 +1581,8 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 }
 
 // TestADroppedStatementCountsOnTheRequestPoolItRanOn: a request pool copies the system pool's
-// configuration, and what became of a statement dropped on it counts under "requests", its name in
-// Pool.Stats, and not under "system".
+// configuration, and what became of a statement dropped on it counts under "request-role", its name in
+// Pool.Stats, and not under "requests".
 func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -1602,8 +1601,8 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
 		t.Fatalf("the sleep whose client left answered %v, want the 57014 of a cancel request", err)
 	}
-	requireDropped(t, system, "requests", droppedKept)
-	requireDropped(t, system, "system")
+	requireDropped(t, system, "request-role", droppedKept)
+	requireDropped(t, system, "requests")
 }
 
 type terminateWatch struct {
@@ -1775,7 +1774,7 @@ var abortInventory = map[string]struct {
 	"requests":                {requestStatements, "every route's statements: Pool.Query, Exec, SendBatch, Acquire and Begin"},
 	"rooms":                   {requestStatements, "a whole document's load for a read or an edit (docs' PgVersioned.loadStoredWithin)"},
 	"document-checks":         {requestStatements, "a document read's stamp and stored head (docs' PgVersioned.DocumentStamp and Head), the ask texts' stamps (PgVersioned.DocumentStamps) and the rows an open document lacks (docs' readBehind)"},
-	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's eventFeedHead)"},
+	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's EventFeedHead)"},
 	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates under its transaction lock, retaining the append pool's close-on-end behavior (docs' appendRoomTx)"},
 	"health":                  {closesOnEveryEnd, "the health probes, short reads under bounds of their own (HealthyOnBy, HealthyWithin, PingHealthWithin)"},
 	"listen":                  {closesOnEveryEnd, "Listener and Dedicated, whose connections leave the pool (Hijack) and never pass its release"},

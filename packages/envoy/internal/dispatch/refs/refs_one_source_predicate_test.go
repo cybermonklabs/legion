@@ -34,7 +34,9 @@ func (r everyCandidateResolver) Issues(keys []string) (map[string]bool, error) {
 	return found, nil
 }
 
-func (r everyCandidateResolver) Questions() (map[string]text.Ref, error) { return r.ids, nil }
+func (r everyCandidateResolver) Questions() (mentions.Questions, error) {
+	return mentions.NewQuestions(r.ids), nil
+}
 
 func (r everyCandidateResolver) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 

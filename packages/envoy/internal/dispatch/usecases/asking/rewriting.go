@@ -48,7 +48,7 @@ func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 	var event *model.Event
 	var at time.Time
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) error {
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) error {
 		if err := a.holding(run.Run.AskID, ToRewordInRun, &lock)(ctx, tx); err != nil {
 			return &EditRefused{err}
 		}
@@ -75,9 +75,12 @@ func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 				return &EditRefused{err}
 			}
 			edit.QuestionMarkdown, edit.Deletes = true, &deletes
+			edit.rewriteStarted, err = run.Run.StartedAt(joined, tx)
+			if err != nil {
+				return err
+			}
 		}
-		reworded.Previous = current.Ask.Previous()
-		if reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
+		if reworded, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
 			return &EditRefused{err}
 		}
 		if at, err = ledger.Now(joined); err != nil {
@@ -87,9 +90,10 @@ func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 			run.Record(b, at)
 			return nil
 		})
-	}); err != nil {
+	})
+	if err != nil {
 		return Reworded{}, time.Time{}, err
 	}
-	reworded.Events = stored([]*model.Event{event})
+	reworded.Events, reworded.CommittedAt = stored([]*model.Event{event}), committed
 	return reworded, at, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -144,6 +145,30 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	}
 }
 
+func TestALimitedMemberReadsANewIssueSessionOnlyWithALoginOfItThatNamesAProjectTheySee(t *testing.T) {
+	t.Parallel()
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), nil)
+	const path, session = "/api/v2/settings/new-issue", "session-of-SEEN-0001"
+	apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
+	apitest.RequireTaken(t, "name SEEN's session", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, path,
+		map[string]any{"label": "intake", "session": session}, apitest.SightControl), http.StatusOK)
+	require := func(when, login string, want core.NewIssueSettings) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
+		apitest.RequireTaken(t, "read as "+login, answer, http.StatusOK)
+		if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != want {
+			t.Errorf("%s: %s reads %+v, want %+v", when, login, got, want)
+		}
+	}
+	named := core.NewIssueSettings{Label: "intake", Session: session}
+	require("with no login of the session", apitest.SightRestricted, core.NewIssueSettings{Label: "intake"})
+	require("with no login of the session", apitest.SightControl, named)
+	apitest.SeedExec(t, f.Rig.Database, "use the session with a login that names SEEN",
+		`insert into agent_sessions (id, person, target_project_keys) values ($1, $2, array[$3::text])`, session, apitest.SightControl, apitest.SightSeen)
+	require("with a login that names SEEN", apitest.SightRestricted, named)
+	require("with a login that names SEEN", apitest.SightControl, named)
+}
+
 func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -180,7 +205,7 @@ func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {
 			decoded.Body = issues.PutNewIssueSettingsInputForTest{Label: set.Label, Session: set.Session}
 			decoded.Members = map[string]json.RawMessage{"label": label, "session": session}
 		}
-		return api.WithDecodedV2ForTest(sent, decoded)
+		return requestkit.WithDecodedV2ForTest(sent, decoded)
 	}
 	answers := func(what string, handler http.HandlerFunc, sent *http.Request, status int) {
 		t.Helper()

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -63,7 +64,7 @@ type workflowRuntime struct {
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue
 	alerts                                                  *alertline.Route
-	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
 	requestClose                                            func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	closeState                                              func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0                                            bool
@@ -75,7 +76,6 @@ type workflowRuntime struct {
 	gatedSteps                                              []record.DesignStep
 	bootRecord                                              int64
 	bootStore                                               *store.Store
-	release                                                 string
 	tokens                                                  appauth.Tokens
 	apps                                                    appauth.Source
 	forget                                                  appauth.Forgetter
@@ -85,7 +85,10 @@ type workflowRuntime struct {
 	agentRuns                                               *taskwayRuns
 	agentProgramRole                                        func(claim.Role) bool
 	custodyRefusals                                         taskCustodyRefusals
+	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
+	formerWaits                                             sync.Map
+	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
@@ -96,11 +99,15 @@ type workflowRuntime struct {
 	outboxWake                                              atomic.Pointer[outbox]
 	overSupervisor                                          atomic.Pointer[supervisor]
 	gatewayClassLane                                        atomic.Pointer[outbox]
+	taskNotices                                             atomic.Pointer[taskwayNotices]
 	stopGatewayClassLane                                    func()
 	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
 	totalsClock                                             supervise.Clock
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
+	modelTotalsDiscovering                                  sync.Map
+	modelTotalsStreams                                      sync.Map
+	modelTotalsJoined                                       func(claim.Token)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
@@ -123,11 +130,13 @@ type workflowRuntime struct {
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
+	closedTaskReleases                                      closedTaskReleases
 	now                                                     func() time.Time
 	lingerWake                                              *lingerWake
 	rankWake                                                chan struct{}
 	rankClock                                               legionclock.Clock
 	owedPasses                                              *owedPassTimer
+	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
@@ -135,6 +144,7 @@ type workflowRuntime struct {
 	githubAPI                                               string
 	defaultBranches                                         *defaultBranches
 	roleFiles                                               *repositoryRoles
+	cacheNotes                                              atomic.Pointer[runtime.RepositoryCacheNotifier]
 	repositories                                            *repositories
 	installs                                                appauth.Installations
 	followMu                                                sync.Mutex
@@ -246,7 +256,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	client := daemonDispatchClient(cfg, dispatchTransport, release)
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
+		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
@@ -310,8 +320,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.RereadIssue = w.wakeIssueReconcile
 	engineCfg.StepAgent = w.stepAgent
-	engineCfg.ReadTotals = w.readTotals
-	engineCfg.FinalWriteStarted = w.finalWriteStarted
+	engineCfg.ReadTotals = w.collectFactTotals
+	engineCfg.FinalWriteCovers = w.finalWriteCovers
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
@@ -328,8 +338,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
+	w.retainedRelist = newRetainedRelist()
+	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, deliveryReady{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err

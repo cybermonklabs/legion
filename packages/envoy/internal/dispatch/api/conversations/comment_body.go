@@ -15,18 +15,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-)
-
-var (
-	ifMatchMissingRefusal   = apicode.Refusal{Condition: apicode.IfMatchMissing, Code: apicode.PreconditionRequired}
-	commentBodyMovedRefusal = apicode.Refusal{Condition: apicode.CommentBodyMoved, Code: apicode.PreconditionFailed}
 )
 
 type commentBodyV2 struct {
@@ -111,7 +108,7 @@ func readCommentBody(ctx context.Context, q core.Queryer, id string) (commentBod
 
 func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 	w.Header().Set("ETag", answer.etag())
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
@@ -146,11 +143,11 @@ func (s *Server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	match, named := ifMatchOf(r)
 	if !named {
 		core.WriteError(w, r, apicode.PreconditionRequired,
-			"If-Match is required: name the ETag GET /api/v2/comments/{id}/body answered for the body this edit was made over (* names no body)")
+			"an edit of a comment's body requires If-Match: name the ETag GET /api/v2/comments/{id}/body answered for the body the edit was made over (* names no body)")
 		return
 	}
 	input := core.V2Body[commentBodyInput](r)
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}

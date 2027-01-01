@@ -1,5 +1,5 @@
 /** @stack real live document edits with the server's anchor state read back */
-import type { Locator, Page } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 import type { Comment } from "../web/src/api/types";
 
 import {
@@ -9,15 +9,23 @@ import {
   editArtifact,
   getArtifactBlocks,
   getArtifactText,
+  getAsk,
   getComment,
   listComments,
+  listIssueAsks,
+  patchIssue,
 } from "./api";
 import {
+  actionBar,
   barAction,
+  composer,
   deleteEditorText,
   documentEditor,
+  dragAcrossCells,
+  marginCard,
   markSpan,
   markTexts,
+  openSpec,
   placeCaret,
   selectEditorText,
 } from "./editor";
@@ -83,6 +91,120 @@ test("a block-anchored comment remains with its block through a reword and quote
         return comments.find((candidate) => candidate.id === commentId)?.anchor;
       }, PROBE)
       .toMatchObject({ block_id: anchoredBlock, orphaned: true });
+  } finally {
+    await alice.close();
+  }
+});
+
+const NUMBERED = [
+  { block: "p", quote: "A plain paragraph", text: "A plain paragraph of words." },
+  {
+    block: ".proof-code-block",
+    quote: "const lantern",
+    text: "```js\nconst lantern = 1;\nconst other = 2;\n```",
+  },
+  {
+    block: ".proof-code-block",
+    quote: "Reader",
+    text: "```mermaid\ngraph TD\n  Reader --> Writer\n```",
+  },
+  {
+    block: "table",
+    quote: "Colour",
+    text: "| Colour | Use |\n| --- | --- |\n| Blue | Practice |",
+  },
+  {
+    block: "p",
+    quote: "Body text",
+    text: ':::callout{#k kind="note" title="Read this"}\nBody text.\n:::',
+  },
+] as const;
+
+// SLOW(>=2s): a cold load of a spec that draws a diagram, with five comments beside it
+test("the number of comments on code, a diagram, a table and a typed block's text stands at that block, as a paragraph's does", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Introduction.\n\n${NUMBERED.map(({ text }) => text).join("\n\n")}\n`,
+    title: "Numbers beside blocks",
+  });
+  const commented: { block: string; markId: string; quote: string }[] = [];
+  for (const { block, quote } of NUMBERED) {
+    const { anchor } = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `On ${quote}.`,
+    });
+    if (anchor === null) throw new Error(`The comment on ${quote} has no anchor.`);
+    commented.push({ block, markId: anchor.mark_id, quote });
+  }
+  const alice = await asUser(browser, "alice", { viewport: { height: 1200, width: 1440 } });
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(
+      documentEditor(page).getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    const numbers = page.getByRole("button", { name: "1 references on block" });
+    await expect(numbers).toHaveCount(NUMBERED.length);
+    const belowTheTopOfItsBlock = async () => {
+      const read: Record<string, number> = {};
+      for (const [at, { block, markId, quote }] of commented.entries()) {
+        const number = await numbers.nth(at).evaluate((drawn) => drawn.getBoundingClientRect().top);
+        const top = await markSpan(page, markId)
+          .first()
+          .evaluate((words, selector) => {
+            const drawn = words.closest(selector);
+            if (drawn === null) throw new Error(`no ${selector} is drawn around the words`);
+            return drawn.getBoundingClientRect().top;
+          }, block);
+        read[quote] = Math.round(number - top);
+      }
+      return read;
+    };
+    await expect(async () => {
+      const read = await belowTheTopOfItsBlock();
+      const paragraph = read["A plain paragraph"];
+      expect(read).toEqual(Object.fromEntries(NUMBERED.map(({ quote }) => [quote, paragraph])));
+      expect(paragraph).toBeGreaterThanOrEqual(-8);
+      expect(paragraph).toBeLessThanOrEqual(8);
+    }).toPass({ timeout: 5_000 });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a cold load of a spec that draws a diagram.
+test("a press on a comment opens the source of the diagram that holds its words @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Introduction.\n\n```mermaid\ngraph TD\n  Reader --> Writer\n```\n",
+    title: "A comment in a closed source",
+  });
+  const { anchor, id } = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "Reader" },
+    body: "Who reads it?",
+  });
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    const editor = documentEditor(page);
+    await expect(
+      editor.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    const words = markSpan(page, anchor?.mark_id ?? "").first();
+    await expect(words).toBeVisible();
+    await editor.locator("summary", { hasText: "Mermaid source" }).click();
+    await expect(words).toBeHidden();
+    await marginCard(page, id).getByText("Who reads it?", { exact: true }).click();
+    await expect(words).toBeVisible();
+    await expect(words).toBeInViewport();
   } finally {
     await alice.close();
   }
@@ -309,16 +431,25 @@ function pressedAround(count: Locator) {
     if (pill === undefined || article === null || column === null) {
       throw new Error("the count stands in no document");
     }
+    const named = (hit: Element | null) => {
+      if (hit === null) return "nothing, outside the window";
+      const owner = hit.closest("[aria-label]")?.getAttribute("aria-label") ?? "the page";
+      const text = (hit.textContent ?? "").trim().slice(0, 40);
+      return `${hit.tagName.toLowerCase()} “${text}” in ${owner}`;
+    };
     const lost = (box: DOMRect) => {
       const points: string[] = [];
       for (let x = box.left + 1; x < box.right; x += 2) {
         for (let y = box.top + 1; y < box.bottom; y += 2) {
           const hit = document.elementFromPoint(x, y);
-          if (!button.contains(hit)) points.push(`${x - box.left}, ${y - box.top}`);
+          if (!button.contains(hit)) {
+            points.push(`${x - box.left}, ${y - box.top} to ${named(hit)}`);
+          }
         }
       }
       return points;
     };
+    button.scrollIntoView({ block: "center" });
     const area = button.getBoundingClientRect();
     const reaches = (box: DOMRect) =>
       Math.min(area.right, box.right) - Math.max(area.left, box.left) > 0.5 &&
@@ -405,3 +536,263 @@ for (const width of [390, 1366]) {
     }
   });
 }
+
+const CHECKS = [
+  ["Part", "Read", "Written"],
+  ["Pumps", "yes", "yes"],
+  ["Valves", "yes", "yes"],
+  ["Gauges", "yes", "yes"],
+];
+const BELOW_THE_FIRST_SCREEN = "A paragraph above the table.\n\n".repeat(30);
+const CHECKS_TABLE = [CHECKS[0], ["---", "---", "---"], ...CHECKS.slice(1)]
+  .map((row) => `| ${row.join(" | ")} |`)
+  .join("\n");
+
+interface CellArea {
+  readonly columns: readonly [number, number];
+  readonly rows: readonly [number, number];
+}
+
+const ROW: CellArea = { columns: [0, 2], rows: [2, 2] };
+const WORDS: CellArea = { columns: [0, 0], rows: [0, 3] };
+
+function gridOf(
+  { columns, rows }: CellArea,
+  text = (row: number, column: number) => CHECKS[row][column]
+) {
+  return CHECKS.map((cells, row) =>
+    cells.map((_, column) =>
+      row >= rows[0] && row <= rows[1] && column >= columns[0] && column <= columns[1]
+        ? text(row, column)
+        : ""
+    )
+  );
+}
+
+function wordsOf(grid: readonly (readonly string[])[]): string[] {
+  return grid.flat().filter((text) => text !== "");
+}
+
+function drawnMarks(table: Locator): Promise<Record<string, string[][]>> {
+  return table.evaluate((element) => {
+    const drawn = element.cloneNode(true) as Element;
+    for (const cursor of drawn.querySelectorAll(".proof-collab-cursor")) cursor.remove();
+    const rows = Array.from(drawn.querySelectorAll("tr"), (row) =>
+      Array.from(row.querySelectorAll("th, td"))
+    );
+    const spans = drawn.querySelectorAll<HTMLElement>(
+      '[data-proof="comment"][data-id], [data-dispatch="ask"][data-id]'
+    );
+    const ids = new Set(Array.from(spans, (span) => span.dataset.id ?? ""));
+    return Object.fromEntries(
+      Array.from(ids, (id) => [
+        id,
+        rows.map((cells) =>
+          cells.map((cell) =>
+            Array.from(
+              cell.querySelectorAll(`[data-id="${CSS.escape(id)}"]`),
+              (span) => span.textContent ?? ""
+            ).join("")
+          )
+        ),
+      ])
+    );
+  });
+}
+
+function cellAt(table: Locator, row: number, column: number): Locator {
+  return table.locator("tr").nth(row).locator("th, td").nth(column);
+}
+
+function backgroundOf(cell: Locator): Promise<string> {
+  return cell.evaluate((element) => getComputedStyle(element).backgroundColor);
+}
+
+async function dragOver(page: Page, { columns, rows }: CellArea, backwards = false) {
+  const table = documentEditor(page).locator("table");
+  const first = cellAt(table, rows[0], columns[0]);
+  const last = cellAt(table, rows[1], columns[1]);
+  await dragAcrossCells(page, backwards ? last : first, backwards ? first : last);
+  await expect(table.locator(".selectedCell"), "the drag selected other cells").toHaveCount(
+    wordsOf(gridOf({ columns, rows })).length
+  );
+  const unselected = await backgroundOf(table.locator("td:not(.selectedCell)").first());
+  await expect
+    .soft(last, "a selected cell looks as one that is not selected")
+    .not.toHaveCSS("background-color", unselected, { timeout: 1_000 });
+  await expect
+    .soft(first, "two selected cells look different")
+    .toHaveCSS("background-color", await backgroundOf(last), { timeout: 1_000 });
+}
+
+async function openChecks(browser: Browser, title: string, closed = false) {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${BELOW_THE_FIRST_SCREEN}${CHECKS_TABLE}\n`,
+    title,
+  });
+  if (closed) await patchIssue(issue.key, { status: "done" }, { login: "bob" });
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  await openSpec(page, issue.key, "Gauges");
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", String(!closed));
+  const table = documentEditor(page).locator("table");
+  await expect(table, "the table is on the first screen").not.toBeInViewport();
+  return { alice, artifactId: issue.primary_artifact_id, issueKey: issue.key, page, table };
+}
+
+async function storedAnchor(
+  issueKey: string,
+  artifactId: string,
+  kind: "Ask" | "Comment",
+  body: string
+) {
+  let id: string | undefined;
+  await expect
+    .poll(async () => {
+      id =
+        kind === "Ask"
+          ? (await listIssueAsks(issueKey)).find((ask) => ask.question === body)?.id
+          : (await listComments(issueKey, artifactId)).find((held) => held.body === body)?.id;
+      return id;
+    }, PROBE)
+    .toBeDefined();
+  if (id === undefined) throw new Error(`the ${kind} was not stored: ${body}`);
+  return kind === "Ask" ? (await getAsk(id)).ask.anchor : (await getComment(id)).comment.anchor;
+}
+
+for (const { area, kind, name } of [
+  { area: ROW, kind: "Comment", name: "a comment on a row" },
+  { area: WORDS, kind: "Comment", name: "a comment on a column of different words" },
+  {
+    area: { columns: [1, 1], rows: [1, 3] },
+    kind: "Comment",
+    name: "a comment on a column in which each cell reads yes",
+  },
+  {
+    area: { columns: [1, 2], rows: [1, 2] },
+    kind: "Comment",
+    name: "a comment on a block of two by two cells that read yes",
+  },
+  { area: WORDS, kind: "Ask", name: "an ask on a column of different words" },
+] satisfies readonly { area: CellArea; kind: "Ask" | "Comment"; name: string }[]) {
+  // SLOW(>=2s): two mouse drags, two sends, an edit, two settlements and a reload of one document
+  test(`${name}, selected by a drag, marks and quotes each selected cell and no other, whichever end the drag starts at, and still does after an edit in one of them`, async ({
+    browser,
+  }, testInfo) => {
+    const { alice, artifactId, issueKey, page, table } = await openChecks(browser, name);
+    const selected = gridOf(area);
+    const words = wordsOf(selected);
+    const marks: { body: string; id: string }[] = [];
+
+    try {
+      for (const backwards of [false, true]) {
+        const way = backwards
+          ? "from the last cell to the first"
+          : "from the first cell to the last";
+        const before = Object.keys(await drawnMarks(table));
+        await dragOver(page, area, backwards);
+        await expect(actionBar(page)).toBeInViewport({ ratio: 1 });
+        const offered = await actionBar(page).getByRole("button").allTextContents();
+        await page.screenshot({
+          path: testInfo.outputPath(`selected-${backwards ? "backwards" : "forwards"}.png`),
+        });
+        await barAction(page, kind);
+        const form = composer(page);
+        await expect(form.locator("blockquote"), way).toHaveText(words.join(" "));
+        expect(offered, `${way}: a suggestion takes one cell`).not.toContain("Suggest");
+        const drawn = await drawnMarks(table);
+        const made = Object.keys(drawn).filter((id) => !before.includes(id));
+        expect(made, `${way}: the marks of one ${kind}`).toHaveLength(1);
+        expect(drawn[made[0]], `${way}: the marked cells`).toEqual(selected);
+
+        const body = `Check these, ${way}?`;
+        await form.getByLabel(kind === "Ask" ? "Question" : "Comment").fill(body);
+        await form.locator('button[type="submit"]').click();
+        await expect(form).toHaveCount(0);
+        const anchor = await storedAnchor(issueKey, artifactId, kind, body);
+        expect(anchor?.mark_id, `${way}: the stored mark`).toBe(made[0]);
+        expect
+          .soft(anchor, `${way}: the stored quote`)
+          .toMatchObject({ orphaned: false, quote: words.join(" ") });
+        marks.push({ body, id: made[0] });
+      }
+
+      await settledMarkdown(artifactId, (markdown) => markdown.includes("Gauges"));
+      const settled = await drawnMarks(table);
+      for (const { body, id } of marks) {
+        expect.soft(settled[id], `${body} The marked cells after the settlement`).toEqual(selected);
+      }
+
+      const [row, column] = [area.rows[0], area.columns[0]];
+      const was = CHECKS[row][column];
+      const edited = `${was[0]}-${was.slice(1)}`;
+      await placeCaret(page, "after", was[0], cellAt(table, row, column));
+      await page.keyboard.type("-");
+      await settledMarkdown(artifactId, (markdown) => markdown.includes(edited));
+      await openSpec(page, issueKey, "Gauges");
+
+      const selectedNow = gridOf(area, (atRow, atColumn) =>
+        atRow === row && atColumn === column ? edited : CHECKS[atRow][atColumn]
+      );
+      const after = await drawnMarks(table);
+      for (const { body, id } of marks) {
+        expect.soft(after[id], `${body} The marked cells after the edit`).toEqual(selectedNow);
+        expect
+          .soft(
+            await storedAnchor(issueKey, artifactId, kind, body),
+            `${body} The stored quote after the edit`
+          )
+          .toMatchObject({ orphaned: false, quote: wordsOf(selectedNow).join(" ") });
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): one open of a closed issue's document, a mouse drag and a send
+test("on a closed issue a comment on a row, selected by a drag, quotes the row", async ({
+  browser,
+}) => {
+  const { alice, artifactId, issueKey, page } = await openChecks(browser, "Closed row", true);
+  const words = wordsOf(gridOf(ROW));
+
+  try {
+    await dragOver(page, ROW);
+    await barAction(page, "Comment");
+    const form = composer(page);
+    await expect(form.locator("blockquote")).toHaveText(words.join(" "));
+    await form.getByLabel("Comment").fill("Is this row done?");
+    await form.locator('button[type="submit"]').click();
+    await expect(form).toHaveCount(0);
+    expect
+      .soft(await storedAnchor(issueKey, artifactId, "Comment", "Is this row done?"))
+      .toMatchObject({ orphaned: false, quote: words.join(" ") });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one open of a closed issue's document and a mouse drag
+test("on a closed issue Comment on a column, selected by a drag, makes none and says in the bar why", async ({
+  browser,
+}, testInfo) => {
+  const { alice, artifactId, issueKey, page } = await openChecks(browser, "Closed column", true);
+
+  try {
+    await dragOver(page, WORDS);
+    await barAction(page, "Comment");
+    const notice = actionBar(page).getByRole("status");
+    await expect(notice).toHaveText(
+      "This comment can quote only cells that stand side by side in one row. Select the cells of one row, or one cell."
+    );
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath("cells-apart.png") });
+    await expect(composer(page)).toHaveCount(0);
+    expect(await listComments(issueKey, artifactId)).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});

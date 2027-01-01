@@ -31,6 +31,10 @@ func DispatchPayloadSummary(owner, kind, detail string) string {
 
 func IsDispatchIssueEvent(kind string) bool { return strings.HasPrefix(kind, "issue.") }
 
+// IssuePriorityFields are the members of an issue, and of an event of one, that tell its strategic priorities. No message that
+// Dispatch publishes has one.
+func IssuePriorityFields() []string { return []string{"advances", "advances_revision"} }
+
 const (
 	dispatchPlanRecorded    = "plan.recorded"
 	dispatchArtifactVersion = "artifact.version"
@@ -152,6 +156,26 @@ func hideStoppingIssue(payload map[string]json.RawMessage, sees func(string) boo
 	delete(payload, DispatchStopByField)
 	delete(payload, DispatchStopBySeqField)
 	return true
+}
+
+// WithoutMembers is stored, an encoded object, less the members with these names. It is stored itself
+// where the object holds none of them.
+func WithoutMembers(stored []byte, names ...string) ([]byte, error) {
+	if !slices.ContainsFunc(names, func(name string) bool { return bytes.Contains(stored, []byte(`"`+name+`"`)) }) {
+		return stored, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	held := len(members)
+	for _, name := range names {
+		delete(members, name)
+	}
+	if len(members) == held {
+		return stored, nil
+	}
+	return EncodeInStoredOrder(stored, members)
 }
 
 // EncodeInStoredOrder encodes members in the order of stored, the object they were decoded from,

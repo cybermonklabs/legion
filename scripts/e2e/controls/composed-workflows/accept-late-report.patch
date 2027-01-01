@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 --- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 +++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
-@@ -1083,7 +1083,7 @@
+@@ -1004,7 +1004,7 @@
  	if err := checkReportHandoffText(input.Body); err != nil {
  		return write.keepRefusal(launch.Number, err)
  	}
 -	if historical {
 +	if false && historical {
  		receipt, err := s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
- 		if errors.Is(err, core.ErrReportHeld) {
+ 		if errors.Is(err, ErrReportHeld) {
  			return write.keepRefusal(launch.Number, err)

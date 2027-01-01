@@ -1,14 +1,17 @@
-# nats-calls-missing-copy-is-no-list: a replaced session without a copy counts as one without a list although nobody has looked for it, so a heartbeat says that all is known and leaves its mailbox out.
+# nats-calls-missing-copy-is-no-list: a replaced session without a copy counts as one without a list although nobody has looked for it, so a heartbeat says that all is known and leaves its mailbox out, and a receipt takes its name out of the record.
 # package: ./internal/catchup/calls/
 # must fail: TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor
---- a/packages/envoy/internal/catchup/calls/inherited.go
-+++ b/packages/envoy/internal/catchup/calls/inherited.go
-@@ -90,7 +90,7 @@
+# must fail: TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor
+--- a/packages/envoy/internal/catchup/lists/finished.go
++++ b/packages/envoy/internal/catchup/lists/finished.go
+@@ -110,8 +110,8 @@
+ 
+ func (k *Keeper) fromCopy(ctx context.Context, c *call, r *reading) error {
+ 	if !stands(r.CopyAt) {
+-		if err := k.WithoutCopy(ctx, c.store, r.State, r.Session); err != nil {
+-			return err
++		if ctx.Err() != nil {
++			return ctx.Err()
  		}
- 		none := linkOf(name, nil, listentry.List{})
- 		if copyAt.Value.Data == nil {
--			return none, c.settings.Keeper.WithoutCopy(ctx, store, at, name)
-+			return none, nil
- 		}
- 		if copied.Newest == nil && copied.RecordsID == at.RecordAt.StoreID {
- 			return none, nil
+ 	} else if r.Copy.RecordsID != r.CopyAt.StoreID {
+ 		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup}

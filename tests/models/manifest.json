@@ -524,6 +524,9 @@
         "packages/envoy/internal/mergestate",
         "packages/envoy/internal/webhook/github.go",
         "packages/envoy/internal/dispatch/githubapp/client.go",
+        "packages/envoy/internal/dispatch/githubapp/graphql.go",
+        "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
+        "packages/envoy/internal/dispatch/githubapp/installations.go",
         "packages/envoy/cmd/listener/merge_state.go",
         "packages/envoy/cmd/dispatch/merge_state.go",
         "packages/envoy/cmd/dispatch/startup_github_loops.go"
@@ -792,6 +795,7 @@
         "packages/daemon/internal/intake/giveup.go",
         "packages/daemon/internal/workflow/engine_dispatch.go",
         "packages/envoy/internal/dispatch/api/core/status_change.go",
+        "packages/envoy/internal/dispatch/api/issues/issuekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/status_change.go"
       ],
       "quint": {
@@ -1358,8 +1362,16 @@
         { "name": "WalkBackComplete", "kind": "hold" }
       ],
       "faults": [
-        { "name": "no-condition", "patch": "tests/models/way-a/faults/no-condition.patch", "violates": "NoRepeat" },
-        { "name": "raw-header", "patch": "tests/models/way-a/faults/raw-header.patch", "violates": "NoRepeat" }
+        {
+          "name": "no-condition",
+          "patch": "tests/models/way-a/faults/no-condition.patch",
+          "violates": "NoRepeat"
+        },
+        {
+          "name": "raw-header",
+          "patch": "tests/models/way-a/faults/raw-header.patch",
+          "violates": "NoRepeat"
+        }
       ],
       "depths": {
         "ci": {
@@ -3220,7 +3232,11 @@
           "patch": "tests/models/way-a/faults/bid-without-gap.patch",
           "violates": "AtLeastOnce"
         },
-        { "name": "no-place-last", "patch": "tests/models/way-a/faults/no-place-last.patch", "violates": "AtLeastOnce" }
+        {
+          "name": "no-place-last",
+          "patch": "tests/models/way-a/faults/no-place-last.patch",
+          "violates": "AtLeastOnce"
+        }
       ],
       "depths": {
         "ci": {
@@ -4411,7 +4427,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -4545,7 +4565,11 @@
           "name": "no-pass-on-return",
           "patch": "tests/models/way-a/faults/no-pass-on-return.patch",
           "violates": "VP3L",
-          "tests": ["gone1BackBNoPassFaultTest", "gone1BackDNoPassFaultTest", "gone2BackDNoPassFaultTest"]
+          "tests": [
+            "gone1BackBNoPassFaultTest",
+            "gone1BackDNoPassFaultTest",
+            "gone2BackDNoPassFaultTest"
+          ]
         },
         {
           "name": "out-over-hand",
@@ -4755,10 +4779,7 @@
         "module": "way_a_list_found_checks",
         "tests": []
       },
-      "properties": [
-        { "name": "VP1R", "kind": "hold" },
-        { "name": "NoTakeLive", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VP1R", "kind": "hold" }, { "name": "NoTakeLive", "kind": "hold" }],
       "faults": [
         {
           "name": "write-without-condition",
@@ -4770,7 +4791,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -4978,10 +5003,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_1_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "copies-past-end",
@@ -5037,10 +5059,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_2_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "came-with-ignored",
@@ -5346,6 +5365,625 @@
         },
         "deep": {
           "exhaustive": { "workers": 2, "heap": "1G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order",
+      "kind": "quint",
+      "protocol": "The publish order of Dispatch's outbox: each committed event of an owner reaches each of its destinations once within the stream's duplicate window, and in order, over fast batches, lost answers, a lost stream leader, an orderly stop, a holder that was paused and a hold that changes process.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_ci",
+        "tests": ["publish_order_test.qnt", "publish_order_session_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "inOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        },
+        {
+          "name": "sessionBatch",
+          "kind": "witness",
+          "stage": "simulate"
+        },
+        {
+          "name": "outboxAgrees",
+          "kind": "hold",
+          "go_test": "replay"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/outbox",
+          "run": "^TestTheOutboxKeepsTheModelsPublishOrder$",
+          "tags": ["testhooks"],
+          "postgres": true
+        }
+      ],
+      "faults": [
+        {
+          "name": "publish-before-commit",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/publish-before-commit.patch",
+          "violates": "onlyCommitted"
+        },
+        {
+          "name": "session-before-topic",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/session-before-topic.patch",
+          "violates": "sessionInOrder"
+        },
+        {
+          "name": "takeover-different-id",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/takeover-different-id.patch",
+          "violates": "once",
+          "tests": ["takeoverDifferentIDTest"]
+        },
+        {
+          "name": "batch-and-single-id-forms",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-and-single-id-forms.patch",
+          "violates": "inOrder",
+          "tests": ["batchAndSingleIdFormsTest"]
+        },
+        {
+          "name": "batch-past-a-gap",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-past-a-gap.patch",
+          "violates": "inOrder",
+          "tests": ["batchPastAGapTest"]
+        },
+        {
+          "name": "send-past-the-hold",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/send-past-the-hold.patch",
+          "violates": "inOrder",
+          "tests": ["sendPastTheHoldTest"]
+        },
+        {
+          "name": "batch-of-sent-events",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-of-sent-events.patch",
+          "violates": "nothingLost",
+          "tests": ["batchOfSentEventsTest"]
+        },
+        {
+          "name": "highest-id-read-in-the-take",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/highest-id-read-in-the-take.patch",
+          "violates": "nothingLost",
+          "tests": ["highestIdReadInTheTakeTest"]
+        },
+        {
+          "name": "mark-after-the-hold",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-after-the-hold.patch",
+          "violates": "nothingLost",
+          "tests": ["markAfterTheHoldTest", "stopAfterTheHoldTest"]
+        },
+        {
+          "name": "stop-marks-open-sends",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/stop-marks-open-sends.patch",
+          "violates": "nothingLost",
+          "tests": ["stopMarksNoOpenSendTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "legs": [
+            {
+              "name": "quint",
+              "stages": ["typecheck", "test", "simulate"]
+            },
+            {
+              "name": "go-tests",
+              "stages": ["go-tests"]
+            }
+          ],
+          "simulate": {
+            "seed": "0x7177",
+            "samples": 5000,
+            "steps": 50,
+            "trace_module": "publish_order_ci_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 100000,
+            "steps": 60,
+            "trace_module": "publish_order_ci_straight"
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_deep",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "15m",
+              "fault": "30m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-small",
+      "kind": "quint",
+      "protocol": "This instance of the publish-order model is searched whole: two events and one fault of any kind.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_small",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "everyEventPublished",
+          "kind": "hold",
+          "temporal": true,
+          "depths": ["deep"]
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "deferred-event-never-due",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/deferred-event-never-due.patch",
+          "violates": "everyEventPublished"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_small_deep",
+            "temporal_module": "publish_order_small_stop",
+            "timeouts": {
+              "hold": "90m",
+              "temporal": "60m",
+              "fault": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-release",
+      "kind": "quint",
+      "protocol": "This instance of the publish-order model is a release that is searched whole: a process of the build that the release replaces, which looks every recipient up, beside one of the new build, while no commit records recipients.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_release",
+        "tests": ["publish_order_release_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "recipients-recorded-beside-the-earlier-build",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/recipients-recorded-beside-the-earlier-build.patch",
+          "violates": "nothingLost",
+          "tests": ["theEarlierBuildLooksRecipientsUpTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_release_deep",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-handover",
+      "kind": "quint",
+      "protocol": "The same release, in which a process can also stop in order and hand the hold over.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_handover",
+        "tests": ["publish_order_handover_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "recipients-recorded-beside-the-earlier-build",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/recipients-recorded-beside-the-earlier-build.patch",
+          "violates": "strictOrder",
+          "tests": ["aHandoverKeepsTheSessionsOrderTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x7177",
+            "samples": 5000,
+            "steps": 50,
+            "trace_module": "publish_order_handover_straight"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-lookup",
+      "kind": "quint",
+      "protocol": "Recipients that no commit recorded, which each pass looks up again, beside the wake of an issue that waits for the event's and the access of the session's person to the project. Each of them can change between two passes. An event is marked once each copy that its last pass chose was answered. A lookup that changes after a take-over still breaks the order at one destination: inOrder is a known violation.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_lookup",
+        "tests": ["publish_order_lookup_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "inOrder",
+          "kind": "violate"
+        }
+      ],
+      "faults": [
+        {
+          "name": "wake-left-out-of-the-settle",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/wake-left-out-of-the-settle.patch",
+          "violates": "nothingLost",
+          "tests": ["anEventSettlesWithItsWakeTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x717b",
+            "samples": 300,
+            "steps": 40,
+            "trace_module": "publish_order_lookup_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "trace_module": "publish_order_lookup_straight"
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-delivery",
+      "kind": "quint",
+      "protocol": "The outbox's delivery paths for several owners: ids from one sequence beside each owner's own, direct copies, forwards to a role's holder, mentions over HTTP and dependency wakes, copies kept for a role without a holder, and a refusal, its stand-in and a second refusal that is final. A kept copy whose handover failed still breaks the order: inOrder is a known violation.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox", "packages/envoy/cmd/listener"],
+      "quint": {
+        "main": "publish_order_delivery.qnt",
+        "module": "publish_order_delivery",
+        "tests": ["publish_order_delivery_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "directOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "settledWhole",
+          "kind": "hold"
+        },
+        {
+          "name": "refusedIsFinal",
+          "kind": "hold"
+        },
+        {
+          "name": "inOrder",
+          "kind": "violate",
+          "stage": "simulate"
+        },
+        {
+          "name": "deliveryPathsAgree",
+          "kind": "hold",
+          "go_test": "delivery-replay"
+        },
+        {
+          "name": "listenerDrainAgrees",
+          "kind": "hold",
+          "go_test": "listener-drain-replay"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "delivery-replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/outbox",
+          "run": "^(TestTheOutboxKeepsTheModelsDeliveryPaths|TestTheDeliveryReplayRejectsStoragePastARefusedSend)$",
+          "tags": ["testhooks"],
+          "postgres": true
+        },
+        {
+          "name": "listener-drain-replay",
+          "module": "packages/envoy",
+          "package": "./cmd/listener",
+          "run": "^TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain$",
+          "tags": ["testhooks"]
+        }
+      ],
+      "faults": [
+        {
+          "name": "role-forward-on-a-key-of-its-own",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/role-forward-on-a-key-of-its-own.patch",
+          "violates": "directOrder",
+          "tests": ["aKnownHolderSharesTheSessionAndIntentKeyTest"]
+        },
+        {
+          "name": "sequence-outside-the-lock",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/sequence-outside-the-lock.patch",
+          "violates": "directOrder",
+          "tests": ["oneOwnerHasOneOpenTransactionTest"]
+        },
+        {
+          "name": "mark-before-each-answer",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-before-each-answer.patch",
+          "violates": "settledWhole",
+          "tests": ["anEventIsMarkedAfterItsLastAnswerTest"]
+        },
+        {
+          "name": "mark-before-the-stored-copys-answer",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-before-the-stored-copys-answer.patch",
+          "violates": "settledWhole",
+          "tests": ["aStoredCopyIsNotYetAnsweredTest"]
+        },
+        {
+          "name": "refusal-not-settled",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/refusal-not-settled.patch",
+          "violates": "refusedIsFinal",
+          "tests": ["aSecondRefusalIsFinalTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "legs": [
+            {
+              "name": "quint",
+              "stages": ["typecheck", "test", "simulate"]
+            },
+            {
+              "name": "go-tests",
+              "stages": ["go-tests"]
+            }
+          ],
+          "simulate": {
+            "seed": "0x717c",
+            "samples": 300,
+            "steps": 40,
+            "main": "publish_order_delivery_replay.qnt",
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "main": "publish_order_delivery_replay.qnt",
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-role-service",
+      "kind": "quint",
+      "protocol": "Copies of an event that go to a role through Envoy's role service, which the outbox uses where Deps.RoleSender is set: one publication id for every try, a repeat of a copy without its payload, and each answer of the service. No test replays this entry on the Go code.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order_role_service.qnt",
+        "module": "publish_order_role_service",
+        "tests": ["publish_order_role_service_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "laneOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "settledStored",
+          "kind": "hold"
+        },
+        {
+          "name": "allSettled",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "another-id-for-each-try",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/another-id-for-each-try.patch",
+          "violates": "once",
+          "tests": ["everyTryHasOneIDTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x717d",
+            "samples": 300,
+            "steps": 40,
+            "trace_module": "publish_order_role_service_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "trace_module": "publish_order_role_service_straight"
+          }
         }
       },
       "inputs": []

@@ -83,7 +83,7 @@ export interface ParsedDispatchRef {
   readonly version?: number;
   readonly artifact?: string;
   readonly block?: string;
-  readonly document?: string;
+  readonly holder?: string;
   readonly item?: { readonly kind: ItemKind; readonly id: string };
   readonly pin?: string;
 }
@@ -94,42 +94,34 @@ function parseBlockRef(holder: string, fragment: string): ParsedDispatchRef | nu
   if (target === undefined || parsed === null) {
     return null;
   }
-  const pin = target.pin === undefined ? {} : { pin: target.pin };
-  const artifact = parsed.artifact === undefined ? {} : { artifact: parsed.artifact };
+  const block = {
+    owner: parsed.owner,
+    kind: "block",
+    id: parsed.id,
+    block: target.block,
+    holder,
+    ...(target.pin === undefined ? {} : { pin: target.pin }),
+  } as const;
   if (
     parsed.kind === "ask" ||
     parsed.kind === "comment" ||
     (parsed.kind === "message" && target.pin === undefined)
   ) {
     return {
-      owner: parsed.owner,
-      kind: "block",
-      id: parsed.id,
-      block: target.block,
+      ...block,
       item: { kind: parsed.kind, id: parsed.id },
-      ...artifact,
-      ...pin,
+      ...(parsed.artifact === undefined ? {} : { artifact: parsed.artifact }),
     };
   }
   if (parsed.kind !== "spec" && parsed.kind !== "artifact") {
     return null;
   }
-  return {
-    owner: parsed.owner,
-    kind: "block",
-    id: parsed.id,
-    block: target.block,
-    document: holder,
-    ...(parsed.owner.kind === "project" ? { artifact: parsed.id } : {}),
-    ...pin,
-  };
+  return { ...block, ...(parsed.owner.kind === "project" ? { artifact: parsed.id } : {}) };
 }
 
 export function parseDispatchRef(ref: string): ParsedDispatchRef | null {
-  const hash = ref.indexOf("#");
-  if (hash !== -1 && ref.startsWith("b-", hash + 1)) {
-    return parseBlockRef(ref.slice(0, hash), ref.slice(hash + 3));
-  }
+  const block = ref.indexOf("#b-");
+  if (block !== -1) return parseBlockRef(ref.slice(0, block), ref.slice(block + 3));
   const projectDocument = ref.match(
     /^dispatch:\/\/([A-Z][A-Z0-9]{1,9})\/artifact\/([^/@]+)(?:@v(\d+))?(?:\/(ask|comment)\/([^/]+))?$/
   );

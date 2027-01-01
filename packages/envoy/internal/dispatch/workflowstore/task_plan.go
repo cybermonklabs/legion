@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -216,13 +217,17 @@ func taskNeeds(task PlanTask) []string {
 	return *task.Needs
 }
 
-func validateTaskPlan(tasks []PlanTask) error {
+func validateTaskPlan(issue string, tasks []PlanTask) error {
 	byID := make(map[string]PlanTask, len(tasks))
 	keys := make(map[string]bool, len(tasks))
 	pulls := make(map[StepPullRequest]bool)
 	for _, task := range tasks {
 		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] || task.TaskKey() == PlanningTaskKey {
 			return refusal(ErrPlanInput, "task %q needs a valid, unique id and block identity", task.ID)
+		}
+		if strings.HasPrefix(task.TaskKey(), generatedTaskPrefix) {
+			return refusal(ErrPlanInput, "task %s has the key %q, and only a task that Dispatch makes itself has a key that begins with %s",
+				task.ID, task.TaskKey(), generatedTaskPrefix)
 		}
 		if !roleForm.MatchString(task.Role) || task.Steps != nil || task.Attesters != nil {
 			return refusal(ErrPlanInput, "task %s needs one role and no positional steps or attesters", task.ID)
@@ -286,7 +291,140 @@ func validateTaskPlan(tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(tasks, byID)
+	return validateTaskMergeWaits(issue, tasks)
+}
+
+// ValidateArchitectPlanAttestations checks new selections made under a held plan attempt.
+// prior is read before the candidate is written so a new graph cannot make undelivered work look finished.
+func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWorkflow, cancellations map[string]string) error {
+	if selected.Group == "owner-alone" || previous != nil &&
+		(previous.Group == "default" || previous.ID == selected.ID && reflect.DeepEqual(previous.Document, selected.Document)) {
+		return nil
+	}
+	w := TaskWorkflow{Plan: selected}
+	attested := planAttestations(selected)
+	var reasons []string
+	var omitted int
+	for _, task := range selected.Tasks {
+		launched, recorded := prior.launchedTask(task.TaskKey())
+		recordedWork := recorded && launched.ProducesWork() && !task.ProducesWork()
+		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) && !recordedWork || attested[task.ID] {
+			continue
+		}
+		if prior != nil {
+			old := previous.TaskByKey(task.TaskKey())
+			if old != nil && old.TaskKey() == task.TaskKey() {
+				unchanged := reflect.DeepEqual(comparedExecutionDefinition(*old), comparedExecutionDefinition(task))
+				if unchanged && prior.cancelsRunningAttester(old.ID, cancellations) {
+					continue
+				}
+				owesOwnMerge := recordedWork && prior.Plan != nil && prior.Plan.SeparatelyMerges(launched) &&
+					prior.Slot(task.TaskKey()).DeliveryReady == nil
+				// A new ID can keep this key only through a validated transfer of the same work.
+				if (unchanged || old.ID != task.ID) && !owesOwnMerge && prior.attestedWorkFinished(*old, selected) {
+					continue
+				}
+			}
+		}
+		if len(reasons) == 20 {
+			omitted++
+			continue
+		}
+		reasons = append(reasons, fmt.Sprintf(
+			"no task checks %s. Add a task whose attests names %s.", task.ID, task.ID))
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	if omitted != 0 {
+		reasons = append(reasons, fmt.Sprintf("This answer names the first 20 tasks without a check. It omits %d.", omitted))
+	}
+	return refusal(ErrPlanInput, "%s", strings.Join(reasons, " "))
+}
+
+func (w *TaskWorkflow) launchedTask(key string) (PlanTask, bool) {
+	if w == nil {
+		return PlanTask{}, false
+	}
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil || a.RoleType == "" {
+		return PlanTask{}, false
+	}
+	task := PlanTask(a.Definition)
+	if task.Type == "" {
+		task.Type = a.RoleType
+	}
+	return task, true
+}
+
+func planAttestations(plan *Plan) map[string]bool {
+	attested := make(map[string]bool)
+	for _, checker := range plan.Tasks {
+		for _, id := range checker.Attests {
+			if id != checker.ID {
+				attested[id] = true
+			}
+		}
+	}
+	return attested
+}
+
+func (w *TaskWorkflow) cancelsRunningAttester(task string, cancellations map[string]string) bool {
+	for id := range cancellations {
+		checker := w.PlanTask(id)
+		if checker == nil || checker.ID == task || !slices.Contains(checker.Attests, task) {
+			continue
+		}
+		slot := w.Slot(checker.TaskKey())
+		attempt := w.TaskResultAttempt(slot)
+		if attempt == nil || !attempt.Current {
+			continue
+		}
+		launch := attempt.LatestLaunch()
+		if launch != nil && launch.Session != "" && !launch.Retired && launch.EndedAt == nil &&
+			(attempt.Report == nil || attempt.Report.Launch < uint64(launch.Number)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *TaskWorkflow) attestedWorkFinished(task PlanTask, selected *Plan) bool {
+	slot := w.Slot(task.TaskKey())
+	if slot == nil || slot.Cancelled || slot.Ready || slot.LaunchReady {
+		return false
+	}
+	if slot.CompletedWithoutCommit {
+		return true
+	}
+	result := w.TaskResultAttempt(slot)
+	if result == nil || !result.PassStands && !result.Delivered ||
+		result.Definition.Role != task.Role || result.Definition.Type != task.Type || result.Definition.Agent != task.Agent {
+		return false
+	}
+	if slot.DeliveryReady != nil {
+		return *slot.DeliveryReady
+	}
+	if result.Delivered {
+		return true
+	}
+	for i := range w.Attempts {
+		carrier := &w.Attempts[i]
+		if carrier.Delivered && w.MergeContributors(carrier)[task.TaskKey()] == result {
+			return true
+		}
+	}
+	for _, p := range []*Plan{w.Plan, selected} {
+		for _, producer := range p.Tasks {
+			if p.SeparatelyMerges(producer) {
+				included, _ := mergePlanTasks(p, producer)
+				if slices.ContainsFunc(included, func(input PlanTask) bool { return input.TaskKey() == task.TaskKey() }) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 type taskWait struct {
@@ -298,13 +436,13 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 	return !task.Checking() && !task.Joins() && w.SeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Tasks: tasks}}
+func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
+	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
 	graph := make(map[taskWait][]taskWait, len(tasks))
 	for _, task := range tasks {
 		ready := taskWait{id: task.ID}
-		for _, id := range taskNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: id, delivered: workflow.needsTaskDelivery(task, byID[id])})
+		for _, input := range workflow.Plan.sameIssueNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: workflow.needsTaskDelivery(task, input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
@@ -405,6 +543,13 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
+			before := previous.TaskByKey(key)
+			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
+				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {
+				if err := updateUnstartedCheckPull(ctx, tx, issue, task); err != nil {
+					return err
+				}
+			}
 		}
 		delete(old, key)
 	}
@@ -414,12 +559,12 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
 		on conflict (issue_key, task_key) do update
 		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
-		    cancelled = false, cancel_reason = null,
+		    cancelled = false,
 		    attempt = case when slot.cancelled then null else slot.attempt end,
 		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
 		    closed_at = case when slot.cancelled then null else slot.closed_at end,
 		    release_id = case when slot.cancelled then null else slot.release_id end
-		where slot.cancelled or slot.cancel_reason is not null or slot.task_id <> excluded.task_id
+		where slot.cancelled or slot.task_id <> excluded.task_id
 			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
 	`, issue, keys, slugs, defects, merges)
 	if err != nil {
@@ -451,6 +596,25 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
+}
+
+const retireLaunchesSQL = `update workflow_run_launches l set retired = true from workflow_task_attempts a
+	where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`
+
+func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task PlanTask) error {
+	_, err := tx.Exec(ctx, `
+		update workflow_task_attempts a
+		set task = a.task || jsonb_build_object('repository', $3::text, 'pull_request', $4::int)
+		from workflow_task_slots s
+		where s.issue_key = $1 and s.task_key = $2 and not s.cancelled and s.closed_at is null
+		  and a.issue_key = s.issue_key and a.id = s.attempt and a.task->>'role' = $5
+		  and coalesce(a.task->>'type', '') = $6 and a.task->'attests'->>0 is not null
+		  and not exists (select 1 from workflow_run_launches l
+		      where l.issue_key = a.issue_key and l.run_id = a.id)
+		  and not exists (select 1 from workflow_run_reports r
+		      where r.issue_key = a.issue_key and r.run_id = a.id)`,
+		issue, task.TaskKey(), task.Repository, task.PullRequest, task.Role, task.Type)
+	return err
 }
 
 // A plan edit is not proof that a worker has stopped. An exact launch end (or
@@ -495,16 +659,22 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a
-		where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`,
-		issue, cancelled)
+	_, err = tx.Exec(ctx, retireLaunchesSQL, issue, cancelled)
 	return reopening, err
 }
 
 func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) error {
+	_, err := TaskReadinessMoved(ctx, tx, plan, changed)
+	return err
+}
+
+// TaskReadinessMoved advances the readiness revision of each slot of the plan's issue that the changed tasks reach:
+// the changed tasks, the tasks that need or attest them, and the generated merger and retro checks of the
+// separately merging tasks among them. It answers the id of each slot it moved, in that order: a plan task's
+// id, or a generated task's key, which is its id. A task with no slot moves nothing and is not answered.
+func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) ([]string, error) {
 	if len(changed) == 0 || !plan.TaskForm() {
-		return nil
+		return nil, nil
 	}
 	affected := make(map[string]bool, len(changed))
 	for _, task := range changed {
@@ -551,12 +721,26 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 			duty.role = generatedRetro
 			keys = append(keys, duty.key())
 		}
-		if affected[source.ID] {
-			duty.role = generatedProduction
-			keys = append(keys, duty.key())
+	}
+	rows, err := tx.Query(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
+		where issue_key = $1 and task_key = any($2::text[]) returning task_key, task_id`, plan.Issue, keys)
+	if err != nil {
+		return nil, err
+	}
+	slotID := make(map[string]string, len(keys))
+	var key, id string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &id}, func() error {
+		slotID[key] = id
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	moved := make([]string, 0, len(slotID))
+	for _, key := range keys {
+		if id, found := slotID[key]; found {
+			moved = append(moved, id)
+			delete(slotID, key)
 		}
 	}
-	_, err := tx.Exec(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
-		where issue_key = $1 and task_key = any($2::text[])`, plan.Issue, keys)
-	return err
+	return moved, nil
 }

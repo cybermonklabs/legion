@@ -29,6 +29,9 @@ merge_of() {
   local base=$1 head=$2 number=$3 merge
   git -C "$origin" checkout -q --detach "$base"
   git -C "$origin" checkout -q "$head" -- proposed.txt bazel
+  # The merge holds the workflow, so it holds the script that the workflow's merge checkout runs.
+  cp "$script_dir/ci-merge-checkout.sh" "$origin/.github/scripts/"
+  git -C "$origin" add .github/scripts/ci-merge-checkout.sh
   merge=$(git -C "$origin" commit-tree "$(git -C "$origin" write-tree)" -p "$base" -p "$head" -m merge)
   git -C "$origin" update-ref "refs/pull/$number/merge" "$merge"
   git -C "$origin" reset -q --hard
@@ -45,7 +48,8 @@ done
 chmod +x "$origin/.github/scripts/ci-oom-kills.sh"
 # A job with package tests checks the inventory only when the planner says this job checks it.
 printf 'import sys\nsys.exit(0 if sys.argv[1:] == ["inventory"] else 1)\n' > "$origin/.github/scripts/ci-package-parts.py"
-cp "$script_dir/ci-merge.py" "$origin/.github/scripts/ci-merge.py"
+cp "$script_dir/ci-merge.py" "$origin/.github/scripts/"
+cp "$script_dir/inventory-priority.sh" "$origin/.github/scripts/"
 printf '1.0.0\n' > "$origin/.bazelversion"
 printf 'package()\n' > "$origin/bazel/BUILD.bazel"
 old_base=$(commit 'before the inventory helper')
@@ -64,6 +68,7 @@ echo "the trusted helper ran with the $(cat bazel/size_ratchet.py) on the $(cat 
 SH
 printf 'trusted module\n' > "$origin/bazel/size_ratchet.py"
 mkdir -p "$origin/.worktrees/source"
+cp "$script_dir/ci-merge-checkout.sh" "$origin/.github/scripts/"
 printf 'tracked file\n' > "$origin/.worktrees/source/proposed.txt"
 source_base=$(commit 'the inventory helper and a tracked checkout path')
 rm -r "$origin/.worktrees"
@@ -89,6 +94,7 @@ job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inven
 python3 -B - "$workflow" "$script_dir/../../REPO.bazel" "$work" "${job_steps[@]}" <<'PY'
 import ast
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -106,12 +112,13 @@ def named_step(name):
 
 
 checkout = named_step("Check out the pull request merge commit")
-reserve = named_step("Reserve the merge checkout directory")
-if (steps.index(reserve) >= steps.index(checkout) or reserve.get("working-directory") != "." or
-        reserve.get("if") != checkout["if"] or checkout["if"] != "github.event_name == 'pull_request'"):
+helper = workflow.parent.parent / "scripts/ci-merge-checkout.sh"
+if (checkout.get("working-directory") != "." or checkout["if"] != "github.event_name == 'pull_request'" or
+        ".github/scripts/ci-merge-checkout.sh" not in checkout["run"] or
+        "\nmkdir -- .worktrees\n" not in helper.read_text()):
     sys.exit("Reserve the PR checkout in the workspace root before checking out the merge")
-path = checkout["with"]["path"]
-if (path != ".worktrees/source" or
+path = ".worktrees/source"
+if (f"\nsource={path}\n" not in helper.read_text() or
         job["defaults"]["run"]["working-directory"] != "${{ github.event_name == 'pull_request' && '.worktrees/source' || '.' }}"):
     sys.exit("Keep the proposed checkout under .worktrees so base queries do not scan it")
 ignored = [ast.literal_eval(call.args[0]) for call in ast.walk(ast.parse(repo.read_text()))
@@ -119,7 +126,7 @@ ignored = [ast.literal_eval(call.args[0]) for call in ast.walk(ast.parse(repo.re
 if len(ignored) != 1 or Path(path).parts[0] not in ignored[0]:
     sys.exit("REPO.bazel must list the merge checkout's parent in ignore_directories")
 
-(work / "reserve.sh").write_text(reserve["run"])
+(work / "merge-checkout.sh").write_text(checkout["run"])
 for index, name in enumerate(sys.argv[4:]):
     (work / f"step-{index}.sh").write_text(named_step(name)["run"])
 
@@ -127,8 +134,10 @@ for index, name in enumerate(sys.argv[4:]):
 # each of its lines is one of the foreground step's, in that order, and each line of the foreground
 # step's pull request checkout, checker swap and inventory is one of its lines.
 foreground = [line.strip() for line in named_step("Check test inventory against the comparison base")["run"].splitlines()]
-beside = [line.strip() for line in named_step("Check test inventory beside Build and test")["run"].splitlines()]
-commands = [line for line in beside[beside.index("fi") + 1:] if line and not line.startswith("#")]
+beside_step = named_step("Check test inventory beside Build and test")
+beside = [line.strip() for line in beside_step["run"].splitlines()]
+early_exit = beside.index('if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then')
+commands = [line for line in beside[beside.index("fi", early_exit) + 1:] if line and not line.startswith("#")]
 remaining = iter(foreground)
 extra = [line for line in commands if line not in remaining]
 if extra:
@@ -141,6 +150,16 @@ if missing:
     sys.exit(f"The background inventory lacks the foreground step's pull request line {missing[0]!r}")
 if commands[-6] != "(" or commands[-6:] != foreground[-6:]:
     sys.exit("The background inventory must end as the foreground step does, in the subshell that runs the inventory")
+# Build and test gets the processors first: before its inventory starts, the background step runs
+# inventory-priority.sh, which may lower the step's priority for a window of at most half of the
+# inventory's time limit; it changes none now. The foreground step runs alone and keeps its priority.
+lowers = [m for line in beside[:early_exit]
+          if (m := re.fullmatch(r'bash "\$GITHUB_WORKSPACE/\.github/scripts/inventory-priority\.sh" \$\$ (\d+) \|\| echo \'.*\'', line))]
+# 150 s: in the probes of pull request 19757 a longer window made the inventory the job's last step.
+if len(lowers) != 1 or lowers[0][1] != "150" or 2 * int(lowers[0][1]) > int(beside_step["env"]["LEGION_INVENTORY_TIME_LIMIT"]):
+    sys.exit("Before its inventory, the background step must run the target's inventory-priority.sh for 150 s, at most half of its time limit")
+if any("inventory-priority" in line or "renice" in line for line in foreground):
+    sys.exit("Only the background inventory lowers its priority")
 # The inventory overlaps Build and test only between the background step and the wait right after it.
 names = [step.get("name") or step.get("wait") for step in steps]
 build = names.index("Build and test")
@@ -171,23 +190,93 @@ checkout() {
   git -C "$directory" checkout -q --detach FETCH_HEAD
 }
 
+# Stand-ins for sudo, renice and ionice, so that no case changes a real priority. By default the runner
+# has no sudo; in the sudo directory each stand-in reports its call and whether it names the step's shell,
+# ionice -p reads normal disk priority, and ps reads nice 0 for the step shell, whatever the test runs at.
+mkdir -p "$work/priority/no-sudo" "$work/priority/sudo"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/priority/no-sudo/sudo"
+for tool in sudo renice ionice; do
+  cat > "$work/priority/sudo/$tool" <<'STUB'
+#!/usr/bin/env bash
+caller=
+read -r -a parent < "/proc/$PPID/stat"
+if [[ ${!#} == "${parent[3]}" ]]; then caller=' (the step shell)'; fi
+printf 'priority: %s %s%s\n' "${0##*/}" "$*" "$caller" >&2
+if [[ ${0##*/} == ionice && $# == 2 && $1 == -p ]]; then echo 'none: prio 0'; fi
+STUB
+done
+for dir in no-sudo sudo; do
+  cat > "$work/priority/$dir/ps" <<'STUB'
+#!/usr/bin/env bash
+if [[ $# == 4 && "$1 $2 $3" == '-o ni= -p' ]]; then echo 0; exit; fi
+PATH=${PATH#*:} exec ps "$@"
+STUB
+done
+chmod +x "$work"/priority/*/*
+
+# The root as actions/checkout leaves it: the event's base, one commit deep, with every blob.
+# root_filter=--filter=blob:none makes a partial root.
+root_filter=
+checkout_root() {
+  local directory=$1 want=$2
+  git init -q "$directory"
+  git -C "$directory" remote add origin "file://$origin"
+  # Git unpacks a small pack into loose objects and drops those it already has. A kept pack
+  # shows every object that a fetch sent.
+  git -C "$directory" config fetch.unpackLimit 1
+  git -C "$directory" fetch -q --no-tags --depth=1 ${root_filter:+"$root_filter"} origin "$want"
+  git -C "$directory" checkout -q --detach FETCH_HEAD
+}
+
+# object_files <objects directory>: its pack indexes and loose objects, sorted.
+object_files() { find "$1" -type f \( -name 'pack-*.idx' -o -path "$1/[0-9a-f][0-9a-f]/*" \) | sort; }
+# objects_in <file>...: the objects in these pack indexes (the last fan-out entry of a version 2
+# index) and loose object files.
+objects_in() {
+  local count=0 file
+  for file in "$@"; do
+    if [[ $file == *.idx ]]; then
+      count=$((count + $(od -An -tu4 --endian=big -j 1028 -N 4 -- "$file")))
+    else
+      count=$((count + 1))
+    fi
+  done
+  echo "$count"
+}
+
+# merge_checkout <root> <case directory> <tested> <number>: runs the workflow's merge checkout step.
+merge_checkout() {
+  (cd "$1" && GITHUB_SHA=$3 GITHUB_REF="refs/pull/$4/merge" bash -e "$work/merge-checkout.sh") >> "$2/output" 2>&1
+}
+
 cases=()
 run_job() {
-  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed i name line status=0
+  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed i name line status=0 added
   local given=("${@:5}")
   cases+=("$case")
   proposed=$(git -C "$origin" rev-parse "$tested^2")
   mkdir -p "$work/$case/temp"
-  checkout "$root" "$event_base"
-  (cd "$root" && bash -e "$work/reserve.sh")
-  checkout "$root/.worktrees/source" "refs/pull/$number/merge"
+  checkout_root "$root" "$event_base"
+  object_files "$root/.git/objects" > "$work/$case/root-objects"
+  if ! merge_checkout "$root" "$work/$case" "$tested" "$number"; then
+    cat "$work/$case/output"
+    exit 1
+  fi
+  # The object files the merge checkout shares with the root, by hard link.
+  find "$root/.worktrees/source/.git/objects" -type f -links +1 | wc -l > "$work/$case/shared"
+  # What the step's fetch sent: the objects of the root's new files.
+  mapfile -t added < <(comm -13 "$work/$case/root-objects" <(object_files "$root/.git/objects"))
+  objects_in "${added[@]}" > "$work/$case/fetched"
+  git -C "$root/.worktrees/source" config remote.origin.promisor > "$work/$case/promisor" || true
+  sort "$root/.worktrees/source/.git/shallow" > "$work/$case/shallow-before"
   : > "$work/$case/env"
   for i in "${!job_steps[@]}"; do
     name=${job_steps[i]}
     (
-      export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested"
+      export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested" GITHUB_ACTION="__run_$i"
       export GITHUB_BASE_REF=main GITHUB_WORKSPACE="$root" GITHUB_ENV="$work/$case/env"
       export RUNNER_TEMP="$work/$case/temp" BAZEL=/bin/false LEGION_TARGET_BAZEL=/bin/false
+      export PATH="$work/priority/no-sudo:$PATH"
       export PR_HEAD="$proposed" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=
       while IFS= read -r line; do export "${line?}"; done < "$work/$case/env"
       if (( ${#given[@]} > 0 )); then export "${given[@]}"; fi
@@ -196,6 +285,7 @@ run_job() {
     ) >> "$work/$case/output" 2>&1 || status=$?
     [[ "$status" == 0 ]] || break
   done
+  git -C "$root/.worktrees/source" rev-parse --is-shallow-repository > "$work/$case/shallow-after"
   printf '%s\n' "$tested" > "$work/$case/tested"
   printf '%s\n' "$status" > "$work/$case/status"
   printf '%s\n' "$name" > "$work/$case/last-step"
@@ -226,6 +316,8 @@ in_foreground() {
 }
 
 echo "case: the event names a base from before the helper"
+check "the event's base lacks the merge checkout script" \
+  "$(is "$(git -C "$origin" ls-tree "$old_base" -- .github/scripts/ci-merge-checkout.sh)" '')"
 run_job stale 7 "$old_base" "$merge"
 check "the job passes" "$(is "$(<"$work/stale/status")" 0)"
 check "the tested base's helpers run on the proposed source" "$(contains "$(<"$work/stale/output")" "$ran")"
@@ -240,6 +332,80 @@ check "the job passes" "$(is "$(<"$work/current/status")" 0)"
 check "the tested base's helpers run on the proposed source" "$(contains "$(<"$work/current/output")" "$ran")"
 check "the root holds the tested base" "$(is "$(root_commit current)" "$new_base")"
 in_foreground current
+# A new depth-1 fetch of the merge, as actions/checkout made it, sends every object of the merge.
+git init -q "$work/current/fresh"
+git -C "$work/current/fresh" fetch -q --no-tags --depth=1 "file://$origin" "$merge"
+mapfile -t fresh_files < <(object_files "$work/current/fresh/.git/objects")
+fresh=$(objects_in "${fresh_files[@]}")
+check "the merge checkout shares the root's objects" "$(is "$(( $(<"$work/current/shared") > 0 ))" 1)"
+check "its fetch sends fewer objects than a new depth-1 fetch ($(<"$work/current/fetched") of $fresh)" \
+  "$(is "$(( $(<"$work/current/fetched") < fresh ))" 1)"
+# actions/checkout left only the merge shallow. This checkout also keeps the root's shallow base,
+# and "Find the comparison base" fetches the history behind both.
+check "the checkout's shallow commits are the merge and the event's base" \
+  "$(is "$(<"$work/current/shallow-before")" "$(printf '%s\n' "$merge" "$new_base" | sort)")"
+check "the comparison base step leaves no shallow commit" "$(is "$(<"$work/current/shallow-after")" false)"
+tested_tree_kept current
+
+echo "case: the root is a partial checkout"
+root_filter=--filter=blob:none run_job partial-root 7 "$new_base" "$merge"
+check "the job passes" "$(is "$(<"$work/partial-root/status")" 0)"
+check "the merge checkout fetches the blobs the root lacks from its remote" \
+  "$(is "$(<"$work/partial-root/promisor")" true)"
+tested_tree_kept partial-root
+
+echo "case: the merge checkout's fetch fails once"
+retry="$work/retry"
+mkdir -p "$retry/bin"
+cat > "$retry/bin/git" <<SH
+#!/usr/bin/env bash
+if [[ " \$* " == *" fetch "* && ! -e "$retry/failed" ]]; then
+  : > "$retry/failed"
+  echo 'fatal: the remote end hung up unexpectedly' >&2
+  exit 128
+fi
+exec "$(command -v git)" "\$@"
+SH
+chmod +x "$retry/bin/git"
+checkout_root "$retry/root" "$new_base"
+retried=passed
+(
+  # shellcheck disable=SC2329 # the merge checkout step runs it
+  sleep() { printf 'slept %s\n' "$*"; }
+  export -f sleep
+  PATH="$retry/bin:$PATH" merge_checkout "$retry/root" "$retry" "$merge" 7
+) || retried=failed
+check "the first fetch failed" "$(is "$([[ -e $retry/failed ]] && echo failed)" failed)"
+check "the step waits and fetches again" "$(contains "$(<"$retry/output")" '^slept ')"
+check "the step passes" "$(is "$retried" passed)"
+check "the retried checkout holds the merge commit" "$(is "$(git -C "$retry/root/.worktrees/source" rev-parse HEAD)" "$merge")"
+check "the retried checkout has no changes" "$(is "$(git -C "$retry/root/.worktrees/source" status --porcelain --ignored)" '')"
+
+echo "case: every fetch of the merge checkout fails after the objects arrive"
+broken="$work/broken"
+mkdir -p "$broken/bin"
+cat > "$broken/bin/git" <<SH
+#!/usr/bin/env bash
+if [[ " \$* " == *" fetch "* ]]; then
+  "$(command -v git)" "\$@" > /dev/null 2>&1
+  echo attempt >> "$broken/attempts"
+  echo 'fatal: the remote end hung up unexpectedly' >&2
+  exit 128
+fi
+exec "$(command -v git)" "\$@"
+SH
+chmod +x "$broken/bin/git"
+checkout_root "$broken/root" "$new_base"
+gave_up=passed
+(
+  # shellcheck disable=SC2329 # the merge checkout step runs it
+  sleep() { printf 'slept %s\n' "$*"; }
+  export -f sleep
+  PATH="$broken/bin:$PATH" merge_checkout "$broken/root" "$broken" "$merge" 7
+) || gave_up=failed
+check "the step fetches three times" "$(is "$(wc -l < "$broken/attempts")" 3)"
+check "the step fails" "$(is "$gave_up" failed)"
+check "the step makes no checkout" "$(is "$([[ -e $broken/root/.worktrees ]] || echo none)" none)"
 
 echo "case: Build and test runs on the build service"
 run_job beside 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
@@ -252,6 +418,46 @@ check "the background step runs it last" "$(is "$(<"$work/beside/last-step")" 'C
 check "the background step removes its checkout" \
   "$(is "$(git -C "$work/beside/root/.worktrees/source" worktree list --porcelain | grep -c '^worktree ')" 1)"
 tested_tree_kept beside
+check "without sudo the background step keeps the priority of its step" \
+  "$(contains "$(<"$work/beside/output")" 'The test inventory keeps the priority of its step.')"
+check "without sudo it changes no priority" "$(is "$(grep -c '^priority: ' "$work/beside/output" || true)" 0)"
+
+echo "case: beside Build and test on a runner with sudo"
+run_job beside-sudo 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
+  ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid "PATH=$work/priority/sudo:$PATH"
+check "the job passes" "$(is "$(<"$work/beside-sudo/status")" 0)"
+check "the inventory runs once" "$(is "$(inventories beside-sudo)" 1)"
+check "with sudo it changes no priority either" "$(is "$(grep -c '^priority: ' "$work/beside-sudo/output" || true)" 0)"
+check "and says so" "$(contains "$(<"$work/beside-sudo/output")" 'The test inventory keeps the priority of its step.')"
+tested_tree_kept beside-sudo
+
+echo "case: inventory-priority.sh changes no priority, also after its window"
+# Stand-ins that record each call; sudo runs its command, as on a runner with sudo.
+export PRIORITY_DIR=$work/priority
+mkdir -p "$PRIORITY_DIR/record"
+for tool in renice ionice; do
+  cat > "$PRIORITY_DIR/record/$tool" << 'EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "${0##*/}" "$*" >> "$PRIORITY_DIR/calls"
+EOF
+done
+cat > "$PRIORITY_DIR/record/sudo" << 'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >> "$PRIORITY_DIR/calls"
+[[ $1 == -n ]] && shift
+exec "$@"
+EOF
+chmod +x "$PRIORITY_DIR/record/"*
+: > "$PRIORITY_DIR/calls"
+GITHUB_ACTION=beside sleep 30 & step=$!
+GITHUB_ACTION=beside PATH="$PRIORITY_DIR/record:$PATH" bash "$script_dir/inventory-priority.sh" "$step" 1 > "$PRIORITY_DIR/out"
+# A helper that gave priority back would do so after its 1 s window.
+sleep 3
+kill "$step" 2> /dev/null || true
+wait "$step" 2> /dev/null || true
+check "it calls no sudo, renice or ionice" "$(is "$(wc -l < "$PRIORITY_DIR/calls")" 0)"
+check "it leaves no process behind" "$(is "$(pgrep -fc -- "$script_dir/inventory-priority.sh" || true)" 0)"
+check "and says so" "$(contains "$(< "$PRIORITY_DIR/out")" 'The test inventory keeps the priority of its step.')"
 
 for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
   echo "case: a pull request with package tests, an OIDC token for false only, and $given"
@@ -323,7 +529,8 @@ refused both-lack "::error::The tested base $old_base does not have the CI helpe
 
 check_reservation_refused() {
   local result=accepted
-  (cd "$work/$1" && bash -e "$work/reserve.sh") 2>/dev/null || result=refused
+  (cd "$work/$1" && GITHUB_SHA=$merge GITHUB_REF=refs/pull/7/merge bash "$script_dir/ci-merge-checkout.sh") 2>/dev/null ||
+    result=refused
   check "$2" "$(is "$result" refused)"
 }
 
@@ -331,9 +538,17 @@ echo "case: the event's base already owns the checkout path"
 checkout "$work/occupied" "$source_base"
 check_reservation_refused occupied "the reservation refuses an existing directory"
 check "the tracked file survives" "$(is "$(<"$work/occupied/.worktrees/source/proposed.txt")" 'tracked file')"
-mkdir "$work/linked"
+check "no repository is made in it" "$(is "$([[ -e $work/occupied/.worktrees/source/.git ]] && echo made)" '')"
+# A checkout, so that the script reaches the reservation, whose .worktrees links to another directory.
+checkout "$work/linked" "$new_base"
 ln -s "$work/occupied" "$work/linked/.worktrees"
 check_reservation_refused linked "the reservation refuses a symlink to a directory"
+check "no repository is made in the link's target" "$(is "$([[ -e $work/occupied/source ]] && echo made)" '')"
+
+echo "case: the merge checkout script runs outside a repository"
+mkdir "$work/no-repository"
+GIT_CEILING_DIRECTORIES=$work check_reservation_refused no-repository "the script refuses to run"
+check "it makes nothing there" "$(is "$(ls -A "$work/no-repository")" '')"
 
 echo "case: the tested base tracks .worktrees"
 run_job source-tested 12 "$old_base" "$removes_source_merge"

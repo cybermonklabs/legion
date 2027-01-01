@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("@rules_oci//oci:defs.bzl", "oci_image")  # keep
 load("@tar.bzl", "tar")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
@@ -23,6 +24,7 @@ go_library(
         "neighbour.go",
         "record.go",
         "result.go",
+        "slow.go",
         "stop.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/pace",
@@ -46,21 +48,27 @@ go_test(
         "play_live_test.go",
         "record_test.go",
         "result_test.go",
+        "sets_live_test.go",
+        "staged_day_test.go",
         "stop_live_test.go",
         "stop_test.go",
     ],
     data = ["//bazel/tools:nats_server_2_15_4"],
     embed = [":pace"],
     env = _NATS_SERVER_ENV,
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -75,23 +83,25 @@ go_tagged_test(
 )
 
 # keep
-go_test(
+go_test_binary(
     name = "pace_live_control_test",
-    size = "small",
-    timeout = "short",
+    testonly = True,
     srcs = [
         "limits_test.go",
         "play_live_test.go",
         "record_test.go",
         "result_test.go",
+        "sets_live_test.go",
+        "staged_day_test.go",
         "stop_live_test.go",
     ],
     data = ["//bazel/tools:nats_server_2_15_4"],
-    deadline = 60,
     embed = [":pace"],
     env = _NATS_SERVER_ENV,
-    gotags = ["natslive"],
-    tags = ["manual"],
+    gotags = [
+        "natslive",
+        "testhooks",
+    ],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -99,7 +109,9 @@ go_test(
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -118,15 +130,17 @@ go_test(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":pace_unit_test",
+        test = ":pace_unit_test_shard_1",
     )
     for fault, case, message in [
         ("burst-without-its-reads-passes", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
         ("control-with-fast-answers-is-shown", "TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar", "want \"repair the filling\" and nothing noted"),
+        ("fast-window-counts-as-slow", "TestARunWithSlowedServersHasToShowThemSlowThreeTimes", "one of them fast in the window: outcome \"pass\""),
         ("late-storing-is-noted-only-alone", "TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime", "late storing in a run that was stopped:"),
         ("missing-disks-give-a-result", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
         ("moved-lead-excuses-a-missed-bar", "TestSettleGivesEachRunItsOutcome", "outcome \"no result\" with error"),
         ("own-end-counts-as-a-stop", "TestALoadThatEndsWithItsReplicaStoppedNothing", "want no stop"),
+        ("record-loses-the-loads-quiet-rule", "TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad", "want them judged again"),
         ("server-without-room-excuses-late-storing", "TestSettleGivesEachRunItsOutcome", ", want \"once more\""),
     ]
 ]
@@ -147,6 +161,7 @@ go_test(
         test = ":pace_live_control_test",
     )
     for fault, library, case, message in [
+        ("log-on-the-mailboxes-servers", "//packages/envoy/internal/fanout/fanouttest", "TestTheLogAndTheMailboxesStandOnServersOfTheirOwn", "log-n1 holds the day's message in [], want in [ENVOY_NOTIFICATIONS]"),
         ("mailboxes-with-a-copy-are-empty", "//packages/envoy/internal/fanout/fanouttest", "TestARunPlaysNothingOnMailboxesThatHoldACopy", "played nothing: false; want no play"),
         ("signal-takes-no-slices", ":pace", "TestARunThatASignalStopsKeepsItsWholeRecord", "want those of the 5 s before the signal"),
     ]
@@ -162,11 +177,14 @@ control_run_inventory_test(
     runs = [
         ":control_burst_without_its_reads_passes",
         ":control_control_with_fast_answers_is_shown",
+        ":control_fast_window_counts_as_slow",
         ":control_late_storing_is_noted_only_alone",
+        ":control_log_on_the_mailboxes_servers",
         ":control_mailboxes_with_a_copy_are_empty",
         ":control_missing_disks_give_a_result",
         ":control_moved_lead_excuses_a_missed_bar",
         ":control_own_end_counts_as_a_stop",
+        ":control_record_loses_the_loads_quiet_rule",
         ":control_server_without_room_excuses_late_storing",
         ":control_signal_takes_no_slices",
     ],
@@ -176,7 +194,11 @@ control_run_inventory_test(
 go_test(
     name = "pace_test",
     size = "small",
-    srcs = ["pace_test.go"],
+    srcs = [
+        "made_day_test.go",
+        "pace_test.go",
+        "staged_day_test.go",
+    ],
     args = ["-test.v"],
     data = [":hub_nats_server"],
     deadline = 60,
@@ -185,14 +207,9 @@ go_test(
         "PACE_NATS_SERVER": "$(rlocationpath :hub_nats_server)",
         "PACE_REPLICA_IMAGE": built_image_tag("//packages/envoy/internal/fanout/fanouttest/pace:replica_image_built_load"),
     },
-    env_inherit = [
-        "GITHUB_SHA",
-        "RT_INPUTS",
-    ],
     images = [":replica_image_built_load"],
     tags = [
-        "external",
-        "manual",
+        "exclusive",
         "requires-docker",
     ],
     target_compatible_with = ["@platforms//os:linux"],
@@ -200,9 +217,13 @@ go_test(
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testimage",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
         "@com_github_moby_moby_api//types/container",
         "@com_github_moby_moby_client//:client",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
 

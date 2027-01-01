@@ -218,7 +218,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the oldest awaited receipt is %v old and %d are set aside; want the receipt itself awaited %t, else the newer one of 10 minutes, and %d set aside",
 					age, read.SetAside, row.awaited, setAside)
 			}
-			listed, err := step.receiptPage(t.Context(), row.epoch, row.seq, row.seq, lossPosition{}, 1)
+			listed, err := step.receiptPage(t.Context(), "octo-org", row.epoch, row.seq, row.seq, lossPosition{}, 1, gitHubLimits{})
 			if err != nil {
 				t.Fatal(err)
 			}

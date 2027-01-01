@@ -1,5 +1,5 @@
 # legion controller start --config controller.yaml [--daemon-url http://127.0.0.1:13370]
-# The operator-side file: the same key names as legion.yaml, only the fourteen keys the controller
+# The operator-side file: the same key names as legion.yaml, only the fifteen keys the controller
 # needs; any other key is refused naming it. Relative paths resolve against this file's directory
 # (no ~ expansion). The command also writes the controller's gh files (the review App's read-only
 # token for every owner that App is installed on, and for each owner a configured rename moved a
@@ -25,6 +25,10 @@ envoy_url: http://envoy-listener.example:9020
 envoy_token_file: ./envoy-token
 nats_urls:
   - nats://nats.example:4222
+# The NATS servers of the native path, as the daemon's own native_nats_urls names them. Optional:
+# without them the controller stays on the servers above, unless its own envoy.json names native ones.
+# native_nats_urls:
+#   - wss://nats.example.com:443
 # The NATS nkey user seed the controller's Envoy connection authenticates as (the providers
 # Secret's NATS_NKEY_SEED, the legion-pane user), in a file only you can read (chmod 0600): the
 # controller's Oh My Pi reads it through NATS_NKEY_SEED_FILE. Optional; `legion controller start`

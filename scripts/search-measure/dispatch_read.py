@@ -16,7 +16,7 @@ routes, so no URL and no token is ever written into this repository:
   standard error, which this client raises as DispatchRefused with the status the command names.
   A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
   this way and no other. Of the paths with a query it takes only those whose query names an
-  include or a page.
+  include, an exclude or a page.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
@@ -39,6 +39,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from quality_set import Diagnostic, with_diagnostics
 
 SEARCH_QUALITY_VERSION = "1"
 SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
@@ -215,8 +217,8 @@ class ReadOnlyDispatch:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
             # query that can hold a person's or an agent's search words does not go this way.
             # This refusal names no path, so the query reaches no message of this client either.
-            raise DispatchRefused(None, "a path whose query names more than an include or a page does "
-                                        "not go through the dispatch command; name a token for this read")
+            raise DispatchRefused(None, "a path whose query names more than an include, an exclude or a page "
+                                        "does not go through the dispatch command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
@@ -271,7 +273,7 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
-_CLI_QUERY_KEYS = frozenset({"include", "limit", "offset"})
+_CLI_QUERY_KEYS = frozenset({"include", "exclude", "limit", "offset"})
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
 # and the command exposes no status of its own, so the code word is the only machine-readable
@@ -289,6 +291,7 @@ _CLI_STATUSES = {
     "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
     "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
     "AGENT_SECRETS_UNAVAILABLE": 503,
+    "API_ROUTE_ENDED": 410,
     "ARTIFACT_DELETED": 410,
     "ARTIFACT_NOT_FOUND": 404,
     "ASK_NOT_FOUND": 404,
@@ -338,6 +341,7 @@ _CLI_STATUSES = {
     "RATE_LIMITED": 503,
     "RECOVERY_UNREADABLE": 503,
     "REFERENCES_TIMEOUT": 503,
+    "REQUEST_BODIES_BUSY": 503,
     "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503,
     "REWRITE_NO_MODEL": 503,
@@ -351,6 +355,7 @@ _CLI_STATUSES = {
     "SEARCH_ITEMS_NOT_FILLED": 503,
     "SEARCH_TIMEOUT": 503,
     "SERVICE_UNAVAILABLE": 503,
+    "SESSION_UNRECORDED": 503,
     "SHUTTING_DOWN": 503,
     "SIGNIN_UNAVAILABLE": 503,
     "SLOW_WRITE_CUT_OFF": 503,
@@ -383,7 +388,7 @@ _CLI_RETRY_CODES = frozenset({
 })
 
 # dispatch_read_test reads the package packages/envoy/internal/dispatch/api/apicode and
-# requires every code the server answers with a 5xx to be above, so a code the server adds cannot
+# requires every code whose statuses are all 5xx to be above, so a code the server adds cannot
 # quietly become a refusal this client never tries again.
 
 
@@ -506,14 +511,30 @@ class DispatchUnanswered(RuntimeError):
         self.status = status
 
 
+def read_bearer(path):
+    """The bearer in the file at path, without surrounding white space. ValueError names what is wrong
+    with a file that holds none: it is empty, or the bearer holds a character outside printable ASCII.
+    OSError and UnicodeError say the file cannot be read."""
+    with open(path, encoding="utf-8") as handle:
+        token = handle.read().strip()
+    if not token:
+        raise ValueError("bearer file is empty")
+    if not all("!" <= character <= "~" for character in token):
+        raise ValueError("invalid bearer file contents")
+    return token
+
+
 def _token():
     path = os.environ.get("DISPATCH_TOKEN_FILE")
     if path:
-        with open(path) as handle:
-            token = handle.read().strip()
-        if not token:
-            raise RuntimeError("DISPATCH_TOKEN_FILE is empty")
-        return token
+        try:
+            return read_bearer(path)
+        except (OSError, UnicodeError) as error:
+            with_diagnostics(error, Diagnostic("DISPATCH_TOKEN_FILE", "cannot read bearer file"))
+            raise
+        except ValueError as error:
+            raise with_diagnostics(RuntimeError(f"DISPATCH_TOKEN_FILE: {error}"),
+                                   Diagnostic("DISPATCH_TOKEN_FILE", str(error))) from None
     token = os.environ.get("DISPATCH_TOKEN", "").strip()
     if not token:
         raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")
@@ -526,7 +547,7 @@ def program_wrong(error):
     That is so for every item, so it is never one item that cannot be read.
     """
     return isinstance(error, AnswerMalformed) or (
-        isinstance(error, DispatchRefused) and error.code in ("NO_ROUTE", "QUERY_KEY_UNKNOWN"))
+        isinstance(error, DispatchRefused) and error.code in ("API_ROUTE_ENDED", "NO_ROUTE", "QUERY_KEY_UNKNOWN"))
 
 
 def page_of(answer, route):

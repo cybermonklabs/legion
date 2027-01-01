@@ -38,10 +38,19 @@ func CutAfterSettling(t *testing.T, database *store.Store, settle func()) asof.C
 	return cut
 }
 
+// SharedBlocks returns the blocks of the statement's second run on one connection, and its plan. A
+// connection's first call of an SQL function plans the function's statement, and the catalog blocks which
+// that planning reads count in the node that calls it.
 func SharedBlocks(t testing.TB, database *store.Store, statement string, arguments ...any) (float64, json.RawMessage) {
 	t.Helper()
-	explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, nil, arguments...)
-	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, nil, arguments...)
+	ctx := context.Background()
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection to read a plan on: %v", err)
+	}
+	defer connection.Release()
+	explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, arguments...)
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, arguments...)
 	top := explaintest.Nodes(t, plan)[0]
 	return top.SharedHitBlocks + top.SharedReadBlocks, plan
 }
@@ -82,7 +91,7 @@ func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
 			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
 		insert,
-		{EnqueueIssueEmbeddings(keys), nil},
+		{IssueEmbeddingsInsert(keys), nil},
 		{cutBulkOwnerRepairs(keys), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
 			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
@@ -91,10 +100,10 @@ func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 	}
 }
 
-// EnqueueIssueEmbeddings returns the statement that writes the embeddings rows
+// IssueEmbeddingsInsert returns the statement that writes the embeddings rows
 // issues_embeddings_enqueue writes, for a bulk insert that turns that trigger off. keys is the SQL
 // expression of the issues' keys, a text[].
-func EnqueueIssueEmbeddings(keys string) string {
+func IssueEmbeddingsInsert(keys string) string {
 	return `with enqueued as (
 			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
 			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key

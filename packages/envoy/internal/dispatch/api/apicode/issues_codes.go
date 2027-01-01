@@ -15,7 +15,7 @@ var (
 )
 
 var (
-	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch or is not an available assignee on the project, or a project's default assignee is not a full member who has signed in.")
+	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch, is not an available assignee on the project or cannot read the project that an ask is about, or a project's default assignee is not a full member who has signed in.")
 )
 
 var (
@@ -27,14 +27,14 @@ var (
 )
 
 var (
-	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest, "The close's input is invalid: request_id is not a UUID, expected_revision is missing or negative, or a supplied reason is blank or holds a NUL character.")
-	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden, "The caller may not close the issue: a close without a reason takes a person or the issue's proven project daemon, and a close with a reason takes a person or the current managing parent's proven architect.")
+	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest, "The close's input is invalid: request_id is not a UUID, expected_revision is missing or negative, or a supplied reason has no visible character (a letter, digit, punctuation mark or symbol) or holds a NUL character.")
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden, "The caller may not close the issue: a close without a reason takes a person or the issue's proven project daemon, and a close with a reason takes a person, or the proven architect of the current managing parent or, when the issue has no other proven architect, of the nearest issue above it in its Legion tree that has one. That walk stops at an ancestor whose key is the issue's tree, and before an ancestor whose tree, its own report or else that of its nearest reporting ancestor, differs from the issue's or, while the issue's tree is known, is unknown. The parent's architect may not cancel an issue that reports itself as a tree root, whose key is its own tree, or whose tree differs from the parent's.")
 	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict, "The issue's revision is not the expected_revision the close names. Read the issue again and close it at its current revision under a new request_id.")
-	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict, "The issue has a direct child that is not done, so it stays open; the answer names the children the caller may read and counts the rest.")
+	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict, "The issue has a direct child that is not done, so it stays open; the answer names the children the caller may read and says without a number that there are others.")
 	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict, "The issue has an attributed pull request that is still open, so the issue stays open.")
 	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict, "The issue's delivery requirements are not met: for example a required task or planned step has not delivered, a merge's identity, inclusion or protected finalization is missing, mismatched or unconfirmed, or no pull request has delivered and an attributed merged pull request went to another branch, has no merge commit, awaits a joining pull request or has no recorded default branch. Verification checks do not replace that pending delivery. With neither a qualifying merge nor pending merged delivery, document-only work needs at least one Verification check.")
-	CloseCheckFailed     = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict, "A current Verification check or a required generated production check of a delivered merge has a standing failure, so the issue stays open.")
-	CloseCheckPending    = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict, "A current Verification check or a required generated production check of a delivered merge has no standing pass, so the issue stays open.")
+	CloseCheckFailed     = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict, "A Verification check has a standing failure, so the issue stays open.")
+	CloseCheckPending    = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict, "A Verification check has no standing pass, so the issue stays open.")
 	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict, "A defect still needs tasks, for example a recorded task defect or an unretracted failing check result recorded after the issue's verified close. At least one task must name each defect, and every task naming it must be delivered or cancelled with a recorded reason, so the issue stays open.")
 	CloseAskOpen         = v2Only("CLOSE_ASK_OPEN", http.StatusConflict, "The issue has an ask that is still open, neither answered nor resolved, so the issue stays open.")
 	CloseRequestReused   = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict, "The request_id already names a close with a different actor, expected revision or reason. Nothing changed; send a new request_id.")
@@ -106,7 +106,7 @@ var (
 )
 
 var (
-	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
+	NearCopyCheckNotFound = v2Only("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
 	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest, "The needs list is invalid: for example it is not an array of issue keys, holds more keys than the cap, or names the issue itself or no issue the caller sees.")
 )
 
@@ -133,7 +133,7 @@ var (
 	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
 	// the event that carries its UUID, so the two spellings change together: each Go module holds
 	// its own.
-	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
+	WriteIDTaken = v2Only("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
 )
 
 var (

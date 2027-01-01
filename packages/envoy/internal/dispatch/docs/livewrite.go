@@ -29,6 +29,7 @@ type liveWrite struct {
 	forkSeq            uint64
 	forkHold           *roomHold
 	cold               bool
+	coldAt             historyHead
 	rebuilt            bool
 	rebuiltAt          int
 	updates            [][]byte
@@ -50,6 +51,7 @@ type liveWrite struct {
 	actor              *model.Actor
 	edited             bool
 	addedAskBlockIDs   map[string]struct{}
+	newAskBlockIDs     map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
 	loss               *lossCheck
@@ -523,6 +525,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		return s.warmFork(ctx, write, live)
 	}
 	write.takeCold(cold)
+	write.coldAt = stored
 	return write.fork, nil
 }
 
@@ -551,7 +554,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	if err != nil {
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoomOf(store.RoomAttemptFrom(ctx), write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return preloadedEdit{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	s.commitHooks.coldForkDecoded(write.artifactID)
@@ -561,7 +564,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
 	err = clientEndedLoad(ctx, err)
 	if blamesDocument(err) {
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 	}
 	return editLoadError(err)
 }
@@ -638,14 +641,24 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 	return w.storedRendering(), true
 }
 
+func (w *liveWrite) renderingOf(tree *pmdoc.Node) *pmdoc.RenderedDocument {
+	if w.forkRendering != nil {
+		return w.forkRendering.of(tree)
+	}
+	return w.rendered
+}
+
 func (w *liveWrite) storedRendering() renderedTree {
-	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout}
+	return renderedTree{tree: w.rendered.Tree, token: w.rendered.Token, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
 }
 
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
 	known, path := write.rendered, &s.renderPaths.beforeFromWrite
 	if write.forkRendering != nil && startErr == nil {
-		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+		known, path = write.renderingOf(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	if known != nil && known.Schema != schema {
+		known = nil
 	}
 	write.forkRendering = nil
 	if known != nil && known.Schema != pmdoc.ServedSchema() {
@@ -664,7 +677,9 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 		}
 		s.renderPaths.beforeRendered.Add(1)
 		rendered, err := renderedDocumentOf(schema, before)
-		write.rendered = rendered
+		if err == nil {
+			write.rendered = rendered
+		}
 		return rendered, err
 	})
 }
@@ -672,6 +687,20 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 func (w *liveWrite) releaseFork() {
 	w.fork, w.forkRendering, w.prepared = nil, nil, markedTree{}
 	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
+}
+
+func (s *Service) releasePassedFork(ctx context.Context, write *liveWrite) {
+	if write == nil || write.fork == nil || len(write.updates) > 0 {
+		return
+	}
+	if write.cold {
+		if live, err := s.roomToForkFrom(ctx, write, write.coldAt, write.deletes); err == nil && live == nil {
+			return
+		}
+	} else if live := s.srv.GetDoc(write.artifactID); live != nil && !s.committedSince(write.artifactID, live, write.point) {
+		return
+	}
+	write.releaseFork()
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
@@ -688,22 +717,29 @@ func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, e
 }
 
 func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+	tree, _, err := s.docTreeAndRoom(ctx, artifactID)
+	return tree, err
+}
+
+func (s *Service) docTreeAndRoom(ctx context.Context, artifactID string) (*pmdoc.Node, *roomCursor, error) {
 	fork, err := s.joinRead(ctx, artifactID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if fork != nil {
-		if rendering, reused := s.reuseRendering(joinedLiveWrite(ctx, artifactID), fork, "docTree"); reused {
-			return rendering.tree, nil
+		write := joinedLiveWrite(ctx, artifactID)
+		if rendering, reused := s.reuseRendering(write, fork, "docTree"); reused {
+			return rendering.tree, write.point.cursor, nil
 		}
 		valid, err := s.readForkTree(fork)
-		return valid.Node(), err
+		return valid.Node(), write.point.cursor, err
 	}
 	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var tree *pmdoc.Node
+	var room *roomCursor
 	var treeErr error
 	var behind *crdt.Doc
 	stale := false
@@ -718,22 +754,25 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 				behind = doc
 				return
 			}
+			room = s.cursorOf(doc)
 			tree, treeErr = s.liveTree(doc)
 		})
 	})
 	if treeErr != nil {
-		return nil, treeErr
+		return nil, nil, treeErr
 	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return nil, err
+		return nil, nil, err
 	}
 	if stale {
-		return s.storedTree(ctx, artifactID)
+		tree, err = s.storedTree(ctx, artifactID)
+		return tree, nil, err
 	}
 	if behind != nil {
-		return s.treeBehindHead(ctx, artifactID, behind)
+		tree, err = s.treeBehindHead(ctx, artifactID, behind)
+		return tree, s.cursorOf(behind), err
 	}
-	return tree, nil
+	return tree, room, nil
 }
 
 func (s *Service) readForkTree(fork *crdt.Doc) (pmdoc.ValidDocument, error) {

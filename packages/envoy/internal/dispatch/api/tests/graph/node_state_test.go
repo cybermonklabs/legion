@@ -14,13 +14,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -185,7 +186,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		return node.State
 	}
 
-	lens := premortem("alice's pre-mortem", rig.Post("/lenses", map[string]any{
+	lens := premortem("alice's pre-mortem", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The cache holds stale reads."},
 	}, "alice"))
 	finding := lens.Findings[0]
@@ -203,7 +204,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 	requireNodeState(t, rig.Handler, finding.Address, graphstore.StateLive)
 	requireNodeState(t, rig.Handler, held.Address, graphstore.StateSettled)
 
-	own := premortem("bob's own pre-mortem", asToken(bobToken, bobSession, http.MethodPost, routes.Under(rig.Issue, "/lenses"), map[string]any{
+	own := premortem("bob's own pre-mortem", asToken(bobToken, bobSession, http.MethodPost, routes.Lenses(rig.Issue), map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The bill doubles."},
 	}))
 	before = apitest.StateTupleCount(t, rig.Database)
@@ -227,7 +228,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		t.Fatalf("bob's own lens reads %s after he marked it overtaken", state)
 	}
 
-	hiding := premortem("alice's pre-mortem holding a risk she reserves for herself", rig.Post("/lenses", map[string]any{
+	hiding := premortem("alice's pre-mortem holding a risk she reserves for herself", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The index drifts."},
 	}, "alice"))
 	reserved := rig.Post("/risks", map[string]any{
@@ -299,8 +300,8 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		"kind": graphstore.TupleTriggeredBy, "action": "append", "to": own.Address,
 	}, "alice"), lens.Address)
 	apitest.RequireGoneRefused(t, "a lens invoked on the gone risk",
-		rig.Post("/lenses", map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
-	apitest.RequireRefusedNaming(t, "a lens triggered by the gone lens", rig.Post("/lenses", map[string]any{
+		rig.PostLens(map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
+	apitest.RequireRefusedNaming(t, "a lens triggered by the gone lens", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": "trade-off", "triggered_by": lens.Address,
 	}, "alice"), http.StatusNotFound, "NOT_FOUND")
 	if nodes, tuples := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf); nodes != lenses || tuples != lensTuples {
@@ -379,10 +380,10 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 		}
 		for _, blockID := range counted {
 			got := apitest.RequirementOf(t, coverage, blockID)
-			if want := []string{core.NoCheckReasonForTest, core.NoPlanTaskReasonForTest}; !slices.Equal(got.Gaps, want) {
+			if want := []string{documentkit.NoCheckReasonForTest, documentkit.NoPlanTaskReasonForTest}; !slices.Equal(got.Gaps, want) {
 				t.Errorf("%s: the coverage read raises %q for %s (state %q), want %q", when, got.Gaps, blockID, got.State, want)
 			}
-			for _, reason := range []string{core.NoCheckReasonForTest, core.NoPlanTaskReasonForTest} {
+			for _, reason := range []string{documentkit.NoCheckReasonForTest, documentkit.NoPlanTaskReasonForTest} {
 				if !slices.Contains(coverage.Gaps, blockID+" "+reason) {
 					t.Errorf("%s: the coverage read's gaps %q lack %q", when, coverage.Gaps, blockID+" "+reason)
 				}
@@ -413,7 +414,7 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 	}
 	coverage := apitest.ReadCoverage(t, handler, issue.Key)
 	for _, blockID := range []string{"r1", "r2"} {
-		if got := apitest.RequirementOf(t, coverage, blockID); !slices.Equal(got.Gaps, []string{core.NoCheckReasonForTest, core.NoPlanTaskReasonForTest}) || got.State != graphstore.StateSettled {
+		if got := apitest.RequirementOf(t, coverage, blockID); !slices.Equal(got.Gaps, []string{documentkit.NoCheckReasonForTest, documentkit.NoPlanTaskReasonForTest}) || got.State != graphstore.StateSettled {
 			t.Errorf("after the settle the coverage read answers %s at %q with %q, want settled with both gaps", blockID, got.State, got.Gaps)
 		}
 	}
@@ -438,7 +439,7 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 	}
 	write(check, graphstore.StateProposed)
 	write(task, graphstore.StateProposed)
-	requireServed("with its check and its plan task proposed,", 0, []string{core.NoCheckReasonForTest, core.NoPlanTaskReasonForTest})
+	requireServed("with its check and its plan task proposed,", 0, []string{documentkit.NoCheckReasonForTest, documentkit.NoPlanTaskReasonForTest})
 	if answer := apitest.RequestSpecApproval(t, handler, issue.PrimaryArtifactID); !slices.Contains(answer.Coverage, documents.NoCheckGapForTest("r2")) {
 		t.Errorf("with r2's check proposed the approval request's answer %q lacks %q", answer.Coverage, documents.NoCheckGapForTest("r2"))
 	}

@@ -5,13 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/nodes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "For a caller that sent " +
+		Method: http.MethodGet, Pattern: "/issues/{key}/nodes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, WriteNote: "For a caller that sent " +
 			"Dispatch-Trees: 1, the document of each listed node's excerpt that is cut from a document's block and calls a footnote is " +
 			"read through the document service, for the definitions the excerpt's tree reads its calls with. " + core.DocsCompactionNote},
 		Description: "The nodes under the issue at the node state ?state= names that the caller may see: each {node, " +
@@ -25,11 +27,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"reads the whole list; limit (1 or more) and offset select a page. Answers {items, total, limit, offset}. An " +
 			"issue that does not exist, and one the caller may not see, are the same 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueNodesV2,
-		Resource: "nodes", Kind: core.KindCollectionForAPI,
-		Query: issueNodesV2Query{}, List: core.ListBoundsForAPI{Whole: true},
+		Resource: "nodes", Kind: routing.KindCollection,
+		Query: issueNodesV2Query{}, List: routing.ListBounds{Whole: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[proposedNode]{}},
-		Refusals: core.ListRefusals(core.IssueMissingRefusal,
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.NodeListStateUnnamed, Code: apicode.InvalidQuery}),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

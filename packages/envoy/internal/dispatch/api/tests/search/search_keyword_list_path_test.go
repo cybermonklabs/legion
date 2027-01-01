@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,16 +62,16 @@ type pathAnswer struct {
 	matched int64
 }
 
-func readPathAnswer(t *testing.T, database *store.Store, parameters core.SearchParametersForTest) pathAnswer {
+func readPathAnswer(t *testing.T, database *store.Store, parameters searchkit.SearchParametersForTest) pathAnswer {
 	t.Helper()
 	var answer pathAnswer
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 		read := readKeywordList(t, ctx, tx, parameters)
-		read, err := core.CountBM25ForTest(ctx, tx, parameters, read)
+		read, err := searchkit.CountBM25ForTest(ctx, tx, parameters, read)
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer = pathAnswer{path: core.SearchBM25ReadPathForTest(&read), list: bm25BodyList(read), matched: **core.SearchBM25ReadMatchedForTest(&read)}
+		answer = pathAnswer{path: searchkit.SearchBM25ReadPathForTest(&read), list: bm25BodyList(read), matched: **searchkit.SearchBM25ReadMatchedForTest(&read)}
 	})
 	return answer
 }
@@ -85,15 +86,15 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 	t.Parallel()
 	database := pathFlipWorld(t, serverOnLists(oneList))
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
-	home := core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
-	search := func(lists core.SearchKeywordListsForTest, wideRows int) core.SearchParametersForTest {
+	home := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
+	search := func(lists searchkit.SearchKeywordListsForTest, wideRows int) searchkit.SearchParametersForTest {
 		fields := home
 		fields.WideRows = wideRows
 		return keywordListSearch{fields: fields}.parameters(t, lists)
 	}
 	rows := []struct {
 		name       string
-		parameters core.SearchParametersForTest
+		parameters searchkit.SearchParametersForTest
 		path       string
 		flips      bool
 	}{
@@ -104,13 +105,13 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 			parameters: search(oneList, pathFlipRows+50)},
 		{name: "a list for each kind", parameters: search(kindLists, 0), path: "wide", flips: true},
 		{name: "a list for each kind by the reader's rows, as many as the wide read takes", path: "wide",
-			parameters: search(core.SearchKindListsByOwnRowsForTest, pathFlipRows)},
+			parameters: search(searchkit.SearchKindListsByOwnRowsForTest, pathFlipRows)},
 		{name: "a list for each kind by the reader's rows, fewer than the wide read takes", path: "narrow",
-			parameters: search(core.SearchKindListsByOwnRowsForTest, 0)},
+			parameters: search(searchkit.SearchKindListsByOwnRowsForTest, 0)},
 	}
 	share := func() (held float64) {
 		t.Helper()
-		if err := database.Pool.QueryRow(t.Context(), core.SearchBM25ProjectSharesForTest, []string{"HOME"}).Scan(&held); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), searchkit.SearchBM25ProjectSharesForTest, []string{"HOME"}).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held
@@ -129,8 +130,8 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 		insert into comments (issue_key, author, body)
 		select 'PRIV-1', '{"kind":"user","id":"alice"}', 'Concealed padaa padbb padcc entry ' || n from generate_series(1, $1::int) n`, pathFlipHidden)
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
-	if shareAfter := share(); shareBefore < core.SearchBM25WideShareForTest || shareAfter <= 0 || shareAfter >= core.SearchBM25WideShareForTest {
-		t.Fatalf("HOME holds the share %v of the table before the hidden rows and %v after, want them to take it from at least %v to less", shareBefore, shareAfter, core.SearchBM25WideShareForTest)
+	if shareAfter := share(); shareBefore < searchkit.SearchBM25WideShareForTest || shareAfter <= 0 || shareAfter >= searchkit.SearchBM25WideShareForTest {
+		t.Fatalf("HOME holds the share %v of the table before the hidden rows and %v after, want them to take it from at least %v to less", shareBefore, shareAfter, searchkit.SearchBM25WideShareForTest)
 	}
 	for at, row := range rows {
 		after := readPathAnswer(t, database, row.parameters)
@@ -151,11 +152,11 @@ func TestTheRowsOfASearchsProjectsAreCountedInAnIndexAlone(t *testing.T) {
 	database := pathFlipWorld(t, serverOnLists(oneList))
 	apitest.DrainThenAnalyze(t, context.Background(), database, "vacuum analyze search_items")
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
+		if _, err := tx.Exec(ctx, searchkit.SearchBM25ReadPlanSettingsForTest); err != nil {
 			t.Fatal(err)
 		}
 		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+core.SearchKeywordListRowsReachedForTest, []string{"HOME"}, 100).Scan(&raw); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+searchkit.SearchKeywordListRowsReachedForTest, []string{"HOME"}, 100).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		scans := explaintest.ScanReads(t, explaintest.OnePlan(t, json.RawMessage(raw)))
@@ -173,7 +174,7 @@ func TestNoSearchableItemMayBeReservedForItsAuthor(t *testing.T) {
 	if len(reservable) == 0 {
 		t.Fatal("the store names no kind that may be reserved for its author, so this test holds nothing")
 	}
-	for _, kind := range core.SearchRowNodeKinds {
+	for _, kind := range searchkit.SearchRowNodeKinds {
 		if slices.Contains(reservable, kind) {
 			t.Errorf("a %s may be reserved for its author, so a project's count holds rows that its readers may not read", kind)
 		}
@@ -197,9 +198,9 @@ func TestOnlyTheSettingOfOneListTakesTheWayOfAListForEachKindFromTheReadersRows(
 		}
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, setting, response))
-		read := slices.IndexFunc(record.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepBM25ReadForTest })
+		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != path {
-			t.Errorf("%s: a search of one project took the steps %+v, want %s on %s", setting, record.Steps, core.SearchStepBM25ReadForTest, path)
+			t.Errorf("%s: a search of one project took the steps %+v, want %s on %s", setting, record.Steps, searchkit.SearchStepBM25ReadForTest, path)
 		}
 	}
 }
@@ -230,10 +231,10 @@ func TestTheNumberKeptForAProjectChoosesTheWayAsACountOfItsRows(t *testing.T) {
 			}
 			counted[project] = worded
 			for limit, path := range map[int]string{rows: pathOneWide, rows + 1: pathOneNarrow} {
-				parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME", "SIDE"), Project: project, WideRows: limit}}.parameters(t, oneList)
+				parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME", "SIDE"), Project: project, WideRows: limit}}.parameters(t, oneList)
 				inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 					read := readKeywordList(t, ctx, tx, parameters)
-					if got := core.SearchBM25ReadPathForTest(&read); got != path {
+					if got := searchkit.SearchBM25ReadPathForTest(&read); got != path {
 						t.Errorf("%s: with %d rows in %s and wide from %d rows on, the path is %q, want %q", moment, rows, project, limit, got, path)
 					}
 				})
@@ -303,13 +304,13 @@ func TestTwoReadersOfAProjectFindEveryRowThatChoosesTheirWay(t *testing.T) {
 		{Person: "alice@example.com", Session: "ses_alice", Restricted: true, Sees: []string{project, apitest.PrivateTestProject}},
 	} {
 		for limit, path := range map[int]string{len(rows): pathOneWide, len(rows) + 1: pathOneNarrow} {
-			fields := core.SearchParametersFieldsForTest{Viewer: viewer, Project: project, Text: "moved", WideRows: limit}
-			if found := resultNames(totalSearch{name: viewer.Person, served: rig.Served, fields: fields}.answer(t, oneList, func(*core.SearchParametersFieldsForTest) {})); !slices.Equal(found, rows) {
+			fields := searchkit.SearchParametersFieldsForTest{Viewer: viewer, Project: project, Text: "moved", WideRows: limit}
+			if found := resultNames(totalSearch{name: viewer.Person, served: rig.Served, fields: fields}.answer(t, oneList, func(*searchkit.SearchParametersFieldsForTest) {})); !slices.Equal(found, rows) {
 				t.Errorf("%s, wide from %d rows on, finds %v, want each counted row, %v", viewer.Person, limit, found, rows)
 			}
 			inTransaction(t, rig.Database, func(ctx context.Context, tx pgx.Tx) {
 				read := readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList))
-				if got := core.SearchBM25ReadPathForTest(&read); got != path {
+				if got := searchkit.SearchBM25ReadPathForTest(&read); got != path {
 					t.Errorf("%s: with %d rows and wide from %d on, the path is %q, want %q", viewer.Person, len(rows), limit, got, path)
 				}
 			})

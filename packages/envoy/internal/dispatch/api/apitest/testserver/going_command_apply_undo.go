@@ -9,13 +9,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -34,6 +36,16 @@ type CommandWitness struct {
 	AliceCookie *http.Cookie
 	Person      func(login string) http.Handler
 	Server      *api.ServerForTest
+	writes      *atomic.Pointer[http.ServeMux]
+}
+
+func swappableWrites(server *api.ServerForTest) *atomic.Pointer[http.ServeMux] {
+	held, front := new(atomic.Pointer[http.ServeMux]), http.NewServeMux()
+	routes := api.ServerGoingWritesForTest(server)
+	held.Store(*routes)
+	front.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) { held.Load().ServeHTTP(out, r) })
+	*routes = front
+	return held
 }
 
 func NewCommandWitness(t *testing.T) CommandWitness {
@@ -83,7 +95,7 @@ func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandW
 	}
 	aliceCookie, alice := signIn(apitest.CommandWitnessAlice)
 	_, bob := signIn(apitest.CommandWitnessBob)
-	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served}
+	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served, writes: swappableWrites(served)}
 }
 
 func NewHeaderCommandWitnessWithOptions(t *testing.T, options TestServerOptions) CommandWitness {
@@ -102,7 +114,7 @@ func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerF
 			mux.ServeHTTP(w, r)
 		})
 	}
-	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
+	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served, writes: swappableWrites(served)}
 }
 
 func (w CommandWitness) Issues(t *testing.T) []apitest.CommandIssue {
@@ -159,11 +171,16 @@ func (w CommandWitness) ReadPlan(t *testing.T, path string) goingplan.Plan {
 
 func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: words}, "")
+	return w.ProposeAsked(t, going.GoingRunInputForTest{Words: words}, changes...)
+}
+
+func (w CommandWitness) ProposeAsked(t *testing.T, input going.GoingRunInputForTest, changes ...agentwire.PlanChange) (string, agentwire.Client) {
+	t.Helper()
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
-	request.Proposal = &agentwire.PlanProposal{Summary: words, Changes: changes}
+	request.Proposal = &agentwire.PlanProposal{Summary: input.Words, Changes: changes}
 	answer, err := client.Call(t.Context(), request)
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
 		t.Fatalf("store real E4 proposal: HTTP %d %s, %v", answer.Status, answer.Body, err)
@@ -230,7 +247,7 @@ func (f CommandDocumentFixture) Document(t *testing.T) CommandDocumentState {
 	path := strings.ReplaceAll(goingtools.Document, "{id}", f.Artifact)
 	res := apitest.DispatchRequest(t, f.Alice, http.MethodGet, path+"?include=text", nil, "")
 	apitest.RequireCommandStatus(t, "read live spec and its version history count", res, http.StatusOK)
-	got := apitest.DecodeBody[core.ArtifactV2ForTest](t, res)
+	got := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, res)
 	if got.ID != f.Artifact || got.Markdown == nil || got.LatestVersion == nil || got.VersionCount < 1 {
 		t.Fatalf("read did not find the seeded versioned spec: %s", res.Body)
 	}

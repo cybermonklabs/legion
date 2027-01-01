@@ -5,6 +5,7 @@ package access_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,15 +25,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,7 +74,7 @@ func TestADocumentSocketProjectReadLogsADatabaseErrorUnlessItsClientLeft(t *test
 			server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: rig.Database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}})
 			request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.Private.Document, nil)
 			request.SetPathValue("room", rig.Private.Document)
-			ctx, err := apiMoveDocuments.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
+			ctx, err := documents.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,9 +90,69 @@ func TestADocumentSocketProjectReadLogsADatabaseErrorUnlessItsClientLeft(t *test
 	}
 }
 
+// TestTheCheckOfAnOpenDocumentCarriesItsRuleInItsStatement checks on a pool that no row policy holds. So the one statement of a
+// check must read what its reader may see now, and judge the document by it.
+func TestTheCheckOfAnOpenDocumentCarriesItsRuleInItsStatement(t *testing.T) {
+	t.Parallel()
+	const newcomer = "newcomer@example.com"
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true})
+	testserver.SeedMember(t, rig.Database, rig.Deps, newcomer, "full", "")
+	statements := &apitest.PoolStatements{}
+	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.TracedStore(t, rig.Database, statements)}})
+	admitted := func(login, room string) *http.Request {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+room, nil)
+		request.SetPathValue("room", room)
+		ctx, err := documents.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(login), model.BrowserActor(login))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request.WithContext(ctx)
+	}
+	check := func(what string, socket *http.Request, reads bool) {
+		t.Helper()
+		from := statements.Count()
+		err := api.ServerDocumentSocketStillReadsRoomForTest(server, socket)
+		if sent := statements.Since(from); len(sent) != 1 {
+			t.Errorf("the check of %s sent %d statements, want one that holds the whole rule: %+v", what, len(sent), sent)
+		}
+		if reads {
+			if err != nil {
+				t.Errorf("the check of %s: %v, want the document still read", what, err)
+			}
+			return
+		}
+		if refused, ok := errors.AsType[*apicode.Refused](err); !ok || refused.Code != apicode.ArtifactNotFound {
+			t.Errorf("the check of %s: %v, want %s", what, err, apicode.ArtifactNotFound.Name())
+		}
+	}
+	listed := admitted(apitest.ListedPerson, rig.Private.Document)
+	unlisted := admitted(newcomer, rig.Private.Document)
+	public := admitted(apitest.UnlistedPerson, rig.Public.Document)
+	check("the listed person's private document", listed, true)
+	check("the unlisted person's private document", unlisted, false)
+	check("a full member's public document", public, true)
+
+	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+	apitest.AccessWrite(t, rig.Database, "exchange the two persons on the private project's list", func(tx pgx.Tx) error {
+		if _, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, apitest.ListedPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.AddPrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, newcomer, by)
+		return err
+	})
+	apitest.AccessWrite(t, rig.Database, "make the public project private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.BrokerTestProject, model.ProjectPrivate, by)
+		return err
+	})
+	check("the private document of a person taken off its project's list", listed, false)
+	check("the private document of a person put on its project's list", unlisted, true)
+	check("a full member's document after its project became private", public, false)
+}
+
 func testDocumentSocketProjectLoss(t *testing.T, write bool) {
 	t.Helper()
-	const check = api.RoomReadIntervalForTest
+	const check = requestkit.RoomReadIntervalForTest
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check})
@@ -229,7 +293,7 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 		return err
 	})
 
-	between := int((api.RoomReadIntervalForTest - 1) / check)
+	between := int((requestkit.RoomReadIntervalForTest - 1) / check)
 	started := api.ServerRoomReadsStartedForTest(rig.Served).Load()
 	reaching := opened.Add(check)
 	apitest.AwaitArmedCountAt(t, fake, "the socket's first check", reaching, 1)
@@ -240,14 +304,14 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 			return api.ServerHeartbeatChecksForTest(rig.Served).Load() > checked
 		})
 		if reads := api.ServerRoomReadsStartedForTest(rig.Served).Load() - started; reads != 0 {
-			t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, api.RoomReadIntervalForTest, reads)
+			t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, requestkit.RoomReadIntervalForTest, reads)
 		}
 		reaching = reaching.Add(check)
 		apitest.AwaitArmedCountAt(t, fake, "the socket's next check", reaching, 1)
 	}
 	select {
 	case <-peer.Ended:
-		t.Fatalf("the socket closed before %s had passed since its upgrade", api.RoomReadIntervalForTest)
+		t.Fatalf("the socket closed before %s had passed since its upgrade", requestkit.RoomReadIntervalForTest)
 	default:
 	}
 
@@ -267,16 +331,16 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 // (lockArtifacts) before the read due a roomReadInterval after the upgrade, which then waits on the
 // lock (lockWaiters). The row moves the server's clock on a check at a time, through the moment the
 // next read is due and one check past it, each check returning: a read due at a check's moment
-// starts before that check returns (whileCallerResolves), and none has. Once the lock goes, the
+// starts before that check returns (WhileCallerResolves), and none has. Once the lock goes, the
 // held read answers and the read due meanwhile starts with the clock unmoved, and answers too; the
 // socket stays open, since its person still reads the project.
 //
-// Control: the loop taking the read's timer while a read is in flight (whileCallerResolves without
+// Control: the loop taking the read's timer while a read is in flight (WhileCallerResolves without
 // its roomRead == nil guard) starts a second read at the next read's moment, and the row fails at
 // its count of reads started while the first was held.
 func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
 	t.Parallel()
-	const check = api.RoomReadIntervalForTest / 3
+	const check = requestkit.RoomReadIntervalForTest / 3
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check})
@@ -284,7 +348,7 @@ func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
 	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)
 	peer := apitest.OpenRigRoom(t, server, rig.Private.Document, http.Header{"X-Dispatch-User": {apitest.ListedPerson}}, apitest.ListedPerson)
-	read := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(api.RoomReadIntervalForTest/check)-1, check, 1)
+	read := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(requestkit.RoomReadIntervalForTest/check)-1, check, 1)
 
 	release := apitest.LockArtifacts(t, rig.Database)
 	started, answered := api.ServerRoomReadsStartedForTest(rig.Served).Load(), api.ServerRoomReadsAnsweredForTest(rig.Served).Load()
@@ -299,7 +363,7 @@ func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
 	apitest.WaitUntil(t, "the project read due a roomReadInterval after the upgrade to wait on the lock of the artifacts", func() bool {
 		return api.ServerRoomReadsStartedForTest(rig.Served).Load() > started && apitest.LockWaiters(t, rig.Database) > 0
 	})
-	for !next.After(read.Add(api.RoomReadIntervalForTest + check)) {
+	for !next.After(read.Add(requestkit.RoomReadIntervalForTest + check)) {
 		next = checkAt(next)
 	}
 	if reads := api.ServerRoomReadsStartedForTest(rig.Served).Load() - started; reads != 1 {
@@ -343,7 +407,7 @@ func TestADocumentSocketClosesAtProjectReadWhenItsMemberBecomesRestricted(t *tes
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("restrict the project owner: %v (%s)", err, tag)
 	}
-	next := apitest.DriveHeartbeats(t, fake, opened.Add(time.Second), int(api.RoomReadIntervalForTest/time.Second)-1, time.Second, 1)
+	next := apitest.DriveHeartbeats(t, fake, opened.Add(time.Second), int(requestkit.RoomReadIntervalForTest/time.Second)-1, time.Second, 1)
 	apitest.RequireRoomOpen(t, "the restricted member's socket before its project read", peer)
 	fake.Set(next)
 	select {

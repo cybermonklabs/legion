@@ -3,12 +3,12 @@
 # must fail: TestSignInsAloneCountWrongSettingsOfTheRecords
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -75,7 +75,7 @@
- 		case waiting.Err() != nil:
- 			return &lists.TryAgain{Why: "the sign-in waited behind others", Err: err, Crowded: true}
+@@ -82,7 +82,7 @@
+ 		case ctx.Err() != nil:
+ 			return nil, &lists.TryAgain{Why: "the sign-in waited behind others", Err: err, Crowded: true}
  		case !errors.Is(err, stores.ErrNoPlace):
--			return c.settings.Keeper.Failed(session, "the copy of the list is unread", err)
-+			return &lists.TryAgain{Why: "the copy of the list is unread", Err: err}
+-			return nil, c.settings.Keeper.Failed(session, "the copy of the list is unread", err)
++			return nil, &lists.TryAgain{Why: "the copy of the list is unread", Err: err}
  		}
  	}
  }

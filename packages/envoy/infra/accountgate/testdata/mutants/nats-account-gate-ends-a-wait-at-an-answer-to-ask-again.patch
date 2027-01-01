@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareWaitsForTheServersThatNothingHolds
 --- a/packages/envoy/infra/accountgate/job.go
 +++ b/packages/envoy/infra/accountgate/job.go
-@@ -161,7 +161,7 @@
- 		switch {
- 		case ctx.Err() != nil:
- 			return context.Cause(ctx)
--		case over || err != nil && !passing(err):
-+		case over || err != nil:
+@@ -170,7 +170,7 @@
+ 		if err != nil && ctx.Err() != nil {
+ 			return ended()
+ 		}
+-		if over || err != nil && !passing(err) {
++		if over || err != nil {
  			return err
  		}
- 		if g.clock.Sleep(ctx, pause) != nil {
+ 		refused = err

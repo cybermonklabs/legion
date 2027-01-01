@@ -6,7 +6,6 @@ It does not verify current shared-workspace reviewer launches.
 Use [`shared-review-kind.sh`](shared-review-kind.md) at the same source revision for current-workspace verification.
 
 The driver runs one Kubernetes Job under gVisor on the worker image digest the caller names.
-It follows `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role".
 The historical `c-reproduce` and `c-production` checks use this driver.
 
 The Job builds `packages/daemon/internal/launcher/reviewclonereplay` at `--harness` with the image's Go toolchain.

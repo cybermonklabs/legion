@@ -48,24 +48,9 @@ func WithFileEntry(name string, authConf []byte) ([]byte, error) {
 	return read.written(name)
 }
 
-// RenewFileEntry is WithFileEntry under the name that the file's entry already holds, for a caller
-// that changes the text of a file and does not know which ConfigMap holds it. A hub with a layout step
-// needs a new name for a new text, which hubfile.ConfigMapName gives. It refuses a file without an entry.
-func RenewFileEntry(authConf []byte) ([]byte, error) {
-	read, err := readFileEntry(authConf)
-	if err != nil {
-		return nil, err
-	}
-	name, _, err := read.parts()
-	if err != nil {
-		return nil, err
-	}
-	return read.written(name)
-}
-
 // FileEntryOf is the entry that authConf holds, as a server that runs the file reports it. It refuses
-// a file without an entry, and one whose entry is not the hash of the file, which WithFileEntry or
-// RenewFileEntry did not write last.
+// a file without an entry, and one whose entry is not the hash of the file, which WithFileEntry did not
+// write last.
 func FileEntryOf(authConf []byte) (string, error) {
 	read, err := readFileEntry(authConf)
 	if err != nil {

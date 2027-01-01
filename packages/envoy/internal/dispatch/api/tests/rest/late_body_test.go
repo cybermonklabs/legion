@@ -19,11 +19,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -94,7 +95,8 @@ func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRec
 // and writes nothing, whichever credential it is, whatever ended it, and wherever in the body the
 // late bytes fall. Each credential ends on another server process, whose end reaches this one's
 // identity cache by its entries' age alone, and the body ends revokedWithin later. The same write
-// under the same credential, as late but not ended, is written.
+// under the same credential, as late but not ended, is written. A refusal of a body whose read failed
+// also closes its connection, since the rest of that body cannot be told from a next request.
 //
 // Controls: a body that asks nothing writes every row's write; one that asks at its end alone
 // writes the uploads, whose last boundary precedes it; one that asks only where a read brought no
@@ -183,6 +185,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		{name: "a comment after its token's expiry", as: expiredToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_EXPIRED"},
 		{name: "an upload after its token's revoke", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, written: files, code: "TOKEN_REVOKED"},
 		{name: "an upload whose last chunk is malformed", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, fails: errors.New("malformed chunked encoding"), written: files, code: "TOKEN_REVOKED"},
+		{name: "an upload whose bytes after its form are late", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, trailer: "\r\nafter", tail: 5, written: files, code: "TOKEN_REVOKED"},
 		{name: "a later step of an invocation", as: revokedToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_REVOKED", step: true},
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -229,6 +232,12 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 				}))
 				if rows := apitest.CountRows(t, pair.Database, row.written); rows != before+1 {
 					t.Errorf("the write whose credential ended before its body did wrote %d rows, want none", rows-before-1)
+				}
+				if row.fails != nil {
+					if closing := late.Result().Header.Get("Connection"); closing != "close" {
+						t.Errorf("the write whose body could not be read to its end was answered with Connection %q, want close", closing)
+					}
+					late.Result().Header.Del("Connection")
 				}
 				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, row.code)
 			})
@@ -282,6 +291,73 @@ func TestAKeyedWriteWhoseBodyEndsAfterItsSignInClaimsNoKey(t *testing.T) {
 		})
 	}
 }
+
+// A write whose body ends after its credential did logs no body that could not be read: its answer is
+// the credential's refusal, and the client sent the whole body. That holds with a request key and
+// without one, and for a sign-in's end and a token's revoke. A body whose read fails under a live
+// credential is logged.
+//
+// Control: a drain that returns the bare refusal as the read's error logs a line for each ended row.
+//
+//nolint:paralleltest // it swaps the default logger (CaptureDebugLog).
+func TestAWriteWhoseBodyEndsAfterItsCredentialLogsNoUnreadableBody(t *testing.T) {
+	pair := testserver.NewCheckPair(t, 0)
+	pair.CreateSpec(t)
+	logged := apitest.CaptureDebugLog(t)
+	const comments = "/api/v2/issues/TEST-1/comments"
+	for _, row := range []struct {
+		name, body, key string
+		token           bool
+		fails           error
+		status          int
+		code            string
+		logs            int
+	}{
+		{name: "a keyed write after a sign-out", body: `{"body":"Sent late."}`, key: "ended", status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an unkeyed write after a sign-out", body: `{"body":"Sent late."}`, status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an unkeyed write after its token's revoke", token: true,
+			body: `{"body":"Sent late.","actor":{"kind":"session","id":"session-writing-late"}}`, status: http.StatusUnauthorized, code: "TOKEN_REVOKED"},
+		{name: "an unkeyed write whose read fails under a live sign-in", body: `{"body":"Sent late."}`,
+			fails: errors.New("connection reset by peer"), status: http.StatusBadRequest, code: "REQUEST_BODY_UNREADABLE", logs: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pair.Cookie = apitest.SeedCheckCookie(t, pair.Database)
+			end := func() { pair.A.SignOut(t) }
+			request := httptest.NewRequest(http.MethodPost, comments, strings.NewReader(row.body))
+			request.Header = pair.Cookie.Clone()
+			if row.token {
+				id, secret := pair.Mint(t, map[string]any{"name": "revoked"})
+				request.Header = apitest.WithBearer(secret)
+				end = func() {
+					if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+						t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
+					}
+				}
+			}
+			request.Header.Set("Content-Type", "application/json")
+			if row.key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+			}
+			late := endLate(t, request, 1, func() {
+				if row.fails == nil {
+					end()
+					pair.B.Clock.Advance(apitest.RevokedWithin)
+				}
+			})
+			late.Body.(*lateBody).fails = row.fails
+			before := strings.Count(logged.String(), unreadableBodyLine)
+			answer := apitest.ServedBy(pair.B.Handler, late)
+			if answer.Code != row.status || apitest.ResponseCode(t, answer) != row.code {
+				t.Fatalf("answered %d %s, want %d %s", answer.Code, answer.Body, row.status, row.code)
+			}
+			if lines := strings.Count(logged.String(), unreadableBodyLine) - before; lines != row.logs {
+				t.Errorf("the log gained %d lines of a body that could not be read, want %d:\n%s", lines, row.logs, logged)
+			}
+		})
+	}
+}
+
+const unreadableBodyLine = `msg="dispatch: a request body could not be read"`
 
 // The delete of a Legion setting ignores the body an old daemon sends, but not a body that it could
 // not read: one whose end came after the caller's sign-in had ended leaves the setting.
@@ -593,7 +669,7 @@ func (v *lapsingVerifier) VerifyClaims(ctx context.Context, raw string, into ...
 
 // A service account's write whose body ends after its token expired is refused as a new request of
 // that token is, and one as late under a token still valid is written. Its caller is decided outside
-// the layer that reads the body (decideServiceToken), so the request that the late question judges
+// the layer that reads the body (DecideServiceToken), so the request that the late question judges
 // carries the first answer.
 //
 // Control: a question answered by the caller the request carries writes the late assignment.
@@ -661,7 +737,7 @@ func TestALateBodysQuestionIsObservedAndItsWaitIsNot(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	asked := false
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Metrics: registry}, func(options *ciphertoken.Options) {
-		options.Now, options.HTTP = fake.Now, &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		options.Now, options.HTTP = fake.Now, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if asked {
 				testwait.Span(t, apitest.AccessHeld, apitest.WhyAccessIsHeld)
 			}

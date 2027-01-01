@@ -5,8 +5,6 @@ import { dispatchOrigins } from "../../api/origins";
 import type { TextExtent } from "./code-ranges";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
-import { ReferenceReadsHeld } from "./reference-reads-held";
-import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import {
   answerStillOut,
   issueSummaryQuery,
@@ -16,7 +14,9 @@ import {
   referenceNodeQuery,
   resolvedPrefixItems,
   useQuestionMap,
-} from "./reference-target";
+} from "./reference-queries";
+import { ReferenceReadsHeld } from "./reference-reads-held";
+import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import {
   readTextCandidates,
   readTextReferences,

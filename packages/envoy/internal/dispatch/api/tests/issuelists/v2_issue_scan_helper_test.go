@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -40,13 +41,15 @@ type issueScanRecord struct {
 	Relation  string
 	Part      issueScanPart
 	CTE       string
+	Index     string
+	IndexCond string
 	Node      explaintest.Node
 	RowsRead  float64
 }
 
 func (r issueScanRecord) String() string {
-	return fmt.Sprintf("[%s stmt#%d %s part=%s cte=%q alias=%q %s cond=%q filter=%q loops=%.0f rows=%.0f remFilter=%.0f remRecheck=%.0f heap=%.0f => read=%.0f]",
-		r.PlanKind, r.Statement, r.Relation, r.Part, r.CTE, r.Node.Alias, r.Node.String(),
+	return fmt.Sprintf("[%s stmt#%d %s part=%s cte=%q index=%q alias=%q %s cond=%q filter=%q loops=%.0f rows=%.0f remFilter=%.0f remRecheck=%.0f heap=%.0f => read=%.0f]",
+		r.PlanKind, r.Statement, r.Relation, r.Part, r.CTE, r.Index, r.Node.Alias, r.Node.String(),
 		r.Node.IndexCond, r.Node.Filter, r.Node.Loops, r.Node.Rows,
 		r.Node.RowsRemovedByFilter, r.Node.RowsRemovedByIndexRecheck, r.Node.HeapFetches, r.RowsRead)
 }
@@ -324,13 +327,16 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 			rowsRead += node.HeapFetches
 		}
 		cte := cteOf(idx)
-		part := classifyIssueScan(sqlText, cte, node, nodes, idx)
+		index, indexCond := scanIndex(nodes, idx)
+		part := classifyIssueScan(sqlText, cte, node, index, indexCond)
 		scans = append(scans, issueScanRecord{
 			PlanKind:  planKind,
 			Statement: stmtNum,
 			Relation:  node.Relation,
 			Part:      part,
 			CTE:       cte,
+			Index:     index,
+			IndexCond: indexCond,
 			Node:      node,
 			RowsRead:  rowsRead,
 		})
@@ -338,20 +344,18 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 	return scans
 }
 
-func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []explaintest.Node, idx int) issueScanPart {
-	indexName := node.Index
-	indexCond := node.IndexCond
-	if node.Type == "Bitmap Heap Scan" {
+func scanIndex(nodes []explaintest.Node, idx int) (name, cond string) {
+	if nodes[idx].Type == "Bitmap Heap Scan" {
 		for _, childIdx := range explaintest.Children(nodes)[idx] {
-			child := nodes[childIdx]
-			if child.Type == "Bitmap Index Scan" && child.Index != "" {
-				indexName = child.Index
-				indexCond = child.IndexCond
-				break
+			if child := nodes[childIdx]; child.Type == "Bitmap Index Scan" && child.Index != "" {
+				return child.Index, child.IndexCond
 			}
 		}
 	}
+	return nodes[idx].Index, nodes[idx].IndexCond
+}
 
+func classifyIssueScan(sqlText, cte string, node explaintest.Node, indexName, indexCond string) issueScanPart {
 	switch node.Type {
 	case "Seq Scan":
 		return issueScanUnclassified
@@ -367,7 +371,7 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 		return classifyLastEventScan(cte, node, indexName)
 	}
 
-	if strings.TrimSpace(sqlText) == "select key from issues where key = $1" && indexName == "issues_pkey" {
+	if strings.TrimSpace(sqlText) == core.IssueHeldQuery && indexName == "issues_pkey" {
 		return issueScanStart
 	}
 	if (node.Alias == "named_parent" || strings.HasPrefix(node.Alias, "named_parent_")) && indexName == "issues_pkey" {

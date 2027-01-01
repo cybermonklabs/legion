@@ -31,10 +31,7 @@
     "number": 3539,
     "parent": null,
     "status": "done",
-    "changed": [
-      "status",
-      "closed_at"
-    ],
+    "changed": ["status", "closed_at"],
     "project": "ACME",
     "advances": [],
     "assignee": "alice@example.com",
@@ -42,9 +39,7 @@
     "priority": 0,
     "ancestors": [],
     "closed_at": "2026-11-15T08:43:56.003139Z",
-    "blocked_by": [
-      "ACME-2"
-    ],
+    "blocked_by": ["ACME-2"],
     "components": {
       "ids": [],
       "mode": "inherit",

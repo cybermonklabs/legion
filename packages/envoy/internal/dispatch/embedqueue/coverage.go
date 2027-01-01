@@ -175,10 +175,6 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 }
 
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	settled, blankHeld, err := coverDeadBlank(ctx, deps)
 	if err != nil {
@@ -225,10 +221,6 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 }
 
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
@@ -299,10 +291,10 @@ var notIndexedPositions = func() map[string]int {
 
 const coverageDeltaBound = 100000
 
-func CoverageDeltaBound() int { return coverageDeltaBound }
-
+// ErrCoverageNotFilled is the answer while the search upkeep has not activated and the older count triggers are gone.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
+// ErrCoverageFoldBehind is the answer while more than coverageDeltaBound rows of writes wait for the counts.
 var ErrCoverageFoldBehind = fmt.Errorf(
 	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(coverageDeltaBound))
 
@@ -452,8 +444,10 @@ const markClasses = `mark_classes as (` + numericMarkClasses + `
 
 var coverageStatementTimeout = 10 * time.Second
 
+// ErrCoverageTimedOut means that the counts are unknown, never that they are zero.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
+// CoverageStatementTimeout is the bound of one coverage read, as an answer to a caller writes it.
 func CoverageStatementTimeout() string {
 	return coverageStatementTimeout.String()
 }
@@ -479,6 +473,8 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// Coverage counts the searchable items of every project and how many hold a current vector of identity, in one snapshot.
+// With an empty identity no item counts as current.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
 }
@@ -491,6 +487,9 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+	}
+	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {

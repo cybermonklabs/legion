@@ -2,10 +2,13 @@
 // Dispatch follows GitHub between two passes of the reconcile. Its writes are the reconcile's own
 // upserts, and a delivery that comes again repeats none of them (claimEffect).
 //
-// route returns each part of an event that failed, and settle hands the event back to NATS, keeps
-// what the work needs in the database, or gives the part up (fateOf). A failure is only logged where
-// other work makes the same thing again: issue.deployed and the production deploys (recordDeployed;
-// the next pass of the reconcile), and the time of the last event (RecordEventAt; the next event).
+// routeWithinHold returns each part of an event that failed, and settle hands the event back to
+// NATS, keeps what the work needs in the database, or gives the part up (fateOf). A failure is only
+// logged where other work makes the same thing again: issue.deployed and the production deploys
+// (recordDeployed; the next pass of the reconcile), and the time of the last event (RecordEventAt;
+// the next event). A push's hand-off to the architecture importer (PushImports) commits in the
+// transaction that claims the push's delivery, so a push whose hand-off committed is not handed
+// over again when it comes back or the reconcile replays it (eventApply.push).
 package delivery
 
 import (
@@ -21,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -44,20 +48,19 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	windowRepos       []string
-	windowCI          CIRecords
-	cancels           []cancel.Entry
-	pushes            PushImports
-	settings          *SettingsCache
-	attributor        *Attributor
-	records           heldRecordWatch
-	openHeads         openHeadMarks
-	mergedHeadRecords CIRecords
-	projections       *ProjectionTimer
-	outcomes          *EventOutcomes
+	pool        *store.Pool
+	github      *githubapp.Client
+	events      *events.Broker
+	windowRepos []string
+	windowCI    CIRecords
+	cancels     []cancel.Entry
+	pushes      PushImports
+	settings    *SettingsCache
+	attributor  *Attributor
+	records     heldRecordWatch
+	openHeads   openHeadMarks
+	projections *ProjectionTimer
+	outcomes    *EventOutcomes
 	heldDurable
 }
 
@@ -80,11 +83,21 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	}, in.deliver)
 	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
-	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
+	return in
+}
+
+func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *Intake {
+	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
+		projections: deps.Projections, outcomes: deps.Outcomes}
+	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		return intakeKey(msg, nil, nil)
+	}, in.deliver)
+	in.fencedHold = true
+	in.startAtFirstRetained = true
 	return in
 }
 
@@ -131,15 +144,26 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // without `refs/heads/`. The delivery package declares it rather than importing the importer, so
 // that it depends on no architecture package.
 //
-// Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
-// message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
-// returns without waiting for the import it starts. It marks each source of the push for the
-// importer's next pass before it returns, so a push the intake acknowledges is imported even when
-// the process stops before the import. ctx holds no connection of the pool (deliver), so Pushed
-// may write through the pool. A failure that it answers is one of the push's (eventApply.push).
+// Pushed runs on the push's key's goroutine (intakeKey) under the source hand-off's own deadline
+// (pushSourceTimeout). It marks each source for the importer's next pass and writes through nothing
+// but tx, the transaction that claims the hand-off. It answers start, which begins importing the
+// marked sources. A nil start begins nothing.
+// The intake runs start only once tx has committed, so no import starts for a hand-off that did not
+// commit, and a push the intake acknowledges is imported by the importer's pass even when the
+// process stops before start runs. The message holds one of the intake's in-flight slots
+// (intakeMaxAckPending) until its handler returns, so start returns without waiting for the
+// import. A failure Pushed answers rolls tx back and is one of the push's (eventApply.push,
+// errPushNotHandedOver).
 type PushImports interface {
-	Pushed(ctx context.Context, repo, branch string) error
+	Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error)
 }
+
+var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
+
+// pushSourceTimeout is the deadline of a push's source hand-off, which starts under the intake's
+// hold after the push's lost-close write, so the hand-off can commit when that write used up the
+// message's deadline.
+const pushSourceTimeout = 5 * time.Second
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
@@ -147,8 +171,8 @@ type PushImports interface {
 // end before it returns. It binds the durable whether or not delivery settings are saved: a pull
 // request's head row (recordPullRequestHead) and a push of a branch (eventApply.push) read no
 // setting, and a deployment with none still compares its check results with pull request heads
-// (api/results_ci.go, NewestPullRequestHead). Only the delivery timeline's own work reads the
-// settings (route). It binds nothing before the settings cache's first read has answered
+// (NewestPullRequestHead). Only the delivery timeline's own work reads the
+// settings (routeWithinHold). It binds nothing before the settings cache's first read has answered
 // (SettingsCache.Read), whatever that read found: until then the cache holds nil, and a deployment
 // with settings would route a merge, a workflow run and the event freshness by no settings and drop
 // them. A Run whose ctx ends before that read returns at once, having bound and held nothing.
@@ -156,8 +180,8 @@ type PushImports interface {
 // The durable carries the filter subjects githubIntakeSubjects, which no setting changes, so no
 // setting rebinds it. Each message is routed by the settings the cache holds when its handler
 // runs, so a settings change -- saved settings, a different deploy repository or workflow path --
-// takes effect as soon as the cache has read it, with no restart and no rebind. route does the
-// rest of the filtering, from those settings.
+// takes effect as soon as the cache has read it, with no restart and no rebind. routeWithinHold
+// does the rest of the filtering, from those settings.
 //
 // Several envoy-dispatch processes run at once during a rolling release, of this build and of the
 // one before it, and exactly one of them delivers from the durable: the one holding its hold
@@ -168,12 +192,13 @@ type PushImports interface {
 // is lost.
 //
 // The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) drops a
-// workflow_run envelope whose pull_requests array is non-empty, which GitHub populates for a
-// same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
-// runs never arrive here at all; the five-minute reconcile is the only path that ever records
-// them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it.
+// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) publishes a
+// workflow_run whose pull_requests array is non-empty only on its named-only pr_workflow subject,
+// which this intake neither names nor decodes. GitHub populates that array for a same-repo PR's
+// run but reports it empty for a cross-fork one. For the common same-repo case those runs never
+// arrive here at all; the five-minute reconcile is the only path that ever records them. Routed
+// rather than ignored because it is the only live-update path for the fork case, which does reach
+// it.
 //
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
 // take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
@@ -195,8 +220,12 @@ func (in *Intake) Run(ctx context.Context) {
 	in.records.running.Wait()
 }
 
-func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, failures []partFailure) {
-	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), envelopeReceivedAt(envelope))
+// routeWithinHold routes envelope under ctx, which ends at the message's deadline. handling is the
+// intake's hold without that deadline: a push's source hand-off starts its own deadline from it
+// (eventApply.push), so a lost-close write that used up the message's deadline does not stop it.
+func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, failures []partFailure) {
+	receivedAt := envelopeReceivedAt(envelope)
+	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), receivedAt)
 	failed := func(part eventPart, errs ...error) {
 		for _, err := range errs {
 			if err != nil {
@@ -221,13 +250,19 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, failures
 		}
 	}
+	if in.name == bus.DispatchPullRequestDurable && kind != "pr" {
+		failed(partEnvelope, fmt.Errorf("%w: pull request subject carries kind %q", errMalformedPayload, kind))
+		return false, failures
+	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	wrote := false
 	if work, kept := keptKinds[kind]; kept {
 		handled = settings != nil && work.settings != settingsUnused
+		apply := in.eventApply()
+		apply.handOff = withWebhookEvent(withReceivedAt(withDeliveryID(handling, envelope.SourceEventID), receivedAt), kind)
 		var errs []error
-		wrote, errs = work.apply(in.eventApply(), ctx, settings, payload)
+		wrote, errs = work.apply(apply, ctx, settings, payload)
 		failed(work.part, errs...)
 	} else {
 		switch kind {
@@ -318,6 +353,14 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 	}
 }
 
+func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
+	config := deliveryConsumerConfig(tuning)
+	config.Durable = bus.DispatchPullRequestDurable
+	config.FilterSubjects = nil
+	config.FilterSubject = contracts.GithubFilter("*.*.pr.*")
+	return config
+}
+
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
@@ -337,6 +380,7 @@ func consumerGenerationMetadata() map[string]string {
 
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
+	handling = githubrate.WithCaller(in.withDeliveryMetadata(handling, msg), IntakeCaller)
 	end := deliverAcknowledge
 	defer func() {
 		if handling.Err() != nil {
@@ -353,11 +397,8 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			d.acknowledge(msg, eventline.AckAck)
 		}
 	}()
-	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
+	ctx, cancel := in.clock.WithTimeout(handling, in.tuning.messageTimeout)
 	defer cancel()
-	if meta, err := msg.Metadata(); err == nil {
-		ctx = withWebhook(withStreamSeq(ctx, meta.Sequence.Stream), timedWebhook{timer: in.projections, stored: meta.Timestamp})
-	}
 
 	envelope := message.envelope
 	var handled bool
@@ -370,7 +411,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	if failures == nil {
-		handled, failures = in.route(ctx, in.settings.Load(), envelope)
+		var settings *DeliverySettings
+		if in.settings != nil {
+			settings = in.settings.Load()
+		}
+		handled, failures = in.routeWithinHold(ctx, handling, settings, envelope)
 	}
 	if fencedOut(handling) {
 		return
@@ -387,6 +432,17 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	if err := RecordEventAt(ctx, in.pool); err != nil {
 		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
 	}
+}
+
+// withDeliveryMetadata carries what a delivery's metadata gives the handlers: the message's stream
+// sequence (withStreamSeq) and the webhook timing. A delivery whose metadata does not read carries
+// neither.
+func (in *Intake) withDeliveryMetadata(ctx context.Context, msg *natsgo.Msg) context.Context {
+	meta, err := msg.Metadata()
+	if err != nil {
+		return ctx
+	}
+	return withWebhook(withStreamSeq(ctx, meta.Sequence.Stream), timedWebhook{timer: in.projections, stored: meta.Timestamp})
 }
 
 type deliverEnd int
@@ -412,14 +468,13 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 }
 
 type pullRequestWriter struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	attributor        *Attributor
-	clock             pageClock
-	deadlines         deadlineClock
-	log               *slog.Logger
-	mergedHeadRecords CIRecords
+	pool       *store.Pool
+	github     *githubapp.Client
+	events     *events.Broker
+	attributor *Attributor
+	clock      pageClock
+	deadlines  deadlineClock
+	log        *slog.Logger
 }
 
 // deadlineClock is the clock a writer's contexts end by, which bounds its commit read
@@ -432,10 +487,12 @@ type deadlineClock interface {
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
-		clock: in.clock, deadlines: in.clock, log: in.tuning.log, mergedHeadRecords: in.mergedHeadRecords,
+		clock: in.clock, deadlines: in.clock, log: in.tuning.log,
 	}
 }
 
+// storeMergedDelivery reads current labels before deciding whether to store the merged pull
+// request or delete an older row. Labels can change after a merge.
 func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
@@ -469,11 +526,7 @@ func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings Del
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		left, err := DeletePullRequest(ctx, w.pool, settings, repoFull, number, readFrom)
-		if err == nil && left {
-			err = fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repoFull, number)
-		}
-		return false, err
+		return false, deleteMergedDelivery(ctx, w.pool, settings, repoFull, number, readFrom)
 	}
 
 	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
@@ -530,14 +583,20 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return false, fmt.Errorf("%w: the run_id of a workflow run of %s: %w", errMalformedPayload, repoFull, err)
 	}
+	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
+	handled, err := workflowDeliveryReceipt(ctx, pool, repoFull, runID, kind, eventAttempt)
+	if err != nil {
+		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
+	}
+	if handled {
+		return true, nil
+	}
 
 	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
-
 	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
-		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
 		readAttempt := 0
 		if fetched.RunAttempt != nil {
 			readAttempt = *fetched.RunAttempt
@@ -561,14 +620,32 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
+	listing := listedAfterEnd(fetched.RunAttempt, whole).withJobAttempts(fetchedJobs)
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listing); err != nil {
 		return true, err
 	}
 	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
 		return true, fmt.Errorf("%w: run %d of %s", errRunJobsNotAllEnded, runID, repoFull)
 	}
 	return true, nil
+}
+
+// workflowDeliveryReceipt reports whether a repeat of this workflow delivery can skip GitHub: the
+// delivery holds its run receipt (effectRun), the stored run has the delivery's route, and its jobs
+// are verified final for the attempt the delivery names. Main's repeat of such a delivery reads the
+// run and its jobs and writes no run: the run receipt stands. The jobs it would write are the ones
+// the store holds, final for that attempt.
+func workflowDeliveryReceipt(ctx context.Context, pool *store.Pool, repo string, runID int64, kind DeliveryRunKind, eventAttempt int) (bool, error) {
+	ran, err := effectClaimed(ctx, pool, effectRun)
+	if err != nil || !ran {
+		return false, err
+	}
+	stored, err := storedRunJobs(ctx, pool, repo, runID)
+	if err != nil {
+		return false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
+	}
+	return stored.kind == kind && stored.final && eventAttempt > 0 && stored.attempt == eventAttempt, nil
 }
 
 const maxCommitPages = 5
@@ -626,10 +703,10 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // whose pull requests GitHub names as the same pull request attribute it twice, and the second
 // attribution takes the first's answer, whether it read the list or failed, rather than paging
 // the pull request's commits again: one read fetches each key from GitHub once. A results read
-// attributes side by side in its speculative reads (api/results_comparison.go,
-// comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
-// that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
-// refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
+// attributes side by side in its speculative reads (checkkit's
+// ComparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
+// that read's answer, and its merge-time refresh reads through the same memo (checkkit's
+// Server.refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
 // record-time read-through, the reconcile and the intakes. An intake reads no commit list for a

@@ -74,7 +74,9 @@ function renderValues(values: readonly string[], packages: Set<string>): string 
     const items = `[]string{${values.map(goString).join(", ")}}`;
     for (const [known, { name }] of goValueLists) {
       if (known.join() === values.join()) {
-        throw new Error(`gen-go: ${items} spells ${name} again: use the list gen-go-value-lists.ts names`);
+        throw new Error(
+          `gen-go: ${items} spells ${name} again: use the list gen-go-value-lists.ts names`
+        );
       }
     }
     return items;

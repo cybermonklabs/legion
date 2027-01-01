@@ -69,8 +69,6 @@ export interface SessionContext {
     readonly getEntries: () => readonly unknown[];
     readonly getEntriesView?: () => readonly unknown[];
     readonly loadedMalformedRecords?: number;
-    readonly loadHistory?: () => Promise<void>;
-    readonly isHistoryLoaded?: () => boolean;
     readonly flushSyncThenConfirm?: () => Promise<void> | undefined;
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
@@ -90,7 +88,11 @@ export interface SessionContext {
   readonly withdrawQueued?: (
     tags: readonly string[],
     options?: { readonly forInterrupt?: boolean }
-  ) => { readonly withdrawn: readonly { readonly tag: string }[] };
+  ) => {
+    readonly withdrawn: readonly { readonly tag: string }[];
+    readonly taken: readonly string[];
+  };
+  readonly withdrawsQueuedCards?: true;
   readonly models?: {
     readonly list: () => readonly HostModel[];
     readonly current: () => HostModel | undefined;
@@ -499,6 +501,7 @@ export interface PiApi {
           readonly content: string | readonly ContentBlock[];
           readonly display: boolean;
           readonly details?: Readonly<Record<string, unknown>>;
+          readonly tag?: string;
         }
       | { readonly type: string },
     options?: {

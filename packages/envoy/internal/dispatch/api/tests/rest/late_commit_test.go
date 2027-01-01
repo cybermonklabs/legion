@@ -17,15 +17,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -336,7 +337,7 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 // moved is stored, also the one that waited in memory.
 func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	t.Parallel()
-	const token, keptFor = "a-token-behind-a-lock", oauthwire.MaxValidFor - time.Second
+	const token, keptFor = "a-token-behind-a-lock", cipheroauth.MaxValidFor - time.Second
 	const sandbox, movedTo = "019a0000-1234-7000-8000-000000000003", "019a0000-1234-7000-8000-000000000004"
 	const stored = `select count(*) from comments where body = '` + lockedText + `'`
 	revoke := func(_ *testing.T, rig *testserver.BrokerTokenRig, _ *brokerLine) {
@@ -353,11 +354,11 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 		code     string
 	}{
 		{name: "revoked", waits: apitest.RevokedWithin, end: revoke, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
-		{name: "revoked while the write waits in memory", inMemory: true, waits: oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest, end: revoke,
+		{name: "revoked while the write waits in memory", inMemory: true, waits: cipheroauth.MaxValidFor + access.DefaultCredentialCheckForTest, end: revoke,
 			status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "revoked before the write came, which a kept answer admitted", admitted: keptFor, waits: apitest.RevokedWithin + 500*time.Millisecond - keptFor, end: revoke,
 			status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
-		{name: "revoked before a write that is open for longer than the broker token's limit", admitted: oauthwire.MaxValidFor - 500*time.Millisecond,
+		{name: "revoked before a write that is open for longer than the broker token's limit", admitted: cipheroauth.MaxValidFor - 500*time.Millisecond,
 			waits: access.DefaultCredentialCheckForTest + 500*time.Millisecond, end: revoke, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "its session moved to another Sandbox", waits: apitest.RevokedWithin, end: func(t *testing.T, rig *testserver.BrokerTokenRig, _ *brokerLine) {
 			apitest.SeedExec(t, rig.Database, "the session's move", `
@@ -509,8 +510,8 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 		open       time.Duration
 		statements int64
 	}{
-		{open: api.SignInCommitAgeForTest, statements: 3},
-		{open: api.SignInCommitAgeForTest + time.Nanosecond, statements: 5},
+		{open: usecases.SignInCommitAgeForTest, statements: 3},
+		{open: usecases.SignInCommitAgeForTest + time.Nanosecond, statements: 5},
 	} {
 		t.Run(row.open.String(), func(t *testing.T) {
 			t.Parallel()
@@ -552,8 +553,8 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 func TestAWriteThatAsksNothingCommitsWithinARevocationsTime(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct{ latest, within time.Duration }{
-		"a sign-in or a personal token": {identity.IdentityCacheTTL + api.SignInCommitAgeForTest, apitest.RevokedWithin},
-		"a broker token":                {oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest, 7 * time.Second},
+		"a sign-in or a personal token": {identity.IdentityCacheTTL + usecases.SignInCommitAgeForTest, apitest.RevokedWithin},
+		"a broker token":                {cipheroauth.MaxValidFor + access.DefaultCredentialCheckForTest, 7 * time.Second},
 	} {
 		if row.latest > row.within || row.latest >= apitest.RevokedWithin {
 			t.Errorf("a write on %s can commit %s after its end with no question, want at most %s and less than %s", name, row.latest, row.within, apitest.RevokedWithin)

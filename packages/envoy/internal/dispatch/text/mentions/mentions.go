@@ -1,8 +1,11 @@
 package mentions
 
 import (
+	"iter"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -11,7 +14,7 @@ import (
 
 type Resolver interface {
 	Issues(keys []string) (map[string]bool, error)
-	Questions() (map[string]text.Ref, error)
+	Questions() (Questions, error)
 	Items(prefixes []Prefix) (map[int]string, error)
 }
 
@@ -41,7 +44,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 			return nil, err
 		}
 	}
-	var questions map[string]text.Ref
+	var questions Questions
 	if hasID {
 		var err error
 		if questions, err = r.Questions(); err != nil {
@@ -61,7 +64,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 			}
 			continue
 		}
-		if ref, ok := questionRef(questions, item.id); ok {
+		if ref, count := questions.named(item.id); count == 1 {
 			resolved = append(resolved, text.Located{
 				Ref:    ref,
 				Offset: item.offset,
@@ -85,10 +88,47 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	return append(merged, resolved...), nil
 }
 
+// CitesQuestion says whether body writes a `#id`, outside code, that leads to one of questions, or would
+// if that question had no other beside it: a short name that two of them begin with counts, though it
+// leads to neither.
+func CitesQuestion(body string, origins text.Origins, questions Questions) bool {
+	if questions.Len() == 0 {
+		return false
+	}
+	spans := text.ReferenceSpans(body)
+	candidates, _, hasID := bareCandidates(body, spans)
+	if !hasID {
+		return false
+	}
+	cited := slices.DeleteFunc(candidates, func(item bareMention) bool {
+		if item.key != "" {
+			return true
+		}
+		_, count := questions.named(item.id)
+		return count == 0
+	})
+	if len(cited) == 0 {
+		return false
+	}
+	_, code := text.ExtractSpans(body, origins, spans, true)
+	return slices.ContainsFunc(cited, func(item bareMention) bool { return !text.InCode(code, item.offset) })
+}
+
 type bareMention struct {
 	offset int
 	key    string
 	id     string
+}
+
+// BareIssueKeys is each key that Mentions asks its resolver about when it reads the bodies.
+func BareIssueKeys(bodies []string) []string {
+	var all []string
+	for _, body := range bodies {
+		_, keys, _ := bareCandidates(body, text.ReferenceSpans(body))
+		all = append(all, keys...)
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
 }
 
 func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys []string, hasID bool) {
@@ -211,43 +251,78 @@ func isHexByte(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
-func questionRef(questions map[string]text.Ref, id string) (text.Ref, bool) {
-	shortened := strings.TrimRight(id, "_-")
-	if shortened == id {
-		shortened = ""
-	}
-	if ref, ok := questions[id]; ok {
-		return ref, true
-	}
-	if shortened != "" {
-		if ref, ok := questions[shortened]; ok {
-			return ref, true
-		}
-	}
-	if ref, ok := questionPrefix(questions, id); ok {
-		return ref, true
-	}
-	if shortened != "" {
-		return questionPrefix(questions, shortened)
-	}
-	return text.Ref{}, false
+// Questions holds the questions of a document by their names, ready for any number of lookups: it sorts
+// the names once, at the first lookup that needs their order. Make one for a whole pass over many texts, so
+// that the sort is paid once and not for each text. The zero value holds no question.
+type Questions struct {
+	refs   map[string]text.Ref
+	sorted func() []questionName
 }
 
-func questionPrefix(questions map[string]text.Ref, value string) (text.Ref, bool) {
-	if !IsIDPrefix(value) {
-		return text.Ref{}, false
-	}
-	found, count := text.Ref{}, 0
-	for id, ref := range questions {
-		if len(id) < len(value) || !strings.EqualFold(id[:len(value)], value) {
-			continue
+type questionName struct {
+	folded string
+	ref    text.Ref
+}
+
+// NewQuestions holds refs, what each name leads to. The caller leaves the map as it is from then on.
+func NewQuestions(refs map[string]text.Ref) Questions {
+	return Questions{refs: refs, sorted: sync.OnceValue(func() []questionName {
+		names := make([]questionName, 0, len(refs))
+		for name, ref := range refs {
+			names = append(names, questionName{folded: strings.ToLower(name), ref: ref})
 		}
-		if count++; count > 1 {
-			return text.Ref{}, false
-		}
-		found = ref
+		slices.SortFunc(names, func(a, b questionName) int { return strings.Compare(a.folded, b.folded) })
+		return names
+	})}
+}
+
+// QuestionsNamed holds names alone, for CitesQuestion, which asks no name where it leads.
+func QuestionsNamed(names iter.Seq[string]) Questions {
+	refs := map[string]text.Ref{}
+	for name := range names {
+		refs[name] = text.Ref{}
 	}
-	return found, count == 1
+	return NewQuestions(refs)
+}
+
+// Len is the number of questions that q holds.
+func (q Questions) Len() int { return len(q.refs) }
+
+func (q Questions) named(id string) (text.Ref, int) {
+	values := []string{id}
+	if shortened := strings.TrimRight(id, "_-"); shortened != id && shortened != "" {
+		values = append(values, shortened)
+	}
+	for _, value := range values {
+		if ref, ok := q.refs[value]; ok {
+			return ref, 1
+		}
+	}
+	for _, value := range values {
+		if ref, count := q.beginning(value); count > 0 {
+			return ref, count
+		}
+	}
+	return text.Ref{}, 0
+}
+
+func (q Questions) beginning(value string) (text.Ref, int) {
+	if q.Len() == 0 || !IsIDPrefix(value) {
+		return text.Ref{}, 0
+	}
+	value = strings.ToLower(value)
+	names := q.sorted()
+	first, _ := slices.BinarySearchFunc(names, value, func(name questionName, value string) int {
+		return strings.Compare(name.folded, value)
+	})
+	count := 0
+	for count < 2 && first+count < len(names) && strings.HasPrefix(names[first+count].folded, value) {
+		count++
+	}
+	if count == 0 {
+		return text.Ref{}, 0
+	}
+	return names[first].ref, count
 }
 
 func keyAt(body string, start int) (end int, ok bool) {

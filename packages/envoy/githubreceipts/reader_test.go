@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func nativeFixture(t *testing.T) (NativeManifest, NativeMembership, []githubrate.Receipt) {
@@ -133,10 +134,6 @@ func TestNativeCostSharedFixtures(t *testing.T) {
 	}
 }
 
-type nativeTransport func(*http.Request) (*http.Response, error)
-
-func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
 func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrate.Receipt, build func(io.Writer) slog.Handler) ([]byte, map[string]int) {
 	t.Helper()
 	now := manifest.Start.Add(-time.Minute)
@@ -165,7 +162,7 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 		if i > 1 {
 			reset = reset.Add(time.Hour)
 		}
-		base := nativeTransport(func(*http.Request) (*http.Response, error) {
+		base := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			now = now.Add(time.Second)
 			resource, body := githubrate.Core, `{}`
 			if row.api == "graphql" {
@@ -245,7 +242,7 @@ func TestNativeReceiptCloseIsLastWhenAttemptsEndAfterIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer invented-token")
-			_, err = counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+			_, err = counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				now = now.Add(time.Second)
 				if !row.answered {
 					stream.Close()

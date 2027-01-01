@@ -93,7 +93,7 @@ func (k memberKind) String() string {
 		"after a restart over a stored claim whose registered agent runs in the pod, read as unknown",
 		"after a restart over a stored claim that shows an abandoned session",
 		"after a restart over a stored claim that shows no session",
-		"it was refused for the pod with no session, stopped by a pause, and refused again after a resume",
+		"it was refused for the pod with no session, held by a pause, and refused again after a resume",
 		"an idle release suspended it in an earlier pod, and the pod is not of a kept volume",
 		"an idle release suspended it in an earlier pod, and it stayed suspended through a second release",
 		"an idle release suspended it in an earlier pod of the kept volume the pod mounts",
@@ -290,6 +290,7 @@ func TestPodUpdateEndsTheRoundForEachPodAndMemberOrder(t *testing.T) {
 		{endAtALaunch, firstOfVolumeElsewhere, ""},
 	} {
 		t.Run(row.end.String()+": "+row.kind.String(), func(t *testing.T) {
+			t.Parallel()
 			rig := orderedTo(t, row.end, row.kind)
 			wantRoundEnd(t, rig, row.end, row.kind, row.named)
 		})
@@ -331,16 +332,19 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		refusals.refuse(implementer, podUpdatePod)
 		rig.refusedFirstLaunch(implementer)
 		pause.id.Store(7)
+		tried := len(rig.rt.CallsOf("Spawn"))
 		rig.retryLaunch()
-		testwait.Eventually(t, "the pause's gate to stop the implementer", func() bool {
-			rig.clock.fire(0)
-			c := rig.claimOf(implementer)
-			return c.State == supervise.StateQueued
-		})
-		pause.id.Store(0)
-		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestSpawn{Claim: rig.tokens[implementer]}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
-			t.Fatalf("the implementer's resume after the pause answered %v, want its launch refused for the pod's round", err)
+		rig.clock.fire(0)
+		if c := rig.claimOf(implementer); c.State != supervise.StateLaunching || len(rig.rt.CallsOf("Spawn")) != tried {
+			t.Fatalf("under the pause the implementer is %s after %d launches, want it launching with its launch held at %d",
+				c.State, len(rig.rt.CallsOf("Spawn")), tried)
 		}
+		pause.id.Store(0)
+		testwait.Eventually(t, "the launch that the pause held to be tried and refused again", func() bool {
+			rig.clock.fire(time.Second)
+			rig.clock.fire(0)
+			return len(rig.rt.CallsOf("Spawn")) > tried && rig.claimOf(implementer).AwaitsPod != nil
+		})
 		if c := rig.claimOf(implementer); c.Session != "" || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
 			t.Fatalf("the resumed implementer has session %q and process %+v, waiting on %+v; want no session, no process and the wait on pod %s",
 				c.Session, c.Locator, c.AwaitsPod, podUpdatePod)
@@ -363,10 +367,10 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
 	if end == endThroughAProcess {
-		rig.awaitAsked(tester, podUpdateRound)
+		rig.awaitInRound(tester, podUpdateRound)
 	}
 	if kind == answeredInPod {
-		rig.awaitAsked(implementer, podUpdateRound)
+		rig.awaitInRound(implementer, podUpdateRound)
 		rig.signal(implementer, "c0ffee")
 	}
 
@@ -462,7 +466,7 @@ func firstOfVolumeTo(t *testing.T, end roundPodEnd) *podUpdateRig {
 
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
-	rig.awaitAsked(tester, podUpdateRound)
+	rig.awaitInRound(tester, podUpdateRound)
 	rig.signal(tester, "c0ffee")
 	switch end {
 	case endRecreated:
@@ -518,18 +522,10 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if calls := rig.replacements(); len(calls) != 1 || calls[0].Pod.Claim != rig.tokens[through] || podOf(calls[0].Pod.Locator) != podUpdatePod {
 			t.Fatalf("ReplacePod was asked %+v, want once, through the %s in pod %s", calls, through, podUpdatePod)
 		}
-		if len(replaced) != 1 || replaced[0]["atTheBound"] != false {
+		if len(replaced) != 1 {
 			t.Fatalf("the replacement was logged %+v, want one line that no bound made", replaced)
 		}
-		line := replaced[0]
-		if kind.passedOver() {
-			wantField(t, line, "notWaitedFor", namedRoles...)
-			wantField(t, line, "waitingOnThePodNotWaitedFor")
-		} else {
-			wantField(t, line, "notWaitedFor")
-			wantField(t, line, "waitingOnThePodNotWaitedFor", namedRoles...)
-		}
-		wantRetainedVolume(t, line, kept)
+		wantRetainedVolume(t, replaced[0], kept)
 		return
 	case endAtALaunch, endByIssue:
 		by := "atLaunch"
@@ -545,7 +541,6 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if len(replaced) != 1 || replaced[0][by] != true {
 			t.Fatalf("the replacement was logged %+v, want one line of a replacement with %s", replaced, by)
 		}
-		wantField(t, replaced[0], "unansweredMembers", namedRoles...)
 		wantRetainedVolume(t, replaced[0], kept)
 		return
 	default:
@@ -816,7 +811,7 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
-	rig.awaitAsked(tester, podUpdateRound)
+	rig.awaitInRound(tester, podUpdateRound)
 	if c := rig.claimOf(implementer); kind != neverRunSuspended && (c.State != supervise.StateQueued || c.UpdateTaskedAt != nil) {
 		t.Fatalf("the implementer is %s, asked at %v; want it queued and never asked: the round asks no claim whose session ended",
 			c.State, c.UpdateTaskedAt)

@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func init() { addTourSteps("projects", projectsTourSteps) }
@@ -136,7 +136,13 @@ func projectsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
-			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := onProject(nil, map[string]any{"session": nil})(t, tour)
+				apitest.SeedExec(t, tour.Database, "a controller that the step clears", `insert into project_controllers
+					(project_key, session, written_at) values ($1, 'tour-controller', now())`, request.Path["key"])
+				return request
+			},
+			Missing: projectMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
@@ -196,7 +202,7 @@ func projectsTourSteps() []TourStep {
 				starting := apitest.SeedLegionIssue(t, tour.Database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
 				return TourRequest{
 					Path: map[string]string{"key": project},
-					Body: issues.DeliveryRankRequestForTest{
+					Body: issueswire.DeliveryRankRequest{
 						Returned: []string{returned},
 						Starting: []string{starting},
 						Holding:  []string{returned},
@@ -354,7 +360,7 @@ func (tour *RouteTour) SpecSource(t *testing.T) (project, repo string) {
 func (tour *RouteTour) Priority(t *testing.T) string {
 	t.Helper()
 	id := fmt.Sprintf("tour-priority-%d", tour.Keys.Add(1))
-	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"id": id, "title": "A toured priority " + id,
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("write priority %s: %d %s", id, created.Code, created.Body.String())

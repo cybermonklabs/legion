@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type logAnswer struct {
@@ -58,7 +59,7 @@ func TestV2LogPositions(t *testing.T) {
 		t.Helper()
 		response := get(t, pattern, path, query)
 		defer response.Body.Close()
-		var refusal apitest.RefusedAnswer
+		var refusal apitest.RefusalAnswer
 		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
 			t.Fatalf("decode the refusal: %v", err)
 		}
@@ -218,7 +219,7 @@ func TestV2LogPositions(t *testing.T) {
 			t.Fatalf("GET /api/v2: %d %s", response.Code, response.Body.String())
 		}
 		entries := map[string]core.RouteIndexV2EntryForTest{}
-		for _, entry := range apitest.DecodeBody[api.RouteIndexV2ForTest](t, response).Items {
+		for _, entry := range apitest.DecodeBody[requestkit.RouteIndexV2ForTest](t, response).Items {
 			entries[entry.Method+" "+entry.Path] = entry
 		}
 		for route, want := range map[string]api.RouteIndexPositionForTest{

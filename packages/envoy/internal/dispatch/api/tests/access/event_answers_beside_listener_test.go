@@ -129,6 +129,8 @@ func leftOutOfTheLog(kind string) string {
 		return "only a reader of every project may read it"
 	case kind == model.UserAgentStateUpdatedEventType:
 		return "another person marked an agent that the reader does not see"
+	case kind == model.ControllerFeedEventType:
+		return "only the controllers of a project get it, whoever reads"
 	}
 	return ""
 }
@@ -158,6 +160,8 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	said := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+names.owner+"/messages", map[string]any{"body": "A visible message"})
 	apitest.RequireTaken(t, "write on the visible issue", said, http.StatusCreated)
 	message := apitest.DecodeBody[model.Message](t, said).ID
+	run := uuid.NewString()
+	seedStepRun(t, rig.Database, run, names.owner, model.Actor{Kind: "session", ID: "an-agent"}, 1)
 	after := apitest.EventHead(t, rig.Database)
 
 	paths, err := filepath.Glob("../../../model/testdata/event_payloads/*.json")
@@ -185,7 +189,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 			continue
 		}
 		payload := names.in(recorded.Payload, "").(map[string]any)
-		for prefix, id := range map[string]string{"ask.": ask, "message.": message} {
+		for prefix, id := range map[string]string{"ask.": ask, "message.": message, "step.": run} {
 			for _, member := range []string{"id", "message_id"} {
 				if strings.HasPrefix(recorded.Type, prefix) && payload[member] != nil {
 					payload[member] = id

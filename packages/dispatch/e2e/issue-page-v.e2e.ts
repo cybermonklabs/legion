@@ -31,6 +31,7 @@ import {
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import { setDefaultFont } from "./default-font";
+import { readsBlocks } from "./document-reads";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -101,7 +102,6 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
       failed: 0,
       negative_control: "Removed the row's state and the run failed.",
       observed,
-      role: "tester",
       run: "bun run e2e -- e2e/issue-page-v.e2e.ts",
       ...(screenshots === undefined ? {} : { screenshots }),
       surface: "browser",
@@ -451,8 +451,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await expect(pressed, `no one chip is pressed at ${width} px`).toHaveCount(1);
       await expect(
         pressed,
-        `the pressed chip draws no outline once the colours are forced at ${width} px`
-      ).not.toHaveCSS("outline-style", "none");
+        `the pressed chip has no thicker edge once the colours are forced at ${width} px`
+      ).toHaveCSS("border-top-width", "3px");
       await page.emulateMedia({ forcedColors: "none" });
     }
 
@@ -1018,8 +1018,7 @@ test("the Verification view says nothing of a check's statements before the Veri
     const { ids, truth } = await openSettledView(page, seeded);
     expect(truth.loose, "the settled view draws a check that serves no statement").toEqual([]);
 
-    const blocksPath = `/api/v1/artifacts/${seeded.verificationArtifactId}/blocks`;
-    const blocksRoute = `**${blocksPath}`;
+    const blocksRoute = (url: URL) => readsBlocks(url, seeded.verificationArtifactId);
     const answered = (path: string) =>
       page.waitForResponse((response) => new URL(response.url()).pathname === path);
     const readsAnswered = () =>
@@ -1029,8 +1028,8 @@ test("the Verification view says nothing of a check's statements before the Veri
       ]);
     const out = new Set<Request>();
     page.on("request", (request) => {
-      const { pathname } = new URL(request.url());
-      if (pathname.startsWith("/api/") && pathname !== blocksPath) out.add(request);
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/api/") && !blocksRoute(url)) out.add(request);
     });
     page.on("requestfinished", (request) => out.delete(request));
     page.on("requestfailed", (request) => out.delete(request));
@@ -1358,7 +1357,6 @@ async function seedLiveCheck(): Promise<LiveCheckSeed> {
       commit: HEAD_SHA,
       negative_control: "Stopped the deployed program and the health check failed.",
       observed: "200 OK",
-      role: "tester",
       run,
       surface: "api",
       verdict: "pass",

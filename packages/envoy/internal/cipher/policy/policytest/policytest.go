@@ -188,7 +188,7 @@ var fixtureAppKey = sync.OnceValue(func() *rsa.PrivateKey {
 // x509 parses it, and crypto/rsa refuses to sign with it, since Go refuses every RSA key shorter
 // than 1024 bits (crypto/rsa's minimum key size). It is the stored key a github-app value can hold
 // that parses and still cannot sign. No fixture writes the key out: rsa.GenerateKey refuses that
-// size, and a key written into the source is a key the push guard refuses.
+// size, and a key written into the source is a key a leak check refuses.
 func UnsignableAppKey(t testing.TB) string {
 	t.Helper()
 	one := big.NewInt(1)

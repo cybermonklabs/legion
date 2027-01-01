@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -26,19 +27,28 @@ import (
 // filling and a load, and above a whole day's copies.
 const MailboxMaxBytes = 32 << 30
 
-// Config is one run of the measurement.
+// Config is one run of the measurement. Log are the log's own servers, if it has some, and the other servers
+// are then those of the mailboxes and of fan-out's bucket, whose lead Lead names. Each Commit is the start of
+// the source commit that the servers of a set must report. Lacks are what those servers' build may be without,
+// StoreLimit is how many bytes each of them may store, or 0 for the rig's own limit, and Slow is which of them
+// are slowed once their stores are filled.
 type Config struct {
 	Arrangement          fanouttest.Arrangement
 	Members              []string
 	Word                 string
 	Server, Archive, Dir string
 	Commit               string
+	Log                  *fanouttest.RigConfig
+	LogCommit            string
 	Replay, Out          string
 	Steady               fanouttest.Steady
 	QuietOpen            int
 	Repeated, Control    bool
 	Ends                 time.Time
 	Lead                 string
+	Lacks                Lacks
+	StoreLimit           int64
+	Slow                 Slowed
 	Standing             time.Duration
 	Mailboxes            string
 	Fill                 *fanouttest.FillConfig
@@ -57,7 +67,7 @@ func Arrange(name string, judgeQuiet bool, short time.Duration) (fanouttest.Arra
 	if short < 0 || short > 0 && name == fanouttest.Smoke {
 		return a, fmt.Errorf("a short play of %s of %s: want a time above 0 of a measured load", short, name)
 	}
-	if a.JudgeQuiet = judgeQuiet; short > 0 {
+	if a.JudgeQuiet = a.JudgeQuiet || judgeQuiet; short > 0 {
 		a = a.Cut(short)
 	}
 	return a, nil
@@ -81,8 +91,6 @@ func GiveUp(a fanouttest.Arrangement, standing time.Duration) time.Duration {
 	return fanouttest.LostAfter
 }
 
-const playClocks = 20 * time.Millisecond
-
 const (
 	startWithin = 2 * time.Minute
 	readWithin  = 5 * time.Minute
@@ -96,7 +104,25 @@ func (cfg Config) requireTime(what string, takes time.Duration) error {
 	return nil
 }
 
-// Measure starts the rig of three server processes, makes its stores, loads the arrangement's window
+type servedSet struct {
+	*Servers
+	rig    *fanouttest.Rig
+	commit string
+}
+
+func (r *Result) served(sets *fanouttest.Sets, cfg Config) []servedSet {
+	r.Servers.Lacks = cfg.Lacks
+	if r.Servers.Slowed = nil; len(cfg.Slow.Servers) > 0 {
+		r.Servers.Slowed = &Slowed{Servers: cfg.Slow.Servers, By: cfg.Slow.By}
+	}
+	served := []servedSet{{&r.Servers, sets.Mailboxes, cfg.Commit}}
+	if sets.Two() {
+		served = append(served, servedSet{r.LogServers, sets.Log, cfg.LogCommit})
+	}
+	return served
+}
+
+// Measure starts the servers, three for each set, makes their stores, loads the arrangement's window
 // and runs the replica: over the whole load at once, or from before the first message of a window that
 // keeps the day's pace. It records what the run did and what its stores hold, and judges nothing.
 func Measure(ctx context.Context, cfg Config, giveUp time.Duration, start StartReplica, rec *Record) {
@@ -118,10 +144,19 @@ func measure(ctx context.Context, cfg Config, giveUp time.Duration, start StartR
 	if r.Replay, err = fanouttest.HashFile(cfg.Replay); err != nil {
 		return err
 	}
-	at := fanouttest.RigConfig{Members: cfg.Members, Word: cfg.Word, Server: cfg.Server, Dir: cfg.Dir}
+	at := fanouttest.RigConfig{Members: cfg.Members, Word: cfg.Word, Server: cfg.Server, Dir: cfg.Dir, Held: cfg.Slow.Servers, StoreLimit: cfg.StoreLimit}
 	if cfg.Archive != "" {
 		if at.Archive, err = fanouttest.HashFile(cfg.Archive); err != nil {
 			return err
+		}
+	}
+	var logAt *fanouttest.RigConfig
+	if cfg.Log != nil {
+		own := *cfg.Log
+		if logAt = &own; own.Archive.Path != "" {
+			if own.Archive, err = fanouttest.HashFile(own.Archive.Path); err != nil {
+				return err
+			}
 		}
 	}
 	w, err := readWindow(cfg.Replay, cfg.Arrangement)
@@ -136,14 +171,25 @@ func measure(ctx context.Context, cfg Config, giveUp time.Duration, start StartR
 		}
 		r.Filling = filling.Record()
 	}
-	rig, err := fanouttest.OpenRig(ctx, at)
+	sets, err := fanouttest.OpenSets(ctx, at, logAt)
 	if err != nil {
 		return fmt.Errorf("meet the servers: %w", err)
 	}
-	defer func() { err = errors.Join(err, rig.Stop()) }()
-	r.Servers.Members, r.Servers.Apart = rig.About, rig.Apart()
+	defer func() { err = errors.Join(err, sets.Stop()) }()
+	if sets.Two() {
+		r.LogServers = &Servers{OfLog: true}
+	}
+	served := r.served(sets, cfg)
+	for _, on := range served {
+		on.Members, on.Apart = on.rig.About, sets.Apart()
+	}
+	if r.Servers.Slowed != nil {
+		if err := sets.Mailboxes.Slow(ctx, 0); err != nil {
+			return fmt.Errorf("slow the servers: %w", err)
+		}
+	}
 	if r.Servers.Steady = cfg.Steady; cfg.Steady.P99 > 0 {
-		if r.Servers.Before, err = rig.AwaitSteady(ctx, cfg.Steady); err != nil {
+		if r.Servers.Before, err = sets.AwaitSteady(ctx, cfg.Steady); err != nil {
 			return err
 		}
 	}
@@ -154,6 +200,9 @@ func measure(ctx context.Context, cfg Config, giveUp time.Duration, start StartR
 	if cfg.Fill != nil {
 		takes += fillWithin
 	}
+	if len(cfg.Slow.Servers) > 0 {
+		takes += 2 * (cfg.Steady.Window + startWithin)
+	}
 	if err := cfg.requireTime("the load and the run", takes); err != nil {
 		return err
 	}
@@ -162,20 +211,26 @@ func measure(ctx context.Context, cfg Config, giveUp time.Duration, start StartR
 	r.Limits.Cores = map[string]string{}
 	starting, stopStarting := context.WithTimeout(ctx, startWithin)
 	defer stopStarting()
-	defer func() { err = errors.Join(err, r.Servers.leave(context.WithoutCancel(ctx), rig, cfg.Out)) }()
-	if err := rig.Start(starting); err != nil {
+	defer func() {
+		for _, on := range served {
+			err = errors.Join(err, on.leave(context.WithoutCancel(ctx), cfg.Out))
+		}
+	}()
+	if err := sets.Start(starting); err != nil {
 		return fmt.Errorf("start the servers: %w", err)
 	}
-	stopDisks, err := rig.WatchDisks(ctx)
-	if err != nil {
-		return err
+	for _, on := range served {
+		stopDisks, watchErr := on.rig.WatchDisks(ctx)
+		if watchErr != nil {
+			return watchErr
+		}
+		defer func() {
+			var diskErr error
+			on.DiskUse, diskErr = stopDisks()
+			err = errors.Join(err, diskErr)
+		}()
 	}
-	defer func() {
-		var diskErr error
-		r.Servers.DiskUse, diskErr = stopDisks()
-		err = errors.Join(err, diskErr)
-	}()
-	stopClocks, err := rig.WatchClocks(ctx)
+	stopClocks, err := sets.WatchClocks(ctx)
 	if err != nil {
 		return err
 	}
@@ -184,15 +239,17 @@ func measure(ctx context.Context, cfg Config, giveUp time.Duration, start StartR
 		r.Servers.Clocks, clockErr = stopClocks()
 		err = errors.Join(err, clockErr)
 	}()
-	if err := r.Servers.read(starting, rig, cfg, r.Limits); err != nil {
-		return err
+	for _, on := range served {
+		if err := on.read(starting, cfg, r.Limits); err != nil {
+			return err
+		}
 	}
 	for {
-		err := play(ctx, cfg, giveUp, start, rec, rig, filling)
+		err := play(ctx, cfg, giveUp, start, rec, sets, filling)
 		if !errors.Is(err, fanouttest.ErrVoid) || len(r.Filling.Void) == voidFillings {
 			return err
 		}
-		if err := errors.Join(cfg.requireTime("another filling", takes), fanouttest.DeleteStores(ctx, rig.URLs)); err != nil {
+		if err := errors.Join(cfg.requireTime("another filling", takes), sets.DeleteStores(ctx)); err != nil {
 			return err
 		}
 		void := r.Filling.Void
@@ -201,19 +258,33 @@ func measure(ctx context.Context, cfg Config, giveUp time.Duration, start StartR
 	}
 }
 
-func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartReplica, rec *Record, rig *fanouttest.Rig, filling *fanouttest.Filling) (err error) {
+func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartReplica, rec *Record, sets *fanouttest.Sets, filling *fanouttest.Filling) (err error) {
 	r, w := &rec.Result, rec.window
-	making, stopMaking := context.WithTimeout(ctx, startWithin)
-	defer stopMaking()
-	if err := fanouttest.MakeStores(making, rig.URLs, MailboxMaxBytes); err != nil {
-		return fmt.Errorf("make the rig's stores: %w", err)
-	}
-	r.Servers.Leads = &LeadRecord{Server: cfg.Lead}
-	if r.Servers.Leads.Made, err = placeLeads(making, rig, cfg.Lead); err != nil {
+	served := r.served(sets, cfg)
+	log, err := sets.Of(bus.Stream)
+	if err != nil {
 		return err
 	}
+	mailboxes, err := sets.Of(native.MailboxStream)
+	if err != nil {
+		return err
+	}
+	making, stopMaking := context.WithTimeout(ctx, startWithin)
+	defer stopMaking()
+	if err := sets.MakeStores(making, MailboxMaxBytes); err != nil {
+		return fmt.Errorf("make the rig's stores: %w", err)
+	}
+	for _, on := range served {
+		on.Leads = &LeadRecord{}
+		if !on.OfLog {
+			on.Leads.Server = cfg.Lead
+		}
+		if on.Leads.Made, err = placeLeads(making, on.rig, on.Leads.Server); err != nil {
+			return err
+		}
+	}
 
-	conn, err := nats.Connect(rig.URL(), nats.Name("fanout-pace loader"))
+	conn, err := nats.Connect(log.URL(), nats.Name("fanout-pace loader"))
 	if err != nil {
 		return fmt.Errorf("connect the loader: %w", err)
 	}
@@ -221,9 +292,12 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	standing, all := w.Numbers()
 	first, last := w.Bounds()
 	plan := fanouttest.ReplicaConfig{
-		URLs: rig.URLs, Process: "fanout-pace-replica", LogFirst: 1, LogLast: all, Marks: []uint64{first, last},
-		InstructionsFrom: time.Now(), GiveUp: giveUp, QuietOpen: cfg.QuietOpen,
+		URLs: log.URLs, Process: "fanout-pace-replica", LogFirst: 1, LogLast: all, Marks: []uint64{first, last},
+		InstructionsFrom: time.Now(), GiveUp: giveUp, QuietOpen: r.QuietOpen,
 		TimesFrom: standing + 1, Reads: cfg.Arrangement.Paced, Pause: cfg.Arrangement.Bars == fanouttest.RateBars,
+	}
+	if sets.Two() {
+		plan.MailboxURLs = mailboxes.URLs
 	}
 	type ran struct {
 		run fanouttest.ReplicaRun
@@ -231,8 +305,7 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	}
 	replica := make(chan ran, 1)
 	var wait func() (fanouttest.ReplicaRun, error)
-	var stopEntries func() ([]fanouttest.StreamEntries, error)
-	var stopUse func() ([]fanouttest.PlaceUse, error)
+	var stops []func() error
 	var filled *fanouttest.Filled
 	after := context.WithoutCancel(ctx)
 	running, stopReplica := context.WithCancel(after)
@@ -248,7 +321,7 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	ended := make(chan struct{})
 	played := func() {
 		if r.NotPlayed = false; unplayed() {
-			context.AfterFunc(ctx, func() { endReplica(ctx, rig.URLs, ended, stopReplica) })
+			context.AfterFunc(ctx, func() { endReplica(ctx, mailboxes.URLs, ended, stopReplica) })
 		}
 	}
 	var began time.Time
@@ -257,16 +330,27 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 			return err
 		}
 		if filling != nil {
-			if filled, err = r.fill(ctx, rig, filling); err != nil {
+			if filled, err = r.fill(ctx, sets, filling); err != nil {
 				return fmt.Errorf("fill the stores: %w", err)
 			}
 			plan.Rows = filled.Rows
 		}
-		if stopEntries, err = rig.WatchEntries(watching); err != nil {
-			return err
+		if err := r.Servers.slow(ctx, mailboxes, cfg.Steady); err != nil {
+			return fmt.Errorf("nothing is played: %w", err)
 		}
-		if stopUse, err = rig.WatchUse(ctx); err != nil {
-			return err
+		for _, on := range served {
+			stop, err := on.rig.WatchEntries(watching)
+			if err != nil {
+				return err
+			}
+			stops = append(stops, func() (err error) { on.Entries, err = stop(); return err })
+		}
+		for _, on := range served {
+			stop, err := on.rig.WatchUse(ctx)
+			if err != nil {
+				return err
+			}
+			stops = append(stops, func() (err error) { on.Use, err = stop(); return err })
 		}
 		now := time.Now()
 		if plan.Known = w.Known(now); filling != nil {
@@ -293,21 +377,21 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 			}
 			waiting, stop := context.WithTimeout(loading, cfg.Standing)
 			defer stop()
-			if err := fanouttest.AwaitPlaces(waiting, rig.URLs, last); err != nil {
+			if err := fanouttest.AwaitPlaces(waiting, mailboxes.URLs, last); err != nil {
 				return err
 			}
 			if filled != nil {
-				if err := r.awaitCold(loading, rig, filled); err != nil {
+				if err := r.awaitCold(loading, mailboxes, filled); err != nil {
 					return err
 				}
-			} else if err := fanouttest.RequireNoCopies(loading, rig.URLs); err != nil {
-				return fmt.Errorf("nothing is played: %w", err)
+			} else if err := requireNoCopies(loading, mailboxes.URLs, startWithin); err != nil {
+				return err
 			}
-			if err := r.Servers.awaitPlay(loading, rig, cfg); err != nil {
+			if err := awaitPlay(loading, sets, served, cfg); err != nil {
 				return err
 			}
 			played()
-			atWindow = r.readAtWindow(ctx, rig, filled)
+			atWindow = r.readAtWindow(ctx, served, filled)
 			return nil
 		}
 	}
@@ -329,13 +413,15 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 		r.Load.Failed = loadErr.Error()
 	}
 	if !cfg.Arrangement.Paced {
-		if err := fanouttest.RequireNoCopies(ctx, rig.URLs); err != nil {
-			return fmt.Errorf("nothing is played: %w", err)
-		}
-		if err := r.Servers.awaitPlay(ctx, rig, cfg); err != nil {
+		if err := requireNoCopies(ctx, mailboxes.URLs, startWithin); err != nil {
 			return err
 		}
-		r.Servers.Leads.Window = r.Servers.Leads.Play
+		if err := awaitPlay(ctx, sets, served, cfg); err != nil {
+			return err
+		}
+		for _, on := range served {
+			on.Leads.Window = on.Leads.Play
+		}
 		if err := begin(ctx); err != nil {
 			return err
 		}
@@ -348,14 +434,16 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 	endedAt := time.Now()
 	reading, stopReading := context.WithTimeout(after, readWithin)
 	defer stopReading()
-	r.Servers.Leads.End = readLeads(reading, rig)
+	for _, on := range served {
+		on.Leads.End = readLeads(reading, on.rig)
+	}
 	atWindow()
-	r.readAfter(reading, rig)
+	r.readAfter(reading, mailboxes)
 	r.Run = end.run
 	r.noteStop(ctx, began, endedAt, plan, end.err, loadErr)
 	if r.Run.Stopped != "" && cfg.Arrangement.Paced {
 		from := r.Run.TimesFrom + uint64(len(r.Run.LogTimes))
-		times, err := fanouttest.ReadLogTimes(reading, rig.URLs, from, plan.LogLast)
+		times, err := fanouttest.ReadLogTimes(reading, log.URLs, from, plan.LogLast)
 		for _, at := range times {
 			r.Run.LogTimes = append(r.Run.LogTimes, at-r.Run.Started.UnixNano())
 		}
@@ -371,23 +459,33 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 		case <-ctx.Done():
 		}
 	}
-	if r.Servers.Entries, err = stopEntries(); err != nil {
-		return err
+	for _, stop := range stops {
+		if err := stop(); err != nil {
+			return err
+		}
 	}
-	if r.Servers.Use, err = stopUse(); err != nil {
-		return err
-	}
-	if err := r.Servers.readStarts(reading, rig); err != nil {
-		return err
+	for _, on := range served {
+		if err := on.readStarts(reading); err != nil {
+			return err
+		}
 	}
 	rec.Loaded, rec.Known = loaded, plan.Known
 	filledTo := uint64(0)
 	if filled != nil {
 		filledTo = filled.LastCopy
 	}
-	rec.Stored, err = fanouttest.ReadCopies(reading, rig.URLs, filledTo)
+	rec.Stored, err = fanouttest.ReadCopies(reading, mailboxes.URLs, filledTo)
 	rec.Read = err == nil
-	return err
+	return errors.Join(err, r.Servers.endSlow(ctx, mailboxes, cfg.Steady))
+}
+
+func requireNoCopies(ctx context.Context, urls []string, within time.Duration) error {
+	asking, stop := context.WithTimeout(ctx, within)
+	defer stop()
+	if err := fanouttest.RequireNoCopies(asking, urls); err != nil {
+		return fmt.Errorf("nothing is played: %w", err)
+	}
+	return nil
 }
 
 func placeLeads(ctx context.Context, rig *fanouttest.Rig, server string) (fanouttest.Leads, error) {
@@ -397,14 +495,15 @@ func placeLeads(ctx context.Context, rig *fanouttest.Rig, server string) (fanout
 	return rig.MoveLeads(ctx, server)
 }
 
-func (s *Servers) awaitPlay(ctx context.Context, rig *fanouttest.Rig, cfg Config) error {
-	apart := time.Duration(0)
-	if rig.Apart() {
-		apart = playClocks
+func awaitPlay(ctx context.Context, sets *fanouttest.Sets, served []servedSet, cfg Config) error {
+	for _, on := range served {
+		leads, err := on.rig.Ready(ctx, on.Leads.Server, on.Starts)
+		on.Leads.Play = &leads
+		if err != nil {
+			return fmt.Errorf("nothing is played: %w", err)
+		}
 	}
-	leads, err := rig.Ready(ctx, cfg.Lead, apart, s.Starts)
-	s.Leads.Play = &leads
-	if err != nil {
+	if err := sets.RequireClocks(ctx, cfg.Steady.Clocks); err != nil {
 		return fmt.Errorf("nothing is played: %w", err)
 	}
 	return nil
@@ -428,7 +527,7 @@ func readLeads(ctx context.Context, rig *fanouttest.Rig) *fanouttest.Leads {
 	}
 }
 
-func (r *Result) readAtWindow(ctx context.Context, rig *fanouttest.Rig, filled *fanouttest.Filled) (end func()) {
+func (r *Result) readAtWindow(ctx context.Context, served []servedSet, filled *fanouttest.Filled) (end func()) {
 	waiting, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -439,11 +538,13 @@ func (r *Result) readAtWindow(ctx context.Context, rig *fanouttest.Rig, filled *
 			return
 		}
 		if filled != nil {
-			if reading, err := rig.ReadCache(ctx, r.Filling.Config.Newest, filled); err == nil {
+			if reading, err := served[0].rig.ReadCache(ctx, r.Filling.Config.Newest, filled); err == nil {
 				r.Filling.Window = &reading
 			}
 		}
-		r.Servers.Leads.Window = readLeads(ctx, rig)
+		for _, on := range served {
+			on.Leads.Window = readLeads(ctx, on.rig)
+		}
 	}()
 	return func() {
 		stop()
@@ -451,53 +552,53 @@ func (r *Result) readAtWindow(ctx context.Context, rig *fanouttest.Rig, filled *
 	}
 }
 
-func (s *Servers) read(ctx context.Context, rig *fanouttest.Rig, cfg Config, limits Limits) error {
-	cores, err := rig.Cores(ctx)
+func (s servedSet) read(ctx context.Context, cfg Config, limits Limits) error {
+	cores, err := s.rig.Cores(ctx)
 	if err != nil {
 		return fmt.Errorf("read the servers' cores: %w", err)
 	}
-	for i, monitor := range rig.Monitors {
+	for i, monitor := range s.rig.Monitors {
 		about, err := readServer(ctx, monitor)
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(about.GitCommit, cfg.Commit) {
-			return fmt.Errorf("the server reports the commit %q, want %s", about.GitCommit, cfg.Commit)
+		if !strings.HasPrefix(about.GitCommit, s.commit) {
+			return fmt.Errorf("the server %s reports the commit %q, want %s", s.name(i), about.GitCommit, s.commit)
 		}
 		s.Versions = append(s.Versions, fmt.Sprintf("nats-server v%s, git commit %s", about.Version, about.GitCommit))
 		s.Starts = append(s.Starts, about.Start)
-		name := fmt.Sprintf("nats n%d", i+1)
+		name := processOf(s.name(i))
 		if about.GOMAXPROCS == 0 || about.Cores == 0 {
 			return fmt.Errorf("%s does not report its GOMAXPROCS and its cores", name)
 		}
 		limits.Procs[name], limits.Cores[name] = fanouttest.Procs{GOMAXPROCS: about.GOMAXPROCS, Visible: about.Cores}, cores[i]
 	}
-	s.SyncAlways = true
+	s.SyncAlways, s.StoreLimit = true, s.rig.StoreLimit
 	if cfg.Arrangement.Name == fanouttest.Smoke {
 		return nil
 	}
-	s.Wait, err = rig.RequireLeaderWait(ctx)
-	return err
+	s.Wait, err = s.rig.RequireLeaderWait(ctx)
+	return s.judgeWait(err)
 }
 
-func (s *Servers) readStarts(ctx context.Context, rig *fanouttest.Rig) error {
-	ended, err := rig.Ended(ctx)
+func (s servedSet) readStarts(ctx context.Context) error {
+	ended, err := s.rig.Ended(ctx)
 	if err != nil || len(ended) > 0 {
 		return err
 	}
-	s.Restarted, err = rig.Restarted(ctx, s.Starts)
+	s.Restarted, err = s.rig.Restarted(ctx, s.Starts)
 	s.StartsRead = err == nil
 	return err
 }
 
-func (s *Servers) leave(ctx context.Context, rig *fanouttest.Rig, out string) error {
+func (s servedSet) leave(ctx context.Context, out string) error {
 	var errs [2]error
 	var logs []string
-	s.Ended, errs[0] = rig.Ended(ctx)
-	logs, errs[1] = rig.Logs(ctx)
+	s.Ended, errs[0] = s.rig.Ended(ctx)
+	logs, errs[1] = s.rig.Logs(ctx)
 	err := errors.Join(errs[:]...)
 	for i, log := range logs {
-		err = errors.Join(err, os.WriteFile(filepath.Join(out, fmt.Sprintf("nats-n%d.log", i+1)), []byte(log), 0o644))
+		err = errors.Join(err, os.WriteFile(filepath.Join(out, fmt.Sprintf("nats-%s.log", s.name(i))), []byte(log), 0o644))
 	}
 	return err
 }

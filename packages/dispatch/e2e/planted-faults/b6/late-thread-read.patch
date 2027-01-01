@@ -1,7 +1,7 @@
 diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
 --- a/packages/dispatch/web/src/main.tsx
 +++ b/packages/dispatch/web/src/main.tsx
-@@ -23,6 +23,7 @@ import { observeResourceReads } from "./lib/read-observation";
+@@ -24,6 +24,7 @@ import { observeResourceReads } from "./lib/read-observation";
  import { loadRum, readRumConfig } from "./lib/rum";
  import { routeAt } from "./route-loaders";
  import "./styles.css";
@@ -13,11 +13,12 @@ diff --git a/packages/dispatch/web/src/planted-late-thread-read.ts b/packages/di
 new file mode 100644
 --- /dev/null
 +++ b/packages/dispatch/web/src/planted-late-thread-read.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,37 @@
 +// Planted fault (e2e/planted-faults/b6): 1 s after the page's fetches have all answered, as
-+// `useDwell`'s timer waits, the Threads page reads the thread of its first row, a prefetch on a
-+// page timer. The row of `issue-page-threads.e2e.ts` that loads `/threads` cold claims the load
-+// reads no row's thread; only a wait that runs the page's timers sees this read.
++// `useDwell`'s timer waits, the Threads tab reads the comment of its first reply row, a prefetch
++// on a page timer. The row of `issue-threads-tab.e2e.ts` whose first load of the Threads tab
++// starts nothing later claims the load reads no row's thread; only a wait that runs the page's
++// timers sees this read.
 +const realFetch = window.fetch.bind(window);
 +let inFlight = 0;
 +let idle: number | undefined;
@@ -26,7 +27,10 @@ new file mode 100644
 +  window.clearTimeout(idle);
 +  if (read || inFlight > 0) return;
 +  idle = window.setTimeout(() => {
-+    const row = document.querySelector("[data-thread-row]")?.getAttribute("data-thread-row");
++    const row = document
++      .querySelector("[data-issue-threads-list] [data-inbox-row^='reply:']")
++      ?.getAttribute("data-inbox-row")
++      ?.slice("reply:".length);
 +    if (read || inFlight > 0 || row == null) return;
 +    read = true;
 +    void realFetch(`/api/v1/comments/${encodeURIComponent(row)}`).catch(() => undefined);

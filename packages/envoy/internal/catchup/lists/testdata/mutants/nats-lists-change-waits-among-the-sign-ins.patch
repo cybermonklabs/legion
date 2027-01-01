@@ -1,0 +1,17 @@
+# nats-lists-change-waits-among-the-sign-ins: a change or an end that needs the last entry of its session waits for its group and its turn among the sign-ins.
+# package: ./internal/catchup/lists/
+# must fail: TestTheLastEntryIsAskedForByTheRule
+--- a/packages/envoy/internal/catchup/lists/groups.go
++++ b/packages/envoy/internal/catchup/lists/groups.go
+@@ -45,10 +45,7 @@
+ }
+ 
+ func (k *Keeper) logReadsOf(c *call) *logReads {
+-	if c.ask.Start {
+-		return k.signIns
+-	}
+-	return k.others
++	return k.signIns
+ }
+ 
+ // AwaitGroup waits for a sign-in until both ends of the group of seq, 1,000 numbers of the log, were read in the last

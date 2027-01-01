@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,30 @@ func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
 	require.Equal(t, uint64(7), got.Value.Seq)
 }
 
+// Any client can set the header of a deleted key on a message of a stream that holds no keys.
+func TestOnlyTheReadsOfAKeyDropTheBodyUnderADeletionsHeader(t *testing.T) {
+	t.Parallel()
+	const body = "a message with a text"
+	message, err := json.Marshal(map[string]any{"message": map[string]any{
+		"subject": "s.a", "seq": 7, "hdrs": []byte("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n"), "data": []byte(body),
+	}})
+	require.NoError(t, err)
+	reply := string(message)
+	api := bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{reply, reply, reply}}}
+	got, err := bus.ReadExactValue(t.Context(), api, "S", 7)
+	require.NoError(t, err)
+	require.True(t, got.Value.Marker)
+	require.Equal(t, body, string(got.Value.Data))
+	key, err := bus.LastValue(t.Context(), api, "S", "s.a", "test")
+	require.NoError(t, err)
+	require.True(t, key.Marker)
+	require.Nil(t, key.Data)
+	key, err = bus.NextValue(t.Context(), api, "S", "s.>", 1)
+	require.NoError(t, err)
+	require.True(t, key.Marker)
+	require.Nil(t, key.Data)
+}
+
 // NATS checks no more than the length of a header block, so a client can have a message stored whose header nobody can
 // decode.
 func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
@@ -86,21 +111,22 @@ func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
 
 			record, err := bus.LastValue(ctx, api, stream, row.subject, "test")
 			require.ErrorIs(t, err, bus.ErrBrokenHeader)
-			require.Zero(t, record)
+			require.Equal(t, got.Value, record)
 			record, err = bus.NextValue(ctx, api, stream, row.subject, stored.LastSeq)
 			require.ErrorIs(t, err, bus.ErrBrokenHeader)
-			require.Zero(t, record)
+			require.Equal(t, got.Value, record)
 		})
 	}
 }
 
 func TestStreamInfoMustComeFromTheLeader(t *testing.T) {
-	answers := &streamAnswers{t: t, replies: []string{`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"cluster":{"leader":"n2","replicas":[{"name":"n2"}]}}`}}
+	answers := &streamAnswers{t: t, replies: []string{bus.InfoOf("S", `"state":{"last_seq":9},"cluster":{"leader":"n2","replicas":[{"name":"n2"}]}`)}}
 	_, err := bus.ReadStreamInfo(t.Context(), bus.JetStreamAPI{Requests: answers}, "S")
-	require.Error(t, err)
+	require.ErrorIs(t, err, bus.ErrNotFromLeader)
 }
 
 func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
+	t.Parallel()
 	const other = `{"config":{"name":"S_OTHER","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
 	for name, read := range map[string]func(bus.JetStreamAPI) error{
 		"state": func(api bus.JetStreamAPI) error {
@@ -121,7 +147,7 @@ func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
 func TestANewestReadingCannotReturnAnotherSubject(t *testing.T) {
 	answers := &streamAnswers{t: t, replies: []string{`{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`}}
 	got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.a", "test")
-	require.Error(t, err)
+	require.ErrorIs(t, err, bus.ErrOtherAnswer)
 	require.Zero(t, got)
 }
 
@@ -140,6 +166,7 @@ func TestTheRawExactReadSendsOnlyTheNumber(t *testing.T) {
 			answers := &streamAnswers{t: t, replies: []string{row.reply}}
 			got, err := bus.ReadExactValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", 7)
 			require.ErrorIs(t, err, row.want)
+			require.Equal(t, row.returned != 0, errors.Is(err, bus.ErrOtherAnswer))
 			require.Equal(t, []string{`$JS.API.STREAM.MSG.GET.S {"seq":7}`}, answers.requests)
 			require.Equal(t, row.returned, got.ReturnedSequence)
 			if row.want != nil {

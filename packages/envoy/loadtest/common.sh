@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 
+PROJECT_KEY_PATTERN='[A-Z][A-Z0-9]{1,9}'
+ISSUE_KEY_PATTERN="$PROJECT_KEY_PATTERN-[1-9][0-9]*"
+
 die() {
   printf '%s: %s\n' "${0##*/}" "$*" >&2
   if [ -n "${LOADTEST_DIE_FILE:-}" ]; then
@@ -8,7 +11,7 @@ die() {
   exit 1
 }
 
-note() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
+note() { printf '%s: %s\n' "${0##*/}" "$*" >&2 || :; }
 
 abs_file() {
   [ -f "$2" ] || die "$1 names $2, which is not a file"
@@ -1088,12 +1091,15 @@ issue_list_scale_issues() {
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
   [ -r "${DISPATCH_TOKEN_FILE:-}" ] || die "DISPATCH_TOKEN_FILE does not name a readable file: set it to download the replay's parts, or pass --from-dir"
-  local token
+  local token artifact api=${DISPATCH_URL%/}/api/v2
   token=$(<"$DISPATCH_TOKEN_FILE")
   token=${token//[$'\r\n\t ']/}
   note "downloading dispatch://$2/artifact/$3 version $4"
+  artifact=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl -q -fsSL --retry 3 --max-time 900 -H @- "$api/issues/$2/artifacts?slug=$3" |
+    jq -er --arg slug "$3" '.items[] | select(.slug == $slug) | .id') || return 1
   printf 'Authorization: Bearer %s\n' "$token" |
-    curl -q -fsSL --retry 3 --max-time 900 -H @- -o "$1" "${DISPATCH_URL%/}/api/v1/issues/$2/artifacts/$3/versions/$4"
+    curl -q -fsSL --retry 3 --max-time 900 -H @- -o "$1" "$api/artifacts/$artifact/versions/$4"
 }
 
 replay_fetch_part() {

@@ -45,23 +45,25 @@
 set -Eeuo pipefail
 
 
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 
 
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
-. "$(dirname "$0")/lib/tmux-deployment.sh"
+. "$e2e_script_dir/lib/tmux-deployment.sh"
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 release=${MULTI_TASK_RELEASE_TREE:-$root}
+secrets=$(mktemp -d -p /dev/shm legion-e2emt.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt.$$.XXXXXXXX")
 evidence=${MULTI_TASK_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt-evidence.XXXXXXXX")}
 if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
-  rmdir "$work"
+  rmdir "$work" "$secrets"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/checks"
@@ -106,11 +108,11 @@ Its one repository is \`$repo\`, whose default branch is \`main\`.
 Work as your role says, with these facts of this deployment:
 
 - A person wrote each issue's spec and approved it as it stands.
-  An architect registers the gate on the issue's primary document unchanged, and writes no spec of its own.
+  An architect changes no issue's primary document and writes no spec of its own. Dispatch reads that approval itself, so there is nothing to register for it.
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   A root's architect registers its own issue's plan.
-  A child's work starts the moment it leaves backlog, on the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
+  A child becomes eligible for admission once it stands in todo with its own \`legion\` label, and then runs the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
   The architect that registers an issue's plan writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
   It adds, drops or changes no task or attribute.
   If Legion or Dispatch refuses the plan, the architect posts a comment on the issue whose plan was refused that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue; a parent's architect whose child's plan was refused goes on with its own issue's work.
@@ -539,11 +541,11 @@ person_issue() {
   local payload
   payload=$(jq -cn --arg project "$project" --arg title "$1" --arg spec "$2" --arg parent "${3:-}" \
     '{project:$project,title:$title,spec:$spec,force:true} + (if $parent == "" then {} else {parent:$parent} end)')
-  dispatch_human POST issues "$payload" | jq -er .key
+  dispatch_human POST /api/v2/issues "$payload" | jq -er .key
 }
 hand_to_legion() {
   set_status "$1" todo
-  dispatch_human PATCH "issues/$1" '{"labels":["legion"]}' >/dev/null
+  dispatch_human PATCH "/api/v2/issues/$1" '{"labels":["legion"]}' >/dev/null
 }
 
 proof_prerequisites
@@ -579,8 +581,8 @@ scenario m-done m-two-merges -- m_done
 scenario c1-done -- c1_done
 scenario p-quiet-while-child-open p-own-task-ends -- p_quiet_while_child_open
 begin start-second-child
-set_status "$issue_c2" todo
-note "the person moved C2 to todo"
+hand_to_legion "$issue_c2"
+note "the person moved C2 to todo and labeled it legion"
 pass
 scenario c2-done -- c2_done
 scenario p-done-once c1-done c2-done -- p_done_once

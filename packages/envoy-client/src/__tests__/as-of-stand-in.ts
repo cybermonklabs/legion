@@ -81,6 +81,7 @@ const ANSWERS_ROUTES = [
 
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
+  "/api/v2/references",
   "/api/v1/issues/{key}/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
@@ -642,7 +643,7 @@ function answerFor(
     case "GET /api/v1/issues":
       return issueListing(when);
     case "GET /api/v1/issues/{key}":
-      return params.key === ISSUE ? issueRead(when) : undefined;
+      return params["key"] === ISSUE ? issueRead(when) : undefined;
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       return { body: EVENTS.filter((event) => event.seq > after) };
@@ -650,9 +651,9 @@ function answerFor(
     case "GET /api/v1/issues/{key}/comments":
       return { body: [] };
     case "GET /api/v1/comments/{id}":
-      return params.id === COMMENT ? commentRead(when) : undefined;
+      return params["id"] === COMMENT ? commentRead(when) : undefined;
     case "GET /api/v1/asks/{id}":
-      return params.id === ASK ? askRead(when) : undefined;
+      return params["id"] === ASK ? askRead(when) : undefined;
     case "GET /api/v1/artifacts/{id}/text":
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v1/issues/{key}/results":
@@ -672,6 +673,10 @@ function answerFor(
           node: { kind: "issue", id: query.get("to") ?? query.get("from") ?? "" },
           edges: [],
         },
+      };
+    case "GET /api/v2/references":
+      return {
+        body: { node: { kind: "issue", id: query.get("to") ?? "" }, items: [], total: 0 },
       };
     case "GET /api/v1/issues/{key}/references":
       return { body: { members: [], truncated: false } };

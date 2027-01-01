@@ -223,22 +223,28 @@ func TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain(t *testin
 
 func TestARefusedEntryIsNamedOnceWhileItLasts(t *testing.T) {
 	t.Parallel()
-	logs := &logtest.Buffer{}
-	writer := &Writer{Logger: slog.New(slog.NewTextHandler(logs, nil))}
-	for _, synced := range []envoybus.PrivateProjectsSync{
-		{Compared: true, Refused: []string{"PRIV"}},
-		{Compared: true, Refused: []string{"PRIV", envoybustest.PrivateProjectsSyncedKey}},
-		{},
-		{Compared: true, Refused: []string{"PRIV", envoybustest.PrivateProjectsSyncedKey}},
-		{Compared: true},
-		{Compared: true, Refused: []string{"PRIV"}},
+	writer := &Writer{}
+	for i, pass := range []struct {
+		synced envoybus.PrivateProjectsSync
+		named  []string
+	}{
+		{envoybus.PrivateProjectsSync{Compared: true, Refused: []string{"PRIV"}}, []string{"PRIV"}},
+		{envoybus.PrivateProjectsSync{Compared: true, Refused: []string{"PRIV", envoybustest.PrivateProjectsSyncedKey}}, []string{envoybustest.PrivateProjectsSyncedKey}},
+		{envoybus.PrivateProjectsSync{}, nil},
+		{envoybus.PrivateProjectsSync{Compared: true, Refused: []string{"PRIV", envoybustest.PrivateProjectsSyncedKey}}, nil},
+		{envoybus.PrivateProjectsSync{Compared: true}, nil},
+		{envoybus.PrivateProjectsSync{Overtaken: true, Refused: []string{"PRIV"}}, []string{"PRIV"}},
+		{envoybus.PrivateProjectsSync{Compared: true, Refused: []string{"PRIV"}}, nil},
 	} {
-		writer.logKeys(synced)
+		logs := &logtest.Buffer{}
+		writer.Logger = slog.New(slog.NewTextHandler(logs, nil))
+		writer.logKeys(pass.synced)
+		lines := logs.Lines("refused a write")
+		require.Equal(t, len(pass.named), strings.Count(lines, "level=WARN"), "pass %d: %s", i, lines)
+		for _, key := range pass.named {
+			require.Contains(t, lines, "key="+key, "pass %d", i)
+		}
 	}
-	lines := logs.Lines("refused a write")
-	require.Equal(t, 2, strings.Count(lines, "key=PRIV"), lines)
-	require.Equal(t, 1, strings.Count(lines, "key="+envoybustest.PrivateProjectsSyncedKey), lines)
-	require.Equal(t, 3, strings.Count(lines, "level=WARN"), lines)
 }
 
 // TestTheBucketIsCalledWholeOnlyWhereItsMarkerStands: a write that the relay turns away gets the answer of a
@@ -349,9 +355,7 @@ func await(t *testing.T, writer *Writer, project string) <-chan wait {
 func awaitGoingOn(t *testing.T, what string, listed <-chan wait) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what, "the wait", listed, func() ([]string, bool) {
-		parked := slices.DeleteFunc(goroutinetest.Traces(), func(trace string) bool {
-			return !goroutinetest.ParkedAt(trace, "select", "privateprojects.(*Writer).AwaitListed(")
-		})
+		parked := goroutinetest.AllParkedAt("select", "privateprojects.(*Writer).AwaitListed(")
 		return parked, len(parked) > 0
 	})
 }
@@ -513,6 +517,56 @@ func TestAPrivateProjectWhoseKeySomebodyDeletedEndsNoWait(t *testing.T) {
 	require.Equal(t, []envoybus.UnexplainedProject{{Project: "PUB"}}, synced.Unexplained)
 	writer.listWait, writer.listenersRead = 200*time.Millisecond, time.Millisecond
 	require.Equal(t, notListed, testwait.Receive(t, "the wait for a project without its key", await(t, writer, "PUB")))
+}
+
+func TestAKeyThatAPassLostEndsNoWait(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	r.setVisibility(t, "PRIV", "private")
+	r.writer(time.Hour, nil).pass(t.Context())
+	require.Equal(t, r.newestRow(t, "PRIV"), r.value(t, "PRIV"))
+	unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, "PRIV"), -1)
+	r.server = unread.URL()
+	writer, held := r.withheldWriter(t, "PRIV")
+	type answer struct {
+		synced envoybus.PrivateProjectsSync
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		synced, err := writer.sync(t.Context())
+		answered <- answer{synced, err}
+	}()
+	testwait.Receive(t, "the write of the key as it stood", held.Held())
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("PRIV"))
+	held.Release()
+	got := testwait.Receive(t, "the comparison", answered)
+	require.NoError(t, got.err)
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true, Marked: true, Lost: []string{"PRIV"}}, got.synced)
+	writer.listWait, writer.listenersRead = 200*time.Millisecond, time.Millisecond
+	require.Equal(t, notListed, testwait.Receive(t, "the wait for a key that somebody deleted", await(t, writer, "PRIV")))
+}
+
+func TestARewriteWithoutAnAnswerHoldsUpNoWait(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	r.writer(time.Hour, nil).pass(t.Context())
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("PUB"))
+	require.NoError(t, switchTo(t.Context(), r.database, "PRIV", "public", "private"))
+	writer, held := r.withheldWriter(t, "PUB")
+	synced, err := writer.sync(t.Context())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	testwait.Receive(t, "the write of the deletion", held.Held())
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, RewritesFailed: true, Put: []string{"PRIV"}}, synced)
+	writer.listWait, writer.listenersRead = 200*time.Millisecond, time.Millisecond
+	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait for the key that the pass wrote", await(t, writer, "PRIV")))
 }
 
 func (r *rig) withheldWriter(t *testing.T, key string) (*Writer, *testnats.Withheld) {

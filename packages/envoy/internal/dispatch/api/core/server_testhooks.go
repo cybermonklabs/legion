@@ -20,7 +20,7 @@ import (
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
-// at its two paths (servedDeclarations) and starts the hooks' fan-out (startTestHooks); a server
+// at its two paths (ServedDeclarations) and starts the hooks' fan-out (startTestHooks); a server
 // built without it mounts none. dispatchd-test's main turns it on. The production build's
 // TestHooks is empty.
 type TestHooks struct {
@@ -58,6 +58,7 @@ type serverTestHooks struct {
 	SlowWrites       sync.Map                         `json:"-" dispatch:"private"`
 	SlowWritesArming sync.Mutex                       `json:"-" dispatch:"private"`
 	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
+	ConflictHook     *WriteConflictHook               `json:"-" dispatch:"private"`
 
 	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
 	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
@@ -65,6 +66,7 @@ type serverTestHooks struct {
 	AfterIssueLoad          func(ctx context.Context, key string) `json:"-" dispatch:"private"`
 	AfterControllerAdmitted func(ctx context.Context)             `json:"-" dispatch:"private"`
 	RepeatFoundInFlight     func()                                `json:"-" dispatch:"private"`
+	KeptSuccessWithheld     func(*http.Request)                   `json:"-" dispatch:"private"`
 	StatusChangeAfterStep   func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
 
 	LiveChecksAwaitingUpgrade atomic.Int64 `json:"-" dispatch:"private"`
@@ -91,20 +93,20 @@ func (h *serverTestHooks) RunBeforeCommentCommit(ctx context.Context, ledger *do
 	})
 }
 
-func (h *serverTestHooks) beforeMessageCommit(ctx context.Context, tx pgx.Tx, message model.Message, intentIDs []string) error {
+func (h *serverTestHooks) BeforeMessageCommit(ctx context.Context, tx pgx.Tx, message model.Message, intentIDs []string) error {
 	if message.Target == nil {
 		return nil
 	}
 	return h.RunBeforeDeliveryCommit(ctx, tx, DeliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: intentIDs})
 }
 
-func (h *serverTestHooks) afterDeliveryCommit(ctx context.Context, write DeliveryWrite) {
+func (h *serverTestHooks) AfterDeliveryCommitForAPI(ctx context.Context, write DeliveryWrite) {
 	if h.AfterDeliveryCommit != nil {
 		h.AfterDeliveryCommit(ctx, write)
 	}
 }
 
-func (h *serverTestHooks) afterIssueLoad(ctx context.Context, key string) {
+func (h *serverTestHooks) AfterIssueLoadForAPI(ctx context.Context, key string) {
 	if h.AfterIssueLoad != nil {
 		h.AfterIssueLoad(ctx, key)
 	}
@@ -119,6 +121,12 @@ func (h *serverTestHooks) RunAfterControllerAdmitted(ctx context.Context) {
 func (h *serverTestHooks) RunAfterRepeatFoundInFlight() {
 	if h.RepeatFoundInFlight != nil {
 		h.RepeatFoundInFlight()
+	}
+}
+
+func (h *serverTestHooks) RunAfterKeptSuccessWithheld(r *http.Request) {
+	if h.KeptSuccessWithheld != nil {
+		h.KeptSuccessWithheld(r)
 	}
 }
 

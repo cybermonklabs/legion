@@ -1,3 +1,4 @@
+import type { ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -13,10 +14,9 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
+import { LoadingLine } from "../../../components/LoadingLine";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
 import {
@@ -36,7 +36,7 @@ import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
+import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
@@ -66,6 +66,7 @@ export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> 
 export type PlanReads =
   | { readonly state: "waiting" }
   | { readonly state: "answered" }
+  | { readonly state: "runs-again" }
   | {
       readonly state: "failed";
       readonly failed: readonly PlanFailedRead[];
@@ -143,14 +144,15 @@ export function PlanFilterBody({
       })
     );
   }, [artifacts, documentIds, issue, plan, planId, stepsRead, written]);
-  // How many ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
-  // reader's zone, which the chart is drawn in (`PlanChart`).
-  const [axisTicks, setAxisTicks] = useState<number | undefined>(undefined);
+  // The reader's zone, which the chart is drawn in (`PlanChart`).
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
   // drawn are those holding one of them, and none until the reads have answered, or until only
-  // the steps read stands failed (`slots/view-plan.tsx`).
-  const drawsRows = reads.state === "answered" || (reads.state === "failed" && reads.held);
+  // the steps read stands failed or is read again (`slots/view-plan.tsx`).
+  const drawsRows =
+    reads.state === "answered" ||
+    reads.state === "runs-again" ||
+    (reads.state === "failed" && reads.held);
   const inView = useMemo(() => {
     const held = new Map<string, TreeNode>();
     if (!drawsRows) return held;
@@ -221,7 +223,7 @@ export function PlanFilterBody({
     })),
     ...namesLine,
   ];
-  const saysEmpty = empty && drawsRows && emptyLine !== undefined;
+  const saysEmpty = empty && drawsRows && reads.state !== "runs-again" && emptyLine !== undefined;
   const emptyLineId = useId();
   const leaves = useContext(FailedLineLeaves);
   const treeBox = useCallback(
@@ -270,7 +272,11 @@ export function PlanFilterBody({
   };
 
   const drawnBody = (
-    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
+    <div
+      aria-busy={reads.state === "runs-again" || undefined}
+      className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0"
+      data-plan-body=""
+    >
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
@@ -316,7 +322,11 @@ export function PlanFilterBody({
       {empty ? (
         <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
           <div
-            aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
+            aria-busy={
+              reads.state === "waiting" ||
+              reads.state === "runs-again" ||
+              (reads.state === "failed" && reads.out)
+            }
             aria-describedby={saysEmpty ? emptyLineId : undefined}
             aria-label={CONTROL_LABELS.tree}
             className="flex min-w-0 flex-col"
@@ -345,14 +355,12 @@ export function PlanFilterBody({
       ) : (
         <PlanChart
           {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
-          axisTicks={axisTicks}
           draws={draws}
           due={due}
           entries={entries}
           heading={PLAN_WORDS.steps}
           holdsEscape={tree.holdsEscape}
           land={landing ? revealed : undefined}
-          onAxisTicks={setAxisTicks}
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
@@ -389,6 +397,11 @@ export function PlanFilterBody({
           }}
         </PlanChart>
       )}
+      {reads.state === "runs-again" ? (
+        <LoadingLine className="mt-2 text-sm" {...pageChrome}>
+          {ANSWER_LINES.steps_loading}
+        </LoadingLine>
+      ) : null}
       {children?.(steps)}
     </div>
   );
@@ -397,10 +410,10 @@ export function PlanFilterBody({
 
 /**
  * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
- * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
- * chart says and where it draws no axis column. The body draws it only where it draws the chart,
- * so the minute's timer and its render reach the chart alone, and not the body under Steps,
- * while its reads are out, or on an empty view.
+ * the reader's zone, with at most 12 ticks, which the chart lays again for the width of its axis
+ * column. The body draws it only where it draws the chart, so the minute's timer and its render
+ * reach the chart alone, and not the body under Steps, while its reads are out, or on an empty
+ * view.
  *
  * An address that names a task puts the focus on its row, a cycle's included, and holds the row
  * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
@@ -410,15 +423,12 @@ export function PlanFilterBody({
  */
 function PlanChart({
   addressActs,
-  axisTicks,
   due,
   entries,
   onLanded,
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
-  /** How many ticks the chart's axis column allows, where the chart has said. */
-  readonly axisTicks: number | undefined;
   /** The issue's due date, `YYYY-MM-DD`, where it has one. */
   readonly due: string | undefined;
   /** The chart's rows in their order (`planOrder`). */
@@ -428,8 +438,8 @@ function PlanChart({
   const now = useMinute();
   const { timeZone } = chart;
   const layout = useMemo(
-    () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
-    [axisTicks, due, entries, now, timeZone]
+    () => planChart(entries, { due, now, ticks: 12, timeZone }),
+    [due, entries, now, timeZone]
   );
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
