@@ -348,24 +348,41 @@ const NoNativeAskInput = z.object({
   cwd: z.string().optional(),
 })
 
-async function noNativeAsk(raw: unknown): Promise<void> {
-  const input = NoNativeAskInput.parse(raw)
-  if (input.tool_name !== "AskUserQuestion") return
+const NATIVE_ASK_TOOLS: Readonly<Record<typeof HOST, readonly string[]>> = {
+  claude: ["AskUserQuestion"],
+  codex: ["request_user_input", "request_user_input_async", "send_message_to_user_async"],
+}
+
+async function nativeAskDispatch({
+  session_id,
+  cwd = process.cwd(),
+}: z.infer<typeof NoNativeAskInput>) {
+  if (HOST === "codex") {
+    return await sessionDispatchSettings(sessionConfigFile(HOST, process.env), process.env, {
+      cwd,
+      session: podSession ?? session_id,
+    })
+  }
   const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }
   const file = handedConfigFile(shell) ?? sessionConfigFile(HOST, shell)
-  const { dispatch } = await sessionDispatchSettings(file, shell, {
-    cwd: input.cwd ?? process.cwd(),
-    session: input.session_id,
-    tokenFiles: true,
-  })
+  return await sessionDispatchSettings(file, shell, { cwd, session: session_id, tokenFiles: true })
+}
+
+async function noNativeAsk(raw: unknown): Promise<void> {
+  const input = NoNativeAskInput.parse(raw)
+  if (!NATIVE_ASK_TOOLS[HOST].includes(input.tool_name)) return
+  const { dispatch } = await nativeAskDispatch(input)
   if (!dispatch.enabled) return
+  const instead =
+    input.tool_name === "send_message_to_user_async"
+      ? "ask the person with `dispatch ask` instead, and give an update with `dispatch comment`. If Dispatch says it is off, write to the person in your reply."
+      : "ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply."
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason:
-          "AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply.",
+        permissionDecisionReason: `${input.tool_name} is off because Dispatch is on in this directory: ${instead}`,
       },
     }),
   )
@@ -702,7 +719,7 @@ if (mode === "answers-refresh") {
     mode !== "stop-open-asks"
   ) {
     throw new Error(
-      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before an AskUserQuestion call, and stop-open-asks at a turn's end`,
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before a call of the runtime's own question tools, and stop-open-asks at a turn's end`,
     )
   }
   const text = await Bun.stdin.text()

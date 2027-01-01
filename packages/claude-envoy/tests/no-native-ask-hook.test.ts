@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import hooks from "../hooks/hooks.json" with { type: "json" }
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -45,10 +46,11 @@ async function run(
 async function runHook(
   env: Record<string, string>,
   input: Record<string, unknown> | string = askCall,
+  hostArguments: readonly string[] = [],
 ): Promise<Ran> {
   const home = makeDirectory()
   return await run(
-    [process.execPath, hookEntry, "no-native-ask"],
+    [process.execPath, hookEntry, "no-native-ask", ...hostArguments],
     { HOME: home, ...env },
     home,
     typeof input === "string" ? input : JSON.stringify({ cwd: home, ...input }),
@@ -245,4 +247,44 @@ test("hooks.json runs the hook before AskUserQuestion alone, and nothing else be
   expect(hooks.hooks).toHaveProperty("PreToolUse", [
     expect.objectContaining({ matcher: "AskUserQuestion" }),
   ])
+})
+
+const CODEX_TOOLS = [
+  ["request_user_input", "ask the person in your reply."],
+  ["request_user_input_async", "ask the person in your reply."],
+  ["send_message_to_user_async", "give an update with `dispatch comment`."],
+] as const
+
+test.each(CODEX_TOOLS)(
+  "Codex's %s is denied while Dispatch is on, and left to Codex while it is off",
+  async (tool_name, advice) => {
+    const call = { session_id: "s-1", hook_event_name: "PreToolUse", tool_name, tool_input: {} }
+    const [on, off, inClaudeCode] = await Promise.all([
+      runHook(withDispatch, call, ["--host", "codex"]),
+      runHook({}, call, ["--host", "codex"]),
+      runHook(withDispatch, call),
+    ])
+
+    expect(on.exitCode).toBe(0)
+    const { hookSpecificOutput } = JSON.parse(on.stdout)
+    expect(hookSpecificOutput).toMatchObject({
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+    })
+    const reason: string = hookSpecificOutput.permissionDecisionReason
+    expect(reason).toStartWith(`${tool_name} is off because Dispatch is on in this directory`)
+    expect(reason).toContain("ask the person with `dispatch ask` instead")
+    expect(reason).toContain(advice)
+    expect(off).toMatchObject({ exitCode: 0, stdout: "" })
+    expect(inClaudeCode).toMatchObject({ exitCode: 0, stdout: "" })
+  },
+)
+
+test("Codex runs the hook before its own question tools alone", () => {
+  const [entry, ...others] = codexHooks.hooks.PreToolUse
+  expect(others).toEqual([])
+  const matcher = new RegExp(entry?.matcher ?? "")
+  for (const [name] of CODEX_TOOLS) expect(matcher.test(name)).toBe(true)
+  for (const name of ["Bash", "apply_patch", "mcp__envoy__dispatch", "request_user_input_later"])
+    expect(matcher.test(name)).toBe(false)
 })
