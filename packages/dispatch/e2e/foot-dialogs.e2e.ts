@@ -235,6 +235,7 @@ const OVER_PENDING: readonly {
   readonly name: string;
   readonly open: (page: Page, path: string) => Promise<OpenDialog>;
   readonly seed: (refusedMoves: number) => DialogSeed;
+  readonly touch?: true;
 }[] = [
   { from: PHONE, name: "decline", open: openRefusedDecline, seed: declineDialogSeed },
   {
@@ -243,17 +244,28 @@ const OVER_PENDING: readonly {
     open: openRequestChanges,
     seed: requestChangesDialogSeed,
   },
+  {
+    from: DESKTOP,
+    name: "Request changes",
+    open: openRequestChanges,
+    seed: requestChangesDialogSeed,
+    touch: true,
+  },
   { from: DESKTOP, name: "Reviews", open: openReviews, seed: reviewsDialogSeed },
 ];
 
-for (const { from, name, open, seed } of OVER_PENDING) {
+for (const { from, name, open, seed, touch } of OVER_PENDING) {
   for (const refusedMoves of [1, 3]) {
-    test(`Pending changes with ${refusedMoves} refused writes, alone and under the update banner, leaves the open ${name} dialog in reach on a phone held sideways @foot`, async ({
+    test(`Pending changes with ${refusedMoves} refused writes, alone and under the update banner, leaves the open ${name} dialog in reach on a phone held sideways${touch ? ", by touch" : ""} @foot`, async ({
       blockState,
       browser,
     }) => {
       const { moves, path } = await blockState(seed(refusedMoves));
-      const context = await asUser(browser, "alice");
+      const context = await asUser(
+        browser,
+        "alice",
+        touch ? { hasTouch: true, isMobile: true } : {}
+      );
       try {
         const page = await context.newPage();
         await openWithRefusedMoves(page, moves, path);
