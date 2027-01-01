@@ -947,7 +947,7 @@ for (const { asks, block, reads, what } of [
       primary: true,
       project: "CORE",
       slug: "spec",
-      versions: [],
+      version_count: 0,
     } as unknown as ArtifactV2);
     const text = { markdown: "", token: "", unsettled: true, version: null };
     const documentReads = [

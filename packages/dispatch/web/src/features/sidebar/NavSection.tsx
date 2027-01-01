@@ -1,12 +1,14 @@
-import { Button, CONTROL_GAP, Collapsible } from "@legion/design/ui";
+import { Button, Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import type { PageRead } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
 import { useReadButton } from "../../hooks/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../../hooks/userPreference";
+import { NAV_ROWS } from "./nav-look";
 
-const asStored = (text: string | null) => text;
+const asStored = (text: string | null) => text ?? "";
+const toStore = (text: string) => text;
 
 export function NavSection({
   children,
@@ -27,8 +29,8 @@ export function NavSection({
   region?: RefObject<HTMLElement | null>;
   next?: RefObject<HTMLElement | null>;
 }) {
-  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, asStored, String);
-  const [unstored, setUnstored] = useState<{ closed: boolean; over: string | null }>();
+  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, asStored, toStore);
+  const [unstored, setUnstored] = useState<{ closed: boolean; over: string }>();
   if (unstored !== undefined && (empty || unstored.over !== stored)) setUnstored(undefined);
   const closed = unstored?.closed ?? stored === "true";
   const local = useRef<HTMLElement>(null);
@@ -58,7 +60,7 @@ export function NavSection({
   const notice =
     read.error === undefined ? null : (
       <div id={read.replaced ? controls : undefined}>
-        <p className="text-sm text-danger" role="alert">
+        <p className="px-2 text-sm text-danger" role="alert">
           {read.replaced ? "Could not load" : "Could not refresh"} {words}.
         </p>
         <Button
@@ -84,10 +86,10 @@ export function NavSection({
         variant="navigation"
         triggerLabel={`${closed ? "Show" : "Hide"} ${label.toLowerCase()}`}
       >
-        <div className={`flex min-w-0 flex-col ${CONTROL_GAP}`}>
+        <div className={NAV_ROWS}>
           {notice}
           {read.replaced ? null : read.kind === "loading" ? (
-            <p className="text-sm text-text-muted" id={controls}>
+            <p className="px-2 text-sm text-text-muted" id={controls}>
               Loading {words}…
             </p>
           ) : (

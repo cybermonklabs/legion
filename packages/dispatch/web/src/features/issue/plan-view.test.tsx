@@ -591,7 +591,7 @@ for (const { name, queryKey, fail, answer } of [
       readBlocks = async () => new Response(null, REFUSED);
     },
     answer: () => {
-      readBlocks = async () => Response.json(blocks);
+      readBlocks = async () => Response.json({ blocks });
     },
   },
   {

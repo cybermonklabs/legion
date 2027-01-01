@@ -6096,7 +6096,7 @@ test("the button of a gap is held while the gap's read is out, sends one read fo
   expect(transcriptFocus()).toBe("the transcript");
 });
 
-test("a conversation that Dispatch refuses while earlier turns load ends the busy words, and hands the focus to the control before them", async () => {
+test("a conversation that Dispatch refuses while earlier turns load ends the busy words, and leaves the focus on their button, which waits", async () => {
   const read = threadWithEarlierTurns();
   const page = Promise.withResolvers<never>();
   read.mockImplementation((_session, _before, signal) => {
@@ -6117,8 +6117,10 @@ test("a conversation that Dispatch refuses while earlier turns load ends the bus
   await afterFrameAndTasks();
   expect(screen.getByTestId("agent-stream-unavailable")).toBeInTheDocument();
   expect(screen.queryByText("Loading earlier turns…")).toBeNull();
-  expect(screen.getByRole("button", { name: "Load earlier turns" })).toBeDisabled();
-  expect(document.activeElement).toHaveAccessibleName("Pin Planner");
+  const waiting = screen.getByRole("button", { name: "Load earlier turns" });
+  expect(waiting).toHaveAttribute("aria-disabled", "true");
+  expect(waiting).toHaveAttribute("tabindex", "-1");
+  expect(waiting).toHaveFocus();
 });
 
 test("Load earlier turns is held, not disabled, while a gap reads by itself, and sends once that read is over", async () => {

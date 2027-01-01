@@ -1188,7 +1188,7 @@ test.each([
     const landing = heldLanding(() => whole.holdRereads("page"));
     const writes = [
       spyOn(api, "renameArtifact").mockImplementation((_id, { name }) =>
-        landing.answer({ ...notes, name })
+        landing.answer(documentRow({ ...notes, name }))
       ),
       spyOn(api, "deleteArtifact").mockImplementation(() => landing.answer(undefined)),
     ];
