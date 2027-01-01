@@ -242,6 +242,10 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				}
 			}
 			architect := r.registerArchitect(root)
+			// Control: open the gate before the hold window, so the check must see the leaf or the middle start.
+			if status, failure := r.registerGate(t, architect, registerBody("reopened-middle-spec", 1, "", 0)); status != http.StatusOK {
+				t.Fatalf("register the approved spec of %s early: HTTP %d %s", root, status, failure)
+			}
 			// With the gate open, the leaf takes its slot, writes its plan and starts, and the middle issue starts, within
 			// the first passes after the root's re-admission; the shut gate must hold both through this window.
 			startedEarly := func() bool {
