@@ -312,3 +312,78 @@ func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.
 		})
 	}
 }
+
+// TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen passes a producer's work on the
+// settlement pull request at TaskWorkflowHead, with no merger of it launched. The parent's architect
+// cancels the issue, and the required check "CI / Startup" fails at that head while the issue is
+// closed. A closed issue starts no fix. A person reopens the issue with no new check result, and
+// the failure then starts the work's one fix:
+//   - the producer's team holds its task across the close and the reopen: the fix starts at once;
+//   - the daemon released the producer's task before the close: its kept result's fix waits for the
+//     next take (requireReadyForOneFix);
+//   - the daemon closes the producer's task while the issue is closed and opens it after the reopen:
+//     the open starts the fix, which waits for the next take.
+//
+// The control fails the check while the issue is open: the fix starts at once.
+func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{
+		"the team holds the task",
+		"the task was released before the close",
+		"the task closes while the issue is closed and opens after the reopen",
+		"control: the issue is open",
+	} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			m := reviewedWorkAt(t, apitest.TaskWorkflowHead, "")
+			_, cancel, reopen := cancelThroughParent(t, m.TaskWorkflowRig, "in_progress")
+			settled := func() {
+				t.Helper()
+				apitest.SeedExec(t, m.Database, "the check-state settler has read the new parent's Verification", `
+					update check_state_serials set parent_verification_owed = null where issue_key = $1`, m.Issue.Key)
+			}
+			settled()
+			if row == "control: the issue is open" {
+				m.publish("no", "fail", "failure")
+				m.requireFailedCheck(t)
+				m.requireOneFixStarted(t)
+				return
+			}
+			if row == "the task was released before the close" {
+				m.openTask(t, m.closeTask(t, m.work))
+			}
+			cancel()
+			var closed workflowstore.TaskRelease
+			if row == "the task closes while the issue is closed and opens after the reopen" {
+				closed = m.closeTask(t, m.work)
+			}
+			settled()
+			m.publish("no", "fail", "failure")
+			m.requireFailedCheck(t)
+			m.requireNoFix(t, "while the issue is closed")
+			reopen()
+			switch row {
+			case "the team holds the task":
+				m.requireOneFixStarted(t)
+			case "the task was released before the close":
+				m.requireReadyForOneFix(t)
+			default:
+				m.requireNoFix(t, "while the producer's task is closed")
+				m.openTask(t, closed)
+				m.requireReadyForOneFix(t)
+			}
+		})
+	}
+}
+
+func (m boundMergerFixture) requireFailedCheck(t *testing.T) {
+	t.Helper()
+	if w := m.Workflow(t); !slices.ContainsFunc(w.Checks, func(set workflowstore.TaskCheckSet) bool {
+		return set.Current && set.Repository == apitest.SettlementRepo && set.Head == apitest.TaskWorkflowHead &&
+			slices.ContainsFunc(set.Checks, func(check workflowstore.TaskCheck) bool {
+				return check.ID == "startup" && check.State == "no" && check.Reason == "fail" && check.Cursor > 0
+			})
+	}) {
+		t.Fatalf("UNKNOWN: the required failure is not recorded at the producer's head: %+v", w.Checks)
+	}
+}
