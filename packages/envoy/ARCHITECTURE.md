@@ -2528,8 +2528,6 @@ The four share one module, which pins their dependency versions, and one image; 
   So a caller whom every judge lets through can still be refused when it makes the write.
   The judges run in the read's own read-only transaction and write nothing; a rule that only a write's handler asks is not in their answer.
   `JudgeCallerRule` judges the kinds of caller rule that such a write declares, and fails for any other kind until it judges that kind too.
-  The functions that `DeclareCapabilityJudge` takes are copies of the rules of each write's handler, and nothing calls them.
-  A change of a handler's rule leaves its copy as it is, unless the copy stops the build.
 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
@@ -5153,6 +5151,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So two of them at the same moment never wait for each other in a circle.
   One path goes the other way: a read trade of a sign-in locks its login and then the key that its token is bound to.
   That makes no circle, because this key is never the login's own: the exchange refuses a `DPoP-Holder` proof by the key that proves the sign-in.
+
+- The sign-ins at the hub that wait at the same moment write their paths and lists in one transaction (`logindb.Writes`), so a wave after a restart of the hub waits for the disk once for each batch, not once or twice for each session.
+  They wait as the reads below do (`logindb.Together`), for one batch at a time.
+  None is answered before that commit, and none waits for others to come: one that finds no batch under way goes out at once.
+  A batch that fails says nothing about the sign-ins in it, so each of them then writes alone.
+  A batch locks its rows in the order of table and session, and the clean-ups skip locked rows.
+  A new statement that locks several of these rows in one transaction has to do one of the two, or it can end in a deadlock with a batch.
+
+- A sign-in asks for its path and its list only in one of the 64 places for decisions, and for 200 ms a question (`logindb.Ask`).
+  Its write waits for the shared commit outside of them (`logindb.Wait`), as one of at most 1,024, so a disk that stands still holds up neither a service nor a session that writes nothing.
+  That wait may take what is left of the decision's 1.5 s, less the 200 ms of a list that is still to come and 100 ms for the answer, and never less than a question may.
+  Past the bound a write waits in its place, and for no longer than a question.
+  A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
