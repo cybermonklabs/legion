@@ -3,7 +3,7 @@ import {
   inboxApprovalCardDrawn,
   type ReviewRoute,
   wideLayout,
-} from "../../e2e/review-kit";
+} from "../../../../e2e/review-kit";
 
 export const contributions: readonly ReviewRoute[] = [
   {

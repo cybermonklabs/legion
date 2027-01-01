@@ -1,10 +1,8 @@
-import type { RoutePath } from "./route-data";
+export const INBOX_PATH = "/";
+export const CREDENTIALS_PATH = "/credentials/*";
+export const MACHINE_LOGIN_PATH = "/credentials/machine";
+export const ISSUE_PATH = "/issues/:key/*";
+export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
+export const AGENT_WORKSPACE_PATH = "/agents/workspace";
 
-export const INBOX_PATH = "/" satisfies RoutePath;
-export const CREDENTIALS_PATH = "/credentials/*" satisfies RoutePath;
-export const MACHINE_LOGIN_PATH = "/credentials/machine" satisfies RoutePath;
-export const ISSUE_PATH = "/issues/:key/*" satisfies RoutePath;
-export const AGENT_LIVE_PATH = "/agents/:sessionId/live" satisfies RoutePath;
-export const AGENT_WORKSPACE_PATH = "/agents/workspace" satisfies RoutePath;
-
-export const PERSON_PATH = "/people/:login" satisfies RoutePath;
+export const PERSON_PATH = "/people/:login";

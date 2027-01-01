@@ -1,3 +1,5 @@
+import type * as appRoutePaths from "./lib/app-route-paths";
+
 export interface RouteEntry {
   readonly id: string;
   readonly paths: readonly string[];
@@ -190,6 +192,12 @@ export type RouteId = (typeof ROUTES)[number]["id"];
 
 /** Each path of ROUTES. */
 export type RoutePath = (typeof ROUTES)[number]["paths"][number];
+
+// Each path constant of lib/app-route-paths.ts is a path of ROUTES, so a renamed route path fails the
+// typecheck here, and the error names the constant. The check is here, not on each constant, because
+// no file below web/src imports this one (rule app-shell-on-top).
+type PathsOfRoutes<Constants extends Readonly<Record<string, RoutePath>>> = Constants;
+export type AppRoutePaths = PathsOfRoutes<typeof appRoutePaths>;
 
 /** The page a path of the route draws: its component, or for a redirect the component of the route it sends its reader to. */
 export function routePage(route: RouteEntry): string {
