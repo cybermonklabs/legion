@@ -195,4 +195,5 @@ test_parts(
         "write_matrix_test",
         "write_rows_test",
     ],
+    part_tools = {"on_request_test": ["jj"]},
 )
