@@ -142,6 +142,7 @@ func TestSessionCacheAuditRejectsInconsistentAndOversizeEntries(t *testing.T) {
 			if err := json.Unmarshal(readCredentialFixture(t, path), &entry); err != nil {
 				t.Fatal("decode seeded cache entry")
 			}
+			padding := 0
 			switch name {
 			case "bound key":
 				var err error
@@ -154,9 +155,13 @@ func TestSessionCacheAuditRejectsInconsistentAndOversizeEntries(t *testing.T) {
 			case "scope":
 				entry.Token.Scope = "write"
 			case "over limit":
-				entry.Token.Path = strings.Repeat("x", 2<<20)
+				padding = 2 << 20
 			}
-			writeCacheAuditEntry(t, path, entry)
+			data, err := json.Marshal(entry)
+			if err != nil {
+				t.Fatal("encode changed cache entry")
+			}
+			writeTradeFixture(t, path, append(data, strings.Repeat(" ", padding)...))
 			if latest := cacheAuditRequest(t, cfg); latest == original || len(trades) != 2 {
 				t.Errorf("cache made %d trades after replacing the cached %s, want two and a fresh token", len(trades), name)
 			}
