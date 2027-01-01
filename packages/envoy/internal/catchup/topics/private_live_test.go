@@ -3,8 +3,8 @@
 package topics
 
 import (
-	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,221 +25,140 @@ import (
 const (
 	privateStream   = "KV_" + bus.PrivateProjectsBucket
 	privateSubjects = "$KV." + bus.PrivateProjectsBucket + "."
+	syncedSubject   = privateSubjects + bus.PrivateProjectsSyncedKey
 )
 
 type hub struct {
+	t       *testing.T
 	cluster *testnats.Cluster
 	admin   *nats.Conn
-	places  *stores.Places
 }
 
 func startHub(t *testing.T) hub {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	admin := testnats.Connect(t, cluster.URL())
-	t.Cleanup(admin.Close)
-	return hub{cluster: cluster, admin: admin, places: stores.NewPlaces()}
-}
-
-func (h hub) createPrivateProjects(t *testing.T) {
-	t.Helper()
-	h.cluster.CreateStream(t, nats.StreamConfig{
+	h := hub{t: t, cluster: cluster, admin: testnats.Connect(t, cluster.URL())}
+	t.Cleanup(h.admin.Close)
+	cluster.CreateStream(t, nats.StreamConfig{
 		Name: privateStream, Subjects: []string{privateSubjects + ">"}, Storage: nats.FileStorage,
 		Replicas: 3, MaxMsgsPerSubject: 1,
 		Metadata: map[string]string{bus.StreamIDMetadataKey: "private-a"},
 	})
-	h.cluster.AwaitBucket(t, bus.PrivateProjectsBucket)
+	cluster.AwaitBucket(t, bus.PrivateProjectsBucket)
+	return h
 }
 
-func (h hub) hide(t *testing.T, project string) {
-	t.Helper()
-	_, err := kvpublish.Put(testnats.Context(t), h.admin, privateSubjects+project, []byte("123 committed"))
-	require.NoError(t, err)
+func (h hub) hide(project string) {
+	h.t.Helper()
+	_, err := kvpublish.Put(testnats.Context(h.t), h.admin, privateSubjects+project, []byte("123 committed"))
+	require.NoError(h.t, err)
 }
 
-func (h hub) finishList(t *testing.T) {
-	t.Helper()
-	_, err := kvpublish.Update(testnats.Context(t), h.admin, privateSubjects+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
-	require.NoError(t, err)
+func (h hub) finishList() {
+	h.t.Helper()
+	_, err := kvpublish.Update(testnats.Context(h.t), h.admin, syncedSubject, []byte("2026-12-30T00:00:00Z"),
+		testnats.LastSequence(h.t, h.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey))
+	require.NoError(h.t, err)
 }
 
-func (h hub) connect(t *testing.T, url string) (stores.Conns, *stores.Store) {
-	t.Helper()
-	dial := func(url string) *nats.Conn {
-		conn, err := testnats.AwaitConnectSeed(t, url, "", nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond),
+func (h hub) connect() stores.Conns {
+	h.t.Helper()
+	dial := func() *nats.Conn {
+		conn := testnats.Connect(h.t, h.cluster.URL(), nats.ReconnectWait(10*time.Millisecond),
 			func(options *nats.Options) error { options.AllowReconnect = true; return nil })
-		require.NoError(t, err)
-		t.Cleanup(conn.Close)
+		h.t.Cleanup(conn.Close)
 		return conn
 	}
-	conns := stores.Conns{Log: dial(url), Native: dial(h.cluster.URL())}
-	store, err := stores.New(conns, h.places, stores.SignIn, new(bus.LeaderAsks))
-	require.NoError(t, err)
-	return conns, store
+	return stores.Conns{Log: dial(), Native: dial()}
 }
 
-func awaitReconnect(t *testing.T, conn *nats.Conn) {
-	t.Helper()
-	testwait.Until(t, "the storage connection to stand again", func() (uint64, bool) {
-		reconnects := conn.Stats().Reconnects
-		return reconnects, reconnects > 0 && conn.IsConnected()
+func (h hub) awaits(private *Private, conns stores.Conns, clock *clocktest.Fake, want visible.PrivateList, what string) {
+	h.t.Helper()
+	ctx := testnats.Context(h.t)
+	for range 3 {
+		clock.AwaitArmedAt(h.t, "the next question", clock.Now().Add(time.Second))
+		clock.Advance(time.Second)
+	}
+	testwait.Until(h.t, what, func() (visible.PrivateList, bool) {
+		got := private.List(ctx, conns)
+		return got, got.State == want.State && slices.Equal(got.Projects, want.Projects)
 	})
 }
 
-func TestAReadingCountsForAMinuteAndForItsConnection(t *testing.T) {
+func newClock() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC))
+}
+
+func TestEachConnectionGoesByItsOwnReading(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	h.createPrivateProjects(t)
-	h.hide(t, "AA")
-	h.finishList(t)
-	relay := testnats.StartUnansweredRelayOn(t, h.cluster.URLs()[0], "unused")
-	conn, store := h.connect(t, relay.URL())
-	now := clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC))
-	private := NewPrivate(now, slog.New(slog.DiscardHandler))
-	list := func(conn stores.Conns, store *stores.Store) visible.PrivateList {
-		return private.List(testnats.Context(t), conn, store)
+	h.hide("AA")
+	h.finishList()
+	private, clock := NewPrivate(slog.New(slog.DiscardHandler)), newClock()
+	first, second := h.connect(), h.connect()
+	list := func(conns stores.Conns) visible.PrivateList { return private.List(testnats.Context(t), conns) }
+	t.Cleanup(private.Follow(first, clock))
+	require.Equal(t, whole("AA"), list(first))
+	require.Equal(t, visible.PrivateList{}, list(second), "nobody follows it")
+
+	h.hide("BB")
+	stop := private.Follow(second, clock)
+	require.Equal(t, whole("AA", "BB"), list(second))
+	require.Equal(t, whole("AA"), list(first), "no second has passed here")
+	require.NoError(t, first.Native.ForceReconnect())
+	testwait.Until(t, "the connection to the mail to stand again", func() (uint64, bool) {
+		reconnects := first.Native.Stats().Reconnects
+		return reconnects, reconnects > 0 && first.Native.IsConnected()
+	})
+	require.Equal(t, whole("AA"), list(first), "the list does not stand there")
+	stop()
+	require.Equal(t, visible.PrivateList{}, list(second), "nobody follows it any more")
+	require.Equal(t, whole("AA"), list(first))
+}
+
+func TestAMessageWrittenThreeSecondsAfterTheKeyIsJudgedByIt(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.finishList()
+	conns, clock := h.connect(), newClock()
+	private := NewPrivate(slog.New(slog.DiscardHandler))
+	t.Cleanup(private.Follow(conns, clock))
+	verdict := func() string {
+		return outcome(judged(t, every, private.List(testnats.Context(t), conns), "notifications.dispatch.issue.SECRET.>"))
 	}
-	require.Equal(t, whole("AA"), list(conn, store))
-
-	h.hide(t, "BB")
-	now.Advance(PrivateFor)
-	require.Equal(t, whole("AA"), list(conn, store), "a reading that is one minute old")
-	now.Advance(time.Nanosecond)
-	require.Equal(t, whole("AA", "BB"), list(conn, store), "a reading that is older than a minute")
-
-	h.hide(t, "CC")
-	next, nextStore := h.connect(t, h.cluster.URLs()[1])
-	require.Equal(t, whole("AA", "BB", "CC"), list(next, nextStore), "the first reading of another connection")
-
-	require.Equal(t, whole("AA", "BB", "CC"), list(conn, store))
-	h.hide(t, "DD")
-	require.Equal(t, whole("AA", "BB", "CC"), list(conn, store), "a reading of this moment")
-	require.NoError(t, conn.Native.ForceReconnect())
-	awaitReconnect(t, conn.Native)
-	require.Equal(t, whole("AA", "BB", "CC"), list(conn, store), "a reading that the other connection's loss does not touch")
-	relay.Drop()
-	awaitReconnect(t, conn.Log)
-	require.Equal(t, whole("AA", "BB", "CC", "DD"), list(conn, store), "the first reading after a reconnect")
+	require.Equal(t, "followed", verdict(), "a message from before the key")
+	h.hide("SECRET")
+	h.awaits(private, conns, clock, whole("SECRET"), "the key to show three seconds later")
+	require.Equal(t, "private_project", verdict(), "the next message of the same read")
 }
 
-func TestAListThatCouldNotBeReadIsReadAgainAtTheNextCall(t *testing.T) {
+func TestAKeyWrittenByHandIsLogged(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	conn, store := h.connect(t, h.cluster.URL())
-	private := NewPrivate(clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
-	require.Equal(t, unread, private.List(testnats.Context(t), conn, store))
-	h.createPrivateProjects(t)
-	h.hide(t, "AA")
-	h.finishList(t)
-	require.Equal(t, whole("AA"), private.List(testnats.Context(t), conn, store))
-}
-
-func TestAListWithoutItsSyncedKeyIsPartialUntilItHasIt(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	h.createPrivateProjects(t)
-	h.hide(t, "AA")
-	conn, store := h.connect(t, h.cluster.URL())
-	private := NewPrivate(clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
-	require.Equal(t, partial, private.List(testnats.Context(t), conn, store))
-	h.finishList(t)
-	require.Equal(t, whole("AA"), private.List(testnats.Context(t), conn, store))
-}
-
-func TestAListThatDispatchHasNotFinishedIsPartial(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		write func(context.Context, *nats.Conn) error
-	}{
-		{"synced", func(ctx context.Context, conn *nats.Conn) error {
-			_, err := kvpublish.Put(ctx, conn, privateSubjects+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"))
-			return err
-		}},
-		{"delete", func(ctx context.Context, conn *nats.Conn) error {
-			return kvpublish.Remove(ctx, conn, privateSubjects+"BB")
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
-			h.createPrivateProjects(t)
-			h.hide(t, "AA")
-			h.hide(t, "BB")
-			h.finishList(t)
-			require.NoError(t, row.write(testnats.Context(t), h.admin))
-			conn, store := h.connect(t, h.cluster.URL())
-			private := NewPrivate(clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
-			require.Equal(t, partial, private.List(testnats.Context(t), conn, store))
+	h.hide("AA")
+	conns, clock, logs := h.connect(), newClock(), &logtest.Buffer{}
+	private := NewPrivate(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(private.Follow(conns, clock))
+	h.awaits(private, conns, clock, partial, "Dispatch has not written the list yet")
+	require.Empty(t, logs.String())
+	awaitLine := func(names ...string) {
+		t.Helper()
+		clock.AwaitArmedAt(t, "the next question", clock.Now().Add(time.Second))
+		clock.Advance(time.Second)
+		testwait.Until(t, "the line", func() (string, bool) {
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			newest := lines[len(lines)-1]
+			return logs.String(), !slices.ContainsFunc(names, func(name string) bool { return !strings.Contains(newest, "the key "+name+": ") })
 		})
 	}
-}
-
-func TestAListThatDispatchDidNotWriteIsLoggedOncePerFault(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	h.createPrivateProjects(t)
-	h.hide(t, "AA")
-	conn, store := h.connect(t, h.cluster.URL())
-	now, logs := clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)), &logtest.Buffer{}
-	private := NewPrivate(now, slog.New(slog.NewTextHandler(logs, nil)))
-	requireLines := func(want visible.PrivateList, lines int, when string) {
-		t.Helper()
-		now.Advance(PrivateFor + time.Nanosecond)
-		for range 3 {
-			require.Equal(t, want, private.List(testnats.Context(t), conn, store), when)
-		}
-		require.Equal(t, lines, strings.Count(logs.String(), "Dispatch did not write one of its keys"), "%s: %s", when, logs)
-	}
-	const synced = privateSubjects + bus.PrivateProjectsSyncedKey
-	byHand := func() {
-		t.Helper()
-		_, err := kvpublish.Put(testnats.Context(t), h.admin, synced, []byte("2026-12-30T00:00:00Z"))
-		require.NoError(t, err)
-	}
-	requireLines(partial, 0, "Dispatch has not written the list yet")
-	byHand()
-	requireLines(partial, 1, "a synced that somebody wrote by hand")
-	_, err := kvpublish.Update(testnats.Context(t), h.admin, synced, []byte("2026-12-30T00:00:00Z"), testnats.LastSequence(t, h.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey))
+	_, err := kvpublish.Put(testnats.Context(t), h.admin, syncedSubject, []byte("by hand"))
 	require.NoError(t, err)
-	requireLines(whole("AA"), 1, "Dispatch has written the list")
-	byHand()
-	requireLines(partial, 2, "the same fault after a whole list")
-	require.NoError(t, kvpublish.Remove(testnats.Context(t), h.admin, privateSubjects+"AA"))
-	requireLines(partial, 3, "another fault")
-}
-
-func TestAReadingGoesOnWithoutTheCallThatBeganIt(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	h.createPrivateProjects(t)
-	h.hide(t, "AA")
-	h.finishList(t)
-	relay := testnats.StartUnansweredRelayOn(t, h.cluster.URLs()[0], "$JS.API.STREAM.INFO."+privateStream)
-	conn, store := h.connect(t, relay.URL())
-	private := NewPrivate(clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
-	release := make(chan struct{})
-	relay.HoldNext(release)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	require.Equal(t, unread, private.List(ctx, conn, store))
-	cancel()
-	close(release)
-	testwait.Receive(t, "the reading to end", private.last.ended)
-	require.Equal(t, whole("AA"), private.last.list)
-}
-
-func TestAReadingTakesNoReadOfTheCallThatBeganIt(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	h.createPrivateProjects(t)
-	h.hide(t, "AA")
-	h.finishList(t)
-	conn, store := h.connect(t, h.cluster.URL())
-	for range stores.ReadShares()[stores.SignIn] {
-		held, err := h.places.Take(t.Context(), stores.SignIn)
-		require.NoError(t, err)
-		defer held.Release()
-	}
-	private := NewPrivate(clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
-	require.Equal(t, whole("AA"), private.List(testnats.Context(t), conn, store))
+	awaitLine("synced")
+	h.hide("BB")
+	require.NoError(t, kvpublish.Remove(testnats.Context(t), h.admin, privateSubjects+"BB"))
+	awaitLine("synced", "BB")
+	require.NotContains(t, logs.String(), "by hand")
+	h.hide("BB")
+	h.finishList()
+	h.awaits(private, conns, clock, whole("AA", "BB"), "Dispatch has written the list")
 }

@@ -37,8 +37,7 @@ Link from the work record to the answer that settled the ask: the person's or th
 | Issue | One deliverable, its goal and current state. |
 | Document | The current spec or design and other text a person needs to understand or decide the work. |
 | Plan task | Accepted work and its skills and guides; keep decisions in the task's thread. |
-| Comment | A finding, evidence summary or discussion tied to an issue or document block. |
-| Message | An answer to a person or information they need now; link to the recorded decisions. |
+| Comment | A finding, evidence summary or discussion tied to an issue or document block. To answer a person or tell them something they need now, add `--mention-person <their lowercase email>`, which puts the thread in their Inbox; link to the recorded decisions. |
 | Ask | A question, approval or act needed from a person; read `skill://asking-well` before sending. |
 | Result | The observed outcome of a check at the revision you examined. |
 
