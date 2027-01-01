@@ -1081,6 +1081,11 @@ function PlanRowItem({
           {changedWords(view)}
         </span>
       ) : null}
+      {row.outcome_unknown === true && row.state === "waiting" ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          {MARKS.unknown.words}
+        </span>
+      ) : null}
       {row.review?.outcome === "passed" && row.state === "done" ? (
         <span className={`ml-2 ${QUIET_CHIP}`} data-plan-review="passed">
           Ran · passed review
