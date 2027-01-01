@@ -307,11 +307,11 @@ _RECORD_TESTS = [
     "tests/mod-record-attribution.test.ts",
 ]
 
-_NATIVE_TESTS = [
-    "tests/claude-native-mail.test.ts",
-    "tests/claude-native-roles.test.ts",
-    "tests/native-channel.test.ts",
-]
+_NATIVE_TESTS = {
+    "bun_test_native": ["tests/claude-native-mail.test.ts"],
+    "bun_test_native_channel": ["tests/native-channel.test.ts"],
+    "bun_test_native_roles": ["tests/claude-native-roles.test.ts"],
+}
 
 _STOP_TESTS = [
     "tests/claude-stop-told.test.ts",
@@ -350,7 +350,11 @@ _CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s mess
 
 _CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
 
-_CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
+_CODEX_NEW_THREAD_ROWS = {
+    "held": "(a message that a killed process|with a role, after) ",
+    "moves": "(a role|after a /)",
+    "topics": "(a fork.s own|a person.s removal|a session goes on|a topic|an empty topic|the Envoy tools) ",
+}
 
 _CODEX_NEW_THREAD_NOTICE_TESTS = ["tests/codex-new-thread-notices.test.ts"]
 
@@ -418,9 +422,9 @@ _PROGRAM_TESTS = [
 
 _MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
-    for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
+    for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
 ] + [
     _CODEX_NO_PROC_TEST,
@@ -589,15 +593,22 @@ bun_test(
     for name, test_files in _TERMINAL_ORDER_TESTS.items()
 ]
 
-bun_test(
-    name = "bun_test_native",
-    size = "small",
-    srcs = _NATIVE_TESTS,
-    data = _TEST_MAIN_DATA,
-    script = "test:main",
-    tags = ["cpu:4"],
-    tmpdir_left_empty = True,
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        bun_args = [
+            "--timeout=60000",
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+        ],
+        data = _TEST_MAIN_DATA,
+        script = None,
+        tmpdir_left_empty = True,
+    )
+    for name, test_files in _NATIVE_TESTS.items()
+]
 
 bun_test(
     name = "bun_test_transcript_sources",
@@ -640,20 +651,13 @@ bun_test(
                 "'^%s'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
             ],
         ),
+        ("bun_test_codex_new_thread_notices", _CODEX_NEW_THREAD_NOTICE_TESTS, []),
         (
-            "bun_test_codex_new_thread_held",
+            "bun_test_codex_new_thread_rest",
             _CODEX_NEW_THREAD_TESTS,
             [
                 "-t",
-                "'^%s'" % _CODEX_NEW_THREAD_HELD_ROWS,
-            ],
-        ),
-        (
-            "bun_test_codex_new_thread_rest",
-            _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS,
-            [
-                "-t",
-                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
+                "'^(?!%s)'" % "|".join(_CODEX_NEW_THREAD_ROWS.values()),
             ],
         ),
         (
@@ -707,6 +711,16 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "bun_test_codex_new_thread_" + part,
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^%s'" % rows,
+            ],
+        )
+        for part, rows in _CODEX_NEW_THREAD_ROWS.items()
     ]
 ]
 
