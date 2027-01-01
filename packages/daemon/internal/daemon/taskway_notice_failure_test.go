@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +72,90 @@ func TestTheSameMessageGoesOutAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// unknownToEnvoy is an Envoy that refuses a message to a session it does not know, before it keeps the message's key, and
+// that gives a message whose key it keeps to nobody a second time.
+type unknownToEnvoy struct {
+	knows     bool
+	kept      map[string]bool
+	sends     int
+	delivered int
+}
+
+func (e *unknownToEnvoy) send(_ context.Context, m notify.Message) error {
+	e.sends++
+	if !e.knows {
+		return errors.New("listener returned 404 Not Found: no live session " + m.Target)
+	}
+	if !e.kept[m.IdempotencyKey] {
+		e.kept[m.IdempotencyKey] = true
+		e.delivered++
+	}
+	return nil
+}
+
+// TestAnAgentWhoseSessionEnvoyDidNotKnowHearsOfItsTaskOnce: the daemon knows the session of a launch before the agent
+// registers it, so the first message can go out too early.
+func TestAnAgentWhoseSessionEnvoyDidNotKnowHearsOfItsTaskOnce(t *testing.T) {
+	t.Parallel()
+	restarted := func(t *testing.T, r *taskNoticeRig, send func(context.Context, notify.Message) error) *taskNoticeRig {
+		t.Helper()
+		next := newNoticeRigOf(t)
+		next.at, next.notices.send, next.notices.log = r.at.Add(time.Second), send, r.notices.log
+		return next
+	}
+	for name, c := range map[string]struct {
+		then   func(*testing.T, *taskNoticeRig, *unknownToEnvoy) *taskNoticeRig
+		within time.Duration
+		cause  string
+	}{
+		"the session registers": {then: func(_ *testing.T, r *taskNoticeRig, e *unknownToEnvoy) *taskNoticeRig {
+			e.knows = true
+			r.notices.registered(r.token)
+			return r
+		}, within: taskNoticePace, cause: "the session registered"},
+		"the daemon starts again, and then the session registers": {then: func(t *testing.T, r *taskNoticeRig, e *unknownToEnvoy) *taskNoticeRig {
+			r = restarted(t, r, e.send)
+			r.pass()
+			e.knows = true
+			r.notices.registered(r.token)
+			return r
+		}, within: taskNoticePace, cause: "the session registered"},
+		"the session registers, and then the daemon starts again": {then: func(t *testing.T, r *taskNoticeRig, e *unknownToEnvoy) *taskNoticeRig {
+			e.knows = true
+			r.notices.registered(r.token)
+			return restarted(t, r, e.send)
+		}, cause: "the daemon has not sent it since it started"},
+		"the session registers, and Envoy does not know it for a minute more": {then: func(_ *testing.T, r *taskNoticeRig, e *unknownToEnvoy) *taskNoticeRig {
+			r.notices.registered(r.token)
+			r.passes(time.Minute)
+			e.knows = true
+			return r
+		}, within: taskNoticeRetry, cause: "the send before it failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, envoy, logs := newNoticeRigOf(t), &unknownToEnvoy{kept: map[string]bool{}}, &syncBuffer{}
+			rig.notices.send, rig.notices.log = envoy.send, slog.New(slog.NewTextHandler(logs, nil))
+			rig.pass()
+			rig.at = rig.at.Add(1400 * time.Millisecond)
+			rig = c.then(t, rig, envoy)
+			rig.passes(c.within + 1)
+			if envoy.delivered != 1 {
+				t.Fatalf("the agent heard of its task %d times within %s, want once", envoy.delivered, c.within)
+			}
+			if line := `launch=1 cause="` + c.cause + `"`; !strings.Contains(logs.String(), line) || !strings.Contains(logs.String(), "session="+startTaskSession) {
+				t.Errorf("the log does not say what told the agent, want %s of session %s:\n%s", line, startTaskSession, logs)
+			}
+			sends := envoy.sends
+			rig.notices.registered(rig.token)
+			rig.passes(6 * time.Hour)
+			if envoy.sends != sends {
+				t.Errorf("a registration after Envoy took the message, and six hours, brought %d more sends, want none", envoy.sends-sends)
+			}
+		})
 	}
 }
 
