@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 // ErrNobodyListens is the server's own answer to an EndpointRequester's request on a subject no client
@@ -38,7 +39,7 @@ var ErrNotRoleServiceEndpoint = errors.New("the allowed endpoints are " + roleSe
 func RoleReadEndpoint(subject string) (string, error) {
 	for _, endpoint := range []string{roleSendEndpoint, roleReadEndpoint} {
 		if caller, found := strings.CutPrefix(subject, endpoint); found && native.ValidSubjectToken(caller) {
-			return roleReadEndpoint + caller, nil
+			return rolecaller.QuestionSubject(native.RoleCallerDispatch, caller)
 		}
 	}
 	return "", fmt.Errorf("role service subject %q refused: %w", subject, ErrNotRoleServiceEndpoint)

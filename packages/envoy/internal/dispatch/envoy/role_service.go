@@ -193,17 +193,17 @@ func (s *RoleSender) answered(message roleMessage, reply envoybus.RoleServiceAns
 	return answer
 }
 
-func roleServiceError(reply envoybus.RoleServiceAnswer) (words string, failed bool) {
-	code := reply.Headers[micro.ErrorCodeHeader]
-	if len(code) == 0 {
-		return "", false
+func roleServiceError(reply envoybus.RoleServiceAnswer) (code, words string, failed bool) {
+	codes := reply.Headers[micro.ErrorCodeHeader]
+	if len(codes) == 0 {
+		return "", "", false
 	}
-	return fmt.Sprintf("the role service answered %s: %s", code[0], strings.Join(reply.Headers[micro.ErrorHeader], ", ")), true
+	return codes[0], fmt.Sprintf("the role service answered %s: %s", codes[0], strings.Join(reply.Headers[micro.ErrorHeader], ", ")), true
 }
 
 func readRoleAnswer(reply envoybus.RoleServiceAnswer) (answer rolesend.Answer, words string) {
-	if words, failed := roleServiceError(reply); failed {
-		status, err := strconv.Atoi(reply.Headers[micro.ErrorCodeHeader][0])
+	if code, words, failed := roleServiceError(reply); failed {
+		status, err := strconv.Atoi(code)
 		if err != nil {
 			return maybeStored, words
 		}

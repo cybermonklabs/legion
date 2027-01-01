@@ -92,8 +92,10 @@ func undeliveredRoles() []undeliveredRole {
 		{"a typed name", typed, false, nobody, named(typed), false},
 		{"a refusal that names the role", another, false, rolesend.Tell("", "no holder for role "+another),
 			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME. The details are in the server's log.", true},
-		{"a refusal of a role of the own project", own, false, rolesend.Tell("", "no holder for role "+own),
-			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME: no holder for role " + own + "." + sendAgain, false},
+		{"a refusal that names the holder", own, false, rolesend.Tell("", "session s-role-holder (Holder) does not advertise steer"),
+			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME. The details are in the server's log." + sendAgain, false},
+		{"a word of Envoy's that Dispatch does not know", another, false, rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.Refused, Reason: "a_later_word"}),
+			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME: `a_later_word`.", true},
 		{"one that may have arrived", another, false, rolesend.TellExpiry("", true),
 			"Dispatch does not know whether WHAT reached a role of another project. BEGAN, and Dispatch stopped at TIME: " +
 				"Envoy did not confirm it, so it may have arrived." + lookFirst, true},

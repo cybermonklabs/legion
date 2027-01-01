@@ -1164,6 +1164,7 @@ Where one of the tries may have arrived, the comment says that Dispatch does not
 Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
 It also writes none where somebody who wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the server's log then tells that the post ended undelivered.
 A role of another project is not named in this comment either.
+Neither comment gives a reason in the words of the listener or of NATS, which can name a session that not every reader may see: it says that the details are in the server's log.
 
 ### What a restored session gets
 

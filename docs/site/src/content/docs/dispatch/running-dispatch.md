@@ -771,7 +771,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
   when NATS is turned off.
 - `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
 - `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
-  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It is `null` in a process that asks the role service nothing: at `listener`, with NATS turned off, or without the `worker` role, unless it has the `api` role at `DISPATCH_SESSION_DELIVERY=envoy`.
   It never decides `ok` or the status.
 - `session_delivery` is the value of `DISPATCH_SESSION_DELIVERY`, in every role.
 - `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies` and `session_presence`, as [readiness](#the-outboxs-inbox-and-readiness) says.

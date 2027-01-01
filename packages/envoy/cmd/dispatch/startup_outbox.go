@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -125,15 +123,5 @@ func (startup *startupState) roleClaims(bucket roleresolution.ClaimStore) rolere
 	if startup.roleHolders == nil {
 		return bucket
 	}
-	return roleLeases{startup.roleHolders}
-}
-
-type roleLeases struct{ holders *dispatchenvoy.RoleReader }
-
-func (l roleLeases) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
-	holder, err := l.holders.Holder(ctx, role)
-	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-		return roleresolution.RoleClaim{}, nil
-	}
-	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID, BoundEpoch: holder.Epoch}, err
+	return startup.roleHolders
 }

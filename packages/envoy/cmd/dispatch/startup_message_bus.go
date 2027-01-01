@@ -109,8 +109,8 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	}
 
 	clk, logger := clock.Real(), slog.Default()
-	readsHolders := boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess)
-	if boot.RoleDelivery == roleDeliveryService && (runner.allows(jobOutboxPublisher) || readsHolders) {
+	asksEnvoyOfSessions := boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess)
+	if boot.RoleDelivery == roleDeliveryService && (runner.allows(jobOutboxPublisher) || asksEnvoyOfSessions) {
 		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
 		if err != nil {
 			slog.Error("dispatch: connect the role service", "error", err)
@@ -121,11 +121,11 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		if runner.allows(jobOutboxPublisher) {
 			state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 		}
-		if readsHolders {
+		if asksEnvoyOfSessions {
 			state.roleHolders = dispatchenvoy.NewRoleReader(boot.RoleCaller, client, clk, logger)
 		}
 	}
-	if boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess) {
+	if asksEnvoyOfSessions {
 		sessions, sends, err := connectSessions(boot.MachineID, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential, state.natsLogger())
 		if err != nil {
 			slog.Error("dispatch: connect Envoy's endpoints for sessions", "error", err)

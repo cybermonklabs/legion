@@ -73,7 +73,10 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	}
 	told := rolesend.UndeliveredSend{
 		What: sent.what, Role: end.Role, Arrival: end.Known.Arrival,
-		Began: sent.began, Stopped: sent.stopped, Reason: end.Known.Why,
+		Began: sent.began, Stopped: sent.stopped,
+	}
+	if end.Known.Own {
+		told.Reason = end.Known.Why
 	}
 	otherProject := roleOfAnotherProject(end.Role, sent.project)
 	var senders []model.Actor
@@ -91,9 +94,6 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 			return untold(slog.LevelWarn, "one who sent it may not see a project of the role")
 		}
 		told.Role = ""
-		if !end.Known.Own {
-			told.Reason = ""
-		}
 	}
 	commit, err := s.queueSystemComment(ctx, tx, outboxActor.After(senders...), model.SystemComment{
 		IssueKey: sent.owner.IssueKey, ArtifactID: sent.owner.ArtifactID, Body: told.Comment(),

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"time"
 
@@ -213,6 +214,10 @@ var ownSentences = func() map[string]bool {
 	return own
 }()
 
+var bareWord = regexp.MustCompile("^`[a-z_]+`$")
+
+func ownWords(text string) bool { return ownSentences[text] || bareWord.MatchString(text) }
+
 // Words says what a reason means, as the end of a sentence whose "it" is the message: "it is too large
 // for Envoy (`too_large`)". A reason that it does not know stands alone. Its "expired" is that of an
 // expiry notice, which knows that no session took the copy; that of an Answer knows less (TellAnswer).
@@ -251,8 +256,10 @@ type Account struct {
 	Arrival Arrival
 	// Why ends the comment's sentence about the end of the send, as Words does.
 	Why string
-	// Own says that the whole of Why is Dispatch's own sentence. A text of Envoy or of the listener can
-	// hold the role's name, so a comment that must not name the role leaves out each Why without it.
+	// Own says that Why is Dispatch's own sentence or one word of Envoy's, and so names no role and no
+	// session. Everybody who reads an issue reads a comment on it, so a comment leaves out each Why
+	// without it: a text of Envoy, of the listener or of the bus can name a session that not every reader
+	// may see.
 	Own bool
 }
 
@@ -285,7 +292,7 @@ func TellAnswer(kept string, answer Answer) Account {
 	case recipientRefused:
 		return Tell("", last)
 	default:
-		return Account{Failure: UnconfirmedCause, Arrival: MayHaveArrived, Why: last, Own: ownSentences[last]}
+		return Account{Failure: UnconfirmedCause, Arrival: MayHaveArrived, Why: last, Own: ownWords(last)}
 	}
 }
 
@@ -366,9 +373,9 @@ func TellCopyPastLimit(doubt bool, reason string) Account {
 // TellCopy tells of an event's copy that ended for why.
 func TellCopy(doubt bool, why string) Account {
 	if doubt {
-		return Account{Arrival: MayHaveArrived, Why: why + ", and " + unconfirmedCopy, Own: ownSentences[why]}
+		return Account{Arrival: MayHaveArrived, Why: why + ", and " + unconfirmedCopy, Own: ownWords(why)}
 	}
-	return Account{Arrival: NotDelivered, Why: why, Own: ownSentences[why]}
+	return Account{Arrival: NotDelivered, Why: why, Own: ownWords(why)}
 }
 
 const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
@@ -379,7 +386,7 @@ const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
 // Failure. The role service's own cause also replaces one of the listener: after a turn of the setting, the
 // end of a post that has it is told on its issue.
 func Tell(kept, last string) Account {
-	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
+	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownWords(last)}
 	if mayHaveArrived(kept) {
 		told = told.AfterLostTry(kept)
 	}

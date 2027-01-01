@@ -12,13 +12,15 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
-// RoleHolder is the session that holds a role. Epoch rises with each new holder of the role and with each
-// new process of one.
+// RoleHolder is the session that holds a role, and its process that took the role, which is empty where that process
+// gave no id. Epoch rises with each new holder of the role and with each new process of one.
 type RoleHolder struct {
-	SessionID string
-	Epoch     uint64
+	SessionID        string
+	ClientInstanceID string
+	Epoch            uint64
 }
 
 // RoleReadClient is what a RoleReader needs of envoybus.RoleService, whose comments say what each error
@@ -49,7 +51,7 @@ func NewRoleReader(caller RoleCaller, service RoleReadClient, clk clock.Clock, l
 // never takes it for "nobody".
 func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error) {
 	claim, err := contracts.RoleClaimOf(role)
-	if err != nil {
+	if err != nil || !contracts.ValidRoleName(claim.Role) {
 		return RoleHolder{}, nobodyHolds(role)
 	}
 	request, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: claim.Role, Project: claim.Project})
@@ -62,7 +64,9 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 	case read.Result == native.LeaseResultNoLease, read.Result == native.LeaseResultLease && read.Holder == nil:
 		return RoleHolder{}, nobodyHolds(role)
 	case read.Result == native.LeaseResultLease:
-		return RoleHolder{SessionID: read.Holder.Session, Epoch: read.HolderEpoch}, nil
+		return RoleHolder{
+			SessionID: read.Holder.Session, ClientInstanceID: read.Holder.ClientInstanceID, Epoch: read.HolderEpoch,
+		}, nil
 	default:
 		err = fmt.Errorf("the role service answered %s", read.Result)
 		if read.Result == native.LeaseResultNotAllowed {
@@ -70,6 +74,16 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 		}
 	}
 	return RoleHolder{}, unreachable(fmt.Errorf("%w: who holds the role %s cannot be read: %w", ErrUnavailable, role, err))
+}
+
+// RoleClaim is Holder for a reader of claims (roleresolution.ClaimStore): a role that nobody holds has an empty claim
+// and no error.
+func (r *RoleReader) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	holder, err := r.Holder(ctx, role)
+	if errors.Is(err, ErrNoRoleHolder) {
+		return roleresolution.RoleClaim{}, nil
+	}
+	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID, BoundEpoch: holder.Epoch}, err
 }
 
 func nobodyHolds(role string) error {
@@ -86,7 +100,7 @@ func (r *RoleReader) ask(ctx context.Context, request []byte) (native.RoleLeaseR
 		}
 		return native.RoleLeaseRead{}, err
 	}
-	if words, failed := roleServiceError(answer); failed {
+	if _, words, failed := roleServiceError(answer); failed {
 		return native.RoleLeaseRead{}, errors.New(words)
 	}
 	read, err := native.DecodeRoleLeaseRead(answer.Body)
@@ -114,7 +128,8 @@ func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	holder, err := d.Session(ctx, held.SessionID)
+	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
+	err = d.sessionFailure(held.SessionID, err)
 	if errors.Is(err, ErrNotFound) {
 		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
 	}

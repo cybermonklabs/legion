@@ -259,7 +259,7 @@ func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...strin
 	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
 }
 
-var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC): `)
+var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC)[:.] `)
 
 func (rig *servedRig) requireTimes(t *testing.T, what, body string, first time.Time) {
 	t.Helper()
@@ -302,6 +302,7 @@ const (
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
 	lookFirst    = rolesend.MayHaveArrivedAdvice
+	inTheLog     = "The details are in the server's log."
 )
 
 func TestEachEndOfARoleSendIsTold(t *testing.T) {

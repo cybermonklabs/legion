@@ -143,9 +143,9 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 	return forward
 }
 
-// resolveRole resolves role's holder as the outbox reads it, within ctx: the role and session
-// buckets directly (Deps.RoleClaims, Deps.Sessions), and the holder judged by the state its own
-// last registration puts it in, with a holder that is not answering logged and its claim left
+// resolveRole resolves role's holder as the outbox reads it, within ctx: the role's claim
+// (Deps.RoleClaims) and the holder's record (Deps.Sessions), and the holder judged by the state its
+// own last registration puts it in, with a holder that is not answering logged and its claim left
 // exactly as it is. A resolution a store missing beside ENVOY_STREAMS_OPERATOR_MADE=1 stops is
 // logged too, since its error names the store and the step that makes it. It is the one resolution
 // a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
@@ -302,9 +302,9 @@ func (h *holderReads) resolveCopies(ctx context.Context, deps Deps, events []*ba
 // resolveRoleHolders resolves the holder of every role a batch's events route to and have not
 // reached yet, once per role and every role at once, within ctx (resolveRole), and gives each
 // such role destination its forward (forwardOf) and each delivery intent of a role its holder. It
-// reads the role and session buckets directly (Deps.RoleClaims, Deps.Sessions) and writes to
-// neither: a holder that is not answering keeps its claim. Events that are not due are resolved
-// too: their unreached role destinations hold later events back from the holder.
+// reads Deps.RoleClaims and Deps.Sessions and writes to neither: a holder that is not answering
+// keeps its claim. Events that are not due are resolved too: their unreached role destinations
+// hold later events back from the holder.
 func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	resolveHoldersOf(ctx, deps, events, func(*batchEvent, destination) bool { return true })
 }
@@ -945,10 +945,10 @@ type KeptLaneReader interface {
 // its caller's ctx. The wrapper reads the outbox's clock for each call and shows a deadline to
 // nats.go even when the clock's own context has none. With no bus window clock, the stored-message
 // flush still waits out its deadline rather than stopping on cancellation (bus confirmFlushed).
-// Without a bound on the call, that deadline would default to storedMessageWait (10 s). The
-// role and session buckets need no such bound, since each of their reads honours ctx and is
-// bounded at readTimeout in internal/roles, and nor does a keep, whose answer a pass reads within
-// its ctx (awaitAnswer).
+// Without a bound on the call, that deadline would default to storedMessageWait (10 s). The reads of
+// a role's claim and of its holder need no such bound, since each honours ctx and has one of its own
+// (readTimeout in internal/roles, and CallWindow in internal/dispatch/envoy where the role service is
+// asked), and nor does a keep, whose answer a pass reads within its ctx (awaitAnswer).
 type boundedKeptLanes struct {
 	reader KeptLaneReader
 	clock  *timerClock

@@ -60,7 +60,7 @@
 # The last four run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
 # NATS alone, with the endpoints of a second listener at which no session registers. Its ENVOY_URL is
 # then a server of the driver's that refuses and records every request, and a recorded request fails
-# the case, as does a message of Dispatch's on the subject of the listener's send route:
+# the case, as does a message of Dispatch's to a session on the subject of the listener's send route:
 #
 #   native-running             a message, a mention and a followed issue's event: one copy of each
 #   native-stopped             a message to a session that has stopped: one copy once it starts again

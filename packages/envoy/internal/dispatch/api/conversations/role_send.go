@@ -107,8 +107,12 @@ func (outcome SendOutcome) takenByRoleService() bool {
 }
 
 func (outcome SendOutcome) told(kept string) rolesend.Account {
-	if outcome.answer == nil || outcome.answer.Reason == rolesend.ForbiddenMode {
+	if outcome.answer == nil {
 		return rolesend.Tell(kept, outcome.failure)
 	}
-	return rolesend.TellAnswer(kept, *outcome.answer)
+	told := rolesend.TellAnswer(kept, *outcome.answer)
+	if outcome.answer.Reason == rolesend.ForbiddenMode {
+		told.Failure = rolesend.Tell(kept, outcome.failure).Failure
+	}
+	return told
 }
