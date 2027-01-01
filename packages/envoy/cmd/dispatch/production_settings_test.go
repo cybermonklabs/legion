@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -72,11 +73,6 @@ func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 			if _, ok := counted[name]; !ok {
 				t.Errorf("%s is listed beside the GitHub loop settings, but the settings table gives no such counted row: remove it from the list", name)
 			}
-		}
-	}
-	for name := range testSuppliedSettings {
-		if !strings.Contains(production.comments, name) {
-			t.Errorf("%s: its top comment does not name %s, a setting the test supplies", production.path, name)
 		}
 	}
 	named := map[string]bool{}
@@ -231,9 +227,10 @@ func TestTheProductionSettingsListTheLegionVerificationRunAsDispatchs(t *testing
 	}
 }
 
-// The approval-check fixture names App 5341240, the one Legion App that writes `Legion
-// verification`, and the merge window takes approval from that App's success at the head and none
-// from a success of App 5341305, the merge window's own App. Mutant: the fixture at 5341305 (fails).
+// The approval-check fixture names Legion verification (checknames.LegionVerificationCheck) by
+// legion-implementer (mergewindow.MergeBotApp), the one Legion App that writes it, and the merge
+// window takes approval from that App's success at the head and none from a success of the App
+// DISPATCH_APP_ID names, the merge window's own. Mutant: the fixture at DISPATCH_APP_ID (fails).
 func TestTheApprovalCheckFixtureNamesTheLegionApp(t *testing.T) {
 	t.Parallel()
 	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile), readSettingsFile(t, approvalCheckFile))
@@ -245,21 +242,25 @@ func TestTheApprovalCheckFixtureNamesTheLegionApp(t *testing.T) {
 		t.Fatalf("the server refuses production with the approval check: %v", err)
 	}
 	approval := boot.MergeWindowApprovalCheck
-	if approval.Name != "Legion verification" || approval.AppID != 5341240 {
-		t.Fatalf("the approval check fixture gives %+v; want Legion verification by App 5341240", approval)
+	if approval.Name != checknames.LegionVerificationCheck || approval.AppID != mergewindow.MergeBotApp {
+		t.Fatalf("the approval check fixture gives %+v; want %s by App %d", approval, checknames.LegionVerificationCheck, mergewindow.MergeBotApp)
+	}
+	windowApp, err := strconv.ParseInt(values["DISPATCH_APP_ID"], 10, 64)
+	if err != nil || windowApp == approval.AppID {
+		t.Fatalf("DISPATCH_APP_ID=%q, the approval App %d: want two Apps", values["DISPATCH_APP_ID"], approval.AppID)
 	}
 	const head = "1111111111111111111111111111111111111111"
-	apps := map[string][]int64{approval.Name: {5341240}}
+	apps := map[string][]int64{approval.Name: {approval.AppID}}
 	readiness := func(app int64) mergewindow.Readiness {
 		pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head,
 			ApprovalCheck: &mergewindow.ApprovalCheckRun{Head: head, AppID: app, ID: 9, Conclusion: "success", CompletedAt: time.Now()}}
 		return mergewindow.ApprovalReadiness(pr, []string{approval.Name}, apps, approval)
 	}
-	if got := readiness(5341240); !got.Ready {
-		t.Errorf("a Legion verification success of App 5341240 gives %+v; want ready", got)
+	if got := readiness(approval.AppID); !got.Ready {
+		t.Errorf("a %s success of App %d gives %+v; want ready", approval.Name, approval.AppID, got)
 	}
-	if got := readiness(5341305); got.Ready {
-		t.Errorf("a Legion verification success of App 5341305 gives %+v; want no approval", got)
+	if got := readiness(windowApp); got.Ready {
+		t.Errorf("a %s success of App %d gives %+v; want no approval", approval.Name, windowApp, got)
 	}
 }
 

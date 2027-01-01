@@ -130,17 +130,44 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 		t.Errorf("B's run was force-cancelled by %s, which had stopped; want %s", posts[7003][0].Process, survivorName)
 	}
 
+	needed := map[bool]map[string]string{false: {}, true: {}}
+	uses := map[string]map[bool]bool{}
+	held := map[string]map[string]string{}
+	for _, r := range sent {
+		permission, level, gated := groupCancelNeed(r.Kind)
+		if !gated {
+			continue
+		}
+		if r.App != "cancel" || r.Installation != groupCancelAppInstallation || r.Auth != "installation_token" || !groupCancelGrants(r.Permissions, permission, level) {
+			t.Errorf("%s went as %s %s on installation %d with a token of %q, want the cancel App's token on installation %d that grants %s %s",
+				r, r.App, r.Auth, r.Installation, groupCancelPermissionText(r.Permissions), groupCancelAppInstallation, permission, level)
+			continue
+		}
+		write := level == "write"
+		groupCancelWiden(needed[write], permission, level)
+		if uses[r.Token] == nil {
+			uses[r.Token] = map[bool]bool{}
+		}
+		uses[r.Token][write], held[r.Token] = true, r.Permissions
+	}
+	if len(needed[false]) == 0 || len(needed[true]) == 0 {
+		t.Errorf("the cancel App's tokens were sent to reads that need %q and writes that need %q, want both", groupCancelPermissionText(needed[false]), groupCancelPermissionText(needed[true]))
+	}
+	for token, writes := range uses {
+		allowed := map[string]string{}
+		for write := range writes {
+			for permission, level := range needed[write] {
+				groupCancelWiden(allowed, permission, level)
+			}
+		}
+		for permission, level := range held[token] {
+			if permission != "metadata" && !groupCancelGrants(allowed, permission, level) {
+				t.Errorf("a cancel App token holds %s %s, and the requests it was sent with need only %q", permission, level, groupCancelPermissionText(allowed))
+			}
+		}
+	}
 	for _, r := range sent {
 		switch r.Kind {
-		case "list", "run", "ref", "compare", "cancel":
-			want := "read"
-			if r.Kind == "cancel" {
-				want = "write"
-			}
-			if r.App != "cancel" || r.Installation != groupCancelAppInstallation || r.Auth != "installation_token" || r.Set != want {
-				t.Errorf("%s went as %s %s on installation %d with a %q token, want the cancel App's %s token on installation %d",
-					r, r.App, r.Auth, r.Installation, r.Set, want, groupCancelAppInstallation)
-			}
 		case "installation", "grant", "mint":
 			if r.App == "primary" {
 				t.Errorf("%s went as the primary App, which the cancel never calls as", r)

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -447,6 +448,15 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 	if !listed["GET "+liveOpenAPIPath] {
 		t.Error("GET /api/v2 did not list the document's own route")
 	}
+	noSession := map[string]bool{}
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}}) {
+		if route.Version == core.ApiV2ForTest && route.NoSession {
+			noSession[route.Method+" "+route.Pattern] = true
+		}
+	}
+	if len(noSession) == 0 {
+		t.Fatal("the route table declares no /api/v2 route that takes no session")
+	}
 	for path, methods := range document.Paths {
 		for method, op := range methods {
 			name := strings.ToUpper(method) + " " + path
@@ -460,15 +470,8 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 			for _, p := range op.Parameters {
 				params[p.In+" "+p.Name] = true
 			}
-			switch name {
-			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign", "POST /api/v2/me/capability-checks":
-				if params["query session"] {
-					t.Errorf("%s: this route takes no session query parameter", name)
-				}
-			default:
-				if !params["query session"] {
-					t.Errorf("%s: missing the session query parameter", name)
-				}
+			if takes := params["query session"]; takes == noSession[name] {
+				t.Errorf("%s: the document lists the session query parameter: %t, and the route table declares that it takes none: %t", name, takes, noSession[name])
 			}
 		}
 	}

@@ -26,17 +26,8 @@ func TestDeliveryAuditAnswersHelpAndRefusesBadArguments(t *testing.T) {
 
 	for _, args := range [][]string{{"--help"}, {"-h"}, {"comments", "--help"}, {"trace", "-h"}} {
 		code, stdout, stderr := run(unreachable, args...)
-		if code != 2 || stdout != "" {
-			t.Errorf("delivery-audit %v: exit %d, stdout %q, want exit 2 and nothing on stdout", args, code, stdout)
-		}
-		for _, want := range []string{
-			"envoy-dispatch delivery-audit comments --from <RFC 3339 time> --to <RFC 3339 time>",
-			"envoy-dispatch delivery-audit trace --comment <comment uuid>",
-			"DATABASE_URL",
-		} {
-			if !strings.Contains(stderr, want) {
-				t.Errorf("delivery-audit %v: the usage %q lacks %q", args, stderr, want)
-			}
+		if code != 2 || stdout != "" || stderr != deliveryAuditUsage {
+			t.Errorf("delivery-audit %v: exit %d, stdout %q, stderr %q, want exit 2, nothing on stdout and the usage on stderr", args, code, stdout, stderr)
 		}
 	}
 

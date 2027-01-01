@@ -40,6 +40,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -1169,7 +1172,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	}
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
-		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
+		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": writesTakeIdempotencyKeys(t),
 		"role_delivery": "", "role_service_replies": nil,
 	}
 	for field, value := range want {
@@ -1334,6 +1337,7 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 
 func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	t.Parallel()
+	keyed := writesTakeIdempotencyKeys(t)
 	closed := storetest.Open(t)
 	testwait.Returns(t, "every connection of the closed database's pool to come back, so the pool closes", closed.Pool.Close)
 	for name, probe := range map[string]struct {
@@ -1353,10 +1357,19 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
 		}
-		if health["idempotency_keys"] != true {
-			t.Errorf("healthz with %s: idempotency_keys = %#v, want true", name, health["idempotency_keys"])
+		if health["idempotency_keys"] != keyed {
+			t.Errorf("healthz with %s: idempotency_keys = %#v, want %t, whether a route of the server's table takes an Idempotency-Key", name, health["idempotency_keys"], keyed)
 		}
 	}
+}
+
+func writesTakeIdempotencyKeys(t *testing.T) bool {
+	t.Helper()
+	routes := api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})
+	if len(routes) == 0 {
+		t.Fatal("the server's route table holds no route")
+	}
+	return slices.ContainsFunc(routes, usecases.KeyedMethodForTest)
 }
 
 func highestMigrationFile(t *testing.T) int {

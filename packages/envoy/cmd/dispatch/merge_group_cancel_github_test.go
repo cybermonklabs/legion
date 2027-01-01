@@ -52,8 +52,8 @@ func (run groupCancelRun) shape() map[string]any {
 }
 
 type groupCancelToken struct {
-	app *groupCancelApp
-	set string
+	app         *groupCancelApp
+	permissions map[string]string
 }
 
 type groupCancelRequest struct {
@@ -63,7 +63,8 @@ type groupCancelRequest struct {
 	Query        url.Values
 	App, Auth    string
 	Installation int64
-	Set          string
+	Token        string
+	Permissions  map[string]string
 	Kind         string
 	Run          int64
 	Status       int
@@ -75,7 +76,37 @@ func (r groupCancelRequest) String() string {
 	if len(r.Query) > 0 {
 		line += "?" + r.Query.Encode()
 	}
-	return line + fmt.Sprintf(" (%s %s %d %s) %d", r.App, r.Auth, r.Installation, r.Set, r.Status)
+	return line + fmt.Sprintf(" (%s %s %d %s) %d", r.App, r.Auth, r.Installation, groupCancelPermissionText(r.Permissions), r.Status)
+}
+
+func groupCancelPermissionText(permissions map[string]string) string {
+	pairs := make([]string, 0, len(permissions))
+	for _, name := range slices.Sorted(maps.Keys(permissions)) {
+		pairs = append(pairs, name+":"+permissions[name])
+	}
+	return strings.Join(pairs, ",")
+}
+
+func groupCancelNeed(kind string) (permission, level string, gated bool) {
+	switch kind {
+	case "list", "run":
+		return "actions", "read", true
+	case "ref", "compare":
+		return "contents", "read", true
+	case "cancel":
+		return "actions", "write", true
+	}
+	return "", "", false
+}
+
+func groupCancelGrants(held map[string]string, permission, level string) bool {
+	return held[permission] == level || held[permission] == "write"
+}
+
+func groupCancelWiden(held map[string]string, permission, level string) {
+	if !groupCancelGrants(held, permission, level) {
+		held[permission] = level
+	}
 }
 
 func (r groupCancelRequest) branch() string {
@@ -162,7 +193,8 @@ func (g *groupCancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			req.Installation = named
 		}
 	case minted:
-		req.App, req.Auth, req.Installation, req.Set = token.app.name, "installation_token", token.app.installation, token.set
+		req.App, req.Auth, req.Installation = token.app.name, "installation_token", token.app.installation
+		req.Token, req.Permissions = bearer, token.permissions
 	}
 	if req.Kind == "run" || req.Kind == "cancel" {
 		req.Run = named
@@ -259,6 +291,9 @@ func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, 
 		if req.Auth != "installation_token" {
 			return http.StatusUnauthorized, map[string]any{"message": "Bad credentials"}
 		}
+		if permission, level, _ := groupCancelNeed(req.Kind); !groupCancelGrants(req.Permissions, permission, level) {
+			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration", "documentation_url": "https://docs.github.com/rest"}
+		}
 	}
 	installation := func() map[string]any {
 		return map[string]any{"id": app.installation, "app_id": app.id, "app_slug": app.name, "account": map[string]any{"login": groupCancelOwner},
@@ -325,18 +360,13 @@ func (g *groupCancelGitHub) mint(req groupCancelRequest, app *groupCancelApp, bo
 		g.t.Errorf("decode the body of %s: %v", req, err)
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Problems parsing JSON"}
 	}
-	set := "primary"
 	if app.name == "cancel" {
-		switch {
-		case maps.Equal(asked.Permissions, map[string]string{"actions": "read", "contents": "read"}):
-			set = "read"
-		case maps.Equal(asked.Permissions, map[string]string{"actions": "write"}):
-			set = "write"
-		default:
-			set = ""
+		within := len(asked.Permissions) > 0
+		for name, level := range asked.Permissions {
+			within = within && groupCancelGrants(app.grant, name, level)
 		}
-		if set == "" || !slices.Equal(asked.Repositories, []string{groupCancelName}) || len(asked.RepositoryIDs) != 0 {
-			g.t.Errorf("%s asked for %s; the cancel App mints the read set or the write set of %s alone, by its name", req, body, groupCancelName)
+		if !within || !slices.Equal(asked.Repositories, []string{groupCancelName}) || len(asked.RepositoryIDs) != 0 {
+			g.t.Errorf("%s asked for %s; the cancel App mints tokens of %s alone, by its name, each naming permissions its installation grants", req, body, groupCancelName)
 			return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed"}
 		}
 	}
@@ -346,8 +376,8 @@ func (g *groupCancelGitHub) mint(req groupCancelRequest, app *groupCancelApp, bo
 	}
 	permissions["metadata"] = "read"
 	g.mu.Lock()
-	token := fmt.Sprintf("ghs_%s_%s_%d", app.name, set, len(g.tokens)+1)
-	g.tokens[token] = groupCancelToken{app: app, set: set}
+	token := fmt.Sprintf("ghs_%s_%d", app.name, len(g.tokens)+1)
+	g.tokens[token] = groupCancelToken{app: app, permissions: permissions}
 	g.mu.Unlock()
 	answer := map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 		"permissions": permissions, "repository_selection": "all"}
