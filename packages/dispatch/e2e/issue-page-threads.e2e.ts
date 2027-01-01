@@ -41,6 +41,7 @@ import {
   resolveComment,
 } from "./api";
 import { literal } from "./dashboard-support";
+import { readsBlocks } from "./document-reads";
 import { documentEditor, expectMark, markSpan } from "./editor";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { afterPress, holdEnter, holdRequests, untilRoutesSeeRequests } from "./held-press";
@@ -2866,12 +2867,12 @@ test("a margin reply stays focused when its commented paragraph is deleted", asy
     await expect(field).toHaveValue(first + rest);
     await expect(field).toBeFocused();
 
-    const loaded = answerTo(page, "GET", `/api/v1/artifacts/${spec}/blocks`);
+    const loaded = page.waitForResponse((response) => readsBlocks(new URL(response.url()), spec));
     await editArtifact(spec, { ops: [{ block: "r1", op: "delete" }] }, OUTLINE_WRITER);
     await expectQueriesSettled(page, traffic, async () => {
       const response = await loaded;
       expect(response.status()).toBe(200);
-      const blocks: { id: string }[] = await response.json();
+      const { blocks }: { blocks: { id: string }[] } = await response.json();
       expect(blocks.map(({ id }) => id)).toContain("r2");
       expect(blocks.map(({ id }) => id)).not.toContain("r1");
     });

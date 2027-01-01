@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # keep
 exports_files(
     [
-        "handler_errors.go",
         "legion_fence.go",
         "route_callers.go",
         "server.go",
@@ -68,6 +67,7 @@ go_library(
         "capability_judge.go",
         "capability_judges_comments.go",
         "capability_judges_issues.go",
+        "check_ins.go",
         "check_states.go",
         "check_states_nohooks.go",
         "check_states_testhooks.go",
@@ -218,6 +218,7 @@ go_library(
         "module_defaults.go",
         "module_routes.go",
         "named_people_payload.go",
+        "named_session_viewer.go",
         "new_issue_settings.go",
         "node_address.go",
         "openapi.go",
@@ -427,6 +428,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
@@ -473,6 +475,7 @@ go_library(
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/safedeletehooks",
+        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
@@ -495,6 +498,7 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",

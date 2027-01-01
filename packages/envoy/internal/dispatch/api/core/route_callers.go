@@ -204,7 +204,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			Message: ReportDaemonRefusal, LateGate: (*Server).gateRunReport}
 	case routing.CallerNamedSession:
 		return CallerKindFacts{Name: "callerNamedSession", Auth: "bearer", code: apicode.SessionScope, BrowserLate: true, Path: "session_id",
-			Message: "only the session itself reads its unsubscribe requests and reports them", LateGate: (*Server).gateNamedSession}
+			Message: "only the session itself reads its unsubscribe requests and its check-ins and reports its unsubscribe requests", LateGate: (*Server).gateNamedSession}
 	case routing.CallerIssuePlan:
 		return CallerKindFacts{Name: "callerIssuePlan", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateIssuePlan}
@@ -408,6 +408,8 @@ func BearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
 		return "a handoff is written by an agent session under a bearer token, naming itself in actor", true
 	case apicode.ReplyForbidden:
 		return "reply requires an agent bearer token", true
+	case apicode.CheckInOtherSession:
+		return "a reminder is recorded by the agent session the check-in names, under a bearer token", true
 	}
 	return "", false
 }
