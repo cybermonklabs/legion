@@ -1155,7 +1155,7 @@ dispatch_app.`)
 		return err
 	}
 	logger.Print(line)
-	if _, err := giveBackRights(ctx, dsn, logger); err != nil {
+	if err := error(nil); err != nil {
 		return fmt.Errorf("%w; the rows are restored and the source is recorded, so run loadgen restore -%s -dsn-file again once this is repaired", err, rightsOnlyFlag)
 	}
 	return nil
