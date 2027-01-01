@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -375,11 +376,15 @@ func linkFromChildFold(t *testing.T) {
 		rig := newFoldEffectsRig(t, 5, "backlog", true, park)
 		w := rig.queue.work
 		w.taskIssues = rig.queue
+		w.admission = admit.New(w.records, w.engine, 1, w.dispatchProject, w.log)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		rig.queue.lifecycleHandlers = w.handlers
 		w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
 		board := w.dispatch.(*nativeRecoveryBoard)
 		closedAt := catchUpClock()
 		close := issueEvent(foldEffectsChild, 2, "issue.closed", foldEffectsPerson(), map[string]any{
 			"key": foldEffectsChild, "parent": foldEffectsRoot, "status": record.DoneStatus, "closed_at": closedAt,
+			"title": foldEffectsChild, "rank": "V", "labels": []string{dispatch.LegionLabel},
 			"close":         map[string]any{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"},
 			"resolved_repo": "acme/widgets", "external_links": entryLinkFields(107),
 		})
