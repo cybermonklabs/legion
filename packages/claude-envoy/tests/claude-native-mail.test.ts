@@ -1657,6 +1657,46 @@ test.each(
   },
 )
 
+test.each([
+  {
+    state: "wrote behind a busy reply",
+    harness: "wrote it behind a busy reply",
+    end: "withdrawn",
+    named: [MESSAGE],
+    told: [],
+  },
+  {
+    state: "wrote as a step began",
+    harness: "wrote it as a step began",
+    end: "stop-not-known",
+    named: [],
+    told: [{ body: { attempt: 1, error: CLAUDE_STOP_NOT_KNOWN } }],
+  },
+] as const)("after a move back to the relay, a Stop ends a person's message that Claude Code $state", async (row) => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const { envoy, process } = await startNative({ machine })
+  process.harness(row.harness)
+  void envoy.library.give("m-1", raw)
+  await until("the message's row", async () => (await machine.shown()) === 1)
+  await envoy.moveToRelay()
+  await relayOpens(envoy)
+  const reply = "_INBOX.m-1"
+  envoy.relay.emitRelay(SESSION, { subject: legacyAgentSubject(SESSION), seq: 1, raw, reply })
+  await settled()
+  expect(await process.stop()).toEqual([...row.named])
+  expect(await envoy.relay.settled(reply)).toBe("done")
+  expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: row.end })
+  const told = () => process.dispatch.replies.filter(({ path }) => path.includes(MESSAGE))
+  await until("the person to be told", () => told().length === row.told.length)
+  expect(told()).toMatchObject([...row.told])
+  process.harness("writes its row")
+  process.startTurn()
+  await settled()
+  expect(await machine.shown()).toBe(1)
+})
+
 test("a Stop whose note Claude Code refuses ends each message that the mod gave up, and a later request reads the one that stays", async () => {
   const machine = await new Machine().create()
   const wordsKept = "the message that stays"
