@@ -277,7 +277,7 @@ func (r *runner) fillAges(ctx context.Context) (done, held bool, err error) {
 				free++
 			}
 			if held = free == 0; held {
-				return nil
+				return errNoBatchWrites
 			}
 			if err := r.requireActivation(ctx, tx, true); err != nil {
 				return err
