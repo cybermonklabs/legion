@@ -120,12 +120,17 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		name          string
 		first, second SessionUse
 		want          string
+		listed        bool
 	}{
-		{"two people", carol, dave, "ALPHA personal - {ALPHA,BETA}"},
-		{"no person first", SessionUse{}, carol, "- - - {ALPHA}"},
-		{"no person second", carol, SessionUse{}, "ALPHA personal - {ALPHA}"},
+		{"two people", carol, dave, "ALPHA personal - {ALPHA,BETA}", false},
+		{"no person first", SessionUse{}, carol, "- - - {ALPHA}", false},
+		{"no person second", carol, SessionUse{}, "ALPHA personal - {ALPHA}", false},
+		{"no person first, of a listed session", SessionUse{}, carol, "- - - {ALPHA}", true},
 	} {
 		t.Run("concurrent first uses by "+row.name, func(t *testing.T) {
+			if row.listed {
+				changeRow(t, database, `insert into agent_sessions (id, seen_before) values ($1, true)`, row.name)
+			}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			t.Cleanup(cancel)
 			first, err := database.Pool.Begin(ctx)

@@ -130,6 +130,9 @@ const sessionKnown = `select exists (select from public.agent_sessions where id 
 const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
 	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`
 
+const listedAlone = `held.person is null and held.project_key is null and held.target_project_keys = '{}' and held.used_without_list_by is null
+				and not public.dispatch_session_recorded(held.id)`
+
 const recordSessionUse = `
 	with credential as (
 		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects,
@@ -154,7 +157,7 @@ const recordSessionUse = `
 		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
 			person = case when held.person = $2::text then held.person
-				when held.person is null and not public.dispatch_session_recorded(held.id) then nullif($2::text, '') end,
+				when ` + listedAlone + ` then nullif($2::text, '') end,
 			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
 			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
@@ -162,7 +165,7 @@ const recordSessionUse = `
 				then array(select distinct used from unnest(held.used_without_list_by || $2::text) used order by used)
 				else held.used_without_list_by end
 		where held.person <> $2::text
-			or held.person is null and $2::text <> '' and not public.dispatch_session_recorded(held.id)
+			or $2::text <> '' and ` + listedAlone + `
 			or not held.target_project_keys @> $4::text[]
 			or cardinality($4::text[]) = 0 and not $6::boolean and not coalesce(held.used_without_list_by @> array[$2::text], false)
 			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)

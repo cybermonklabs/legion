@@ -354,17 +354,13 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 }
 
 func attachTextTreePartition(ctx context.Context, tx pgx.Tx, name string, from, to int) error {
-	_, err := tx.Exec(ctx, attachTextTreePartitionSQL(name, from, to))
-	return err
-}
-
-func attachTextTreePartitionSQL(name string, from, to int) string {
 	lower := "minvalue"
 	if from != math.MinInt {
 		lower = strconv.Itoa(from)
 	}
-	return fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
-		pgx.Identifier{"public", name}.Sanitize(), lower, to)
+	_, err := tx.Exec(ctx, fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
+		pgx.Identifier{"public", name}.Sanitize(), lower, to))
+	return err
 }
 
 func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, name string) error {
