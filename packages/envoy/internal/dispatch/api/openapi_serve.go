@@ -33,24 +33,32 @@ type ServedOpenAPI struct {
 func (document *ServedOpenAPI) load() error {
 	document.once.Do(func() {
 		started := time.Now()
-		plain, err := document.render(document.routes, document.invocationsDeclared)
+		plain, compressed, err := servedOpenAPIRepresentations(document)
 		document.routes = nil
 		if err != nil {
-			document.err = fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
+			document.err = err
 			return
 		}
-		compressed, err := gzipOpenAPIDocument(plain)
-		if err != nil {
-			document.err = fmt.Errorf("gzip the %s OpenAPI document: %w", document.root, err)
-			return
-		}
-		document.plain = openAPIRepresentation{body: plain, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(plain))}
-		document.gzip = openAPIRepresentation{body: compressed, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(compressed))}
+		document.plain, document.gzip = plain, compressed
 		slog.Info("dispatch: rendered an OpenAPI document", "root", document.root,
-			"bytes", len(plain), "gzip_bytes", len(compressed), "took_ms", time.Since(started).Milliseconds(),
+			"bytes", len(plain.body), "gzip_bytes", len(compressed.body), "took_ms", time.Since(started).Milliseconds(),
 			"etag", document.plain.tag, "gzip_etag", document.gzip.tag)
 	})
 	return document.err
+}
+
+// renderOpenAPIRepresentations renders the document as JSON and as gzip, each with its strong ETag.
+func renderOpenAPIRepresentations(document *ServedOpenAPI) (plain, compressed openAPIRepresentation, err error) {
+	body, err := document.render(document.routes, document.invocationsDeclared)
+	if err != nil {
+		return plain, compressed, fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
+	}
+	zipped, err := gzipOpenAPIDocument(body)
+	if err != nil {
+		return plain, compressed, fmt.Errorf("gzip the %s OpenAPI document: %w", document.root, err)
+	}
+	return openAPIRepresentation{body: body, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(body))},
+		openAPIRepresentation{body: zipped, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(zipped))}, nil
 }
 
 func gzipOpenAPIDocument(plain []byte) ([]byte, error) {
