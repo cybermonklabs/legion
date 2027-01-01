@@ -2,9 +2,7 @@
 
 package testserver
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api"
 
 type LegionTestOptions struct {
 	AfterFenceCheck, AfterFenceGate, AfterRaiseGate func()

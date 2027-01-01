@@ -262,7 +262,7 @@ func (s *Server) putIssueRun(w http.ResponseWriter, r *http.Request, tx pgx.Tx, 
 	case errors.Is(err, workflowstore.ErrStepInput):
 		core.WriteError(w, r, apicode.StepInput, err.Error())
 	case errors.Is(err, workflowstore.ErrStepOtherIssue):
-		core.WriteError(w, r, apicode.StepOtherIssue, err.Error())
+		core.WriteError(w, r, apicode.StepOtherIssue, otherIssueText(r.Context(), err))
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
 		reason := err.Error()
 		if assignee {

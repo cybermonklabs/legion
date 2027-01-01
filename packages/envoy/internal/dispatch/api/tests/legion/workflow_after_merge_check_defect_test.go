@@ -29,15 +29,17 @@ import (
 // With no architect registered, the failure at the merge sends nothing and is still a defect.
 // The control records the failure at the pull's head, which the merge does not hold: the results
 // comparison does not place it at the issue's subject merge, so it sends nothing and holds no
-// defect open.
+// defect open. A failure recorded on a child that the reader does not see holds the close, and the
+// close state names no result for it.
 func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.T) {
 	for _, row := range []struct {
-		name               string
-		atMerge, architect bool
+		name                            string
+		atMerge, architect, hiddenChild bool
 	}{
-		{"at the protected merge", true, true},
-		{"at the protected merge with no architect", true, false},
-		{"control: at the pull's head, which the merge does not hold", false, true},
+		{"at the protected merge", true, true, false},
+		{"at the protected merge with no architect", true, false, false},
+		{"at the protected merge, recorded on a child that the daemon does not see", true, false, true},
+		{"control: at the pull's head, which the merge does not hold", false, true, false},
 	} {
 		atMerge := row.atMerge
 		t.Run(row.name, func(t *testing.T) {
@@ -75,11 +77,20 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
 				":::check{#late when=\"after_merge\"}\nThe merged build passes the end-to-end run.\n:::\n")
 
+			const hidden = "HIDDEN"
+			recording := f.Issue.Key
+			if row.hiddenChild {
+				apitest.WantStatus(t, "create the child's project", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects",
+					map[string]string{"key": hidden, "name": "Hidden"}, "alice"), http.StatusCreated)
+				recording = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the child that records on the issue's check",
+					apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues",
+						map[string]any{"project": hidden, "title": "Child records the inherited check", "parent": f.Issue.Key}, "alice"), http.StatusCreated)).Key
+			}
 			record := func(t *testing.T, verdict, commit string, fields map[string]any) string {
 				t.Helper()
 				body := apitest.ResultBody("late", verdict, commit, fields)
 				delete(body, "role")
-				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResult(t, f.StepHandler(t), f.Issue.Key, body), http.StatusCreated)
+				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResult(t, f.StepHandler(t), recording, body), http.StatusCreated)
 				return apitest.DecodeBody[struct {
 					Result struct {
 						ID string `json:"id"`
@@ -107,13 +118,28 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 				}
 				return messages
 			}
-			openDefect := func(t *testing.T) bool {
+			defects := func(t *testing.T, reader testserver.TourCaller) []core.IssueCloseBlockerForTest {
 				t.Helper()
 				state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state",
-					f.Call(t, http.MethodGet, "/close", f.Daemon, nil), http.StatusOK))
-				return slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
-					return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{failed})
+					f.Call(t, http.MethodGet, "/close", reader, nil), http.StatusOK))
+				return slices.DeleteFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+					return blocker.Rule != apicode.CloseDefectOpen.Name()
 				})
+			}
+			openDefect := func(t *testing.T) bool {
+				t.Helper()
+				open := defects(t, f.Daemon)
+				return len(open) == 1 && slices.Equal(open[0].Keys, []string{failed})
+			}
+			if row.hiddenChild {
+				testserver.MakeProjectPrivate(t, f.Database, *api.ServerDepsForTest(f.Served), hidden)
+				if open := defects(t, f.Daemon); len(open) != 1 || len(open[0].Keys) != 0 || open[0].Count != 0 {
+					t.Errorf("the daemon, which does not see the child, reads the defects %+v, want one that names no result", open)
+				}
+				if open := defects(t, testserver.TourPerson("alice")); len(open) != 1 || !slices.Equal(open[0].Keys, []string{failed}) {
+					t.Errorf("a person who sees the child reads the defects %+v, want the result %s", open, failed)
+				}
+				return
 			}
 			if !atMerge {
 				if messages := naming(t); len(messages) != 0 || openDefect(t) {

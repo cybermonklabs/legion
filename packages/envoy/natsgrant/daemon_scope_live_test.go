@@ -64,7 +64,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			const privateDispatch = "legion-go-ACME-private-dispatch"
 			wide := scoped
-			wide.Publish = append(slices.Clone(scoped.Publish), create+privateDispatch+".private.>", info)
+			wide.Publish = append(slices.Clone(scoped.Publish), create+privateDispatch+".private.>")
 			legacy := natsgrant.Daemon()
 			noRate := scoped
 			noRate.Publish = slices.DeleteFunc(slices.Clone(scoped.Publish), func(entry string) bool { return entry == rateFilter })
@@ -135,10 +135,9 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				}
 				t.Logf("refused %s", subject)
 			}
-			wideConn, _ := connect(wideSeed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
-			got, err := wideConn.RequestWithContext(ctx, info, nil)
+			got, err := legacyConn.RequestWithContext(ctx, info, nil)
 			require.NoError(t, err)
-			require.Contains(t, string(got.Data), `"name":"ENVOY_NOTIFICATIONS"`, "adding only the info right must let the daemon's login read the stream's info")
+			require.Contains(t, string(got.Data), `"name":"ENVOY_NOTIFICATIONS"`, "control: the wide grant reads the stream's info")
 			publish := func(c *nats.Conn, subject, body string) {
 				t.Helper()
 				require.NoError(t, c.Publish(subject, []byte(body)))
@@ -265,6 +264,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			_, err = js.Publish(ctx, privateIssue, []byte("own issue"))
 			require.NoError(t, err)
 			const peerFilter = "private.PEER.notifications.dispatch.issue.>"
+			wideConn, _ := connect(wideSeed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
 			wideJS, err := jetstream.New(wideConn)
 			require.NoError(t, err)
 			broad, err := wideJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
