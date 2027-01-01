@@ -72,6 +72,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   changeIssueStatus: (client) =>
     client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
+  setIssueState: (client) =>
+    client.setIssueState("DSP-1", { state: "done", reason: "Shipped.", actor }),
   dryRunStatusChange: (client) =>
     client.dryRunStatusChange("DSP-1", { status: "done", include_children: true, actor }),
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),

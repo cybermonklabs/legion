@@ -112,6 +112,11 @@ const CASES: readonly WriteRowCase[] = [
       client.changeIssueStatus("ACME-1", { status: "in_progress", include_children: true, actor }),
   },
   {
+    method: "setIssueState",
+    route: "PUT /api/v2/issues/{key}/state",
+    call: (client) => client.setIssueState("ACME-1", { state: "done", reason: "Shipped.", actor }),
+  },
+  {
     method: "dryRunStatusChange",
     route: "PATCH /api/v2/issues/{key}",
     never: { status: 200, branch: 0, why: "the answer of an update without an option" },

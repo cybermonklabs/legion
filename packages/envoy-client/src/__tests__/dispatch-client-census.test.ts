@@ -22,6 +22,7 @@ const ANSWERED_PUTS: readonly string[] = [
   "answerAsk",
   "claimIssue",
   "resolveAsk",
+  "setIssueState",
 ] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
@@ -36,6 +37,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "reportWorkflowRun",
   "resolveAsk",
   "retractResult",
+  "setIssueState",
   "unfollowAsk",
   "writePersonWait",
 ] satisfies ClientMethod[];

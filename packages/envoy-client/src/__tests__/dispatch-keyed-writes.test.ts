@@ -414,6 +414,7 @@ describe("DispatchClient's writes", () => {
       "resolveAsk",
       "retractResult",
       "sendRoute",
+      "setIssueState",
       "unfollowAsk",
       "writePersonWait",
     ]);

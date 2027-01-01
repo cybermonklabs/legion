@@ -149,6 +149,7 @@ import {
   type DirectPostInput,
   type FinishedIssue,
   type IssueListItemV2,
+  type IssueStateInput,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -2007,6 +2008,18 @@ export class DispatchClient {
       WRITE_ROWS.changeIssueStatus,
       input,
       { commitsStepsFirst: input.include_children === true || input.unlink_children === true }
+    );
+  }
+
+  async setIssueState(
+    issue: string,
+    input: IssueStateInput
+  ): Promise<WithWriteRecipients<StatusChangeAnswer>> {
+    return this.#write(
+      "PUT",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "state"],
+      WRITE_ROWS.setIssueState,
+      input
     );
   }
 

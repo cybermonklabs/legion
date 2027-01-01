@@ -23,7 +23,7 @@ import {
   DispatchWriteUnsettledError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
-import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
+import { issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
@@ -49,9 +49,8 @@ import {
   stringArg,
 } from "./context";
 import {
-  type ClosingNote,
-  closeAccount,
   dispatchAnswered,
+  issueAlreadyClosed,
   refusalWithCode,
   searchNotRun,
   unansweredDryRun,
@@ -77,7 +76,12 @@ import {
   routeText,
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
-import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
+import {
+  checkStatusChange,
+  closeWithReason,
+  issuesBeforeStatusChange,
+  statusChangeCommand,
+} from "./status-change";
 
 const REPO_LABEL = "repo:";
 const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/[0-9]+$/;
@@ -406,16 +410,17 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ? undefined
       : { advances, ...defined("advances_revision", advancesRevision) };
   if (status === "done" && foldedInto === undefined && typeof before.closed_at === "string") {
-    throw refusalWithCode(
-      new DispatchServiceError("ISSUE_CLOSED", 409, "issue is closed"),
-      `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
+    throw issueAlreadyClosed(
+      `${issueKey} closed at ${before.closed_at}, so the close was not sent and no reason is stored`
     );
   }
   const own = ownRepoLabel(before);
   const problems = labelProblems(labels ?? [], (key) => key === own);
   if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
   const issuesBefore =
-    options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
+    options.length === 0
+      ? new Map<string, never>()
+      : await issuesBeforeStatusChange(client, before, options);
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
   const sentLinks =
@@ -430,36 +435,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ...defined("repo", repo === "" ? null : repo),
     ...defined("parent", parent === "" ? null : parent),
   };
-  let closingNote: ClosingNote | undefined;
-  // A fold posts no reason message ahead of its write, so only a close that posts one is checked
-  // first. A fold never comes with include_children or unlink_children: the command refuses that.
-  if (reason !== undefined && foldedInto === undefined) {
-    await checkStatusChange(context, options, closeBasis);
-    try {
-      const comment = await client.comment(issueKey, { body: reason, actor });
-      closingNote = {
-        id: comment.id,
-        ref: dispatchChildRef(dispatchIssueRef(issueKey), "comment", comment.id),
-        answer: comment,
-      };
-    } catch (error) {
-      if (error instanceof DispatchWriteLandedError) {
-        throw new Error(
-          `${error.message} That was the closing reason, so the close was not sent: read the issue's comments for it, then close with a reason that points at it, since retrying this call posts its reason again.`,
-          { cause: error }
-        );
-      }
-      const told = writeMayHaveLanded(error)
-        ? "the reason may or may not have been posted, and the close was not sent: read the issue's comments before retrying, since retrying this call posts its reason again"
-        : "the reason was not posted, so the close was not sent";
-      if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
-      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
-      throw withAccount(error, told);
-    }
-  }
-  if (issuesBefore !== undefined) {
-    return statusChangeCommand(context, before, options, issuesBefore, closingNote);
-  }
   const rank =
     rankBefore === undefined && rankAfter === undefined
       ? undefined
@@ -467,28 +442,49 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
           ...(rankBefore === undefined ? {} : { before: rankBefore }),
           ...(rankAfter === undefined ? {} : { after: rankAfter }),
         };
+  const fields = {
+    ...(title === undefined ? {} : { title }),
+    ...(labels === undefined ? {} : { labels }),
+    ...(labelsAdd === undefined ? {} : { labels_add: labelsAdd }),
+    ...(priority === undefined ? {} : { priority }),
+    ...(assignee === undefined ? {} : { assignee }),
+    ...(route === undefined ? {} : { route }),
+    ...closeBasis,
+    ...advancesWrite,
+    ...(components === undefined ? {} : { components }),
+    ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
+    ...(rank === undefined ? {} : { rank }),
+  };
+  const closingReason = foldedInto === undefined ? reason : undefined;
+  if (closingReason !== undefined) {
+    const writesFields = Object.keys(fields).length > 0;
+    await checkStatusChange(context, options, closeBasis, writesFields);
+    if (!writesFields) {
+      return closeWithReason(context, before, closingReason, options, issuesBefore);
+    }
+  } else if (options.length > 0) {
+    return statusChangeCommand(context, before, options, issuesBefore);
+  }
   let after: Advised<Issue>;
   try {
     after = await client.updateIssue(issueKey, {
-      ...(status === undefined ? {} : { status }),
+      ...(status === undefined || closingReason !== undefined ? {} : { status }),
       ...defined("folded_into", foldedInto),
       ...defined("fold_reason", foldedInto === undefined ? undefined : reason),
-      ...(title === undefined ? {} : { title }),
-      ...(labels === undefined ? {} : { labels }),
-      ...(labelsAdd === undefined ? {} : { labels_add: labelsAdd }),
-      ...(priority === undefined ? {} : { priority }),
-      ...(assignee === undefined ? {} : { assignee }),
-      ...(route === undefined ? {} : { route }),
-      ...closeBasis,
-      ...advancesWrite,
-      ...(components === undefined ? {} : { components }),
-      ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
-      ...(rank === undefined ? {} : { rank }),
+      ...fields,
       ...defined("expected_sequence", fence),
       actor,
     });
+    refuseUnsavedRepository("updated", after, repo);
+    refuseUnsavedDueDate("updated", after, dueDate);
   } catch (error) {
-    if (error instanceof DispatchWriteLandedError) throw error;
+    if (error instanceof DispatchWriteLandedError) {
+      if (closingReason === undefined) throw error;
+      throw withAccount(
+        error,
+        "that write holds this call's other changes: the close was not sent and no reason is stored"
+      );
+    }
     if (
       foldedInto !== undefined &&
       expectedSequence !== undefined &&
@@ -504,34 +500,27 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       dispatchAnswered(answered, 500) && newLinks.length > 0
         ? `one of ${newLinks.join(", ")} may already be linked from another issue (a URL links exactly one issue)`
         : "";
-    const revisionClause = advancesRevisionAnswer(issueKey, error);
-    if (closingNote === undefined) {
-      if (taken !== "" && !(error instanceof DispatchServiceError)) {
-        throw withAccount(error, taken);
-      }
-      throw refusalWithCode(error, taken, revisionClause);
-    }
-    const landed = closeAccount(error, closingNote);
+    const unsent =
+      closingReason === undefined
+        ? ""
+        : writeMayHaveLanded(error)
+          ? "this call's other changes may or may not be written, the close was not sent and no reason is stored"
+          : "nothing of this call is written: the close was not sent and no reason is stored";
     if (error instanceof DispatchServiceError) {
-      throw refusalWithCode(error, taken, revisionClause, landed);
+      throw refusalWithCode(error, taken, advancesRevisionAnswer(issueKey, error), unsent);
     }
-    if (error instanceof DispatchWriteUnsettledError) {
-      throw unsettledWithAccount(error, taken, landed);
-    }
-    throw withAccount(error, [taken, landed].filter((clause) => clause !== "").join("; "));
+    const account = [taken, unsent].filter((clause) => clause !== "").join("; ");
+    throw account === "" ? error : withAccount(error, account);
   }
-  refuseUnsavedRepository("updated", after, repo);
-  refuseUnsavedDueDate("updated", after, dueDate);
   const links = after.external_links ?? [];
   const linkCount = `(${links.length} ${links.length === 1 ? "link" : "links"})`;
   const stated = (after.advances ?? [])
     .filter((advance) => !advance.inherited)
     .map((advance) => advance.id);
   const changes = [
-    ...(closingNote === undefined
+    ...(status === undefined || closingReason !== undefined
       ? []
-      : [`reason posted as comment ${closingNote.id} (${closingNote.ref})`]),
-    ...(status === undefined ? [] : [`status ${before.status} -> ${after.status}`]),
+      : [`status ${before.status} -> ${after.status}`]),
     ...(foldedInto === undefined ? [] : [`folded into dispatch://${foldedInto}`]),
     ...(title === undefined ? [] : [`title "${after.title}"`]),
     ...(labels === undefined && labelsAdd === undefined
@@ -588,6 +577,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ? []
       : [after.due_date === null ? "due date cleared" : `due date -> ${after.due_date}`]),
   ];
+  if (closingReason !== undefined) {
+    return closeWithReason(context, before, closingReason, options, issuesBefore, {
+      changes,
+      answer: after,
+    });
+  }
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
   });
@@ -600,13 +595,10 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       issue: after.key,
       status: after.status,
       external_links: (after.external_links ?? []).map((link) => link.url),
-      ...(closingNote === undefined ? {} : { comment: closingNote.id }),
       ...(after.advice === undefined ? {} : { advice: after.advice }),
     },
   };
-  return withWriteRecipients(result, after, {
-    additional: closingNote ? [closingNote.answer] : [],
-  });
+  return withWriteRecipients(result, after);
 }
 
 async function endedCloseCommand(
