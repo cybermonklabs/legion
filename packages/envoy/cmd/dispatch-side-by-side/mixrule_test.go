@@ -75,6 +75,24 @@ func TestAnExemptRouteIsHeldToTheAnswerItNames(t *testing.T) {
 	}
 }
 
+func TestASocketOfTheMixThatNeverOpensFailsTheRun(t *testing.T) {
+	t.Parallel()
+	const socket = "GET /ws/doc/{room}"
+	opened, missing := comparison.Answer{Status: http.StatusSwitchingProtocols}, jsonAnswer(404, `{"code":"NOT_FOUND"}`)
+	for _, of := range []struct {
+		name    string
+		answers []comparison.Answer
+		exit    int
+	}{{"never opened", []comparison.Answer{missing, missing}, 2}, {"opened once", []comparison.Answer{missing, opened}, 0}} {
+		run, input, given := mixedRun(map[string][]comparison.Answer{socket: of.answers})
+		given.plan.Routes[0].Statuses = map[string]int{"1xx": 9}
+		got := reportOf(run, input, given, nil)
+		if exit, why := got.verdict(); exit != of.exit || (len(got.Unreached) == 1) != (of.exit == 2) {
+			t.Errorf("a socket of the mix that %s exits %d: %s, and the routes not reached are %+v; want %d", of.name, exit, why, got.Unreached, of.exit)
+		}
+	}
+}
+
 func TestAnExemptionByARefusedCredentialIsRefusedAtTheStart(t *testing.T) {
 	t.Parallel()
 	for _, of := range []exemption{

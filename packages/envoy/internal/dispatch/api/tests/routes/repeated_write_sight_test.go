@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -113,6 +115,11 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
+// stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.
+var stepsKeepingTheirAnswer = map[string]string{
+	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
+}
+
 var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
@@ -157,7 +164,7 @@ func repeatHiddenPart(t *testing.T) {
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
 	for index, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
-		if !core.KeyedMethodForTest(route) {
+		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		names[step.NameMethod()] = true
@@ -190,6 +197,9 @@ func repeatHiddenPart(t *testing.T) {
 	if want := ofPart(stepsStillTaken); !slices.Equal(found.stillTaken, want) {
 		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", found.stillTaken, want)
 	}
+	if want := ofPart(slices.Sorted(maps.Keys(stepsKeepingTheirAnswer))); !slices.Equal(found.kept, want) {
+		t.Errorf("the steps %q keep their answer, want %q", found.kept, want)
+	}
 	for _, pattern := range patternsThatRefuseARepeat {
 		if !patterns[pattern] || ownPatterns[pattern] && !slices.Contains(found.refused, pattern) {
 			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
@@ -198,7 +208,7 @@ func repeatHiddenPart(t *testing.T) {
 }
 
 type hiddenRepeats struct {
-	sentByAToken, stillTaken, refused []string
+	sentByAToken, stillTaken, kept, refused []string
 }
 
 func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep) (found hiddenRepeats) {
@@ -247,7 +257,13 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 			}
 			if fresh != again || takesAProject {
 				found.refused = append(found.refused, route.Pattern)
-				if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
+				if reason, keeps := stepsKeepingTheirAnswer[step.NameMethod()]; keeps {
+					found.kept = append(found.kept, step.NameMethod())
+					if !isKeptAnswer(again, step.Status) || again.Body.Len() != 0 || fresh.Code != http.StatusNotFound {
+						t.Errorf("the repeat answers %d %s, and a fresh write %d %s, want the kept answer without a word, and 404: %s",
+							again.Code, again.Body.String(), fresh.Code, fresh.Body.String(), reason)
+					}
+				} else if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
 					t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
 						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 				}
@@ -661,7 +677,7 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	hidden, open := testserver.SeedProject(t, rig, repeatsHidden, "Hidden"), testserver.SeedProject(t, rig, repeatsOpen, "Open")

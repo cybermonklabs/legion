@@ -4,36 +4,29 @@ package docs
 
 import (
 	"context"
-	"math/rand/v2"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const (
-	madeRewrites         = 50
-	madeHistoryMaxBytes  = 2_000_000
-	madeParagraphs       = 330
-	madeWordsInParagraph = 72
-)
-
 func TestFiftyRewritesByWordsKeepTheHistorySmall(t *testing.T) {
 	t.Parallel()
-	checkRewrittenHistoryStaysSmall(t, (*madeText).rewriteWords)
+	checkRewrittenHistoryStaysSmall(t, (*docstest.RewrittenText).RewriteWords)
 }
 
 func TestFiftyRewritesByParagraphsKeepTheHistorySmall(t *testing.T) {
 	t.Parallel()
-	checkRewrittenHistoryStaysSmall(t, (*madeText).rewriteParagraphs)
+	checkRewrittenHistoryStaysSmall(t, (*docstest.RewrittenText).RewriteParagraphs)
 }
 
-func checkRewrittenHistoryStaysSmall(t *testing.T, rewrite func(*madeText)) {
+func checkRewrittenHistoryStaysSmall(t *testing.T, rewrite func(*docstest.RewrittenText) []model.EditOp) {
 	t.Helper()
 	database := storetest.Open(t)
 	versioned := NewPgVersioned(database)
@@ -57,7 +50,7 @@ func checkRewrittenHistoryStaysSmall(t *testing.T, rewrite func(*madeText)) {
 		appended++
 	}
 	stored := storedUpdateBytes(t, database, artifactID)
-	t.Logf("%d rewrites left %d bytes and took %v", madeRewrites, stored, time.Since(started))
+	t.Logf("%d rewrites left %d bytes and took %v", docstest.TextRewrites, stored, time.Since(started))
 
 	held, err := treeOf(loadDocument(t, versioned, artifactID).Doc)
 	if err != nil {
@@ -66,8 +59,8 @@ func checkRewrittenHistoryStaysSmall(t *testing.T, rewrite func(*madeText)) {
 	if !held.EqualWithBlockIDs(last) {
 		t.Fatal("the stored document reads otherwise than the last rewrite")
 	}
-	if stored > madeHistoryMaxBytes {
-		t.Fatalf("%d rewrites left %d bytes, want at most %d", madeRewrites, stored, madeHistoryMaxBytes)
+	if stored > docstest.RewrittenHistoryMaxBytes {
+		t.Fatalf("%d rewrites left %d bytes, want at most %d", docstest.TextRewrites, stored, docstest.RewrittenHistoryMaxBytes)
 	}
 }
 
@@ -77,18 +70,18 @@ type madeRow struct {
 	err    error
 }
 
-func sendRewrites(ctx context.Context, rows chan<- madeRow, rewrite func(*madeText)) {
+func sendRewrites(ctx context.Context, rows chan<- madeRow, rewrite func(*docstest.RewrittenText) []model.EditOp) {
 	defer close(rows)
-	made := newMadeText(madeParagraphs, madeWordsInParagraph)
+	made := docstest.NewRewrittenText(docstest.RewrittenParagraphs, docstest.RewrittenWords)
 	doc := newDocumentCopy(crdt.WithClientID(rewriteClient(0)))
-	for number := range madeRewrites + 1 {
+	for number := range docstest.TextRewrites + 1 {
 		if number > 0 {
 			rewrite(made)
 			doc = doc.Clone(documentCopyOptions(maxUpdateItems, crdt.WithClientID(rewriteClient(number)))...)
 			crdt.RunGC(doc)
 		}
 		var row madeRow
-		if row.tree, row.err = pmdoc.Parse(made.markdown()); row.err == nil {
+		if row.tree, row.err = pmdoc.Parse(made.Markdown()); row.err == nil {
 			row.update, row.err = writtenRow(doc, func(*pmdoc.Node) *pmdoc.Node { return row.tree })
 		}
 		select {
@@ -153,68 +146,5 @@ func compactStored(t *testing.T, versioned *PgVersioned, database *store.Store, 
 	}
 	if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
 		t.Fatalf("the compaction left %d rows, want 1", rows)
-	}
-}
-
-type madeText struct {
-	random     *rand.Rand
-	paragraphs [][]string
-}
-
-func (m *madeText) markdown() string {
-	lines := make([]string, len(m.paragraphs))
-	for index, words := range m.paragraphs {
-		lines[index] = "Part " + strings.Join(words, " ") + "."
-	}
-	return strings.Join(lines, "\n\n") + "\n"
-}
-
-func newMadeText(paragraphs, words int) *madeText {
-	made := &madeText{random: rand.New(rand.NewPCG(7364, 3))}
-	for range paragraphs {
-		made.paragraphs = append(made.paragraphs, made.words(words))
-	}
-	return made
-}
-
-func (m *madeText) rewriteWords() {
-	for _, words := range m.paragraphs {
-		length := len(words) * 3 / 5
-		from := m.random.IntN(len(words) - length + 1)
-		copy(words[from:], m.words(length))
-	}
-}
-
-func (m *madeText) rewriteParagraphs() {
-	for index, words := range m.paragraphs {
-		if m.random.IntN(5) < 3 {
-			m.paragraphs[index] = m.words(len(words))
-		}
-	}
-}
-
-func (m *madeText) words(count int) []string {
-	words := make([]string, count)
-	for index := range words {
-		words[index] = m.word()
-	}
-	return words
-}
-
-func (m *madeText) word() string {
-	letters := make([]byte, 3+m.random.IntN(7))
-	for index := range letters {
-		letters[index] = byte('a' + m.random.IntN(26))
-	}
-	word := string(letters)
-	switch m.random.IntN(24) {
-	case 0, 1, 2:
-		return "`" + word + "`"
-	case 3:
-		return "[" + word + "](https://example.test/" + word + ")"
-	case 4:
-		return "**" + word + "**"
-	default:
-		return word
 	}
 }

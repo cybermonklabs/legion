@@ -874,7 +874,7 @@ func TestAKeyThatTheLeaderListedIsUnreadWhereTheLastListFails(t *testing.T) {
 	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
 	unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "value"), -1)
 	lists := testnats.StartUnansweredSubjectInfoRelayOn(t, unread.URL(), "KV_"+listedBucket, testnats.KVSubject(listedBucket, "value"))
-	testnats.RespondOn(t, testnats.Connect(t, url), "test.failed-list", testnats.Unavailable)
+	testnats.RespondOn(t, testnats.Connect(t, url), "test.failed-list", `{"type":"io.nats.jetstream.api.v1.stream_info_response",`+testnats.Unavailable[1:])
 	_, kv := listedKeys(t, lists.URL())
 	lists.Misdirect(1, math.MaxInt, "test.failed-list")
 	entry, err := kv.GetListedFromLeader(testwait.Context(t), "value")

@@ -517,11 +517,14 @@ test("one line and inline sentence", async ({ page }) => {
 });
 
 // SLOW(>=2s): signs in and draws one link's lines through both servers.
-test("a link alone in a task item keeps its whole checkbox in the header", async ({ page }) => {
+test("a link alone in the first paragraph of a task item keeps its whole checkbox in the header", async ({
+  page,
+}) => {
   const [source] = await seedSources([{ label: "task-item", visibility: "PUBLIC" }]);
   if (source === undefined) throw new Error("one source seeded");
   const project = await projectNaming(source.repo, "alice");
-  const { scope } = await drawLinks(page, project, [`- [x] ${linkTo(source)}`], 1);
+  const item = `- [x] ${linkTo(source)}\n\n  A second paragraph.`;
+  const { scope } = await drawLinks(page, project, [item], 1);
   const header = scope.locator("figure[data-github-snippet] > figcaption");
   const box = header.getByRole("checkbox");
   await expect(box).toBeChecked();

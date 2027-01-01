@@ -59,6 +59,7 @@ export function AgentMessageComposer({
   onClose,
   onSent,
   queueBlocker = false,
+  readPending = false,
   replyParent,
   replyTo,
   sendKey,
@@ -75,6 +76,7 @@ export function AgentMessageComposer({
   onClose: () => void;
   onSent?: (answer: unknown) => void;
   queueBlocker?: boolean;
+  readPending?: boolean;
   replyParent?: ReplyParent;
   replyTo: AgentReply | null;
   sendKey: MutationKey;
@@ -184,6 +186,7 @@ export function AgentMessageComposer({
           }}
           owner={composerOwner}
           ownMoves={commits}
+          readPending={readPending}
           replyParent={replyParent}
           replyTo={replyTo?.target ?? null}
           standing={standing}

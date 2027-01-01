@@ -280,6 +280,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bundle_budget_test",
+    size = "small",
+    srcs = ["scripts/bundle-budget.test.ts"],
+    bun_args = ["scripts/bundle-budget.test.ts"],
+    data = [
+        "web/scripts/bundle-budget.ts",
+        "web/scripts/route-chunks.ts",
+        "web/src/route-data.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "pg_url_test",
     size = "small",
     srcs = ["e2e/pg-url.test.ts"],

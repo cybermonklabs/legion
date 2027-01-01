@@ -535,20 +535,20 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 			t.Fatalf("%s, the agent marks: %d %s", when, response.Code, response.Body.String())
 		}
 		got := map[string]int{}
-		for _, mark := range apitest.DecodeBody[core.PageForTest[core.MarkV2ForTest]](t, response).Items {
+		for _, mark := range apitest.DecodeBody[core.PageForTest[apiMoveInbox.MarkV2ForTest]](t, response).Items {
 			got[mark.ID] = *mark.UnreadReplies
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("%s, the agent marks count the unread replies %v, want %v", when, got, want)
 		}
 		v1 := map[string]int{}
-		for session, state := range apitest.DecodeBody[core.UserAgentStatesForTest](t, rig.send(t, http.MethodGet, "/api/v1/me/agents/state", nil)) {
+		for session, state := range apitest.DecodeBody[apiMoveInbox.UserAgentStatesForTest](t, rig.send(t, http.MethodGet, "/api/v1/me/agents/state", nil)) {
 			v1[session] = state.UnreadReplies
 		}
 		if !maps.Equal(v1, want) {
 			t.Errorf("%s, v1's agent states count the unread replies %v, want %v", when, v1, want)
 		}
-		one := apitest.DecodeBody[core.MarkV2ForTest](t, rig.send(t, http.MethodGet, "/api/v2/me/marks/agent/"+private, nil))
+		one := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, rig.send(t, http.MethodGet, "/api/v2/me/marks/agent/"+private, nil))
 		if one.UnreadReplies == nil || *one.UnreadReplies != want[private] {
 			t.Errorf("%s, the mark on %s: %+v, want %d unread replies", when, private, one, want[private])
 		}
@@ -562,17 +562,17 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 	}
 	agent := rig.agent(t)
 	require(agent, "their agent for "+countsPublicProject+", after the pin", map[string]int{public: 1})
-	if one := apitest.DecodeBody[core.MarkV2ForTest](t, agent.send(t, http.MethodGet, "/api/v2/me/marks/agent/"+private, nil)); one.Pinned == nil || *one.Pinned {
+	if one := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, agent.send(t, http.MethodGet, "/api/v2/me/marks/agent/"+private, nil)); one.Pinned == nil || *one.Pinned {
 		t.Errorf("their agent for %s reads the pin of %s: %+v", countsPublicProject, private, one)
 	}
 	rig.revoke(t)
 	require(rig, "after the reader lost "+countsPrivateProject, map[string]int{public: 1, private: 0})
 	require(token, "their personal token after the reader lost "+countsPrivateProject, map[string]int{public: 1})
-	if one := apitest.DecodeBody[core.MarkV2ForTest](t, token.send(t, http.MethodGet, "/api/v2/me/marks/agent/"+private, nil)); one.Pinned == nil || *one.Pinned {
+	if one := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, token.send(t, http.MethodGet, "/api/v2/me/marks/agent/"+private, nil)); one.Pinned == nil || *one.Pinned {
 		t.Errorf("their personal token reads the pin of %s after the reader lost %s: %+v", private, countsPrivateProject, one)
 	}
 	written := rig.send(t, http.MethodPut, "/api/v1/me/agents/"+private+"/state", map[string]any{"pinned": true})
-	if state := apitest.DecodeBody[core.UserAgentStateForTest](t, written); state.PinnedAt == nil || state.UnreadReplies != 0 {
+	if state := apitest.DecodeBody[apiMoveInbox.UserAgentStateForTest](t, written); state.PinnedAt == nil || state.UnreadReplies != 0 {
 		t.Errorf("after the reader lost %s, v1's write of the state of %s answers %d %+v, want its pin and no unread reply",
 			countsPrivateProject, private, written.Code, state)
 	}
