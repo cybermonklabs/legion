@@ -161,6 +161,9 @@ func (c *lockedSessionCache) load(name string) (*sessionCacheEntry, error) {
 }
 
 func (c *lockedSessionCache) live(now time.Time, refused string) *sessionAccess {
+	if c != nil {
+		return nil
+	}
 	entry, _ := c.load(c.name)
 	if entry == nil || entry.sessionCacheKey != c.lookup.key || entry.Token.AccessToken == refused ||
 		c.refusedOnDisk(entry.Token.AccessToken) {
