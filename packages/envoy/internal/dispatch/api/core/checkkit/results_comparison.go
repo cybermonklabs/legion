@@ -368,7 +368,10 @@ func (c *ComparisonReader) branchBases(ctx context.Context, check displaymodel.C
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
 	compared := c.branchesIn(ctx, check, *repo, false, merged)
 	if len(compared.bases) == 0 {
-		compared = noBases(c.nothingReason(ctx, check.IssueKey))
+		// A read that crosses names and learned no current name already says why (branchesIn).
+		if compared.reason == "" {
+			compared = noBases(c.nothingReason(ctx, check.IssueKey))
+		}
 	} else {
 		for _, repo := range linked.repos {
 			compared.linked = append(compared.linked, c.linkedBranchBases(ctx, check, repo).bases...)
