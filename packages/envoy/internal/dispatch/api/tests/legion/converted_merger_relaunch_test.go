@@ -124,25 +124,28 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 // acme/widgets#73 with launch 1 at HeadCommit, beside an implementer whose pass at
 // LifecycleNextHead binds the pull request. In the rows of the next attempt, the merger's task is
 // closed and opened again, so the task has a new attempt, whose Previous is the imported one, and
-// that attempt launches at HeadCommit. A launch then ends, at a handoff or at a checkout_mismatch,
-// and the pull request's head moves. The next launch at the head that the implementer reported is
-// placed; at a head that no producer reported it is refused after a checkout_mismatch. The next
-// attempt answers as the imported attempt does, as on main: a converted merger keeps its rules
-// across a release.
+// that attempt launches at HeadCommit; in the rows under a new plan version, a plan that names the
+// same tasks is written first, so the new attempt has that plan's id. A launch then ends, at a
+// handoff or at a checkout_mismatch, and the pull request's head moves. The next launch at the head
+// that the implementer reported is placed; at a head that no producer reported it is refused after
+// a checkout_mismatch. The next attempt answers as the imported attempt does, as on main: a
+// converted merger keeps its rules across a release and a plan version.
 func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) {
 	t.Parallel()
 	unapproved := strings.Repeat("c", 40)
 	for _, tc := range []struct {
 		name, end, next string
-		again           bool
+		again, newPlan  bool
 		want            int
 	}{
-		{"first attempt, handoff, approved head", "", apitest.LifecycleNextHead, false, http.StatusOK},
-		{"next attempt, handoff, approved head", "", apitest.LifecycleNextHead, true, http.StatusOK},
-		{"first attempt, checkout_mismatch, unapproved head", report.CheckoutMismatch, unapproved, false, http.StatusConflict},
-		{"next attempt, checkout_mismatch, unapproved head", report.CheckoutMismatch, unapproved, true, http.StatusConflict},
-		{"first attempt, checkout_mismatch, approved head", report.CheckoutMismatch, apitest.LifecycleNextHead, false, http.StatusOK},
-		{"next attempt, checkout_mismatch, approved head", report.CheckoutMismatch, apitest.LifecycleNextHead, true, http.StatusOK},
+		{"first attempt, handoff, approved head", "", apitest.LifecycleNextHead, false, false, http.StatusOK},
+		{"next attempt, handoff, approved head", "", apitest.LifecycleNextHead, true, false, http.StatusOK},
+		{"next attempt under a new plan version, handoff, approved head", "", apitest.LifecycleNextHead, true, true, http.StatusOK},
+		{"first attempt, checkout_mismatch, unapproved head", report.CheckoutMismatch, unapproved, false, false, http.StatusConflict},
+		{"next attempt, checkout_mismatch, unapproved head", report.CheckoutMismatch, unapproved, true, false, http.StatusConflict},
+		{"next attempt under a new plan version, checkout_mismatch, unapproved head", report.CheckoutMismatch, unapproved, true, true, http.StatusConflict},
+		{"first attempt, checkout_mismatch, approved head", report.CheckoutMismatch, apitest.LifecycleNextHead, false, false, http.StatusOK},
+		{"next attempt, checkout_mismatch, approved head", report.CheckoutMismatch, apitest.LifecycleNextHead, true, false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -160,10 +163,11 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 				return report.Placement{Workspace: "issue", PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: head}
 			}
 			importID, planID := uuid.NewString(), uuid.NewString()
+			tasks := []map[string]any{
+				{"id": "work", "role": "implementer", "merges": true},
+				{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{"import_id": importID, "team_run": team,
-				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
-					{"id": "work", "role": "implementer", "merges": true},
-					{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}},
+				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
 				"attempts": []map[string]any{
 					{"id": work, "task": "work", "team_run": team, "current": true, "legacy_task": "default", "decision": "pass",
 						"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
@@ -186,6 +190,9 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 					Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt)}).Code
 			}
 			if tc.again {
+				if tc.newPlan {
+					rig.SetPlan(t, tasks...)
+				}
 				path := "/tasks/" + url.PathEscape("default/"+task) + "/release/"
 				closed := apitest.WantStatus(t, "close the converted merger's task", rig.Call(t, http.MethodPost, path+"close", rig.Daemon,
 					report.TaskCloseInput{TeamRun: team, Attempt: attempt}), http.StatusOK)
@@ -195,6 +202,14 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 				imported := attempt
 				if attempt = rig.Take(t, task, team); attempt == imported {
 					t.Fatalf("the converted merger's task opened again has attempt %s, the imported one; want a new attempt", attempt)
+				}
+				next := apitest.TaskAttemptIn(t, testserver.TaskSettlementFixture{TaskWorkflowRig: rig}.Workflow(t), attempt)
+				if next.Previous != imported {
+					t.Fatalf("the next attempt %s follows %q, want the imported attempt %s", attempt, next.Previous, imported)
+				}
+				if tc.newPlan == (next.PlanID == planID) {
+					t.Fatalf("the next attempt %s has plan %s and the imported plan is %s; want another plan exactly in the rows under a new plan version",
+						attempt, next.PlanID, planID)
 				}
 				if code := launch("1", apitest.HeadCommit, tc.end != ""); code != http.StatusOK {
 					t.Fatalf("launch 1 of the next attempt at %s answers %d, want %d", apitest.HeadCommit, code, http.StatusOK)
@@ -483,6 +498,63 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatchAsOnMain(t *testing.T) 
 				t.Fatalf("launch 2 is placed at %+v, want a %s place on %s#%d at %s", p, tc.workspace, repo, pull, apitest.LifecycleNextHead)
 			}
 		})
+	}
+}
+
+// TestAPlansMergerWhoseIDAnImportedReviewerHadKeepsTheRulesOfAnOrdinaryTask imports a plan whose
+// reviewer has an attempt. A later plan removes the reviewer, and the next names its id again as a
+// merger of acme/widgets#73, so the merger's attempt follows the imported reviewer's attempt. Launch
+// 1 at HeadCommit ends with checkout_mismatch, the head moves, and launch 2 at the present head takes
+// a new place there, as on main: only an attempt that follows an imported merger's attempt keeps the
+// converted merger's rules (ConvertedMerger).
+func TestAPlansMergerWhoseIDAnImportedReviewerHadKeepsTheRulesOfAnOrdinaryTask(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	issue := rig.Issue.Key
+	const repo, pull, task = "acme/widgets", 73, "review-widgets"
+	rig.ServeTaskPullIdentity(repo, pull)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
+	see := func(head string) {
+		t.Helper()
+		apitest.WriteHead(t, rig.Database, repo, pull, head, "open", issue)
+		apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+	}
+	see(apitest.HeadCommit)
+	team, reviewed := uuid.NewString(), uuid.NewString()
+	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
+	importID, planID := uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{"import_id": importID, "team_run": team,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{work,
+			{"id": task, "role": "reviewer", "merges": false, "attests": []string{"work"}}}},
+		"attempts": []map[string]any{{"id": reviewed, "task": task, "team_run": team, "current": true, "legacy_task": "default"}}}), importID, planID, 1)
+	apitest.WantStatus(t, "a plan removes the imported reviewer", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 1, "tasks": []map[string]any{work},
+		"cancellations": []map[string]string{{"task": task, "reason": "The review moves to the merge of the pull request."}}}), http.StatusOK)
+	rig.SetPlan(t, work, map[string]any{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull})
+	attempt := rig.Take(t, task, team)
+	if a := apitest.TaskAttemptIn(t, testserver.TaskSettlementFixture{TaskWorkflowRig: rig}.Workflow(t), attempt); attempt == reviewed || a.Previous != reviewed {
+		t.Fatalf("the merger's attempt %s follows %q, want a new attempt that follows the imported reviewer's attempt %s, or the test measures nothing",
+			attempt, a.Previous, reviewed)
+	}
+	launch := func(number, session, head string) (*httptest.ResponseRecorder, string) {
+		t.Helper()
+		binding := uuid.NewString()
+		return rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/"+number+apitest.DurableReportBind, rig.Daemon, report.Binding{
+			TeamRun: team, Session: session, BindingID: binding, Repository: repo, PullRequest: pull,
+			Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt),
+		}), binding
+	}
+	first, binding := launch("1", "", apitest.HeadCommit)
+	apitest.WantStatus(t, "launch 1 at the pull request's head", first, http.StatusOK)
+	end := rig.RequestFor(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?result="+report.CheckoutMismatch, rig.Daemon, nil)
+	end.Header.Set("X-Dispatch-Task-Binding", binding)
+	apitest.WantStatus(t, "the daemon ends launch 1 with checkout_mismatch", rig.Serve(end), http.StatusOK)
+	see(apitest.LifecycleNextHead)
+	second, _ := launch("2", rig.Worker(t, "session-merger-named-as-an-imported-reviewer").Token, apitest.LifecycleNextHead)
+	placed := apitest.WantStatus(t, "launch 2 at the pull request's present head", second, http.StatusOK)
+	if p := apitest.DecodeBody[report.Confirmation](t, placed).Placement; p == nil || p.Revision != apitest.LifecycleNextHead ||
+		p.PullRequest != pull || p.Repository != repo {
+		t.Fatalf("launch 2 is placed at %+v, want a place on %s#%d at %s", p, repo, pull, apitest.LifecycleNextHead)
 	}
 }
 
