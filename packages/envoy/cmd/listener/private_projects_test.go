@@ -505,9 +505,6 @@ type refusalAnswer struct {
 	body   string
 }
 
-// requireOnlyTheHeldRoleDiffers checks two refusals of a send to role, which nobody holds. named is the refusal of a
-// sender that may know of held, and says where the role is held; plain is Dispatch's, the same refusal, field for
-// field, without those words. after is what the refusal says after them.
 func requireOnlyTheHeldRoleDiffers(t *testing.T, role, held, after string, named, plain refusalAnswer) {
 	t.Helper()
 	suffix := "; a role of this name is held as " + held

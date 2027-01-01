@@ -19,12 +19,8 @@ import (
 )
 
 type keptDeliveryKind struct {
-	post     string
-	unpinned string
-	// unlockedBeforeOwner names the tables a settle of this kind must not have locked when it
-	// waits for a post's owner lock. A comment's attempts carry whether a later release wrote the
-	// post, which the query reads from events (model.LaterReleasePostSQL), so a comment's settle
-	// reads that table before it asks for any lock, and events is left out of its list.
+	post                string
+	unpinned            string
 	unlockedBeforeOwner []string
 }
 
@@ -59,8 +55,6 @@ type roleAttempt struct {
 	expiryEnvelope string
 }
 
-// recordedCause is the cause a kept_delivery_expiries row holds for a notice that names cause:
-// expired for a notice that names none (store.RecordKeptDeliveryExpiry).
 func recordedCause(cause string) string {
 	if cause == "" {
 		return listenerwire.KeptExpiryCauseExpired
@@ -68,9 +62,6 @@ func recordedCause(cause string) string {
 	return cause
 }
 
-// keptEndedFailure is the error of an attempt whose copy the listener kept for keptFor, which
-// spells the keep time as the error names it ("one hour", "two hours", "90 minutes"), and which no
-// session took in that time.
 func keptEndedFailure(role, keptFor string) string {
 	return "The listener deferred the message for " + keptFor + ", and no live session was the holder of role:" + role + " in that time."
 }
@@ -79,15 +70,10 @@ func hourEndedFailure(role string) string {
 	return keptEndedFailure(role, "one hour")
 }
 
-// unknownKeepEndedFailure is the error of such an attempt whose copy's keep time Dispatch does not
-// know: its notice names one no read takes, or its end was recorded before Dispatch recorded keep
-// times. The error names no keep time.
 func unknownKeepEndedFailure(role string) string {
 	return "The listener deferred the message. No live session was the holder of role:" + role + " before the message expired."
 }
 
-// keptFailure is keptEndedFailure for the keep time keptFor spells, or unknownKeepEndedFailure
-// for "".
 func keptFailure(role, keptFor string) string {
 	if keptFor == "" {
 		return unknownKeepEndedFailure(role)

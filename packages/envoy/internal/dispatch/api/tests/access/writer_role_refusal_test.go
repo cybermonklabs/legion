@@ -262,8 +262,6 @@ func TestAWriterReadsItsSendToAnAcceptedAliasOfALegionRoleAsSent(t *testing.T) {
 	}
 }
 
-// answeredRoleAttempts walks an answer and gives each delivery in it to target: each object with an attempt number whose target, or
-// the target of the message that holds it, is target.
 func answeredRoleAttempts(t *testing.T, body, target string) []map[string]any {
 	t.Helper()
 	var answer any

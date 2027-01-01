@@ -90,10 +90,6 @@ LEVEL_FOLLOW = [
 LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 
 # keep
-# The moves of one level to the next, in the two parts that run them: natscallout_level_rolls_test
-# runs the first list and natscallout_level_rolls_upper_test the second, and natscallout_level_moves_test
-# skips both. Each move starts a cluster of its own, and each part runs all its moves at once, in one
-# round, inside a small test's deadline.
 LEVEL_ROLL_PARTS = [
     [
         "level_1_to_2",
