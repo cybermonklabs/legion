@@ -22,15 +22,10 @@ import (
 func ApproveOnlyRefusalFor(routes []core.ApiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
-		name := routeName(route, func(asked core.ApiRoute) bool { return asked.ApproveOnly }, func(entry core.ApiRoute) string {
-			if len(entry.ApproveStates) == 0 || route.By.Value == "state" {
-				return ""
-			}
-			return " with state " + strings.Join(entry.ApproveStates, " or ")
-		})
-		if name == "" || route.TestHook.Marked() {
+		if !route.ApproveOnly || route.TestHook.Marked() {
 			continue
 		}
+		name := route.Method + " " + route.Pattern
 		if route.Version == core.ApiV1 {
 			v1 = append(v1, name)
 			continue

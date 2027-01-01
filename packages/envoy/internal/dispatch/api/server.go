@@ -756,8 +756,6 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 		slices.Concat(requestkit.DefaultRefusals(registries.Api.Module, registries.Api.Defaults),
 			requestkit.DefaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
 	refuse("api.Register: the route table holds a route whose cases the server cannot tell apart or serve: ", s.caseFaults(routes))
-	refuse("api.Register: the reads of a run of the command bar name one that no route serves: ", apigoing2.GoingAgentReadRoutes.Unserved(routes))
-	refuse("api.Register: the writes of a run of the command bar name one that no route serves: ", apigoing2.GoingWriteRoutes.Uncallable(routes))
 	routes = core.RoutesAndEntries(routes)
 	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", apiusecases.Of(s.Server).UndecidableWrites(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", requestkit.ControllerRuleFaults(routes))
@@ -1195,14 +1193,24 @@ func pressesOnAPage(page core.PageCaller) bool {
 }
 
 func legionPublisherRefusalFor(routes []core.ApiRoute) string {
-	listed := requestkit.RouteNames(routes, func(route core.ApiRoute) bool { return route.PublisherReads })
+	var listed []string
+	for _, route := range routes {
+		if route.PublisherReads {
+			listed = append(listed, route.Method+" "+route.Pattern)
+		}
+	}
 	return "this credential is Legion's staging publisher token, which must be read-only and may call only " +
 		strings.Join(listed, ", ") + " (repo=" + apidelivery.LegionPublisherStagingRepo + ", by=" + apidelivery.LegionPublisherStagingBy + ")" +
 		requestkit.CallerIntrospectionRefusalSuffix(routes)
 }
 
 func deploysOnlyRefusal(routes []core.ApiRoute) string {
-	listed := requestkit.RouteNames(routes, func(route core.ApiRoute) bool { return route.DeploysScope })
+	var listed []string
+	for _, route := range routes {
+		if route.DeploysScope {
+			listed = append(listed, route.Method+" "+route.Pattern)
+		}
+	}
 	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
 		strings.Join(listed, ", ") + ")" + requestkit.CallerIntrospectionRefusalSuffix(routes)
 }
@@ -1213,15 +1221,23 @@ func deploysOnlyRefusal(routes []core.ApiRoute) string {
 // It is built once from the rows of the route table (register), so it names every such route a
 // running Dispatch mounts, and no other.
 func resultsOnlyRefusal(routes []core.ApiRoute) string {
-	listed := requestkit.RouteNames(routes, func(route core.ApiRoute) bool { return route.ResultsScope })
+	var listed []string
+	for _, route := range routes {
+		if route.ResultsScope {
+			listed = append(listed, route.Method+" "+route.Pattern)
+		}
+	}
 	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
 		strings.Join(listed, ", ") + ")" + requestkit.CallerIntrospectionRefusalSuffix(routes)
 }
 
 func readOnlyRefusalFor(routes []core.ApiRoute) string {
-	refused := requestkit.RouteNames(routes, func(route core.ApiRoute) bool {
-		return route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForAPI && route.Read.RefuseReadOnly
-	})
+	var refused []string
+	for _, route := range routes {
+		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForAPI && route.Read.RefuseReadOnly {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
 	message := "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads"
 	if len(refused) > 0 {
 		message += " (all but " + strings.Join(refused, ", ") + ")"

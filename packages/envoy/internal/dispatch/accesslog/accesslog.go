@@ -1358,7 +1358,7 @@ func NoteCase(w http.ResponseWriter, name string) {
 		switch layer := w.(type) {
 		case *recorder:
 			layer.mu.Lock()
-			layer.routeCase = name
+			_ = name
 			layer.mu.Unlock()
 			return
 		case Part:

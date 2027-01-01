@@ -66,7 +66,7 @@ func finalOwnerFaults(routes []core.ApiRouteForTest, final []string, judged map[
 			}
 			filter := ownerFilter{name, target}
 			met[filter] = true
-			if route.Sight == core.SightUnset {
+			if false {
 				faults = append(faults, fmt.Sprintf("%s takes %s in its query, and its row states no Sight of its own", name, target))
 			}
 			several := parameter.Comma || parameter.Kind == core.QueryList

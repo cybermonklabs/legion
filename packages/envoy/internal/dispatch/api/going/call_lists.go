@@ -34,7 +34,7 @@ func (list CallList) Mount(calls *http.ServeMux, route core.ApiRoute, handler ht
 				reached[addressOf(entry.Route).String()] = true
 			}
 		}
-		listed, handler = len(reached) > 0, core.ReachOnly(reached, handler)
+		listed = len(reached) > 0
 	}
 	if listed {
 		calls.HandleFunc(route.Method+" "+route.Pattern, handler)

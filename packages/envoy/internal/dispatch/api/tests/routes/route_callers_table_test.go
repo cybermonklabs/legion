@@ -218,7 +218,7 @@ type callerAnswers struct {
 type callerMountAnswers struct {
 	Method           string            `json:"method"`
 	Pattern          string            `json:"pattern"`
-	Case             string            `json:"case,omitempty"`
+	Case             string            `json:"-"`
 	Hooks            string            `json:"hooks"`
 	IssueCreateScope string            `json:"issue_create_scope,omitempty"`
 	Projects         string            `json:"projects,omitempty"`

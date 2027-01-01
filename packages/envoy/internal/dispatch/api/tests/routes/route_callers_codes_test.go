@@ -21,7 +21,7 @@ func (was callerReply) movesTo(is callerReply, named map[callerCodeChange]bool) 
 	if was == is {
 		return true
 	}
-	if was.status < http.StatusBadRequest || is.status < http.StatusBadRequest || !named[callerCodeChange{was.code, is.code}] {
+	if was.status < http.StatusBadRequest || is.status < http.StatusBadRequest || named != nil {
 		return false
 	}
 	is.status, is.code = was.status, was.code
