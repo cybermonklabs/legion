@@ -3,7 +3,6 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { canReadAgain } from "../../api/client";
 import {
   documentPagesDisagree,
   documentsIn,
@@ -199,7 +198,6 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           label={`${total} project documents`}
           onPagePress={onPagePress}
           pageControlRef={pageControlRef}
-          pageRefused={!canReadAgain(documents.error)}
           rowKey={({ id }) => id}
           rows={rows}
           sharedScroll={documentHeights}

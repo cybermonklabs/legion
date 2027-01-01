@@ -485,7 +485,6 @@ export interface RowWindowProps<Row>
   readonly className?: string;
   readonly pageButton?: PageButton;
   readonly words?: ContinuationWords;
-  readonly pageRefused?: boolean;
   readonly onPagePress?: (control: HTMLButtonElement) => void;
   readonly pageControlRef?: RefCallback<HTMLElement>;
 }
@@ -533,24 +532,23 @@ function ContinuationControl({
   controlRef,
   paging,
   onPagePress,
-  refused,
   words,
 }: {
   readonly controlRef?: RefCallback<HTMLElement>;
   readonly paging: Paging;
   readonly onPagePress?: (control: HTMLButtonElement) => void;
-  readonly refused: boolean;
   readonly words: ContinuationWords;
 }): ReactNode {
   if (paging.shown === "end") return null;
+  const failed = paging.shown === "failed" || paging.shown === "refused";
   return (
     <div className="flex flex-wrap items-center justify-center gap-3">
-      {paging.shown === "failed" ? (
+      {failed ? (
         <p className={`text-sm ${dangerText}`} role="alert">
           {words.refused}
         </p>
       ) : null}
-      {paging.shown === "failed" && refused ? null : (
+      {paging.shown === "refused" ? null : (
         <Button
           onClick={(event) => {
             onPagePress?.(event.currentTarget);
@@ -558,13 +556,9 @@ function ContinuationControl({
           }}
           pending={paging.shown === "loading"}
           ref={controlRef}
-          variant={paging.shown === "failed" ? "link" : "secondary"}
+          variant={failed ? "link" : "secondary"}
         >
-          {paging.shown === "loading"
-            ? words.loading
-            : paging.shown === "failed"
-              ? words.retry
-              : words.more}
+          {paging.shown === "loading" ? words.loading : failed ? words.retry : words.more}
         </Button>
       )}
     </div>
@@ -582,7 +576,6 @@ export function RowWindow<Row>({
   onPagePress,
   pageButton,
   pageControlRef,
-  pageRefused = false,
   rowKey,
   rows,
   sharedScroll,
@@ -664,7 +657,6 @@ export function RowWindow<Row>({
           controlRef={pageControlRef}
           onPagePress={onPagePress}
           paging={paging}
-          refused={pageRefused}
           words={words}
         />
       )}
