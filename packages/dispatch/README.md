@@ -27,6 +27,26 @@ checks. Its writes show on the page and in the next read, from state held in mem
 fake restarts. The fake sends no live event after a write, so a change shows in a second tab
 only after that tab reads again.
 
+To see how the page looks while an answer is slow, or after it is refused, post a rule as JSON to
+the fake's `/__fake/answer` address, which the command also prints:
+
+```bash
+curl -X POST -H 'content-type: application/json' <fake>/__fake/answer \
+  -d '{"method": "POST", "path": "/api/v1/issues/{key}/comments", "delay_ms": 3000}'
+```
+
+That rule makes each reply wait 3 s, and `"refuse": {"status": 409, "code": "CONFLICT", "error":
+"..."}` refuses it in the form Dispatch uses for that route. A rule for the same method and path
+replaces the older one. `GET` lists the rules and `DELETE` removes them all; a `POST` in any other
+content type gets 415, so a page on another origin cannot set a rule. The Host and Origin checks
+run first, then Dispatch's checks of a write: 409 `LOGIN_CHANGED` when `Dispatch-Login` names
+someone else, and 413 `REQUEST_TOO_LARGE` for a JSON body over 1 MiB. So a rule cannot let through
+a write that Dispatch would refuse. A refusal is checked against the API contract like any other
+answer. A write that names an `Idempotency-Key` on a route where Dispatch reads one is held under
+it as Dispatch holds it: a repeat while the first waits gets 409 `KEY_IN_FLIGHT`, a repeat after it
+replays the first answer, and the same key on a changed request (its body, query or media type)
+gets 422 `KEY_REUSED`.
+
 A scenario lists its endpoints in order, and the first one whose method and path take a request
 answers it, even where that endpoint then refuses the request's query. To answer with a
 scenario's own endpoint in place of one from a shared group, list
@@ -43,6 +63,14 @@ contract does not declare: `Dispatch-As-Of` on `GET /api/v2/me/inbox`, or a stro
 the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy
 (`web/dev-proxy.ts`) keeps the page on the Vite origin: dev sign-in returns there, and the live
 socket connects through it.
+
+To compare a slow write with the real service, sign in on that page and post
+`{"method": "POST", "path": "/api/v1/issues/<key>/comments", "delay_ms": 3000}` to
+`/api/v1/writes/_test/slow` from it. The local Dispatch is a test build, so it holds each keyed
+write on that path for the delay after it claims the key, as a rule of the fake does;
+`"delay_ms": 0` removes the hold. A refusal to compare is one Dispatch makes itself, such as 400
+`DECISION_BLOCK_IN_BODY` for a reply that holds an ask block; give the fake that status, code and
+message in a rule.
 
 `bun run build:web` produces `web/dist` for the Dispatch server. `bun run test:web <file>` runs one
 unit test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
