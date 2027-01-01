@@ -1679,19 +1679,7 @@ func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 	t.Parallel()
 	base, previous := t.TempDir(), t.TempDir()
 	dir := filepath.Join(previous, daemon, "internal/testpg/testdb")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const template = "package testdb\n\nimport (\n\t\"fmt\"\n)\n\n" +
-		"func (s *Template) prepare(ctx context.Context, templateURL string) error {\n" +
-		"\tif err := s.migrate(ctx, templateURL); err != nil {\n\t\treturn fmt.Errorf(\"migrate the template database: %w\", err)\n\t}\n\treturn nil\n}\n\n" +
-		"func (s *Template) clone(t testing.TB, borrowed string) string {\n\tclone := borrowed\n\treturn clone\n}\n"
-	const names = "func RandomName(prefix string) (string, error) {\n\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n}\n"
-	for file, source := range map[string]string{"template.go": template, "testdb.go": names} {
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(source), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeTree(t, filepath.Join(previous, daemon), replayOverlayFixture(t))
 	overlay, err := prepareReplayOverlay(base, previous)
 	if err != nil {
 		t.Fatal(err)
@@ -3232,5 +3220,311 @@ func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *tes
 	t.Setenv("LEGION_TEST_PG_DSN", "")
 	if err, want := check(io.Discard, "HEAD~1", "HEAD", true), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
+	}
+}
+
+// replayOverlayFixture is the previous release's files that the replay's overlay changes, as a tree
+// under packages/daemon: testdb's template and its names, and the way-back chain this tree carries.
+func replayOverlayFixture(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"internal/testpg/testdb/template.go": "package testdb\n\nimport (\n\t\"fmt\"\n)\n\n" +
+			"func (s *Template) prepare(ctx context.Context, templateURL string) error {\n" +
+			"\tif err := s.migrate(ctx, templateURL); err != nil {\n\t\treturn fmt.Errorf(\"migrate the template database: %w\", err)\n\t}\n\treturn nil\n}\n\n" +
+			"func (s *Template) clone(t testing.TB, borrowed string) string {\n\tclone := borrowed\n\treturn clone\n}\n",
+		"internal/testpg/testdb/testdb.go":  "func RandomName(prefix string) (string, error) {\n\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n}\n",
+		"internal/testrollback/rollback.go": previousWayBackChain(t),
+	}
+}
+
+// previousWayBackChain is internal/testrollback/rollback.go as this tree has it: the chain of ways back
+// that the previous release's tests run, whose Run the overlay changes.
+func previousWayBackChain(t *testing.T) string {
+	t.Helper()
+	source, err := os.ReadFile("../../internal/testrollback/rollback.go")
+	if err != nil {
+		t.Fatalf("read the way-back chain: %v", err)
+	}
+	return string(source)
+}
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, source := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// previousMigrationsFixture stands in for the previous release's migrations package: its chain holds
+// two ways back that copy kept rows back into outbox by outbox's live column list.
+const previousMigrationsFixture = `package migrations
+
+type Migration struct {
+	Version int
+	Name    string
+	SQL     string
+}
+
+type MigrationWayBack struct {
+	Migration
+	Block string
+}
+
+func WaysBackAbove(version int) ([]MigrationWayBack, error) {
+	var chain []MigrationWayBack
+	for _, wayBack := range []MigrationWayBack{
+		{Migration{Version: 20261224031758, Name: "20261224031758_task_preparation_removed.up.sql"}, "copy outbox from task_branch_rows_removed;"},
+		{Migration{Version: 20261224031636, Name: "20261224031636_daemon_task_writes_removed.up.sql"}, "copy outbox from daemon_task_writes_removed;"},
+	} {
+		if wayBack.Version > version {
+			chain = append(chain, wayBack)
+		}
+	}
+	return chain, nil
+}
+`
+
+// wayBackChainFixture runs testrollback.Run against a stand-in database: the versions it records, the
+// columns of outbox, and the columns of the tables the ways back copy into outbox. It logs each block
+// it ran by its first line, and a probe of schema_version as "probe <version>".
+const wayBackChainFixture = `package testrollback
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+var probe = regexp.MustCompile("select from schema_version where version = ([0-9]+)\\) then raise exception '([^']*)'")
+
+type database struct {
+	recorded map[int]bool
+	outbox   []string
+	kept     []string
+	ran      []string
+}
+
+func (d *database) exec(block string) error {
+	if match := probe.FindStringSubmatch(block); match != nil {
+		d.ran = append(d.ran, "probe "+match[1])
+		version, _ := strconv.Atoi(match[1])
+		if !d.recorded[version] {
+			return fmt.Errorf("ERROR: %s (SQLSTATE P0001)", match[2])
+		}
+		return nil
+	}
+	first, _, _ := strings.Cut(block, "\n")
+	d.ran = append(d.ran, first)
+	for statement := range strings.SplitSeq(block, ";") {
+		fields := strings.Fields(statement)
+		switch {
+		case len(fields) == 0, fields[0] == "project":
+		case fields[0] == "fail":
+			return fmt.Errorf("ERROR: %s", strings.Join(fields[1:], " "))
+		case fields[0] == "drop":
+			column := strings.TrimPrefix(fields[1], "outbox.")
+			d.outbox = slices.DeleteFunc(d.outbox, func(c string) bool { return c == column })
+		case fields[0] == "unrecord":
+			version, _ := strconv.Atoi(fields[1])
+			delete(d.recorded, version)
+		case fields[0] == "copy":
+			for _, column := range d.outbox {
+				if !slices.Contains(d.kept, column) {
+					return fmt.Errorf("ERROR: column %q does not exist (SQLSTATE 42703)", column)
+				}
+			}
+		default:
+			return fmt.Errorf("ERROR: syntax error at or near %q (SQLSTATE 42601)", fields[0])
+		}
+	}
+	return nil
+}
+
+func TestChain(t *testing.T) {
+	d := &database{recorded: map[int]bool{}, outbox: strings.Split(os.Getenv("FIXTURE_OUTBOX"), ","), kept: strings.Split(os.Getenv("FIXTURE_KEPT"), ",")}
+	for _, field := range strings.Fields(os.Getenv("FIXTURE_RECORDED")) {
+		version, _ := strconv.Atoi(field)
+		d.recorded[version] = true
+	}
+	below, _ := strconv.Atoi(os.Getenv("FIXTURE_BELOW"))
+	through, _ := strconv.Atoi(os.Getenv("FIXTURE_THROUGH"))
+	defer func() {
+		ran, _ := json.Marshal(d.ran)
+		t.Logf("ran %s", ran)
+	}()
+	Run(t, below, through, strings.Fields(os.Getenv("FIXTURE_PROJECTS")), d.exec)
+}
+`
+
+// TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain builds internal/testrollback as
+// this tree has it, with the replay's overlay, beside a fixture test that runs its chain against a
+// stand-in database (wayBackChainFixture). An operator rolls back a database the candidate migrated
+// with the candidate's ways back first, so a way back of the previous release that copies outbox by
+// its live column list meets only the columns that release knows. The chain asks the database whether
+// it records each candidate migration, so a database the candidate never migrated, and the untouched
+// run, run the previous release's chain alone. A previous way back that still fails after the
+// candidate's, and a candidate way back that fails, fail the test.
+func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *testing.T) {
+	t.Parallel()
+	base, previous := t.TempDir(), t.TempDir()
+	tree := filepath.Join(previous, daemon)
+	files := replayOverlayFixture(t)
+	files["go.mod"] = "module github.com/sjawhar/legion/daemon\n\ngo 1.24\n"
+	files["internal/testrollback/chain_test.go"] = wayBackChainFixture
+	files["internal/store/migrations/migrations.go"] = previousMigrationsFixture
+	files["internal/store/migrations/20261224031636_daemon_task_writes_removed.up.sql"] = "select 1;\n"
+	files["internal/store/migrations/20261224031758_task_preparation_removed.up.sql"] = "select 1;\n"
+	writeTree(t, tree, files)
+	overlay, err := prepareReplayOverlay(base, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var environment []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, "LEGION_ROLLBACK_MIGRATIONS=") && !strings.HasPrefix(variable, "FIXTURE_") {
+			environment = append(environment, variable)
+		}
+	}
+	const candidate = "20270101045242_outbox_first_reading.up.sql"
+	const newColumn = "drop outbox.first_reading;\nunrecord 20270101045242;"
+	const migratedDatabase = "20261224031636 20261224031758 20270101045242"
+	for _, tc := range []struct {
+		name, wayBack, recorded, outbox, through, projects, wantFailure string
+		migrated                                                        bool
+		wantRan                                                         []string
+	}{
+		{name: "a clone of the candidate-migrated template", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a chain through a version of the previous release", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			through: "20261224031636", wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a way back for each project", wayBack: "project <PROJECT>;\n" + newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			projects: "ACME LEGION", wantRan: []string{"probe 20270101045242", "project ACME;", "project LEGION;", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;"}},
+		{name: "a database the candidate never migrated", wayBack: newColumn, migrated: true, recorded: "20261224031636 20261224031758", outbox: "id,kind",
+			wantRan: []string{"probe 20270101045242", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "the untouched run", wayBack: newColumn, recorded: "20261224031636 20261224031758", outbox: "id,kind",
+			wantRan: []string{"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a previous way back that fails on a column the candidate's way back keeps", wayBack: "unrecord 20270101045242;", migrated: true,
+			recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			wantRan:     []string{"probe 20270101045242", "unrecord 20270101045242;", "copy outbox from task_branch_rows_removed;"},
+			wantFailure: `run the way back of 20261224031758_task_preparation_removed.up.sql for project "" after "": ERROR: column "first_reading" does not exist`},
+		{name: "a candidate way back that fails", wayBack: "fail the candidate's way back;", migrated: true, recorded: migratedDatabase, outbox: "id,kind",
+			wantRan:     []string{"probe 20270101045242", "fail the candidate's way back;"},
+			wantFailure: "rollback replay: run the candidate's way back of " + candidate + " before the previous release's: ERROR: the candidate's way back"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			migrationsDir := t.TempDir()
+			source := "-- " + candidate + ": a column of outbox the previous release does not know.\n--\n-- " +
+				strings.ReplaceAll(tc.wayBack, "\n", "\n-- ") + "\nalter table outbox add column first_reading bigint;\n"
+			if err := os.WriteFile(filepath.Join(migrationsDir, candidate), []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations")); err != nil {
+				t.Fatal(err)
+			}
+			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_OUTBOX=" + tc.outbox, "FIXTURE_KEPT=id,kind",
+				"FIXTURE_BELOW=20261224031635", "FIXTURE_THROUGH=" + tc.through, "FIXTURE_PROJECTS=" + tc.projects}
+			if tc.migrated {
+				variables = append(variables, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir)
+			}
+			test := exec.Command("go", "test", "-overlay", overlay, "-vet=off", "-count=1", "-v", "-run", "^TestChain$", "./internal/testrollback")
+			test.Dir, test.Env = tree, append(slices.Clone(environment), variables...)
+			output, runErr := testgo.Output(test)
+			logged := regexp.MustCompile(`ran (\[.*\])\n`).FindSubmatch(output)
+			if logged == nil {
+				t.Fatalf("the fixture logged no blocks: %v\n%s", runErr, output)
+			}
+			var ran []string
+			if err := json.Unmarshal(logged[1], &ran); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ran, tc.wantRan) {
+				t.Errorf("the chain ran %q, want %q\n%s", ran, tc.wantRan, output)
+			}
+			switch {
+			case tc.wantFailure == "" && runErr != nil:
+				t.Errorf("the chain failed: %v", runErr)
+			case tc.wantFailure != "" && (runErr == nil || !strings.Contains(string(output), tc.wantFailure)):
+				t.Errorf("the chain = %v, want it to fail with %q:\n%s", runErr, tc.wantFailure, output)
+			}
+		})
+	}
+}
+
+// TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks writes the way back of
+// each candidate migration that the previous release lacks, newest first. It leaves out a migration
+// that release has, and one that carries no way back. A candidate migration whose header holds no way
+// back and does not say so stops the replay.
+func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks(t *testing.T) {
+	t.Parallel()
+	const kept = "20261224031758_task_preparation_removed.up.sql"
+	const firstReading = "20270101045242_outbox_first_reading.up.sql"
+	const sandbox = "20270101050546_task_launch_sandbox_worktree.up.sql"
+	previous, candidate := t.TempDir(), t.TempDir()
+	writeTree(t, previous, map[string]string{kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
+	writeTree(t, candidate, map[string]string{
+		kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n",
+		firstReading: "-- An outbox column.\n--\n-- begin;\n-- alter table outbox drop column if exists first_reading;\n" +
+			"-- delete from schema_version where version = 20270101045242;\n-- commit;\nalter table outbox add column first_reading bigint;\n",
+		"20270101045300_kept_outbox_rows_first_reading.up.sql": "-- The migration carries no way back.\nselect 1;\n",
+		sandbox: "-- begin;\n-- alter table task_agent_launches drop column sandbox_worktree;\n-- commit;\n" +
+			"alter table task_agent_launches add column sandbox_worktree text not null default '';\n",
+	})
+	if err := writeReplayWaysBack(candidate, previous); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(candidate, replayWaysBack))
+	if err != nil {
+		t.Fatalf("read the candidate's ways back: %v", err)
+	}
+	type wayBack struct {
+		Version     int
+		Name, Block string
+	}
+	var got []wayBack
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []wayBack{
+		{20270101050546, sandbox, "begin;\nalter table task_agent_launches drop column sandbox_worktree;\ncommit;"},
+		{20270101045242, firstReading, "begin;\nalter table outbox drop column if exists first_reading;\ndelete from schema_version where version = 20270101045242;\ncommit;"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the candidate's ways back = %+v, want %+v", got, want)
+	}
+	broken := t.TempDir()
+	writeTree(t, broken, map[string]string{firstReading: "-- An outbox column.\nalter table outbox add column first_reading bigint;\n"})
+	if err := writeReplayWaysBack(broken, previous); err == nil || !strings.Contains(err.Error(), "read the candidate's way back of "+firstReading) {
+		t.Errorf("writeReplayWaysBack with a header that holds no way back = %v, want it to name %s", err, firstReading)
+	}
+}
+
+// TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack changes testrollback.Run as this tree
+// has it, so its first step runs the candidate's ways back. It refuses a Run it does not recognize,
+// since the replay would then run the previous release's chain alone.
+func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T) {
+	t.Parallel()
+	chain := previousWayBackChain(t)
+	got, err := injectReplayWaysBack(chain)
+	const want = "func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {\n\tt.Helper()\n" +
+		"\trollbackReplayWaysBack(t, projects, exec)\n"
+	if err != nil || strings.Count(got, want) != 1 || strings.Count(got, "rollbackReplayWaysBack(") != 1 {
+		t.Errorf("injectReplayWaysBack = %v; want one call of rollbackReplayWaysBack, at the start of Run:\n%s", err, got)
+	}
+	if _, err := injectReplayWaysBack(strings.Replace(chain, "\tt.Helper()\n", "", 1)); err == nil ||
+		err.Error() != "the previous daemon's way-back chain has no recognized testrollback.Run" {
+		t.Errorf("injectReplayWaysBack of a Run with no t.Helper() = %v, want its refusal", err)
 	}
 }

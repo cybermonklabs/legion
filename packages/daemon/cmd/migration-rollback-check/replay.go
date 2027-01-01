@@ -36,6 +36,7 @@ const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFresh
 const claimColumnCensusTest = "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + "|" + claimColumnCensusTest + ")$"
 const replayIndexManifest = ".rollback-indexes.json"
+const replayWaysBack = ".rollback-ways-back.json"
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -1216,3 +1217,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 	}
 	return errors.Join(problems...)
 }
+
+func writeReplayWaysBack(candidateDir, previousDir string) error { return nil }
+
+func injectReplayWaysBack(source string) (string, error) { return source, nil }
