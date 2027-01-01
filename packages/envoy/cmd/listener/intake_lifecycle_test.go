@@ -176,14 +176,8 @@ func TestListenerUsesConfiguredPubSubCIHandlerLimit(t *testing.T) {
 		parts.stopIntake()
 		testwait.ReceiveInCleanup(t, "the capacity reader to shut down", parts.intakeDone)
 	})
-	wait := time.NewTimer(5 * time.Second)
-	defer wait.Stop()
-	for i := range inHand {
-		select {
-		case <-entered:
-		case <-wait.C:
-			t.Fatalf("%d CI deliveries entered while all handlers were held, want %d from %s", i, inHand, intakeInHandCI)
-		}
+	for range inHand {
+		testwait.Receive(t, "a CI delivery to enter a held handler", entered)
 	}
 	finish <- struct{}{}
 	testwait.Receive(t, "the first provider confirmation to start", confirming)
@@ -191,7 +185,5 @@ func TestListenerUsesConfiguredPubSubCIHandlerLimit(t *testing.T) {
 		t.Fatalf("delivery %s entered while %d deliveries were still in hand", id, inHand)
 	}
 	close(allowConfirmation)
-	if _, ok := testwait.Within(entered, 5*time.Second); !ok {
-		t.Fatal("the next CI delivery did not enter after the provider confirmed the first")
-	}
+	testwait.Receive(t, "the next CI delivery after the first confirmation", entered)
 }

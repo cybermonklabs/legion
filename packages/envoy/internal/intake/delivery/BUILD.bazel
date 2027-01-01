@@ -5,7 +5,6 @@ go_library(
     srcs = ["stored.go"],
     importpath = "github.com/sjawhar/envoy/internal/intake/delivery",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["@org_golang_x_sync//semaphore"],
 )
 
 go_test(
@@ -13,5 +12,4 @@ go_test(
     size = "small",  # keep
     srcs = ["stored_test.go"],
     embed = [":delivery"],
-    deps = ["@org_golang_x_sync//semaphore"],
 )

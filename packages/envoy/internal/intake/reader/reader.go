@@ -194,11 +194,13 @@ func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryS
 			r.giveBack(ctx, lane, item, firstPause)
 		}
 	}()
-	result := r.process(lease.ctx, lane, retries, item, probe)
+	message := item.Message()
+	result := r.process(lease.ctx, lane, retries, message, probe)
+	setAside := result.failure != "" && lease.ctx.Err() == nil && r.putFailed(lease.ctx, lane, message, result.id, result.failure)
 	stopped = true
 	if !lease.stop() {
 		if result.id == "" {
-			result.id = delivery.LogID(item.Message().Attributes[delivery.AttrID])
+			result.id = delivery.LogID(message.Attributes[delivery.AttrID])
 		}
 		r.config.Logger.Warn("intake lease lost", "lane", lane, "id", result.id)
 		return
@@ -207,8 +209,8 @@ func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryS
 		r.giveBack(ctx, lane, item, 0)
 		return
 	}
-	if result.handled || result.setAside {
-		if r.confirm(ctx, lane, item, result.id) && result.setAside {
+	if result.handled || setAside {
+		if r.confirm(ctx, lane, item, result.id) && setAside {
 			retries.forget(result.key)
 		}
 		return
@@ -217,22 +219,23 @@ func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryS
 }
 
 type handlerResult struct {
-	id       string
-	key      string
-	pause    time.Duration
-	handled  bool
-	setAside bool
+	id      string
+	key     string
+	pause   time.Duration
+	handled bool
+	failure string
 }
 
-func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, probe bool) (result handlerResult) {
+func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retryState, message delivery.Message, probe bool) (result handlerResult) {
 	if ctx.Err() != nil || (!probe && retries.limit() == 1) {
 		return result
 	}
-	message := item.Message()
-	stored, release, err := delivery.ReadBudgeted(ctx, message, r.bodies)
-	if release != nil {
-		defer release()
+	size := message.DecodedSize()
+	if err := r.bodies.Acquire(ctx, size); err != nil {
+		return result
 	}
+	defer r.bodies.Release(size)
+	stored, err := delivery.Read(message)
 	if ctx.Err() != nil {
 		return result
 	}
@@ -277,9 +280,7 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 			}
 		}
 	}
-	if reason != "" && ctx.Err() == nil {
-		result.setAside = r.putFailed(ctx, lane, message, result.id, reason)
-	}
+	result.failure = reason
 	return result
 }
 

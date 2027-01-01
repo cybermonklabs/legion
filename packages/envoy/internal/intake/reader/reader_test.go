@@ -965,22 +965,24 @@ func TestReaderReleasesDecodedBodyCapacityBeforeConfirmation(t *testing.T) {
 		entered := make(chan string, 2)
 		confirming := make(chan struct{}, 1)
 		finish := make(chan struct{})
-		work := &testQueue{ready: make(chan queue.Taken, 2)}
-		item := func(id string) *testTaken {
+		ci := &testQueue{ready: make(chan queue.Taken, 1)}
+		other := &testQueue{ready: make(chan queue.Taken, 1)}
+		item := func(id, event string) *testTaken {
 			stored := delivery.Stored{
 				Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), 1024),
-				Header: http.Header{"X-Github-Delivery": {id}, "X-Github-Event": {"check_run"}},
+				Header: http.Header{"X-Github-Delivery": {id}, "X-Github-Event": {event}},
 			}
 			return &testTaken{message: stored.Message(), settled: make(chan settlement, 2)}
 		}
-		first, second := item("first"), item("second")
+		first, second := item("first", "check_run"), item("second", "push")
 		var renewals atomic.Int32
 		second.keep = func(context.Context) error {
 			renewals.Add(1)
 			return nil
 		}
 		r := New(Config{
-			CI: Lane{Queue: work, InHand: 2},
+			CI:    Lane{Queue: ci, InHand: 1},
+			Other: Lane{Queue: other, InHand: 1},
 			Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
 				t.Errorf("sent %s to the failed queue due to %s", message.Attributes[delivery.AttrID], message.Attributes[delivery.AttrFailure])
 				return nil
@@ -1010,7 +1012,7 @@ func TestReaderReleasesDecodedBodyCapacityBeforeConfirmation(t *testing.T) {
 			<-done
 		}()
 
-		work.ready <- heldConfirmation{testTaken: first, started: confirming}
+		ci.ready <- heldConfirmation{testTaken: first, started: confirming}
 		synctest.Wait()
 		select {
 		case id := <-entered:
@@ -1020,7 +1022,7 @@ func TestReaderReleasesDecodedBodyCapacityBeforeConfirmation(t *testing.T) {
 		default:
 			t.Fatal("first delivery did not enter the handler")
 		}
-		work.ready <- second
+		other.ready <- second
 		time.Sleep(renewEvery)
 		synctest.Wait()
 		select {
@@ -1049,6 +1051,43 @@ func TestReaderReleasesDecodedBodyCapacityBeforeConfirmation(t *testing.T) {
 			t.Fatal("the second delivery did not handle and confirm while the first confirmation was held")
 		}
 	})
+}
+
+func TestReaderReleasesDecodedBodyCapacityBeforeMovingUnreadableDelivery(t *testing.T) {
+	t.Parallel()
+	const size = 1024
+	message := delivery.Stored{
+		Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), size),
+	}.Message()
+	message.Data[len(message.Data)-8] ^= 1
+	item := &testTaken{message: message, settled: make(chan settlement, 1)}
+	bodies := semaphore.NewWeighted(size)
+	r := New(Config{
+		Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+			if got := message.Attributes[delivery.AttrFailure]; got != delivery.FailureUnreadable {
+				t.Errorf("failed delivery has reason %q, want %q", got, delivery.FailureUnreadable)
+			}
+			if bodies.TryAcquire(size) {
+				bodies.Release(size)
+			} else {
+				t.Error("the failed-queue write still holds the decoded body reservation")
+			}
+			return nil
+		}},
+		Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("an unreadable delivery reached the handler")
+		}),
+	})
+	r.bodies = bodies
+	r.handle(t.Context(), delivery.LaneCI, newRetryState(1, 0), item, time.Now(), true)
+	select {
+	case got := <-item.settled:
+		if got.operation != "confirm" {
+			t.Errorf("unreadable delivery settled as %+v after the failed-queue write", got)
+		}
+	default:
+		t.Error("unreadable delivery was not settled")
+	}
 }
 
 func TestReaderBusyLaneTakesOneUntilAnEventPasses(t *testing.T) {

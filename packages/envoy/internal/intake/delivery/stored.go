@@ -3,7 +3,6 @@ package delivery
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -17,8 +16,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/sync/semaphore"
 )
 
 // Route identifies the webhook handler that receives the stored request.
@@ -277,65 +274,46 @@ func (s Stored) Message() Message {
 	return Message{Data: data.Bytes(), Attributes: attrs}
 }
 
-// Read reconstructs the request without changing the bytes or attributes a caller may need to forward.
-func Read(m Message) (Stored, error) {
-	return read(m, func(body io.Reader, limit int64) ([]byte, error) {
-		return io.ReadAll(io.LimitReader(body, limit+1))
-	})
-}
-
-// ReadBudgeted reserves space for the decoded body until the caller releases it.
-func ReadBudgeted(ctx context.Context, m Message, budget *semaphore.Weighted) (Stored, func(), error) {
-	var release func()
-	stored, err := read(m, func(body io.Reader, limit int64) ([]byte, error) {
-		// The last gzip trailer declares the decoded size. Check the actual body
-		// against it before handing the reserved buffer to the caller.
-		size := int64(binary.LittleEndian.Uint32(m.Data[len(m.Data)-4:]))
-		if size > limit {
-			return nil, errors.New("uncompressed body exceeds the route limit")
-		}
-		if err := budget.Acquire(ctx, size); err != nil {
-			return nil, err
-		}
-		release = func() { budget.Release(size) }
-		data := make([]byte, size)
-		if _, err := io.ReadFull(body, data); err != nil {
-			return nil, err
-		}
-		var extra [1]byte
-		if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
-			if err == nil {
-				return nil, errors.New("uncompressed body exceeds its gzip size")
-			}
-			return nil, err
-		}
-		return data, nil
-	})
-	if err != nil {
-		if release != nil {
-			release()
-		}
-		return Stored{}, nil, err
+// DecodedSize gives the body bytes to reserve before Read. The gzip trailer
+// is only a size claim. Read checks it against the route limit and the stream.
+func (m Message) DecodedSize() int64 {
+	size := gzipSize(m.Data)
+	if size > bodyLimit(Route(m.Attributes[AttrRoute])) {
+		return 0
 	}
-	return stored, release, nil
+	return size
 }
 
-func read(m Message, decode func(io.Reader, int64) ([]byte, error)) (Stored, error) {
-	route := Route(m.Attributes[AttrRoute])
-	var limit int64
+func gzipSize(data []byte) int64 {
+	if len(data) < 4 {
+		return 0
+	}
+	return int64(binary.LittleEndian.Uint32(data[len(data)-4:]))
+}
+
+func bodyLimit(route Route) int64 {
 	switch route {
 	case GitHub:
-		limit = 25 << 20
+		return 25 << 20
 	case Slack:
-		limit = 1 << 20
+		return 1 << 20
 	default:
+		return 0
+	}
+}
+
+// Read reconstructs the request without changing the bytes or attributes a caller may need to forward.
+func Read(m Message) (Stored, error) {
+	route := Route(m.Attributes[AttrRoute])
+	limit := bodyLimit(route)
+	if limit == 0 {
 		return Stored{}, fmt.Errorf("%w: unknown route", ErrUnreadable)
 	}
 	received, err := time.Parse(time.RFC3339Nano, m.Attributes[AttrReceived])
 	if err != nil || received.IsZero() {
 		return Stored{}, fmt.Errorf("%w: invalid received time", ErrUnreadable)
 	}
-	body, overflow, err := readBody(m.Data, limit, decode)
+	body, overflow, err := readBody(m.Data, limit)
 	if err != nil {
 		return Stored{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
@@ -346,7 +324,11 @@ func read(m Message, decode func(io.Reader, int64) ([]byte, error)) (Stored, err
 	return Stored{Route: route, Header: header, Body: body, Received: received.UTC()}, nil
 }
 
-func readBody(data []byte, limit int64, decode func(io.Reader, int64) ([]byte, error)) (body, overflow []byte, err error) {
+func readBody(data []byte, limit int64) (body, overflow []byte, err error) {
+	size := gzipSize(data)
+	if size > limit {
+		return nil, nil, errors.New("uncompressed body exceeds the route limit")
+	}
 	input := bytes.NewReader(data)
 	r, err := gzip.NewReader(input)
 	if err != nil {
@@ -372,12 +354,16 @@ func readBody(data []byte, limit int64, decode func(io.Reader, int64) ([]byte, e
 		}
 	}
 	r.Multistream(false)
-	body, err = decode(r, limit)
-	if err != nil {
+	body = make([]byte, size)
+	if _, err := io.ReadFull(r, body); err != nil {
 		return nil, nil, err
 	}
-	if int64(len(body)) > limit {
-		return nil, nil, errors.New("uncompressed body exceeds the route limit")
+	var extra [1]byte
+	if _, err := io.ReadFull(r, extra[:]); err != io.EOF {
+		if err == nil {
+			return nil, nil, errors.New("uncompressed body exceeds its gzip size")
+		}
+		return nil, nil, err
 	}
 	if input.Len() != 0 {
 		return nil, nil, errors.New("unexpected data after gzip body")
