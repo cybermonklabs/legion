@@ -720,6 +720,20 @@ _PARTS = {
         tags = _MEMORY + ["cpu:4"],
     )
     for part in range(1, 13)
+} | {
+    "hidden_targets_%s_test" % walk: _part(
+        ["hidden_targets_" + walk],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for walk in [
+        "document_writes",
+        "issue_reads",
+        "issue_writes",
+        "other_reads",
+        "other_writes",
+    ]
 }
 
 # These parts add a build, a server or a setting to a test, or hold one that the race build leaves
