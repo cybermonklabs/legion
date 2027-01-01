@@ -95,7 +95,7 @@ All present the same token, and the user name says which grant each asks for (`n
 
 | User | What it does | What it may do |
 | --- | --- | --- |
-| `catchup-answer` | Takes the heartbeats and the calls, and answers, also with the texts of the mail. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
+| `catchup-answer` | Takes the heartbeats, the calls and the requests of the move tool, and answers, also with the texts of the mail. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
 | `catchup-store` | Writes and removes presences, keeps the service's own record, and reads and writes the stores of the mail | Answer nobody |
 
 So an answer can never become a write: the server refuses it.
@@ -316,6 +316,23 @@ Three more calls answer `envoy-admin session`, on `envoy.catchup.v1.<call>.opera
 - An answer goes only to an address below `natsgrant.CatchupOperatorInbox`. A call that names another one is dropped, counted as `no_reply_address` and logged.
 - An answer comes within 10 seconds. On a build that is not known to be right, a `report` comes all the same and has the reason `build_refused`; the two others are `unavailable`.
 - Each list in a report that can grow long has at most 256 entries, with the number of the others beside it. So the longest report has less than three quarters of the 1 MiB that the server takes as one message.
+
+## The end by a move
+
+The tool that moves a session back to the old path ends its list by `envoy.catchup.v1.move_end.tool.<session>`. At most 20 of these calls run at one time.
+`listenerwire/native/move_end.go` holds the forms. The tool names the last entry that it has read and the number of the change.
+
+| Answer | When |
+| --- | --- |
+| `ended` | The end is written, an end by this change stands already, or the log has no entry of the session |
+| `counted` | The same for a request with `count_only`, which writes no end |
+| `changed` | Another entry stands there, and the answer names it |
+| `later_stay` | The session has come to the new path by this change or a later one |
+
+- `ended` and `counted` say how many messages wait unread and do not go back with the session, and whose they are. `known` is `false` as long as fan-out has not passed the end, or where something cannot be read now. The same request again brings the count and writes nothing.
+- An answer goes only to an address below `natsgrant.CatchupSessionMoveInbox`. For a request that names another one, or none, the service reads and stores nothing; it counts it as `no_reply_address` and logs it.
+- An answer comes within 10 seconds, so the tool waits for 15. No answer counts as `unavailable`.
+- Update the auth service (`envoy-broker`) before this program and the tool: until then the hub refuses the service its subscription and the tool its request.
 
 ## What one replica does for all sessions
 
@@ -549,7 +566,8 @@ That copy counts only if the look before found the same one: an agent that comes
 | `replaced`, `not_replaced`, `old_path` | `give_again` | Nothing is marked: another session has the mail, the named mailbox does not lead to this session, or the session is on the old path |
 | `set`, `right`, `not_there` | `set_place` | The place is set back, it was not wrong, or the newest copy is missing and nothing is written |
 | `not_known_here` | `report`, `give_again`, `set_place` | No store of the new path knows the session |
-| `no_reply_address` | `report`, `give_again`, `set_place` | The call names no address of the operator's, so there is no answer |
+| `ended`, `counted`, `changed`, `later_stay` | `move_end` | [The answers to the move tool](#the-end-by-a-move) |
+| `no_reply_address` | `report`, `give_again`, `set_place`, `move_end` | The call names no address of the operator's or of the move tool's, so there is no answer |
 | `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again |
 | `bad_request`, `no_request_id` | All | The form is wrong. Without a valid id there is no answer |
 | `not_sent` | All | No connection to answer on, an answer of no valid form, or a page whose connection was lost or made anew |
