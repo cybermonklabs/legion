@@ -224,8 +224,8 @@ func ciRecordedRun(key string, check cistore.Check) cichecks.Run {
 	return run
 }
 
-func bridgeUnreadCase(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words LineWords, unreadCase string) CheckStateCI {
-	return CheckStateCI{Ci: CiUnconcluded(check, name, &at, model.CIStateUnread, unreadCase, detail, words)}
+func bridgeUnreadCase(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, unreadCase string) CheckStateCI {
+	return CheckStateCI{Ci: CiUnconcluded(check, name, &at, model.CIStateUnread, unreadCase, detail)}
 }
 
 func recordedStart(started string, observed time.Time) time.Time {

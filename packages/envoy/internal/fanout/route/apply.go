@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -47,26 +48,23 @@ func (s *State) route(m Message) (Verdict, error) {
 		if i == 0 && untold(asked) {
 			s.held.Untold++
 		}
-		answer, shown, err := s.visible.Judge(asked)
-		if err != nil && answer != Withheld {
-			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
-		}
-		switch answer {
+		judged := s.visible.Judge(asked)
+		switch judged.Answer {
 		case NotNow:
 			verdict.Behind = append(verdict.Behind, id)
 		case Withheld:
-			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropWithheld, Err: err})
+			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropWithheld, Err: judged.Err})
 		case AnotherSession:
 			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropAnotherSession})
 		case Whole, Cut:
-			c, err := msg.copyFor(id, r, answer == Cut, shown)
+			c, err := msg.copyFor(id, r, judged)
 			if err != nil {
 				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})
 				continue
 			}
 			verdict.Copies = append(verdict.Copies, c)
 		default:
-			return Verdict{}, fmt.Errorf("route: visible answered %d for %s at %d", answer, m.Subject, m.Seq)
+			return Verdict{}, fmt.Errorf("route: visible answered %d for %s at %d", judged.Answer, m.Subject, m.Seq)
 		}
 	}
 	s.counts.add(s.held)
@@ -196,7 +194,7 @@ func (s *State) addInstruction(id string, m Message, verdict *Verdict) {
 	case !s.borderSet:
 		s.held.NoBorder++
 		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropNoBorder})
-	case m.StoredAt < s.border:
+	case time.Unix(0, m.StoredAt).Before(s.border):
 		s.held.BeforeBorder++
 		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropBeforeBorder})
 	default:
