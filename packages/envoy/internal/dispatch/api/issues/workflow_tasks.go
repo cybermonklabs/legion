@@ -3,7 +3,6 @@ package issues
 import (
 	"cmp"
 	"context"
-
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,13 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -643,7 +640,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		legacyOpening := boundLegacyOpening != nil && p.RepositoryID == 0 && p.PullID == 0
 		legacyPlanned := plannedCheck && assigned.RepositoryID > 0 && assigned.PullID > 0 && p.RepositoryID == 0 && p.PullID == 0 &&
 			strings.EqualFold(p.Repository, assigned.Repository) &&
-			(turn.Next || sameLaunchBinding && strings.EqualFold(p.Repository, currentRepository) && p.Revision == currentHead)
+			(turn.Next || sameLaunchBinding && strings.EqualFold(p.Repository, currentRepository) &&
+				(sameBinding || p.Revision == currentHead))
 		if assigned != nil && (p.PullRequest != assigned.Number ||
 			(!launchRepositoryMatches(p.Repository, assigned.Repository, currentRepository, "") && !(retainedIdentity && (sameLaunchBinding || turn.Next))) ||
 			(!legacyProduction && !legacyOpening && !legacyPlanned && !assigned.MatchesIdentity(p.RepositoryID, p.PullID)) ||

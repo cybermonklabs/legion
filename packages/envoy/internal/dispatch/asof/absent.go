@@ -16,7 +16,7 @@ import (
 // the records at the cut do not give (decision 5): the delivery mode and the session of a
 // delivery attempt and the text of the block that a reply names (CommentFields, MessageFields),
 // whether the mark of a comment's anchor was gone (CommentFields), the block id of an anchor that
-// the backfill of anchor blocks wrote with no event (CommentFields, AskFields), the wording of an
+// an earlier release wrote with no event (CommentFields, AskFields), the wording of an
 // ask that a restore changed with no event, in each answer that gives it (an ask's,
 // AskWordingFields; the question of the ask of an agent's answer, and its tree in an answer with
 // display trees; the snippet of an ask hit,
@@ -74,9 +74,8 @@ const (
 	// first state event after the cut (or the current row if there is none) names one. A read
 	// of one ask or comment also omits anchor_block, which depends on the id. Otherwise the
 	// answer keeps the event's unpinned anchor or the id that event already named, never the
-	// current row's id. Event logs keep their original anchors. See backfill-anchor-blocks
-	// (docs.Service.BackfillAnchorBlocks), CommentAnchorBlocksNotGivenStatement and
-	// AskAnchorBlocksNotGivenStatement.
+	// current row's id. Event logs keep their original anchors. See
+	// CommentAnchorBlocksNotGivenStatement and AskAnchorBlocksNotGivenStatement.
 	ReasonAnchorBlockID = "The backfill of anchor blocks writes this field with no event. " +
 		"No record gives the time of the backfill, so no record gives whether the anchor named a block at the cut."
 	// ReasonAskWording applies when the wording of the newest event at the cut differs from
@@ -162,7 +161,7 @@ var (
 // event at the cut dates they are absent too (decision 5); and whether the mark of the comment's
 // anchor was gone, where a write with no event that dates it orphaned the anchor
 // (CommentAnchorsOrphanedNotGivenStatement). The block id of the comment's anchor is absent where
-// the backfill of anchor blocks wrote it with no event that dates it
+// an earlier release wrote it with no event that dates it
 // (CommentAnchorBlocksNotGivenStatement).
 func CommentFields(prefix string) []AbsentField {
 	return append(postFields(prefix, undatedCommentAttempt),
@@ -190,7 +189,7 @@ func postFields(prefix string, attempt []string) []AbsentField {
 }
 
 // AskFields are the fields of an ask at prefix. The block id of the ask's anchor is absent where
-// the backfill of anchor blocks wrote it with no event that dates it
+// an earlier release wrote it with no event that dates it
 // (AskAnchorBlocksNotGivenStatement). The rewrite of the ask is absent at every cut
 // (ReasonRewrite).
 func AskFields(prefix string) []AbsentField {
@@ -254,6 +253,14 @@ func BlockFields(prefix string) []AbsentField {
 		{Pointer: prefix + "/table/rows/*/id", Reason: reasonUntypedBlockID},
 		{Pointer: prefix + "/table/rows/*/cells/*/id", Reason: reasonUntypedBlockID},
 		{Pointer: prefix + "/references", Reason: ReasonGraph},
+	}
+}
+
+// SessionAnswersFields are the fields of an answer that lists what people wrote to a session.
+func SessionAnswersFields() []AbsentField {
+	return []AbsentField{
+		{Pointer: "/items/*/ask/question", Reason: ReasonAskWording},
+		{Pointer: "/items/*/ask/question_tree", Reason: ReasonAskWording},
 	}
 }
 
