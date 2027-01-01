@@ -701,7 +701,7 @@ its log names the file.
   [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
   selected sessions and what a refusal under `approval_policy = "never"` means.
   A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
-  tools its role uses (`docs/deployment.md`, "Implementer on Codex").
+  tools its role uses.
   The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
@@ -1017,7 +1017,7 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
 Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+under either runtime. The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
