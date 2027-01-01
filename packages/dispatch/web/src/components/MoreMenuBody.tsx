@@ -6,7 +6,6 @@ import {
   MenuPopup,
   type MenuPopupProps,
   type MenuProps,
-  useFocusShown,
 } from "@legion/design/ui";
 import {
   type KeyboardEvent,
@@ -112,7 +111,6 @@ export function MoreMenuBody({
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const { hold, inner } = usePanelNesting(popup, anchorRef, onClose);
   useRoomToOpen(popup, under ?? anchorRef);
-  useFocusShown(popup);
   const focusedAt = useRef(0);
   const noteFocus = useFocusPlace(
     () => popup,

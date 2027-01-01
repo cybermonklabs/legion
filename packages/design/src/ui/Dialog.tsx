@@ -4,8 +4,7 @@ import { createContext, type RefObject, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
   type DialogBackdrop,
-  type DialogPlacement,
-  type DialogWidth,
+  type DialogLook,
   dialogBackdropLook,
   dialogLook,
   dialogTitleLook,
@@ -21,6 +20,7 @@ import {
 } from "./layers";
 import { useModalElement } from "./modals";
 import { usePaletteMark } from "./PaletteScope";
+import { holdPageModal } from "./page-modal";
 
 const DialogContext = createContext<{
   modal: boolean;
@@ -140,22 +140,20 @@ export function AlertDialogTrigger<Payload = unknown>({
   );
 }
 
-export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
-  backdrop?: DialogBackdrop;
-  className?: string;
-  container?: PortalContainer;
-  flush?: boolean;
-  keepMounted?: boolean;
-  placement?: DialogPlacement;
-  width?: DialogWidth;
-};
+export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> &
+  DialogLook & {
+    backdrop?: DialogBackdrop;
+    className?: string;
+    container?: PortalContainer;
+    keepMounted?: boolean;
+  };
 
 export function DialogPopup({
   backdrop,
   className,
   container,
-  flush,
   keepMounted,
+  padded,
   placement,
   width,
   children,
@@ -164,7 +162,7 @@ export function DialogPopup({
   ...props
 }: DialogPopupProps) {
   const { modal, open, finalFocus } = useContext(DialogContext);
-  const popupRef = useModalElement(modal && open, ref);
+  const popupRef = useModalElement(modal && open, ref, holdPageModal);
   const palette = usePaletteMark();
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
@@ -182,7 +180,7 @@ export function DialogPopup({
           if (!modal) stopPopupKey(event);
         }}
         ref={popupRef}
-        className={`${dialogLook(placement, width, flush)} ${className ?? ""}`}
+        className={`${dialogLook({ padded, placement, width })} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>

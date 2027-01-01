@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The Envoy image holds the new program `envoy-fanout`.
+  It copies each message of the log into the mailbox of every session that the message is for, wakes a session that runs nowhere, and tells Dispatch who follows a topic.
+  The component `envoy-infra:gcp:Fanout` runs it on GKE.
+  `infra/README.md`, "Deploy fan-out", lists the steps and the inputs, and `cmd/fanout/README.md` the settings.
+
+  Twelve alert rules have the owner `fanout`, and `alerts/README.md` has a runbook for each.
+  They say that no replica is ready, that replicas are missing, or that a login met a refused build of the NATS server.
+  They say that no process can take a slice, that a slice loses its claims again and again, or that it stands still, is late, far behind in the log, faulty or silent.
+  The two rules on replicas need `kube_deployment_spec_replicas` and `kube_deployment_status_replicas_available` of kube-state-metrics.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-8633

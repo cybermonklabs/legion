@@ -1973,7 +1973,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         ["Original", "Show the rewrite (w)"],
         ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
       ] as const) {
-        expect(scope.getByRole("button", { description, name })).toBeTruthy();
+        expect(scope.getByRole("button", { name })).toHaveAccessibleDescription(description);
       }
     }
   );
