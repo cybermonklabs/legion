@@ -303,6 +303,10 @@ func (s *Server) goingApprovalAtCommit(run, token string, plan int, login string
 		if err := grantStands(ctx, tx); err != nil {
 			return err
 		}
+		var marked bool
+		if err := tx.QueryRow(ctx, `select exists (select from going_plan_rows where run_id = $1::uuid and plan = $2 and state = 'unknown')`, run, plan).Scan(&marked); err != nil || marked {
+			return cmp.Or(err, core.ErrGoingMutation)
+		}
 		return s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded)
 	}
 }
