@@ -14,6 +14,9 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) ([]BaseFile
 	if err != nil {
 		return nil, nil, fmt.Errorf("list the full builds on main at the base %s: %w", s.BaseSHA, err)
 	}
+	if len(main) == 0 {
+		plantStartBaseRun(ctx, t, s)
+	}
 	files, build, _, err := t.baseFilesAt(ctx, s, main)
 	return files, build, err
 }

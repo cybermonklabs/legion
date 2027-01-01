@@ -819,6 +819,9 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	secondRuns := t.SecondRuns && !secondRunPushed(s, push)
 	moved, err := b.endTestedRun(ctx, s, result, func(r *GroupResult) (err error) {
 		r.Cause, r.SecondRun, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, secondRuns, dbNow, cache)
+		if err == nil {
+			plantPushBase(ctx, b, s, r.Cause)
+		}
 		return err
 	}, false)
 	if errors.Is(err, errPinnedBaseLost) {
