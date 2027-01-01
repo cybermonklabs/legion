@@ -1142,6 +1142,56 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 	}
 }
 
+// TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure imports a converted plan on the
+// settlement pull request at TaskWorkflowHead, and the required check "CI / Startup" fails at that
+// head while the converted merger's launch is live, so the merger holds the implementer's work.
+// One plan write then removes the merger, and the same failed check settles again after it.
+//
+// When the plan removes the merger alone, the work still merges by itself, and the held failure
+// starts its one fix in the plan's write. When the same write also stops the work from merging by
+// itself and adds an implementer's task that needs the work and merges, the failure still starts
+// the one fix: the work's team holds its task, and no merger holds the work any more. When the
+// write adds a reviewer's task that attests the work and merges instead, the failure goes to that
+// checker, and no fix of the work starts. The second settlement starts no other fix.
+func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		tasks []map[string]any
+		fix   bool
+	}{
+		{name: "the plan removes the merger alone", fix: true,
+			tasks: []map[string]any{{"id": "work", "role": "implementer", "merges": true}}},
+		{name: "the plan also adds an implementer's task that needs the work and merges", fix: true,
+			tasks: []map[string]any{{"id": "work", "role": "implementer", "merges": false},
+				{"id": "next", "role": "implementer", "needs": []string{"work"}, "merges": true}}},
+		{name: "the plan also adds a reviewer's task that attests the work and merges",
+			tasks: []map[string]any{{"id": "work", "role": "implementer", "merges": false},
+				{"id": "check", "role": "reviewer", "attests": []string{"work"}, "merges": true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, _ := heldConvertedMerger(t, nil)
+			m.publish("no", "fail", "failure")
+			m.requireHeldFailure(t)
+			m.SetPlan(t, tc.tasks...)
+			if !tc.fix {
+				m.requireNoFix(t, "after the plan gave the work to its checker")
+				m.publish("no", "fail", "failure")
+				m.requireNoFix(t, "when the failed check settled again")
+				return
+			}
+			m.requireOneFixStarted(t)
+			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
+			m.publish("no", "fail", "failure")
+			m.requireOneFixStarted(t)
+			if again := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; again != fix {
+				t.Fatalf("the second settlement replaced the fix %s with %s", fix, again)
+			}
+		})
+	}
+}
+
 func (m boundMergerFixture) requireOneFixStarted(t *testing.T) {
 	t.Helper()
 	w := m.Workflow(t)
