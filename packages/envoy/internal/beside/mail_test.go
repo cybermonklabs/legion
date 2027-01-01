@@ -203,14 +203,18 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 		event := readDispatchEvent(e.Payload)
 		_, aimed := written["delivery"]
 		read[aimed]++
+		if aimed {
+			written = written["event"].(map[string]any)
+		}
 		require.NotEmpty(t, event.Type, name)
+		require.Equal(t, written["type"], event.Type, name)
 		require.NotEmpty(t, event.Actor.Kind, name)
 		require.Equal(t, aimed, event.Delivery != nil, name)
 		if !aimed {
 			require.False(t, event.personsMessage(), name)
 			continue
 		}
-		post := written["event"].(map[string]any)["payload"].(map[string]any)
+		post := written["payload"].(map[string]any)
 		if event.Type != "message.created" && event.Type != "comment.created" {
 			require.False(t, event.personsMessage(), name)
 			continue
