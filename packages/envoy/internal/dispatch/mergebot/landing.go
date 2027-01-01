@@ -179,6 +179,9 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 		if profileErr != nil {
 			return profileErr
 		}
+		if refusals, last := directRefusals(merges, unit); len(unit) == 1 && refusals >= directRefusalLimit {
+			return memberLeft(l.leaveNotReady(ctx, unit[0], unit[0].Head, refusedTwice(last), nil))
+		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, i == 0, readAll)
 		if err != nil || !landedNow {
@@ -220,7 +223,7 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	var last time.Time
 	wait := time.Duration(0)
 	for _, a := range merges {
-		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" || a.FailurePlan.CallEndedAt == nil &&
+		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" && !a.directRefusal() || a.FailurePlan.CallEndedAt == nil &&
 			!a.directPending() && !a.StackCall && a.Request == "" && !a.FailurePlan.callNotTaken() {
 			continue
 		}
@@ -778,6 +781,14 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if merges, readErr = l.store.Merges(ctx, l.s.Repo, l.s.ID); readErr != nil {
 		return false, "", readErr
 	}
+	if len(unit) == 1 {
+		if refusals, last := directRefusals(merges, unit); refusals >= directRefusalLimit {
+			return false, "", memberLeft(l.leaveNotReady(ctx, unit[0], unit[0].Head, refusedTwice(last), nil))
+		}
+		l.b.log().Warn("dispatch: merge bot: GitHub refused a direct merge; the bot calls it once more after its wait",
+			"repo", l.s.Repo, "staging", l.s.ID, "number", unit[0].Number, "reason", refusal.Reason)
+		return false, "", nil
+	}
 	if err := l.leaveRefused(ctx, slices.DeleteFunc(merges, func(a MergeAction) bool { return a.ID != id })); err != nil {
 		return false, "", err
 	}
@@ -785,6 +796,30 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack of #%d merged only in part, up to %s; its other layers go back for another test", unit[len(unit)-1].Number, commit))
 	}
 	return false, "", errMembersLeft
+}
+
+// directRefusalLimit is how many times GitHub may refuse a unit's direct merge call. The bot calls
+// a refused direct merge once more after its wait; after the second refusal the member leaves as
+// not ready (LeftNotReady). A stack merge that GitHub refuses or fails leaves at once (LeftRefused).
+const directRefusalLimit = 2
+
+// directRefusals counts the direct merge calls of unit that GitHub refused, and answers the last.
+func directRefusals(merges []MergeAction, unit []Member) (int, MergeAction) {
+	var last MergeAction
+	refusals := 0
+	for _, a := range merges {
+		if a.of(unit) && a.directRefusal() {
+			last = a
+			refusals++
+		}
+	}
+	return refusals, last
+}
+
+// refusedTwice is the Test of the departure of a pull request whose direct merge GitHub refused
+// twice: the number, and GitHub's reason of the last refusal.
+func refusedTwice(last MergeAction) string {
+	return fmt.Sprintf("GitHub refused the merge of #%d twice: %s", last.top().Number, last.Refused)
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {

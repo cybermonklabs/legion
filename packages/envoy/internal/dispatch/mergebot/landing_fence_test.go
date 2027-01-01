@@ -391,11 +391,16 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 				t.Fatalf("the process that lost the lease merged %v and left head-3 %q, want no merge after #2's refusal", merges, g.check("head-3"))
 			}
 			next.b.Now = afterTheLastSend
+			next.landSteps(t, g, 1)
+			if calls := slices.DeleteFunc(g.merges(), func(m string) bool { return m != "merge #2 head-2" }); len(calls) != 1 || g.check("head-2") != "failure" || landed(t, r) {
+				t.Fatalf("merges = %v, want one call for #2 before its wait; head-2 merge-bot = %q; staging=%+v", g.merges(), g.check("head-2"), r.first(t))
+			}
+			moveMergeCallEndsBack(t, r, 16)
 			next.landSteps(t, g, 2)
 			calls := slices.DeleteFunc(g.merges(), func(m string) bool { return m != "merge #2 head-2" })
-			if d := departures(t, r, r.first(t).ID)[2]; len(calls) != 1 || g.check("head-2") != "failure" || d.reason != mergebot.LeftRefused ||
+			if d := departures(t, r, r.first(t).ID)[2]; len(calls) != 2 || g.check("head-2") != "failure" || d.reason != mergebot.LeftNotReady ||
 				!strings.Contains(d.test, "Pull Request is not mergeable") || !landed(t, r) {
-				t.Fatalf("merges = %v, want one call for #2; head-2 merge-bot = %q; #2 departure %+v; staging=%+v", g.merges(), g.check("head-2"), d, r.first(t))
+				t.Fatalf("merges = %v, want two calls for #2; head-2 merge-bot = %q; #2 departure %+v; staging=%+v", g.merges(), g.check("head-2"), d, r.first(t))
 			}
 		})
 		t.Run("GitHub fails a stack merge and the lease moves "+moves.when, func(t *testing.T) {

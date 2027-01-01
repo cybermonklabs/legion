@@ -990,10 +990,14 @@ The landing then stops after the departure, and the lower layer stays merged.
 ### Departures, retries and the `merge-bot` failure
 
 A member leaves the landing, with the stack layers above it, when its head, state or base changed,
-when it is read not ready, when it no longer merges cleanly into `main`, and when GitHub refuses
-its merge for a reason of its own (a 4xx answer that is not a 401, a 403, a 409 on a stack call, a
-429, a rate limit or the airlock proxy's 407) or fails its stack merge: that departure is `refused`,
-with GitHub's reason as its test, and keeps no head out of a later group. GitHub's answer to a stack call names no
+when it is read not ready, and when it no longer merges cleanly into `main`. GitHub can also refuse
+a merge for a reason of its own (a 4xx answer that is not a 401, a 403, a 409 on a stack call, a
+429, a rate limit or the airlock proxy's 407). Where GitHub refuses the squash of a pull request
+that is not in a stack, the bot sets `merge-bot` back to failure on its head and calls it once
+more after the wait below. Where GitHub refuses that second call too, the member leaves as
+`not_ready`, with GitHub's reason in its test. Where GitHub refuses a stack's merge or fails it,
+the departure is `refused` at once, with GitHub's reason as its test. Neither departure keeps a head
+out of a later group. GitHub's answer to a stack call names no
 layer. Where no layer merged, the layer that the call named, the top, leaves; the layers below it
 are called again, so a refusal that belongs to a lower layer shows on that call, and that layer
 leaves with the layers above it. Where lower layers merged, GitHub stopped at the first layer that
@@ -1010,7 +1014,8 @@ On a GitHub fault, a call whose answer was lost, a call GitHub answered without 
 401, a 403, a 429, a rate limit, or a 409 on a stack call while another asynchronous merge request
 of the pull request is pending), or a call that never reached GitHub, such as one the airlock
 proxy refused before it forwarded the call, the bot first reads whether the merge happened
-and starts no other merge until it knows. A unit that did not merge is called again after a wait:
+and starts no other merge until it knows. A unit that did not merge, or the squash GitHub refused
+once, is called again after a wait:
 15 seconds after the first such call, then twice as long after each later one, up to 16 minutes.
 The bot measures each wait from the database time at which the failed call returned, which its
 journal stores, against the database clock of the step, and sets no timer. Where that time was not
@@ -1048,9 +1053,11 @@ the fourth on (see "Holds and cooldowns"). A member whose head moves waits for n
 member's issue says that the staging ended without a result that lets it merge, with the reason.
 
 A refused merge and a failed stack merge stay on their journal row. So where the process stopped or
-lost the lease before it recorded the departure, the next step records it from that row and does
-not ask GitHub for that merge again. If the bot sees that a refused unit's heads merged in another
-way before it posts the failure, those heads count as merged.
+lost the lease before it recorded a stack's departure, the next step records it from that row and
+does not ask GitHub for that merge again. The next step also counts a pull request's refused
+squashes from those rows: it calls a squash that GitHub refused once again after the wait, and
+records the `not_ready` departure after the second refusal. If the bot sees that a refused unit's
+heads merged in another way before it posts the failure, those heads count as merged.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any

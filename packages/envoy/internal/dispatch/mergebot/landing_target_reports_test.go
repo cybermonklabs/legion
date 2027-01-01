@@ -270,15 +270,20 @@ The owner review is present.
 		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
 			r.b.Writes.(*landingGitHub).refuse[4] = "Pull Request is not mergeable"
 		})
-		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || landingFailure(t, r) != "" || !landed(t, r) {
-			t.Fatalf("merges = %v, landing failure %q; want #1, #3 and #4 called, #4 refused, and the landing finished; logs=%s", merges, landingFailure(t, r), r.logs.String())
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || landingFailure(t, r) != "" || landed(t, r) {
+			t.Fatalf("merges = %v, landing failure %q; want #1, #3 and #4 called, #4 refused once, and the landing waiting to call it again; logs=%s", merges, landingFailure(t, r), r.logs.String())
+		}
+		moveMergeCallEndsBack(t, r, 16)
+		r.landSteps(t, g, 1)
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4", "merge #4 head-4"}) || landingFailure(t, r) != "" || !landed(t, r) {
+			t.Fatalf("merges = %v, landing failure %q; want #4 called once more, refused again, and the landing finished; logs=%s", merges, landingFailure(t, r), r.logs.String())
 		}
 		if g.check("head-4") != "failure" || g.check("head-2") == "failure" {
 			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on the refused head alone, not on #2, which left; posts=%v",
 				g.check("head-4"), g.check("head-2"), g.posts())
 		}
-		if got := departures(t, r, staging.ID); len(got) != 2 || got[2].reason != "check_not_proven" || got[4].reason != mergebot.LeftRefused {
-			t.Fatalf("departures = %+v; want #2's departure for its check and #4's for its refusal", got)
+		if got := departures(t, r, staging.ID); len(got) != 2 || got[2].reason != "check_not_proven" || got[4].reason != mergebot.LeftNotReady || !strings.Contains(got[4].test, "twice") {
+			t.Fatalf("departures = %+v; want #2's departure for its check and #4's as not_ready after two refusals", got)
 		}
 	})
 

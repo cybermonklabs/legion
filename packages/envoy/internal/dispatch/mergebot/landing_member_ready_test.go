@@ -69,7 +69,7 @@ func TestALandingThatMergedNothingLetsItsMembersBeTestedAgain(t *testing.T) {
 		waitsCooldown bool
 	}{
 		{"GitHub refused it", func(_ *testing.T, _ *stagingRig, g *landingGitHub) { g.refuse[1] = "Approval withdrawn" },
-			func(_ *testing.T, _ *stagingRig, g *landingGitHub) { delete(g.refuse, 1) }, mergebot.LeftRefused, mergebot.StagingStalled, true},
+			func(_ *testing.T, _ *stagingRig, g *landingGitHub) { delete(g.refuse, 1) }, mergebot.LeftNotReady, mergebot.StagingStalled, true},
 		{"it was not ready", func(t *testing.T, r *stagingRig, _ *landingGitHub) { draft(t, r, true) },
 			func(t *testing.T, r *stagingRig, _ *landingGitHub) { draft(t, r, false) }, mergebot.LeftNotReady, mergebot.StagingNotReady, false},
 	} {
@@ -83,6 +83,7 @@ func TestALandingThatMergedNothingLetsItsMembersBeTestedAgain(t *testing.T) {
 					break
 				}
 				r.step(t)
+				moveMergeCallEndsBack(t, r, 16)
 			}
 			first := r.first(t)
 			if d := departures(t, r, first.ID); len(d) != 1 || d[1].reason != row.reason || first.EndedAt.IsZero() || first.Verdict != row.verdict || landed(t, r) {

@@ -305,7 +305,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftCheckNotProven:
 		reason = "the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass"
 	case mergebot.LeftRefused:
-		reason = "GitHub refused its merge"
+		reason = "GitHub refused or failed the merge of its stack"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}

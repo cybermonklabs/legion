@@ -43,7 +43,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 	var trailerErr error
 	for _, a := range merges {
 		if a.settled() {
-			if a.Action == MergeFailurePosted && a.landingStop() != "" {
+			if a.Action == MergeFailurePosted && a.leavesAtOnce() {
 				found.refused = append(found.refused, a)
 			}
 			continue
@@ -57,7 +57,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.waiting = true
 				continue
 			}
-			if a.landingStop() != "" {
+			if a.leavesAtOnce() {
 				found.refused = append(found.refused, a)
 			}
 			continue
@@ -180,8 +180,11 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			a.RefusedKind, a.Refused = RefusedStackMergeFailed, failed
 		}
 		if stop := a.landingStop(); stop != "" {
-			a.Layers = layers
-			found.refused, reason = append(found.refused, a), stop
+			reason = stop
+			if a.leavesAtOnce() {
+				a.Layers = layers
+				found.refused = append(found.refused, a)
+			}
 		}
 		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, "", sentEarlier)
 		if err != nil {
