@@ -49,6 +49,7 @@ func TestStoreContract(t *testing.T) {
 			return storetest.PresenceRig{
 				Store: open(t, presenceStream).Presence,
 				Seen:  func(session, process string) { r.seen(t, session, process) },
+				Takes: func(session, process string, modes ...string) { r.takes(t, session, process, modes...) },
 				Gone:  func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
 				Lose:  func() { r.lose(t, presenceStream) },
 			}

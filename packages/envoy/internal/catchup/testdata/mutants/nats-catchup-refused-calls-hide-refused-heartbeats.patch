@@ -1,0 +1,14 @@
+# nats-catchup-refused-calls-hide-refused-heartbeats: a new login takes over on a connection that was made again, although the refusal of its heartbeats can stand before that of the calls.
+# package: ./internal/catchup/
+# must fail: TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue/the_next_login_that_comes_back_without_the_calls
+--- a/packages/envoy/internal/catchup/logins.go
++++ b/packages/envoy/internal/catchup/logins.go
+@@ -253,7 +253,7 @@
+ 		if err := p.subscribed(ctx); err != nil {
+ 			return err
+ 		}
+-		if err := p.answer.LastError(); p.joined && refusesSubscription(err) && p.answer.Stats().Reconnects != p.joinedOn {
++		if err := p.answer.LastError(); false {
+ 			return fmt.Errorf("the connection was made again, so nobody can tell whether the NATS server also refuses the heartbeats: %w", natsconn.ConnectionError(err))
+ 		}
+ 		s.mu.Lock()

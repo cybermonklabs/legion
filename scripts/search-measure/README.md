@@ -143,12 +143,30 @@ CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
 5. Dry-run the gate, then run it.
    The gate grades with the judge, through the model gateway that `--gateway-url` names, each item in a run's first ten that the set has no grade for.
    `ANTHROPIC_BASE_URL` is not set in agent pods, so name the gateway.
+   To keep the text of some items from every model, give `--left-out-items FILE` to every step that may grade: the gate, `outcome` and `score`.
+   FILE holds one item key per line, such as `issue:INFRA-1` or `doc:<uuid>`: the items whose text may not go out, or whose issue's title or primary document may not, from a read-only check of the database that takes the ids of every hit of the runs and every item of the set.
+   Give also `--asked-items ASKED`, the keys of every item that the check was asked about: an item that is not in ASKED counts as listed, since nothing says that its text may go out.
+   The document of a listed ask is found from the ask's record, so the list also names the document of a listed ask that Dispatch no longer answers.
+   Since the list names the hits of the runs, make it after the runs: `production` reads it before its searches, so save its runs with `run` and grade them with `outcome` or `score` instead.
+   The judge then reads and sends no text of a listed item, nor of an item whose text would carry a listed one: a document, comment, ask or message on a listed issue, a comment, ask or message on a listed document, a document that holds a listed ask, and an issue whose primary document is listed or holds a listed ask.
+   With a list, the judge reads each text again instead of taking the text that an earlier run kept in `--cache`, and an item that Dispatch no longer answers gets no text.
+   An item that is not listed goes out whole, with the title of its issue, so the list names every item whose text may not go out; it does not cover a query's own text and saved context, which every prompt carries.
+   Each pair of a withheld item that has no grade yet stays ungraded, `left out by rule`, and scores as a miss at its rank, as an item that Dispatch no longer holds does; a pair that the set or an earlier run already graded keeps its grade, since that sends no text.
+   The judge's report then has a line `left out by rule: N pairs, M items listed`, where N counts as its unjudged pairs do, once for each judge.
+   Such an item is not one of the deleted items or the items that answer 404.
+   A later step without the list grades these pairs, so give the list to each step.
    The dry run and the gate each write to Dispatch with `dispatch artifact`: the new grades and the four runs go to the set's issue, INFRA-4896, and the record goes to `$RECORD_ISSUE` for the dry run and to `$CHANGE_ISSUE` for the gate.
+   To keep the reads of production low, give the gate and `outcome` `--read-pace SECONDS`: they then read Dispatch one request at a time, and start each request (and each try again after a 5xx, or after an error answer whose body was cut short) at least SECONDS after they started the one before, the reads of the items the judge grades included.
+   In one gate or `outcome` process, each item path is read once for both sides and both modes, also when Dispatch answers it with 403, 404 or 410 `ARTIFACT_DELETED`: the item's record, the issue or document it belongs to, and the text of a document or of an issue's primary document, with `include=text`, or `include=text,blocks` for a hit that names a block.
+   After any other failure nothing is kept, so a later step that needs the item reads it again.
+   The gate also reads the change issue and the record issue to check that they exist, so one that is also read as an item, or as the issue an item belongs to, is read once more.
+   Every read of an issue asks `exclude=artifacts`, since no step uses the `artifacts` member of an issue answer: an item's issue read and the existence check then cost Dispatch the issue's row and its links, and the walk of the reference set's issues also reads their children.
+   Each new gate process reads the items' records again to see whether an item is gone; `outcome` takes the metadata from `--cache` where an earlier process left it, and `--cache` also keeps the judge text.
 
    ```bash
    GATE=(--commit "$PRODUCTION_COMMIT" "${AIMS[@]}" --main-full main-full.jsonl.gz --main-keywords main-keywords_only.jsonl.gz
      --change-full change-full.jsonl.gz --change-keywords change-keywords_only.jsonl.gz
-     --mark "$MARK" --no-mark "$REASON" "${MODELS[@]}" --gateway-url "$GATEWAY_URL")
+     --mark "$MARK" --no-mark "$REASON" "${MODELS[@]}" --gateway-url "$GATEWAY_URL" --left-out-items left-out-items.txt)
    proxied python3 scripts/search-measure/score_set.py gate --dry-run --record-issue "$RECORD_ISSUE" --issue "$CHANGE_ISSUE" "${GATE[@]}"
    ```
 

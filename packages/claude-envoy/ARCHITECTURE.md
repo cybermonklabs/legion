@@ -12,6 +12,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The mod (`hooks/mod.ts`): a Claude Code mod the server reaches over a socket of the session's own, the only way a message reaches a terminal session's model.
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
   On the socket of its present session the mod takes any server, and on the socket of each older session only a server that names the present one.
+  After a `/clear` or a resume a server that has a mod keeps its socket until the server of another terminal asks for it.
+  It then moves to the socket of the new session, and closes the older one once the mod polls at the new one, or after 10 s without such a poll.
+  A second terminal that still has the older session open gets that socket: its server asks every 5 s, and its mod keeps looking.
+  Where two terminals have used one socket, a server hands out requests only while its mod is in the server's own session, and after 10 s in two sessions it takes another mod (`src/mod-holder.ts`).
+  While a message waits for that, the server reads its own session every 250 ms.
+  After those 10 s the message waits for the mod's next connection or the next of the reads every 5 s.
+  A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
+  Claude Code gives the plugin no process number, so a mod and its server find each other through session ids alone.
+  Three rules make them meet again once both name the same session, whichever way they got there:
+
+  - The mod knows a socket for every session that its terminal has had, also for one whose id it never read: Claude Code names the session that ends.
+    It forgets none, and one that refused it goes behind the others.
+
+  - A server that has a socket stays there and asks nobody.
+    It leaves only when a server without a socket asks for that one, and its own terminal has another session open now.
+    Without a mod it also goes to the socket of its present session if that one is free, since a mod that starts anew knows only that socket.
+
+  - Only a server without a socket asks, once per turn of its timer.
+
+  `tests/mod-orders.ts` plays each order of three events against these rules: `/clear`, `/resume`, a new server, a new mod, a sleep and a closed terminal.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
@@ -26,6 +46,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
+
+- A Legion pane's server stops the pane with a SIGTERM to its parent, Claude Code, and sends it only while that parent is the process the server started under and is above process 1 (`endPane` in `src/legion-claim.ts`).
+  Once that parent has exited, the kernel has given the server to a subreaper, such as the launcher, or to process 1, and `process.ppid` names that process, so the server logs both pids and signals nothing.
+  The server then stops when its input closes, as after the pane's own SIGTERM, since Claude Code held the other end.
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, or a Stop withdraws it.
@@ -156,7 +180,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
-  On Codex the saves have 1.5 s (`savesAtStopMs`), because Codex kills a server only 2 s after its SIGTERM.
+  On Codex the saves have 1.5 s (`savesAtStopMs`), because Codex kills a server only 2 s after its SIGTERM; a delivery that is still under way has the shorter limit there too, since it can wait for Dispatch or for a run.
   Codex's rollout files then have `SHUTDOWN_SETTLE_MS` to close, since that close waits behind a read or sync that may never return.
   A change of the followed topics that still waits for an earlier save is handed over as the process leaves the session, and at a stop before the session counts as stopping (`leave` of the delivery ledger), since no save begins after that.
   So `shutdown` waits for the last save of the running session and of each one that the process left (`replayWriters` in `src/envoy-channel-server.ts`): within that limit where they have host records, and with no limit where they have none.
@@ -266,6 +290,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A broken first row ends the search for older rollouts at once, since only that row names the one before.
   The rows behind it are then not missed, but a rollout of the session's own threads that lost a recorded row still holds the mail.
   Only a file that is still at a path can confirm a row.
+  A row of any other file counts as absent: its message stays open, and the messages after it go on.
+  The session looks for that row until the file is back at a path, and the message is then settled without a second showing (`find` in `src/claude-record-delivery.ts`).
+  The pause between two looks for one message doubles from 250 ms to at most 30 seconds, and so does the pause of a copy that Envoy sends again (`retryPauseMs` in `packages/envoy-client/src/host/record-delivery.ts`).
+  A file at its path that cannot be read, or a folder that cannot be listed, is an outage of the records instead, and every message waits until it ends.
 
 - `src/codex/codex-whereabouts.ts` alone answers where a message stands now, from the records, a managed role's handoffs, the inbox, the notes of its hooks, Codex's queue and the rollouts.
   It reads the rollouts last, since a message moves from a waiting place to a row and never back.
@@ -510,7 +538,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Claude Code 2.1.339 and later also refuse a socket whose link count is not 1, and neither Claude Code nor the mod says so.
   A file system that reports two links for every socket, as gVisor's 9p does, then leaves the session with no mod: no live view, no `btw`, and outside a Legion pane no message reaches the model.
   The remedy is a private local `XDG_RUNTIME_DIR` (mode 0700), the first base the socket is looked for in.
-  In Legion an issue-pod role set to `claude` gets that private base: the runtime tells it `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, its own state directory under the fixed root, which comes from the pod's memory volume and no other role reaches, and the role's start wrapper makes it with mode 0700 before Claude Code starts (`claudeRuntimeDir` in `packages/daemon/internal/runtime/sandbox/manifest.go` and `startScript` in the same directory's `plugins.go`).
+  In Legion an issue-pod role set to `claude` gets that private base: the runtime tells it `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, its own state directory under the fixed root, which comes from the pod's memory volume and no other role reaches, and the role's start wrapper makes it with mode 0700 before Claude Code starts (`ClaudeRuntimeDir` in `packages/daemon/internal/runtime/rolestart/env.go` and `startScript` in the same directory's `argv.go`).
   Without it the socket would go under the role's `CLAUDE_CONFIG_DIR` on the issue volume, which is 9p under gVisor, and the role would lose its mod once the pods' Claude Code pin reached 2.1.339.
 
 - No hook process trades this machine's device login: one detached reader per session does (`hooks/detached-reader.ts`), started so that it is no process of the hook's tree, group or session, and it exits only once the login's lock is let go.
@@ -569,7 +597,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In a Legion pane it is also one that `legion claude-bridge` starts the session with: only the bridge writes into that session's `--input-format stream-json`, and it writes a user's turns and control messages there, where another program can write an assistant's answers.
   Under tmux and in a pod alike, the bridge tells Claude Code in `LEGION_CLAUDE_BRIDGE_SESSION` which session it started, and the hook compares that with the session's own id.
   A `claude` that an agent starts in the pane inherits the variable, so one with another id is judged as any other, and one that resumes the pane's own id counts as the bridge's: what such a process adds is the agent's own doing.
-  `LEGION_CLAUDE_SESSION_ID` cannot be that sign: only a pod sets it, and a claim that finds it waits for the mark that the pod's launcher writes beside a saved transcript.
+  `LEGION_CLAUDE_SESSION_ID` cannot be that sign: only a pod sets it, and a claim that finds it waits for the mark that the pod's launcher writes beside a saved transcript, except when `ENVOY_LAUNCHER_SOCKET` is set, that is, when the launcher runs the session.
   A machine without `/proc` shows the command line only through `ps`, without its quotes: such a line can prove that nothing in it opens a conversation, but never which session a fork copies.
   A word of the prompt looks like an option there, so for a later start a line that names a `.jsonl` file proves nothing, whatever else it holds.
   Linux before 4.2 gives no more than 4096 bytes of a command line, so a line of that length can be cut off and proves nothing.

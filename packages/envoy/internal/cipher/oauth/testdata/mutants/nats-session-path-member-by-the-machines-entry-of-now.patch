@@ -1,23 +1,18 @@
-# nats-session-path-member-by-the-machines-entry-of-now: a machine that writes under a pane's name is full once the entry of the pane's machine names nobody, and no sign-in compares it.
+# nats-session-path-member-by-the-machines-entry-of-now: a machine that writes under a pane's name has the word of the one whom the entry of the pane's machine names now, and not of the pane's person.
 # package: ./internal/cipher/oauth/
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-names-another-person
 # must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-names-nobody
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-is-gone
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -15,7 +15,7 @@
+@@ -17,8 +17,8 @@
  
- func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
+ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (word, noWord string, err error) {
  	values, asked := form[oauthwire.FormMember]
+-	person := cmp.Or(decided.Person, decided.HeldFor)
 -	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
 +	holder, listed := p.exchange.Registry.Policy().Listed(keyHolder)
++	person := cmp.Or(decided.Person, holder.Person)
  	switch {
  	case !asked:
- 		return "", nil
-@@ -23,7 +23,7 @@
- 		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
- 	case decided.BindingID != "":
- 		return "", nil
--	case decided.HeldFor != "" || keyHolder != "" && !listed:
-+	case keyHolder != "" && (!listed || holder.Person != ""):
- 		return "", nil
- 	case decided.Person == "":
- 		return string(rights.MemberFull), nil
+ 		return "", "", nil

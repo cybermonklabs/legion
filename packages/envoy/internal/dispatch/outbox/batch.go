@@ -19,14 +19,15 @@ import (
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached. A
-// role route's subject is its role topic and role its role; forward is how the batch reaches the
-// role's holder (resolveRoleHolders), nil for every other destination, which is published to
-// subject itself.
+// destinations it was. subject is also what published_destinations records once it is reached, but
+// for a role's that model.MaxRoleSubjectBytes keeps out of it. A role route's subject is its role
+// topic and role its role; forward is how the batch reaches the role's holder (resolveRoleHolders),
+// nil for every other destination, which is published to subject itself.
 type destination struct {
 	subject  string
 	topic    string
 	unnamed  error
+	unjudged error
 	label    string
 	id       string
 	role     string
@@ -46,6 +47,11 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// postIntentLost are the ids of those of these intents whose answer was lost before the batch
+	// read them (eventIntent.answerLost).
+	postIntentLost []string
+	// Owner subjects and relay intents carry no reason.
+	reason string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -85,7 +91,7 @@ func recordedKeyLane(key string) string {
 // is reached for good, so a retry of its event skips the forward even when the role has moved to
 // another holder since, and the role topic is the one subject every later read of the event knows
 // that route by (planChains, resolveRoleHolders). A role route with no holder known - its claim
-// could not be read, or churned - is keyed on its role topic.
+// could not be read, or churned - is keyed on the old form of its role topic, which names no project.
 func (d destination) key() string {
 	if d.intent != nil {
 		return intentKey(*d.intent, d.intentHolder)
@@ -186,8 +192,8 @@ const (
 	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
 	// Nothing was offered to NATS, so the event records the subject in neither
 	// published_destinations nor refused_destinations and owes it nothing (settleEvent,
-	// owedKeys): that record is what says a session was sent the event (sessionanswers,
-	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
+	// owedKeys): that record is what says a session was sent the event (deliveryaudit,
+	// deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
 	waiting
@@ -270,7 +276,7 @@ func (s *chainSend) sent() bool {
 	if !answerSaysSent(s.err) {
 		return false
 	}
-	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
+	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil || s.dest.unjudged != nil {
 		return false
 	}
 	if errors.Is(s.err, errIntentLeftToLaterRelease) {
@@ -391,6 +397,9 @@ type chain struct {
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
+	}
+	if deps.RoleSender != nil {
+		deps.copyHolders = map[string]roleResolution{}
 	}
 	handed := newKeptHandovers()
 	stopped := false
@@ -517,6 +526,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
+		case send.dest.unjudged != nil:
+			send.answer = failedAnswer(send.dest.unjudged)
 		case forward == nil:
 			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
 		case forward.err != nil:

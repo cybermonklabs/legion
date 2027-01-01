@@ -49,6 +49,10 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-intent": {
+      "types": "./src/host-intent.ts",
+      "bun": "./src/host-intent.ts"
+    },
     "./host-agent-registry": {
       "types": "./src/host-agent-registry.ts",
       "bun": "./src/host-agent-registry.ts"

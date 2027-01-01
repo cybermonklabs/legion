@@ -19,6 +19,7 @@ import { pressMenuItem } from "./ask-card";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { openView } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
@@ -280,7 +281,7 @@ test("the margin folds a declined ask away with a retracted one and keeps the an
   await decline(page, await askCard(page, declined.id), "The lease owner decides this one.");
 
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   const margin = page.getByTestId("margin-sheet");
 
   await expect(margin.getByTestId(`ask-${answered.id}`)).toBeVisible();

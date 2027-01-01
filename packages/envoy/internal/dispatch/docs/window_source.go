@@ -115,7 +115,7 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	return markdown, blocks, nil
 }
 
-func (s *Service) lockWindowSource(ctx context.Context, artifactID string, options pgx.TxOptions) (source windowSource, err error) {
+func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
 	schema := pmdoc.ServedSchema()
 	retired, err := documentRetired(ctx, s.store.Pool, artifactID)
 	gone := errors.Is(err, pgx.ErrNoRows)
@@ -123,7 +123,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 		return windowSource{}, err
 	}
 	if gone || retired {
-		source, err := s.lockWindowOwner(ctx, artifactID, options)
+		source, err := s.lockWindowOwner(ctx, artifactID, settings)
 		source.schema = schema
 		if err != nil || source.windowless {
 			return source, err
@@ -139,7 +139,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	if readErr != nil && !errors.Is(readErr, ErrDocumentUnloadable) && !errors.Is(readErr, ErrDocOutsideSchema) {
 		return windowSource{}, readErr
 	}
-	source, err = s.lockWindowOwner(ctx, artifactID, options)
+	source, err = s.lockWindowOwner(ctx, artifactID, settings)
 	source.schema = schema
 	if err != nil || source.windowless {
 		return source, err
@@ -175,8 +175,8 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	return source, err
 }
 
-func (s *Service) lockWindowOwner(ctx context.Context, artifactID string, options pgx.TxOptions) (source windowSource, err error) {
-	source.tx, err = s.store.Pool.BeginTx(ctx, options)
+func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
+	source.tx, err = s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
 	if err != nil {
 		return windowSource{}, err
 	}

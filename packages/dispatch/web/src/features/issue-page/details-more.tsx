@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
   memo,
@@ -94,6 +95,7 @@ const PeopleRows = memo(function PeopleRows({
   const subscribers = useIssueSubscribers(issue.key);
   const refused = subscribers.unsubscribe.variables;
   const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const retryUnsubscribe = subscribers.unsubscribe.retry;
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
   useEffect(() => {
@@ -155,19 +157,28 @@ const PeopleRows = memo(function PeopleRows({
         }
         ref={subscribersRow}
       >
-        <button
-          aria-expanded={subscribersOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
-          onClick={() => setSubscribersOpen((open) => !open)}
-          ref={subscribersControl}
-          type="button"
-          {...pageChrome}
-        >
-          <span>
-            {subscribers.counted ? `${PROPERTY_LABELS.subscribers}:` : PROPERTY_LABELS.subscribers}
+        <PaletteScope name="page">
+          <span className="flex min-h-9 md:min-h-7">
+            <TextButton
+              aria-expanded={subscribersOpen}
+              onClick={() => setSubscribersOpen((open) => !open)}
+              ref={subscribersControl}
+              wrap
+              {...pageChrome}
+            >
+              <span className="flex items-center gap-2">
+                <span>
+                  {subscribers.counted
+                    ? `${PROPERTY_LABELS.subscribers}:`
+                    : PROPERTY_LABELS.subscribers}
+                </span>
+                {subscribers.counted ? (
+                  <span {...authorText}>{subscribers.rows.length}</span>
+                ) : null}
+              </span>
+            </TextButton>
           </span>
-          {subscribers.counted ? <span {...authorText}>{subscribers.rows.length}</span> : null}
-        </button>
+        </PaletteScope>
         {subscribersOpen ? (
           <>
             <SubscribedAgents
@@ -201,25 +212,30 @@ const PeopleRows = memo(function PeopleRows({
           <DetailsErrorLine
             failure={unsubscribeRefusal.count}
             message={unsubscribeFailure(unsubscribeRefusal.error)}
-            onRetry={() => {
-              if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.retry();
-            }}
+            onRetry={
+              retryUnsubscribe &&
+              (() => {
+                if (!subscribers.unsubscribe.isPending) retryUnsubscribe();
+              })
+            }
             refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
             {...writeRetry}
           />
         )}
       </WideRow>
       <WideRow row="collaborators">
-        <button
-          aria-expanded={collaboratorsOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
-          onClick={() => setCollaboratorsOpen((open) => !open)}
-          ref={collaboratorsControl}
-          type="button"
-          {...pageChrome}
-        >
-          <span>{PROPERTY_LABELS.collaborators}</span>
-        </button>
+        <PaletteScope name="page">
+          <span className="flex min-h-9 md:min-h-7">
+            <TextButton
+              aria-expanded={collaboratorsOpen}
+              onClick={() => setCollaboratorsOpen((open) => !open)}
+              ref={collaboratorsControl}
+              {...pageChrome}
+            >
+              {PROPERTY_LABELS.collaborators}
+            </TextButton>
+          </span>
+        </PaletteScope>
         {collaboratorsOpen ? (
           <div className="w-full" {...authorText}>
             <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
@@ -623,13 +639,13 @@ function WideRow({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only notes which of the row's controls the focus is on, so the row needs no role of its own.
     <div
-      className={`grid min-w-0 grid-cols-1 gap-2.5 border-b py-2 text-sm leading-5 ${pageRowBorder}`}
+      className={`grid min-w-0 grid-cols-1 gap-2 border-b py-2 text-sm ${pageRowBorder}`}
       onFocus={onFocus}
       ref={ref}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
       >
         {children}
       </div>
