@@ -131,6 +131,14 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.waitStarts("FP-11", resumed, "once FP-99's outcome qualified")
 	keepsSlot("after its " + task.Role + " started in the slot it kept")
 	p.startsOnly("FP-11", resumed, "after its "+task.Role+" started")
+	p.tasks.taking.Add(1)
+	go func() {
+		defer p.tasks.taking.Done()
+		time.Sleep(time.Second)
+		p.tasks.mu.Lock()
+		p.tasks.takes = append(p.tasks.takes, dispatch.TaskTake{RequestID: uuid.NewString(), ReadinessRevision: 2})
+		p.tasks.mu.Unlock()
+	}()
 	p.tasks.drop()
 	p.tasks.tookOnce("after its " + task.Role + " started")
 	unlinked := p.move(11, "in_progress")
@@ -593,7 +601,6 @@ func (f *flowTaskFront) drop() {
 	f.mu.Lock()
 	f.slot, f.dropped = nil, f.slot
 	f.mu.Unlock()
-	f.taking.Wait()
 }
 
 func (f *flowTaskFront) seen() (dispatch.WorkflowTaskSlot, int, []dispatch.TaskTake) {
