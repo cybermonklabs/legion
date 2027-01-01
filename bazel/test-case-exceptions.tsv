@@ -12959,7 +12959,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestADispatchWithNoPullRequestDeliveryKeepsTheSpans"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestADispatchWithNoPullRequestDeliveryKeepsTheSpans"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestADocumentReplacingItsOwnApprovedTermsIsNotRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestADocumentReplacingItsOwnApprovedTermsIsNotRefused"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedDiscoveryLeavesTheCheckNotKnown"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedDiscoveryLeavesTheCheckNotKnown"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord"]]
@@ -20642,7 +20641,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowStrictChecksApplyOnlyInStageOrLand"]	300	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestALeftWaitingEventIsHeldForItsWorker"]	60	-
-//packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestAReleaseNotifiesTheChannelWithTheEventsRepository"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestARenewalByAStaleOwnerIsRefused"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestAStoppingWorkerReleasesTheEventsItLeftWaiting"]	60	-
