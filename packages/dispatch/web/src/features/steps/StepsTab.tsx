@@ -1,9 +1,9 @@
 import type { IssueSteps } from "@legion/contracts";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
+import { EmptyState } from "@legion/design/compositions";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { issueStepsQuery } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import {

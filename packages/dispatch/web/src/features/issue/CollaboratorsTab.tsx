@@ -5,12 +5,12 @@ import type {
   LegionStepRole,
 } from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
+import { EmptyState } from "@legion/design/compositions";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { IssueCollaboratorLegionAgent } from "../../api/read-shapes";
-import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";

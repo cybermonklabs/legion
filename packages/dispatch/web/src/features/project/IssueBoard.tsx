@@ -10,6 +10,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { EmptyState } from "@legion/design/compositions";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -26,7 +27,6 @@ import { NavigationType, useNavigationType } from "react-router-dom";
 import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
-import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { ControlRow } from "../../components/list/ControlRow";
 import { OpenedLabelsContext } from "../../components/list/labels";
