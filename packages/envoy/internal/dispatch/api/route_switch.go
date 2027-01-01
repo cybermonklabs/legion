@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -33,9 +34,9 @@ const dryRunKey = "dry_run"
 type routeSwitch struct {
 	server *server
 	route  core.ApiRoute
-	query  core.QuerySchema
+	query  routing.QuerySchema
 	inBody bool
-	places map[string]core.RequestPart
+	places map[string]routing.RequestPart
 	whole  map[string]bool
 	cases  map[string]*switchCase
 	dry    map[string]*switchCase
@@ -48,7 +49,7 @@ type switchCase struct {
 	path    map[string]string
 	takes   []string
 	dry     bool
-	query   core.QuerySchema
+	query   routing.QuerySchema
 	members map[string]struct{}
 	clears  map[string]struct{}
 	handler http.HandlerFunc
@@ -59,7 +60,7 @@ type switchCase struct {
 type admittedKey struct{}
 
 func (s *server) newRouteSwitch(route core.ApiRoute) *routeSwitch {
-	served := &routeSwitch{server: s, route: route, places: map[string]core.RequestPart{}, whole: map[string]bool{},
+	served := &routeSwitch{server: s, route: route, places: map[string]routing.RequestPart{}, whole: map[string]bool{},
 		cases: map[string]*switchCase{}, dry: map[string]*switchCase{}}
 	served.query, _ = core.V2QuerySchemaFor(reflect.TypeOf(route.Query))
 	for _, entry := range route.Entries {
@@ -79,7 +80,7 @@ func (s *server) newRouteSwitch(route core.ApiRoute) *routeSwitch {
 	for _, field := range served.fields() {
 		served.places[field] = served.placeOf(field)
 		whole, _ := wholeNumber(route.Body, field)
-		served.whole[field] = whole && served.places[field] == core.PartBody
+		served.whole[field] = whole && served.places[field] == routing.PartBody
 	}
 	return served
 }
@@ -105,14 +106,14 @@ func (served *routeSwitch) fields() []string {
 	return slices.DeleteFunc(slices.Compact(fields), func(field string) bool { return slices.Contains(served.route.By.Finds, field) })
 }
 
-func (served *routeSwitch) placeOf(field string) core.RequestPart {
-	if core.PatternNames(served.route.Pattern, field) {
-		return requestkit.PartPath
+func (served *routeSwitch) placeOf(field string) routing.RequestPart {
+	if routing.PatternNames(served.route.Pattern, field) {
+		return routing.PartPath
 	}
 	if _, declared := served.query.Field(field); declared {
-		return core.PartQuery
+		return routing.PartQuery
 	}
-	return core.PartBody
+	return routing.PartBody
 }
 
 func (served *routeSwitch) readsRulePath(held *switchCase) bool {
@@ -121,7 +122,7 @@ func (served *routeSwitch) readsRulePath(held *switchCase) bool {
 		read = held.entry.SessionPath
 	}
 	field := held.path[read]
-	return read != "" && (field != read || !core.PatternNames(served.route.Pattern, field))
+	return read != "" && (field != read || !routing.PatternNames(served.route.Pattern, field))
 }
 
 func (s *server) entryHandler(entry core.ApiRoute) http.HandlerFunc {
@@ -208,7 +209,7 @@ func (served *routeSwitch) answerItself(w http.ResponseWriter, r *http.Request, 
 	})(w, r)
 }
 
-func (served *routeSwitch) readBody(r *http.Request, limit core.BodyLimit) ([]byte, error) {
+func (served *routeSwitch) readBody(r *http.Request, limit routing.BodyLimit) ([]byte, error) {
 	if served.route.Body.Optional && r.ContentLength == 0 {
 		return nil, nil
 	}
@@ -220,7 +221,7 @@ func (served *routeSwitch) readBody(r *http.Request, limit core.BodyLimit) ([]by
 
 type admission struct {
 	request *http.Request
-	limit   core.BodyLimit
+	limit   routing.BodyLimit
 	header  http.Header
 	refused *keptRefusal
 }
@@ -325,7 +326,7 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 			read, dated = storable, false
 		}
 	}
-	if refusal := apiaccess.UnstorableParameter(storable, core.PatternWildcards(served.route.Pattern)); refusal != nil {
+	if refusal := apiaccess.UnstorableParameter(storable, routing.PatternWildcards(served.route.Pattern)); refusal != nil {
 		return nil, nil, refusal
 	}
 	query, err := url.ParseQuery(read.URL.RawQuery)
@@ -418,9 +419,9 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 			return nil, nil, err
 		}
 		switch served.places[field] {
-		case requestkit.PartPath:
+		case routing.PartPath:
 			texts[field] = r.PathValue(field)
-		case core.PartQuery:
+		case routing.PartQuery:
 			given := query[field]
 			if len(given) > 1 {
 				return nil, nil, core.InputErrorf(field, apicode.InvalidQuery, "%s is given %d times; it holds one value", field, len(given))
@@ -428,7 +429,7 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 			if len(given) == 1 {
 				texts[field] = given[0]
 			}
-		case core.PartBody:
+		case routing.PartBody:
 			for _, member := range members {
 				if !strings.EqualFold(member.Name, field) {
 					continue
@@ -459,10 +460,10 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 
 func (served *routeSwitch) refuseSecondPlace(field string, query url.Values, members []core.BodyMember) error {
 	place := served.places[field]
-	if _, given := query[field]; given && place != core.PartQuery {
+	if _, given := query[field]; given && place != routing.PartQuery {
 		return core.InputErrorf(field, apicode.InvalidQuery, "%s stands in the query; send it in the %s alone", field, place)
 	}
-	if place == core.PartBody {
+	if place == routing.PartBody {
 		return nil
 	}
 	for _, member := range members {
@@ -623,11 +624,11 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 	var parameters, fields []string
 	for field, place := range served.places {
 		switch place {
-		case core.PartQuery:
+		case routing.PartQuery:
 			if _, declared := chosen.query.Field(field); !declared {
 				parameters = append(parameters, field)
 			}
-		case core.PartBody:
+		case routing.PartBody:
 			if _, declared := chosen.members[field]; !declared {
 				fields = append(fields, field)
 			}
@@ -656,7 +657,7 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 	return entry
 }
 
-func wholeNumber(body core.RequestBodyForAPI, field string) (whole, alike bool) {
+func wholeNumber(body routing.RequestBody, field string) (whole, alike bool) {
 	alike = true
 	for index, member := range bodyMembersNamed(body, field) {
 		typ := member.Type
@@ -679,7 +680,7 @@ func digitsAsText(value json.RawMessage) json.RawMessage {
 	return slices.Concat(json.RawMessage(`"`), value, json.RawMessage(`"`))
 }
 
-func bodyMembersNamed(body core.RequestBodyForAPI, name string) []reflect.StructField {
+func bodyMembersNamed(body routing.RequestBody, name string) []reflect.StructField {
 	types := slices.Collect(maps.Values(body.Arms))
 	if body.Type != nil {
 		types = append(types, reflect.TypeOf(body.Type))
@@ -695,7 +696,7 @@ func bodyMembersNamed(body core.RequestBodyForAPI, name string) []reflect.Struct
 	return named
 }
 
-func membersThatNullClears(body core.RequestBodyForAPI) map[string]struct{} {
+func membersThatNullClears(body routing.RequestBody) map[string]struct{} {
 	clears := map[string]struct{}{}
 	for member := range membersOfBody(body) {
 		for _, field := range bodyMembersNamed(body, member) {
@@ -708,11 +709,11 @@ func membersThatNullClears(body core.RequestBodyForAPI) map[string]struct{} {
 	return clears
 }
 
-func readsJSON(body core.RequestBodyForAPI) bool {
-	return body.Kind == core.BodyJSONForAPI || body.Kind == core.BodyKindUnionForAPI || body.Kind == core.BodyStateUnionForAPI
+func readsJSON(body routing.RequestBody) bool {
+	return body.Kind == routing.BodyJSON || body.Kind == routing.BodyKindUnion || body.Kind == routing.BodyStateUnion
 }
 
-func membersOfBody(body core.RequestBodyForAPI) map[string]struct{} {
+func membersOfBody(body routing.RequestBody) map[string]struct{} {
 	members := map[string]struct{}{}
 	if body.Type != nil {
 		maps.Copy(members, core.MembersDeclaredBy(reflect.TypeOf(body.Type)))

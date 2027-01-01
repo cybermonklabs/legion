@@ -177,6 +177,11 @@ DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+# Trees whose type checks compile envoy-client's files with their own compiler options, which envoy-client's check does
+# not see (none of them has the DOM library), and the one file outside envoy-client that its check compiles.
+ENVOY_CLIENT_READERS = ('packages/claude-envoy', 'packages/pi-envoy', 'packages/pi-legion', 'packages/pi-shared')
+ENVOY_CLIENT_SCRIPTS = 'scripts/e2e/lib'
+TYPECHECK = {'typecheck'}
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
@@ -213,13 +218,16 @@ RELATED_TESTS = {
     SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
-    **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
+    **{plugin: SCHEMAS_AT_IMPORT | TYPECHECK | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
+    'packages/claude-envoy': TYPECHECK,
+    'packages/envoy-client': TYPECHECK,
+    'packages/pi-shared': TYPECHECK,
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
                 for name in names}
@@ -520,6 +528,11 @@ def related_targets(changed, definitions, script_tests, census):
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
+    if any(within(name, 'packages/envoy-client') for name in changed):
+        for package in ENVOY_CLIENT_READERS:
+            targets[package] = targets.get(package, set()) | TYPECHECK
+    if ENVOY_CLIENT_SCRIPTS in changed:
+        targets['packages/envoy-client'] = targets.get('packages/envoy-client', set()) | TYPECHECK
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
     if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):
