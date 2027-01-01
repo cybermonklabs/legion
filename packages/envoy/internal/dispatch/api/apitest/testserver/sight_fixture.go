@@ -62,10 +62,14 @@ func (f *SightFixture) At(route core.ApiRouteForTest, target string, body any) A
 type SightPlanted struct{ Word, What, Where string }
 
 const (
-	SightHiddenSessionTitle = "An agent at work planted05sessiontitle"
-	SightHiddenAgentSession = "session-of-control-in-HIDDEN"
-	SightHiddenAgentTitle   = "An agent of the member planted90sessiontitle"
-	SightSeenAgentSession   = "session-of-control-in-SEEN"
+	SightHiddenSessionTitle   = "An agent at work planted05sessiontitle"
+	SightHiddenSessionFolder  = "/w/planted05sessionfolder"
+	SightHiddenSessionMachine = "planted05sessionmachine"
+	SightHiddenAgentSession   = "session-of-control-in-HIDDEN"
+	SightHiddenAgentTitle     = "An agent of the member planted90sessiontitle"
+	SightHiddenAgentFolder    = "/w/planted90sessionfolder"
+	SightHiddenAgentMachine   = "planted90sessionmachine"
+	SightSeenAgentSession     = "session-of-control-in-SEEN"
 )
 
 func (f *SightFixture) Plant(word, what, where string) string {

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -97,7 +96,7 @@ func askWindowsHold(t *testing.T, database *store.Store, askID, phrase string) b
 // A question write offers the answered question of another project, and a write that is not a
 // question offers none. The five forms the check runs in are all here: an ask create, a new
 // ask block and the POST form of the related route are questions to a person; an issue
-// create and the GET form are not.
+// create and /api/v2 without include=other_projects, the one-project form, are not.
 //
 // Each form's answer also says it searched by meaning and keywords and lists the asking
 // project's target issue, which shares no word with the question and can only be found by
@@ -126,14 +125,13 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	params := url.Values{"title": {apitest.CrossProjectQuestion}}
-	got := apitest.CrossRouteSuggestions(t, "GET related", apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/projects/XASK/related?"+params.Encode(), nil, "alice"))
+	got := apitest.CrossRouteSuggestions(t, "POST related-searches", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v2/projects/XASK/related-searches", map[string]any{"title": apitest.CrossProjectQuestion}, "alice"))
 	if got.Search != searchkit.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(got.Related), target) {
-		t.Fatalf("the GET form = %+v, want it searched by meaning and keywords and listed %s", got, target)
+		t.Fatalf("the one-project form = %+v, want it searched by meaning and keywords and listed %s", got, target)
 	}
 	if len(got.OtherProjects) != 0 {
-		t.Fatalf("the GET form offered %+v, want no answered question of another project", got.OtherProjects)
+		t.Fatalf("the one-project form offered %+v, want no answered question of another project", got.OtherProjects)
 	}
 
 	posted := apitest.CrossRouteSuggestions(t, "POST related", apitest.DispatchRequest(t, handler, http.MethodPost,
@@ -142,7 +140,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		t.Fatalf("the POST form = %+v, want found by meaning and keywords", posted)
 	}
 	if !slices.Equal(relatedItemIDs(posted.Related), relatedItemIDs(got.Related)) || len(posted.Related) == 0 {
-		t.Fatalf("the POST form's items = %v, want the GET form's %v unchanged and ahead of the other project's",
+		t.Fatalf("the POST form's items = %v, want the one-project form's %v unchanged and ahead of the other project's",
 			relatedItemIDs(posted.Related), relatedItemIDs(got.Related))
 	}
 	if ids := apitest.CrossProjectItemIDs(posted.OtherProjects); !slices.Equal(ids, []string{offered}) {
@@ -210,7 +208,7 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		t.Fatalf("the ask block offered %v, want %s", ids, offered)
 	}
 	t.Logf("measured: the ask create, the ask block and the POST form each offered the ask %s of XOTH at cosine 0.90; "+
-		"the issue create and the GET form offered none, both having searched by meaning and keywords and listed %s",
+		"the issue create and the one-project form offered none, both having searched by meaning and keywords and listed %s",
 		offered, target)
 }
 

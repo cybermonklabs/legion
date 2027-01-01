@@ -489,16 +489,10 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.read(at+"/issues/{key}/decisions", everyone, at+"/issues/"+w.Seen.Issue+"/decisions", func(bool) []string { return nil })
 	r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
-	r.write("GET "+at+"/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
-		id := w.posted(t, reader, at+"/broadcasts", reasonBroadcast, "")
-		w.plantOnBroadcast(t, id)
-		return id
-	}, nil, reasonsOnMessage)
 
 	r.create("POST "+at+"/agents/{session_id}/messages", people, to("/agents/"+reasonOpenAgent+"/messages"),
 		map[string]any{"body": "And after that?", "delivery": "btw"}, w.plantOnMessage, reasonsOnMessage)
 	r.create("POST "+at+"/artifacts/{id}/comments", everyone, to("/artifacts/"+w.Seen.Document+"/comments"), note, w.plantOnComment, reasonsOnComment)
-	r.create("POST "+at+"/broadcasts", people, to("/broadcasts"), reasonBroadcast, w.plantOnBroadcast, reasonsOnMessage)
 	r.create("POST "+at+"/issues/{key}/comments", everyone, to("/issues/"+w.SeenWaiting+"/comments"), note, w.plantOnComment, reasonsOnComment)
 	r.create("POST "+at+"/issues/{key}/messages", everyone, to("/issues/"+w.SeenWaiting+"/messages"), note, w.plantOnRoleMessage, reasonsOnRoleMessage)
 
@@ -631,6 +625,12 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)
+		r.write("GET /api/v2/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
+			id := r.posted(t, reader, "/api/v2/broadcasts", reasonBroadcast, "")
+			r.plantOnBroadcast(t, id)
+			return id
+		}, nil, reasonsOnMessage)
+		r.create("POST /api/v2/broadcasts", people, func(*testing.T) string { return "/api/v2/broadcasts" }, reasonBroadcast, r.plantOnBroadcast, reasonsOnMessage)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)

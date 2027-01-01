@@ -896,6 +896,14 @@ The four share one module, which pins their dependency versions, and one image; 
   Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
 
+- A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
+  Until its first change of the open document or its last write, it has 60 s, which grow with the document, and 5 s from the time it got the lock.
+  A stop there changes nothing, so the document stays open and the stop counts as no failure.
+  The row in `doc_settlements_pending` holds the number of stops and the time of the next try, a minute later, so that each process gives that try twice the time, and edits neither bring it forward nor hold it off.
+  After its first change it has 30 s, and its last write has a limit of its own, which grows with the document.
+  Only a database that does not answer reaches these two, and the document then closes and loads again, because the open document holds a change that is not stored.
+  The settlement before an accept, before the close of an issue, before a page's first edit and in a shutdown does not wait for the next try.
+
 - Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
   It does so before the step that a block schema install repeats, because a repeat keeps its place in the line of writers, and an edit that the settlement waits for would stand behind that place.
   The text that the decision takes out then stands in a version by those who typed it, with its event and its approval, as if the person had decided after the document's timer.

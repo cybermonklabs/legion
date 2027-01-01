@@ -1717,8 +1717,8 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 				w.Trace.BoundStart(meaning, bound)
 				apitest.HoldMeaningStatements(t, w.Database)
 			} else {
-				w.Served.MeaningArmsInline = true
-				w.Served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+				w.Served.Hooks.MeaningArmsInline = true
+				w.Served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 					return []string{store.StatementTimeoutSetting(bound), "select pg_sleep(60)"}
 				}
 			}
