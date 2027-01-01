@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -52,6 +53,9 @@ func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
 	finish("without a consumer of this stay", true, 0, 0)
 	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
 	finish("while the comparison is owed", true, 0, 1)
+	if report := rig.storedReady(t, "infra")[0]; report.MissingSince == nil || *report.MissingSince != lost.UnixMilli() {
+		t.Fatalf("the project's report is %+v, want mail missing since %s, as the record says", report, lost)
+	}
 	back.Places = nil
 	put()
 	finish("once it is done", false, 1, 1)
@@ -71,18 +75,37 @@ func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
 
 func TestAReturnThatLeavesNothingBehindHasNoLetter(t *testing.T) {
 	t.Parallel()
-	const session = "ses_had_finished"
-	rig, records := newReturnRig(t, session)
+	const sessionID = "ses_had_finished"
+	rig, records := newReturnRig(t, sessionID)
 	records.delivery.returned.ctx = nil
-	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
-	records.delivery.askSide(testwait.Context(t), session, nil)
-	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); waits || err != nil {
+	records.putReturned(t, sessionID, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); waits || err != nil {
 		t.Fatalf("the listener waits %t, %v; want it done", waits, err)
 	}
 	reports := rig.storedReady(t, "infra")
 	if letters := rig.storedLetters(t); len(letters) != 0 || len(reports) != 1 || reports[0].MissingSince != nil {
 		t.Fatalf("the letters are %+v and the reports %+v; want no letter and one report with no time", letters, reports)
+	}
+
+	waiting := newNoticeIdentity()
+	if err := rig.relays.noteReturn(testwait.Context(t), sessionID, 2, func(done *session.KnownReturn) { done.Told, done.Letter = false, &waiting }); err != nil {
+		t.Fatal(err)
+	}
+	change, err := records.delivery.paths.ReadReturn(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := func() bool {
+		known, _ := rig.relays.cfg.known.Get(sessionID)
+		return known.Returned != nil && known.Returned.Told
+	}
+	if waits, err := rig.relays.tellSessionOfReturn(testwait.Context(t), sessionID, change, time.Time{}, session.KnownReturn{}, nil); !waits || err != nil || told() {
+		t.Fatalf("after another listener noted a letter that this one's read of the record does not know, it waits %t, %v, and the letter counts as sent: %t; want it to read the record again", waits, err, told())
+	}
+	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); waits || err != nil || !told() {
+		t.Fatalf("where the record still names no loss, the listener waits %t, %v, and is done: %t; want it done", waits, err, told())
 	}
 }
 

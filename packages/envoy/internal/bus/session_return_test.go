@@ -64,6 +64,13 @@ func TestASessionThatCameBackStartsWhereItsRecordSays(t *testing.T) {
 					if start, err = prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil || start.StartSeq != 4 {
 						t.Fatalf("after a delete in this stay = %+v, %v; want the place of its note, 4", start, err)
 					}
+					back.Start = 3
+					if _, err := consumers.Delete(ctx, session, nil); err != nil {
+						t.Fatal(err)
+					}
+					if start, err = prepareAt(t, consumers, session, 2, 0, AtOwnStart); err != nil || start.StartSeq != 4 {
+						t.Fatalf("a program that names a place before this stay = %+v, %v; want the start of the stay, 4", start, err)
+					}
 				})
 			})
 		}

@@ -65,6 +65,8 @@ func linesOfLeft(back *native.TransferBack) (lines []string) {
 	}
 	if subagents := shownNames(left.Subagents, left.MoreSubagents > 0); subagents != "" {
 		lines = append(lines, "Messages to these subagents of your session do not come again: "+subagents+".")
+	} else if left.MoreSubagents > 0 {
+		lines = append(lines, "Messages to some subagents of your session do not come again. Envoy cannot show their names.")
 	}
 	return lines
 }

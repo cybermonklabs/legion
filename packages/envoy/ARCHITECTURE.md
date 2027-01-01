@@ -4398,10 +4398,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
   One with another number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
-  The listener takes the record's topics over before it plans the first registration of the stay, and once, since the agent follows and leaves topics from then on.
+  The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
   A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
   Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.
-  The report says since when mail may be missing: where nobody knows what the session had read, that is the stored time of the first message that the consumer can bring, and the letter names it too.
+  The report says since when mail may be missing, which is the earliest time that the record names.
+  Where nobody knows what the session had read, the stored time of the first message that the consumer can bring counts too, and the letter names it.
   It holds the letter back while the command can still find another loss, and sends a second one only where the end of the session's list on the native path, which can come late, names a new loss.
   The letter's identity is written down before the letter is first sent, so two listeners, or one that was cut, send the same letter, and a host shows it once.
 

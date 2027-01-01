@@ -41,6 +41,13 @@ func (r SessionReturn) record(streamID string) (SessionResumeRecord, bool) {
 	return SessionResumeRecord{Floor: r.Start, StreamID: streamID, Stay: r.Stay, ofReturn: true}, true
 }
 
+func (r SessionReturn) notBefore(streamID string, seq uint64) uint64 {
+	if r.Stay == 0 || r.Log != streamID {
+		return seq
+	}
+	return max(seq, r.Start+1)
+}
+
 func (r SessionReturn) isOf(stay uint64) bool { return r.Stay == 0 || r.Stay == stay }
 
 // ConsumerStay is the number of the stay that a session's consumer serves, and 0 for a consumer that was made for

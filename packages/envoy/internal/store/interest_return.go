@@ -25,15 +25,16 @@ func (r *Registry) TakeReturn(ctx context.Context, sessionID string, stay uint64
 		case err != nil && !none:
 			return Interest{}, err
 		}
+		taken := topics
 		if before && errors.Is(err, nats.ErrKeyNotFound) {
-			topics = nil
+			taken = nil
 		}
 		row := cur.Interest
 		if none {
 			row = Interest{Stopped: true}
 		}
 		row.SessionID, row.Stay, row.UpdatedAt = sessionID, stay, r.now().UnixMilli()
-		row.Topics = MergedTopics(sessionID, nil, nil, append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...))
+		row.Topics = MergedTopics(sessionID, nil, nil, append([]string{contracts.LegacyAgentSubject(sessionID)}, taken...))
 		if row.Stopped {
 			row.Topics = keptTopics(sessionID, row.Topics)
 		}

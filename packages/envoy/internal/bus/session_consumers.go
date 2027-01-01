@@ -1912,6 +1912,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
+	startSeq = s.returnOf(sessionID).notBefore(state.id, startSeq)
 	unclamped := startSeq
 	bound, clamped := state, true
 	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {

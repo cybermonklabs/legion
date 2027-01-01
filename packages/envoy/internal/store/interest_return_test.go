@@ -2,7 +2,9 @@ package store
 
 import (
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -65,5 +67,29 @@ func TestARowTakesTheTopicsOfAReturnOverOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireRow(12, true, nil)
+	}
+}
+
+func TestARowThatIsMadeWhileAReturnIsTakenOverGetsItsTopics(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg := openRegistry(t, conn)
+	_, kv := rawInterestBucket(t, conn)
+	const sessionID, back = "ses_made_meanwhile", "notifications.dispatch.issue.KEY-2.>"
+	own := contracts.LegacyAgentSubject(sessionID)
+	var made sync.Once
+	now := reg.now
+	reg.now = func() time.Time {
+		made.Do(func() {
+			if _, err := kv.Put(sessionID, []byte(`{"session_id":"`+sessionID+`","machine_id":"m1","updated_at":1,"topics":["`+own+`"]}`)); err != nil {
+				t.Error(err)
+			}
+		})
+		return now()
+	}
+	row, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, true, nil)
+	if want := []string{own, back}; err != nil || row.Stay != 8 || row.Stopped || !slices.Equal(row.Topics, want) {
+		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 8", row, err, want)
 	}
 }

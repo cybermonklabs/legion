@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +123,41 @@ func TestASessionThatComesBackGoesOnWhereItsRecordSays(t *testing.T) {
 	}
 }
 
+func TestATopicThatIsEndedBeforeTheListenerTakesAReturnOverStaysOut(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		left         bool
+		method, path string
+		body         string
+	}{
+		"by the session":                        {true, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"ses_ends_a_topic","topics":["` + otherTopic + `"]}`},
+		"by the session, before the first look": {false, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"ses_ends_a_topic","topics":["` + otherTopic + `"]}`},
+		"with all others":                       {true, http.MethodDelete, "/v1/interests/ses_ends_a_topic", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_ends_a_topic"
+			rig, records := newReturnRig(t, session)
+			records.delivery.returned.ctx = nil
+			if c.left {
+				rig.subscribe(t, consumerRegistration(session, "epoch-1", topicBeforeTheMove))
+				records.leave(t, rig, session)
+			}
+			records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+			answer := httptest.NewRecorder()
+			rig.mux.ServeHTTP(answer, httptest.NewRequest(c.method, c.path, strings.NewReader(c.body)))
+			if answer.Code != http.StatusOK && answer.Code != http.StatusNoContent {
+				t.Fatalf("the topic's end was answered %d %s", answer.Code, answer.Body)
+			}
+			rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+			row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+			if want := []string{contracts.LegacyAgentSubject(session)}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
+				t.Fatalf("after the session's registration the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
+			}
+		})
+	}
+}
+
 func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
 	t.Parallel()
 	const session, key = "ses_project_unread", "session.ses_project_unread"
@@ -152,6 +189,12 @@ func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
 	if _, err := agents.Put(key, whole.Value()); err != nil {
 		t.Fatal(err)
 	}
+	opened := rig.relays.cfg.handoff.agents
+	rig.relays.cfg.handoff.agents = newLegionAgentRegistry(nil)
+	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); !waits || err != nil {
+		t.Fatalf("while the registry of agents is not open the listener waits %t, %v; want it to try again", waits, err)
+	}
+	rig.relays.cfg.handoff.agents = opened
 	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); waits || err != nil {
 		t.Fatalf("with the entry back the listener waits %t, %v; want it done", waits, err)
 	}
@@ -198,5 +241,9 @@ func TestTheLetterAboutAReturnFitsWithTheLongestNames(t *testing.T) {
 	}
 	if _, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{}}, time.Time{}, at); tells {
 		t.Fatal("a return that leaves nothing to tell has a letter")
+	}
+	unnamed := native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{Back: &native.TransferBack{Left: &native.TransferLeft{Known: true, MoreSubagents: 1}}}}
+	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") {
+		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it", tells, letter.Payload)
 	}
 }

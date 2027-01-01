@@ -337,7 +337,7 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 				return consumernames.Start{Seq: floor + 1}, nil
 			}
 			if recorded {
-				return consumernames.Start{Seq: startSeq}, nil
+				return consumernames.Start{Seq: s.returnOf(sessionID).notBefore(state.id, startSeq)}, nil
 			}
 		case recorded:
 			return consumernames.Start{Seq: floor + 1}, nil
