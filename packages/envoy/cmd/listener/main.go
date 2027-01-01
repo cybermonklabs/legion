@@ -85,6 +85,9 @@ type listenerDeps struct {
 	// aroundTaskMessageSend, when a test sets it, runs in place of the send of a task as a message and
 	// decides whether and how to call the real send.
 	aroundTaskMessageSend func(w http.ResponseWriter, r *http.Request, send http.Handler)
+	// beforeTaskHold, when a test sets it, runs just before a task sent as a message is held, so that the
+	// test can move the clock to a call that reaches the hold late.
+	beforeTaskHold func()
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
