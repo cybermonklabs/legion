@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -551,6 +552,11 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if !slices.ContainsFunc(gates, func(gate record.DesignGate) bool { return gate.Issue == fact.Key }) {
+		if err := e.refreshHeldFirstSpecReview(ctx, tx, fact); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	var step record.DesignStep
 	for _, gate := range gates {
 		carried := gate.Issue != fact.Key
@@ -588,6 +594,48 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		e.logOnCommit(ctx, "admission: queued a person's handover", "issue", fact.Key, "source", "approval")
 	}
 	return intake.Result{}, nil
+}
+
+func (e *Engine) refreshHeldFirstSpecReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
+	if fact.Mark.Seq <= 0 || !dispatch.ByPerson(fact.Actor, fact.ReviewKind) {
+		return nil
+	}
+	var decision record.DecisionKind
+	switch fact.Kind {
+	case intake.DispatchArtifactApproved:
+		if !fact.PersonApproval() {
+			return nil
+		}
+		decision = record.DecisionDesignApproved
+	case intake.DispatchArtifactChangesRequested:
+		decision = record.DecisionDesignChangesRequested
+	default:
+		return nil
+	}
+	root, err := e.recordedRoot(ctx, tx, fact.Key)
+	if err != nil || root == nil || root.Generation != 1 || root.Status != "todo" {
+		return err
+	}
+	ref := dispatch.DocumentRef(fact.Key, true, "")
+	decisions, _, err := e.store.UnclaimedKept(ctx, tx, root.Key)
+	if err != nil {
+		return err
+	}
+	for _, kept := range decisions {
+		if kept.Issue == root.Key && kept.Ref == ref && kept.Artifact == fact.ArtifactID && kept.Seq > 0 && kept.Seq < fact.Mark.Seq &&
+			(kept.Decision == record.DecisionDesignApproved || kept.Decision == record.DecisionDesignChangesRequested) {
+			forgotten, err := e.store.ForgetKeptDecisions(ctx, tx, root.Key, record.KeptDecisions{
+				Decisions: []record.DecisionMark{kept.Mark()},
+			}, 0)
+			if err != nil || len(forgotten.Decisions) != 1 {
+				return err
+			}
+			return e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref,
+				Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
+				Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version})
+		}
+	}
+	return nil
 }
 
 func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, handover handoverDecision, step record.DesignStep) error {
