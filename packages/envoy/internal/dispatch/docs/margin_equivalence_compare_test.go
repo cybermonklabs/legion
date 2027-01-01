@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -332,8 +333,13 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 			if effect.Markdown, err = documentMarkdown(tree); err != nil {
 				return err
 			}
-			effect.DocumentToken, effect.BlockTokens, err = encodedTokens(tree)
-			return err
+			valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+			if err != nil {
+				return err
+			}
+			tokens := documentTokens(valid)
+			effect.DocumentToken, effect.BlockTokens = tokens.document, tokens.blocks
+			return cmp.Or(tokens.documentErr, tokens.blocksErr)
 		}(); err != nil {
 			effect.TreeErr = err.Error()
 		}

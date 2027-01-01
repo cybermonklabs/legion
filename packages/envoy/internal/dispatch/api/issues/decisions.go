@@ -161,7 +161,7 @@ func (s *Server) StandingDecisionsDocument(ctx context.Context, key string) (*st
 }
 
 func (s *Server) IssueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactRow(ctx, s.Deps.Store.Pool, s.Deps.Store.Pool.QueryRow(ctx, `
+	artifact, err := core.ScanArtifactOrNotFound(s.Deps.Store.Pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))
@@ -189,16 +189,20 @@ func (s *Server) specOpenQuestions(
 	if err != nil {
 		return nil, err
 	}
-	for _, undecodable := range answer.Undecoded {
-		s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
-			"ask", undecodable.AskID, "issue", key, "err", undecodable)
-	}
+	s.WarnOfUndecodedQuestions(key, answer.Undecoded)
 	questions := make([]displaymodel.IssueAskRow, len(answer.Asks))
 	for index, read := range answer.Asks {
 		questions[index].Ask, questions[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&questions[index].ShapedAsk)
 	}
 	return questions, nil
+}
+
+func (s *Server) WarnOfUndecodedQuestions(key string, undecoded []*asks.UndecodableError) {
+	for _, undecodable := range undecoded {
+		s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
+			"ask", undecodable.AskID, "issue", key, "err", undecodable)
+	}
 }
 
 func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, error) {

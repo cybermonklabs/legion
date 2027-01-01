@@ -20,7 +20,7 @@ func withdrawProofsFirst(ctx *pulumi.Context, name, namespace string, kubeconfig
 		}
 		text, ok := known.Value.(string)
 		if !ok {
-			return fmt.Errorf("the kubeconfig of %s is not known, so the proofs of its accounts cannot be taken away", name)
+			return fmt.Errorf("the kubeconfig of %s is not known, so the proof of its accounts cannot be taken away", name)
 		}
 		return accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
 	}, nil)

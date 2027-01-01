@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -184,7 +186,7 @@ func validateGraphBuildMemory(bytes int64, workers int) error {
 	case workers > 0 && bytes > graphBuildMemoryCeiling:
 		return fmt.Errorf("the build memory is %d bytes, more than 44 GiB, with %d build workers: on the production tier a "+
 			"parallel HNSW build's shared-memory segment of 47 GiB was allocated at 2 and 4 workers and one of 47.25 GiB "+
-			"was refused with SQLSTATE 53100, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers)
+			"was refused with SQLSTATE %s, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers, pgerrcode.DiskFull)
 	}
 	return nil
 }

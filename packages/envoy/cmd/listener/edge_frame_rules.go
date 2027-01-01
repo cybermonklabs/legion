@@ -123,6 +123,9 @@ func (r *edgeRules) dispatch() {
 			r.need(project)
 		}
 	}
+	for _, project := range text.Protected {
+		r.need(project)
+	}
 }
 
 func (r *edgeRules) subject() {

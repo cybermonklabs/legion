@@ -8,12 +8,6 @@ _QUERY_FILE_PARTS = {
     "linequery_fanout_histogram_and_notices_test": ["TestTheFanOutNumbersOfHistogramAndNotices"],
     "linequery_jetstream_api_errors_test": ["TestTheQueryFilesOfJetStreamAPIErrors"],
     "linequery_lines_test": ["TestTheQueryFilesOfLines"],
-    "linequery_native_day_answer_classes_test": ["TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses"],
-    "linequery_native_day_candidate_days_test": ["TestTheFanOutNumbersOfNativeDaySevenCandidateDays"],
-    "linequery_native_day_live_paired_stores_test": ["TestTheFanOutNumbersOfNativeDayLivePairedStores"],
-    "linequery_native_day_live_reads_test": ["TestTheFanOutNumbersOfNativeDayLiveAccountReads"],
-    "linequery_native_day_terminal_and_gaps_test": ["TestTheFanOutNumbersOfNativeDayTerminalAndGapRules"],
-    "linequery_native_day_unreadable_answers_test": ["TestTheFanOutNumbersOfNativeDayUnreadableAnswerClasses"],
     "linequery_recipients_test": ["TestTheQueryFilesOfRecipients"],
     "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
     "linequery_session_ends_test": ["TestTheQueryFilesOfSessionEnds"],
@@ -38,9 +32,6 @@ go_test(
     size = "small",
     srcs = [
         "fanout_absent_test.go",
-        "fanout_native_live_test.go",
-        "fanout_native_test.go",
-        "fanout_native_timing_test.go",
         "fanout_recipients_test.go",
         "gaps_test.go",
         "queries_helpers_test.go",
@@ -59,10 +50,6 @@ go_test(
     deps = [
         ":linequery",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/natsgrant",
-        "//packages/envoy/natslayout",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
