@@ -47,7 +47,7 @@ func (p *holderPublisher) Publish(_ context.Context, topic, message string, payl
 func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}
 	kept, err := p.answer(&published)
-	return notify.Published{Holder: published.holder, Kept: kept}, err
+	return notify.Published{Holder: published.holder, Kept: kept, Reported: kept}, err
 }
 
 func unmarked(payload any) any {

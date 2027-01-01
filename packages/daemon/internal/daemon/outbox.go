@@ -217,7 +217,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	published, err := publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	if err == nil {
 		var keptUntil time.Time
-		if keep && published.Kept {
+		if keep && published.Kept && published.Reported {
 			keptUntil = r.now().Add(keptCopyReportBound).UTC()
 		}
 		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles, keptUntil)

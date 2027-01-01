@@ -258,8 +258,11 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	if before, sent := r.sentBefore(ctx, row); sent {
-		if before.published.Kept {
+		if before.published.Kept && before.published.Reported {
 			return r.keptCopyHeld(ctx, row, m)
+		}
+		if before.published.Kept {
+			r.log.Info(m.kept, m.fields...)
 		}
 		return nil, nil
 	}
@@ -343,7 +346,7 @@ func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token
 	}
 	switch _, over := unreadEnd(taken, err); {
 	case over || err == nil:
-		if taken.Kept && err == nil {
+		if taken.Kept && taken.Reported && err == nil {
 			return r.keptCopyHeld(ctx, row, m)
 		}
 		if taken.Kept {
