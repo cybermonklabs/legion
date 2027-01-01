@@ -22,6 +22,7 @@ import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { KeptPanel, KeptView } from "../../components/KeptPanel";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -56,7 +57,6 @@ import {
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { KeptPanel, KeptView } from "../shell/KeptPanel";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";

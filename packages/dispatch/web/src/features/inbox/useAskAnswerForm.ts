@@ -31,6 +31,7 @@ import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/f
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
+import { type AskSubmitGuard, useAskSubmitGuard } from "../../hooks/second-press";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { ownWords } from "../../lib/own-words";
@@ -117,7 +118,6 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import { type AskSubmitGuard, useAskSubmitGuard } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
 import { heldForVersion, type VersionsRead } from "./version-hold";
 

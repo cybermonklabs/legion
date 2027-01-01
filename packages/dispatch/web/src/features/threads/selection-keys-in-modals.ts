@@ -1,8 +1,6 @@
-import { innermostModal, watchModals } from "@legion/design/ui";
-import { useSyncExternalStore } from "react";
-
-import { selectionBarKeys } from "../threads/quote-reply";
-import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keymap";
+import { useInnermostModal } from "../../hooks/useInnermostModal";
+import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
+import { selectionBarKeys } from "./quote-reply";
 
 function insideTheModal(modal: HTMLElement): boolean {
   const selection = window.getSelection();
@@ -10,9 +8,8 @@ function insideTheModal(modal: HTMLElement): boolean {
   return modal.contains(selection.getRangeAt(0).commonAncestorContainer);
 }
 
-export function useModalKeys(): void {
-  const modal = useSyncExternalStore(watchModals, innermostModal, (): HTMLElement | null => null);
-  useKeymapScope(modal === null ? null : DIALOG_SCOPE);
+export function useSelectionKeysInModals(): void {
+  const modal = useInnermostModal();
   useKeymap(
     DIALOG_SCOPE,
     modal === null

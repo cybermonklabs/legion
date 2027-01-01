@@ -15,6 +15,7 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { KeptPanel } from "../../components/KeptPanel";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -36,7 +37,6 @@ import {
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
-import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";

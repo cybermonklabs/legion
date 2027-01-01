@@ -9,6 +9,7 @@ import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
+import { useAskSubmitGuard } from "../../hooks/second-press";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -56,7 +57,6 @@ import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
-import { useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({

@@ -1,12 +1,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
-
-import {
-  type RetryableMutation,
-  type SubmitGuard,
-  useSubmitGuard,
-} from "../../hooks/useSubmitGuard";
-import { MODIFIER_KEYS } from "../shell/keymap";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
+import { type RetryableMutation, type SubmitGuard, useSubmitGuard } from "./useSubmitGuard";
 
 export const SECOND_PRESS_MS = 1_000;
 export const SAME_SPOT_PX = 24;
