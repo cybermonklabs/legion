@@ -31,7 +31,6 @@ export function IssueTabs({
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
         onSelect={onSelect}
-        oneLine
         subject={issueKey}
         tabs={issueTabs(artifactCount, threads, waiting)}
       />
