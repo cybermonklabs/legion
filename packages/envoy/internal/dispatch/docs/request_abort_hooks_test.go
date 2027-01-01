@@ -302,10 +302,14 @@ func TestAStatementTimeoutDuringALoadIsNoClientsClose(t *testing.T) {
 				t.Fatalf("hold doc_guarded_ranges: %v", err)
 			}
 			request := aborttest.Serve(t, func(ctx context.Context) error { return row.load(ctx, service, artifactID) })
-			reader := storetest.WaitForStatementBehind(t, service.store, holder, "doc_guarded_ranges")
+			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+				t.Fatalf("%d backends wait behind the transaction that holds doc_guarded_ranges, want the load's", waiting)
+			}
 			// A cancel from another session answers the 57014 that statement_timeout answers, at a moment the test chooses.
 			var ended bool
-			if err := holder.QueryRow(ctx, `select pg_cancel_backend($1)`, int64(reader)).Scan(&ended); err != nil || !ended {
+			if err := holder.QueryRow(ctx, `
+				select pg_cancel_backend(pid) from pg_stat_activity
+				where pg_backend_pid() = any(pg_blocking_pids(pid)) and datname = current_database()`).Scan(&ended); err != nil || !ended {
 				t.Fatalf("end the load's statement: %t, %v", ended, err)
 			}
 			answered := request.Answer(t, "the load whose statement timed out")
