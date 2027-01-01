@@ -184,23 +184,29 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 
 func stepFailed(err error) error {
 	var answered *pgconn.PgError
-	if errors.As(err, &answered) {
+	var control *store.TransactionControlError
+	var setting *store.TextSettingError
+	if errors.As(err, &answered) || errors.As(err, &control) || errors.As(err, &setting) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", err, errLoadMayBeWritten)
 }
 
 func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
-	connection := tx.Conn().PgConn()
-	if _, err := connection.ExecParams(ctx, "explain (analyze false) "+sql, nil, nil, nil, nil).Close(); err != nil {
+	run := func(sql string) (pgconn.CommandTag, error) {
+		rows, err := tx.Query(ctx, sql, pgx.QueryExecModeExec)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		rows.Close()
+		return rows.CommandTag(), rows.Err()
+	}
+	if _, err := run("explain (analyze false) " + sql); err != nil {
 		return fmt.Errorf("its explain failed, so it did not run: %w", stepFailed(err))
 	}
-	tag, err := connection.ExecParams(ctx, sql, nil, nil, nil, nil).Close()
+	tag, err := run(sql)
 	if err != nil {
 		return stepFailed(err)
-	}
-	if connection.TxStatus() != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
-		return fmt.Errorf("%s ended the plan's transaction: %w", tag, errLoadMayBeWritten)
 	}
 	if !tag.Insert() && !tag.Update() && !tag.Delete() {
 		return fmt.Errorf("%s is not an insert, an update or a delete", tag)

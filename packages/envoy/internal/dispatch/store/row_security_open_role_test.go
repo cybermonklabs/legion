@@ -125,7 +125,7 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 		}
 		defer tx.Rollback(context.Background())
 		if change != "" {
-			if _, err := tx.Exec(t.Context(), change); err != nil {
+			if _, err := pgxConnOf(tx).Exec(t.Context(), change); err != nil {
 				t.Fatal(err)
 			}
 		}

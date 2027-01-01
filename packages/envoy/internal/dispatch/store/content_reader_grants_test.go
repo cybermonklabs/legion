@@ -152,7 +152,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 
 func contentReaderGrantSQL(t *testing.T, tx pgx.Tx, sql string) {
 	t.Helper()
-	if _, err := tx.Exec(t.Context(), sql); err != nil {
+	if _, err := pgxConnOf(tx).Exec(t.Context(), sql); err != nil {
 		t.Fatalf("apply reader-grant fixture SQL: %v", err)
 	}
 }

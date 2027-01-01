@@ -17,8 +17,6 @@ type requestObservation struct{}
 
 func newRequestObservation() requestObservation { return requestObservation{} }
 
-func (requestObservation) observed(tx pgx.Tx, _ *viewerSettings) pgx.Tx { return tx }
-
 func (requestObservation) observer(*viewerSettings, *txRole) txObserver { return txObserver{} }
 
 type txObserver struct{}

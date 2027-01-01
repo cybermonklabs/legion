@@ -255,7 +255,7 @@ func TestConcurrentMultiOwnerWritersLoseNoUpdatesAndNeverDeadlock(t *testing.T) 
 			random.Shuffle(len(writeOrder), func(i, j int) { writeOrder[i], writeOrder[j] = writeOrder[j], writeOrder[i] })
 			go func() {
 				err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					entered <- int32(tx.Conn().PgConn().PID())
+					entered <- int32(BackendPID(tx))
 					seen := make([]int, len(writeOrder))
 					readFrom := 0
 					if worker < 2 {

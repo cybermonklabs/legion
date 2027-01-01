@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // OwnerRule identifies a narrow operation whose invariants require rows hidden from its caller.
@@ -73,8 +72,7 @@ const (
 // AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // It does not ask the database for the role again, since a second answer could differ from the first.
 // Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
-// It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back. It
-// does not see a savepoint that fn sets in SQL.
+// It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
@@ -94,9 +92,11 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 			RollbackDetached(ctx, tx)
 		}
 	}()
+	state := stateOf(tx)
+	level := state.active
 	failed := fn(tx)
 	role.asOwner = false
-	if role.endSavepoints(ctx) {
+	if state.active != level && !level.closed {
 		RollbackDetached(ctx, tx)
 		return errors.Join(failed, fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
 	}
@@ -107,74 +107,7 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	return failed
 }
 
-type txRole struct {
-	asOwner    bool
-	savepoints []pgx.Tx
-}
-
-func (r *txRole) endSavepoints(ctx context.Context) bool {
-	open := false
-	for _, savepoint := range r.savepoints {
-		if err := savepoint.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
-			open = true
-		}
-	}
-	r.savepoints = nil
-	return open
-}
-
-type requestTx struct {
-	pgx.Tx
-	observer      txObserver
-	role          *txRole
-	ofOwner       bool
-	viewerContext context.Context
-	viewer        *PreparedViewer
-}
-
-func (t *requestTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if err := requireStatementRules(ctx, sql); err != nil {
-		return nil, err
-	}
-	t.observer.see(ctx, sql, args)
-	return t.Tx.Query(ctx, sql, args...)
-}
-
-func (t *requestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if err := requireStatementRules(ctx, sql); err != nil {
-		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
-	}
-	t.observer.see(ctx, sql, args)
-	return t.Tx.QueryRow(ctx, sql, args...)
-}
-
-func (t *requestTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if err := requireStatementRules(ctx, sql); err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	t.observer.see(ctx, sql, args)
-	return t.Tx.Exec(ctx, sql, args...)
-}
-
-func (t *requestTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if err := requireBatchRules(ctx, batch); err != nil {
-		return pgx.FailedBatchResults(batch, err)
-	}
-	t.observer.seeBatch(ctx, batch)
-	return t.Tx.SendBatch(ctx, batch)
-}
-
-func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
-	savepoint, err := t.Tx.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ofOwner := t.role != nil && t.role.asOwner
-	if ofOwner && !t.ofOwner {
-		t.role.savepoints = append(t.role.savepoints, savepoint)
-	}
-	return &requestTx{Tx: savepoint, observer: t.observer, role: t.role, ofOwner: ofOwner, viewerContext: t.viewerContext, viewer: t.viewer}, nil
-}
+type txRole struct{ asOwner bool }
 
 // WrappedTx is a transaction that a Decorator wrapped. The store looks through it for the reader and the
 // role of a request's transaction. A caller sends its statements through the wrapper, never past it.
@@ -193,39 +126,34 @@ func unwrapped(tx pgx.Tx) pgx.Tx {
 	}
 }
 
-func requestTxOf(tx pgx.Tx) *requestTx {
-	request, _ := unwrapped(tx).(*requestTx)
-	return request
+func stateOf(tx pgx.Tx) *transactionState {
+	if classed, ok := unwrapped(tx).(*classedTx); ok && classed.state != nil {
+		return classed.state
+	}
+	return &transactionState{}
 }
 
 // TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
-func TransactionContext(tx pgx.Tx) context.Context {
-	request := requestTxOf(tx)
-	if request == nil {
-		return nil
-	}
-	return request.viewerContext
-}
+func TransactionContext(tx pgx.Tx) context.Context { return stateOf(tx).viewerContext }
 
 // WithViewerOf returns ctx under which a transaction takes the viewer that tx resolved, and resolves none. It is for a
 // transaction that imports the snapshot of tx: the access lists of that snapshot are the ones tx read, so a resolve
 // there could answer nothing else. Where tx resolved no viewer, it returns ctx as it is.
 func WithViewerOf(ctx context.Context, tx pgx.Tx) context.Context {
-	request := requestTxOf(tx)
-	if request == nil || request.viewer == nil {
+	viewer := stateOf(tx).viewer
+	if viewer == nil {
 		return ctx
 	}
-	viewer := request.viewer
 	ctx = context.WithValue(ctx, scopeKey{}, &scope{fixed: true, viewer: func(context.Context) (*PreparedViewer, error) { return viewer, nil }})
 	return WithTransactionViewerSource(ctx, nil)
 }
 
 func requestRoleOf(tx pgx.Tx) *txRole {
-	request := requestTxOf(tx)
-	if request == nil || request.role == nil || request.role.asOwner {
+	role := stateOf(tx).role
+	if role == nil || role.asOwner {
 		return nil
 	}
-	return request.role
+	return role
 }
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
@@ -321,7 +249,7 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 	if err := o.pool.guard(ctx); err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
+	return o.pool.queryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args)
 }
 
 type ownerSwitches struct{ to, back int }

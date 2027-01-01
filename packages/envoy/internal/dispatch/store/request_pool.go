@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -47,6 +48,9 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
+	if mode := config.ConnConfig.DefaultQueryExecMode; mode != pgx.QueryExecModeCacheStatement {
+		return nil, fmt.Errorf("store: a request pool sends each statement in one batch with its viewer, so it opens in the query mode %s alone, not %s", pgx.QueryExecModeCacheStatement, mode)
+	}
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
 	if form == asRequestRole {
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
@@ -217,15 +221,108 @@ func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	return p, &viewerSettings{PreparedViewer: viewer, form: form}, nil
 }
 
-func (s *viewerSettings) begins(options pgx.TxOptions) pgx.TxOptions {
-	if s != nil {
-		options.BeginQuery = s.beginQuery(options)
+func (p *Pool) routeTransaction(ctx context.Context, options pgx.TxOptions) (*Pool, *viewerSettings, TransactionViewerSource, error) {
+	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
+	carried, _ := ctx.Value(scopeKey{}).(*scope)
+	oneSnapshot := options.IsoLevel == pgx.RepeatableRead || options.IsoLevel == pgx.Serializable
+	if p.request != nil && oneSnapshot && carried != nil && !carried.system {
+		if source != nil {
+			return p, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, source, nil
+		}
+		if !carried.fixed {
+			return nil, nil, nil, ErrNoTransactionViewer
+		}
 	}
-	return options
+	target, viewer, err := p.route(ctx)
+	if viewer == nil {
+		source = nil
+	}
+	return target, viewer, source, err
 }
 
-func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
-	return pool.BeginTx(ctx, settings.begins(options))
+var closedViewer, _ = Prepare(Viewer{})
+
+func (s *transactionState) runUnder(request *requestPart, viewer *viewerSettings) {
+	if viewer == nil {
+		return
+	}
+	s.viewed = true
+	if viewer.form == asRequestRole {
+		s.role = &txRole{}
+	}
+	s.observer = request.observer(viewer, s.role)
+}
+
+func restartingViewer[T any](ctx context.Context, source TransactionViewerSource, attempt func(context.Context, TransactionViewerSource) (T, error)) (T, error) {
+	if ctx.Value(transactionViewerAttemptKey{}) != nil {
+		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
+	}
+	opened, err := attempt(ctx, source)
+	var restart *TransactionViewerRestartError
+	if !errors.As(err, &restart) {
+		return opened, err
+	}
+	var none T
+	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
+	defer cancel()
+	ended := func() bool { return ctx.Err() == nil && work.Err() != nil }
+	for {
+		if work.Err() != nil {
+			return none, context.Cause(work)
+		}
+		if err := restart.AfterRollback(work); err != nil {
+			if ended() {
+				return none, context.Cause(work)
+			}
+			return none, err
+		}
+		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
+		opened, err = attempt(work, func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return source(sourceContext, tx, options)
+		})
+		if err != nil && ended() {
+			return none, context.Cause(work)
+		}
+		if !errors.As(err, &restart) {
+			return opened, err
+		}
+	}
+}
+
+func (t *classedTx) takeViewer(ctx context.Context, options pgx.TxOptions, installed *viewerSettings, source TransactionViewerSource) error {
+	if source != nil {
+		if err := t.resolveViewer(ctx, options, installed, source); err != nil {
+			return fmt.Errorf("store: resolve the transaction viewer: %w", err)
+		}
+	}
+	_, err := observeRequestViewer(ctx, t, beginText(options))
+	return err
+}
+
+func (t *classedTx) resolveViewer(ctx context.Context, options pgx.TxOptions, installed *viewerSettings, source TransactionViewerSource) error {
+	viewerContext, viewer, err := source(ctx, t, options)
+	if err != nil {
+		return err
+	}
+	if viewerContext == nil {
+		return errors.New("store: the transaction viewer source returned no context")
+	}
+	if viewer == nil {
+		return ErrNoViewer
+	}
+	if err := errors.Join(ctx.Err(), viewerContext.Err()); err != nil {
+		return err
+	}
+	if viewer != installed.PreparedViewer {
+		started := time.Now()
+		err := installViewer(ctx, t, &viewerSettings{PreparedViewer: viewer, form: installed.form})
+		accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
+		if err != nil {
+			return err
+		}
+	}
+	t.state.viewerContext, t.state.viewer = viewerContext, viewer
+	return nil
 }
 
 // CallersStatements excludes SQL that the store adds for viewer installation and owner-role switching.
@@ -243,7 +340,11 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 	p.request.observeBatch(ctx, settings, queued)
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
 	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
-	results := p.pool.SendBatch(ctx, batch)
+	conn, err := checkedConn(ctx, p.pool)
+	if err != nil {
+		return nil, err
+	}
+	results := heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
@@ -270,12 +371,18 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 	if err != nil {
 		return nil, nil, err
 	}
-	return txStatement{ctx: ctx, tx: p.request.observed(tx, settings), sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
+	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
 }
 
-func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
-	tx, err := beginOn(ctx, p.pool, options, settings)
-	if err != nil || settings == nil {
+func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, viewer *viewerSettings, sql string) (pgx.Tx, error) {
+	conn, err := checkedConn(ctx, p.pool)
+	if err != nil {
+		return nil, err
+	}
+	state := &transactionState{readOnly: options.AccessMode == pgx.ReadOnly, release: func() {}}
+	state.runUnder(p.request, viewer)
+	tx, err := beginOn(ctx, conn, BeginOptions{TxOptions: options}.begins(viewer), state)
+	if err != nil || viewer == nil {
 		return tx, err
 	}
 	return observeRequestViewer(ctx, tx, sql)
@@ -394,8 +501,11 @@ func (p *Pool) execViewed(ctx context.Context, settings *viewerSettings, sql str
 }
 
 func (p *Pool) sendBatchViewed(ctx context.Context, settings *viewerSettings, batch *pgx.Batch) pgx.BatchResults {
+	if err := requireBatchRules(ctx, batch); err != nil {
+		return pgx.FailedBatchResults(batch, err)
+	}
 	if batch.Len() == 0 {
-		return p.pool.SendBatch(ctx, batch)
+		return &unnamedResults{}
 	}
 	results, err := p.sendViewed(ctx, settings, batch.QueuedQueries)
 	if err != nil {

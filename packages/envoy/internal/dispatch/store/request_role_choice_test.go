@@ -678,19 +678,19 @@ func TestAnOwnerStepLeavesNoSavepointOpen(t *testing.T) {
 		_ = tx.Rollback(ctx)
 	}
 
-	t.Run("control: a savepoint set in SQL brings the owner back", func(t *testing.T) {
+	t.Run("control: a savepoint that the store does not know brings the owner back", func(t *testing.T) {
 		tx, err := p.request.Begin(p.outsider)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		if err := AsOwner(p.outsider, tx, probeRule, func(tx pgx.Tx) error {
-			_, err := tx.Exec(p.outsider, `savepoint left_open`)
+			_, err := pgxConnOf(tx).Exec(p.outsider, `savepoint left_open`)
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(p.outsider, `rollback to savepoint left_open`); err != nil {
+		if _, err := pgxConnOf(tx).Exec(p.outsider, `rollback to savepoint left_open`); err != nil {
 			t.Fatal(err)
 		}
 		var role string

@@ -221,7 +221,7 @@ func asFormReader(t *testing.T, database *Store, reader formReader, read func(tx
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
 	for _, statement := range append(slices.Clone(reader.changes), "set local role "+RequestRole) {
-		if _, err := tx.Exec(t.Context(), statement); err != nil {
+		if _, err := pgxConnOf(tx).Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}

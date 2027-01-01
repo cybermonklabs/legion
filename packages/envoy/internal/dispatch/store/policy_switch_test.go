@@ -275,11 +275,11 @@ func TestNobodyIsLimitedWhileATransactionFromBeforeTheSwitchIsOpen(t *testing.T)
 				t.Fatal(err)
 			}
 		}
-		untrackedNamed := fmt.Sprintf("process %d of", untracked.Conn().PgConn().PID())
+		untrackedNamed := fmt.Sprintf("process %d of", BackendPID(untracked))
 		changeRow(t, database, `update row_security_switch set seen_at = clock_timestamp()`)
 		requireLimiting(t, request, "while a transaction is open "+untrackedBy.name, untrackedNamed)
 		var opened time.Time
-		if err := database.Pool.QueryRow(t.Context(), `select backend_start from pg_stat_activity where pid = $1`, untracked.Conn().PgConn().PID()).Scan(&opened); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select backend_start from pg_stat_activity where pid = $1`, BackendPID(untracked)).Scan(&opened); err != nil {
 			t.Fatal(err)
 		}
 		earlier := fromBefore(opened.Add(-time.Microsecond), "")
@@ -479,7 +479,7 @@ func TestTurningOnTwiceAtOnceKeepsTheFirstTime(t *testing.T) {
 		since, missing, err := one.turnRowSecurityOn(t.Context(), nil)
 		answered <- answer{since, missing, err}
 	}()
-	if later, early := awaitBlockedBy(t, database, first.Conn().PgConn().PID(), pid, answered); early {
+	if later, early := awaitBlockedBy(t, database, BackendPID(first), pid, answered); early {
 		t.Fatalf("the later one did not wait for the first, and was answered %+v", later)
 	}
 	if err := first.Commit(t.Context()); err != nil {
@@ -516,7 +516,7 @@ func TestTurningOffAndAWriteThatLimitsAPersonPassEachOther(t *testing.T) {
 		one, pid := singleConnection(t, database)
 		answered := make(chan string, 1)
 		go func() { answered <- call(one) }()
-		if answer, early := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, answered); early {
+		if answer, early := awaitBlockedBy(t, database, BackendPID(holder), pid, answered); early {
 			t.Fatalf("the later one did not wait for the earlier, and was answered %q", answer)
 		}
 		return answered
