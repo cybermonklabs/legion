@@ -32,7 +32,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// TestMain lets an apply make every store in $G, the one account of these hubs. A test of the default
+// unsets the variable.
+func TestMain(m *testing.M) {
+	if err := os.Setenv(newStoresInGlobal, "all"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(cmdtest.Main(m))
+}
 
 const (
 	listedAccount   = "system:serviceaccount:envoy:topology"
@@ -82,9 +90,7 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20})
-	require.NoError(t, err)
-	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
+	addNotifications(t, js)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
@@ -106,17 +112,27 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	return h
 }
 
-func (h *commandHub) settle(t *testing.T) {
+func addNotifications(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	h.settleRows(t)
+	_, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20})
+	require.NoError(t, err)
+	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
+}
+
+func (h *commandHub) settle(t *testing.T, unmade ...string) {
+	t.Helper()
+	h.settleRows(t, unmade...)
 	for _, reader := range topology.FanoutLogReaders() {
 		testnats.AwaitConsumerCopies(t, h.admin, reader.Stream, reader.Consumer.Config.Durable, 3)
 	}
 }
 
-func (h *commandHub) settleRows(t *testing.T) {
+func (h *commandHub) settleRows(t *testing.T, unmade ...string) {
 	t.Helper()
 	for _, store := range topology.Declared() {
+		if slices.Contains(unmade, store.Name()) {
+			continue
+		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			copies := consumer.Config.Replicas

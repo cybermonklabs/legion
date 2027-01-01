@@ -49,6 +49,15 @@ var (
 	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
 )
 
+// TestMain lets each envoy-infra that a test starts make every store in $G, the one account of these hubs.
+func TestMain(m *testing.M) {
+	if err := os.Setenv("ENVOY_NEW_STORES_IN_GLOBAL", "all"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 type binaries struct{ server, infra, callout string }
 
 func bazelBinary(t *testing.T, flagName, path string) string {

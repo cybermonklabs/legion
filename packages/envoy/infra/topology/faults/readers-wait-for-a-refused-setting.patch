@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/infra/topology/command.go b/packages/envoy/infra/topology/command.go
 --- a/packages/envoy/infra/topology/command.go
 +++ b/packages/envoy/infra/topology/command.go
-@@ -353,7 +353,7 @@
+@@ -376,7 +376,7 @@
+ 			changes, err = reconcile.Apply(g.held.work, g.held, topology.Declared(), reconcile.Options{AwaitsAccounts: awaits})
  		}
- 		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
  		made = append(made, changes...)
 -		if reconcile.OnlyRefusals(err) {
 +		if err == nil {

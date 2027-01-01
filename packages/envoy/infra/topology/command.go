@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -51,6 +52,14 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     makes none of them, says so on standard error and is not failed by it; check reports each as
     missing.
   Neither reads, reports or changes another stream the table does not declare.
+  A store that a hub without accounts gets stays in its one account, $G. So apply and check ask the
+    server which account their login is in. While that is $G, or the server names none, apply makes
+    only the stores the table marks for $G and those ENVOY_NEW_STORES_IN_GLOBAL names: all, or
+    stream names of the table with a comma between them, and none where it is unset. It prints each
+    other store the hub lacks, and each consumer of it, as left unmade, waiting for the hub's
+    accounts, and exits 0 for it. check prints it as owed, and exits 0 for it too. One the hub holds
+    is a store like any other. In any other account apply makes each store. Under all neither asks.
+    An unknown name exits 2. A grant that refuses the question refuses it like any other request.
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), each store's name, kind, owner, byte and
@@ -82,7 +91,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
   --help prints this help.
-  Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+  Exit codes: 0 applied, or no differences but stores that wait for the hub's accounts; 1 a
+    difference, refusal or failed request; 2 usage or a malformed ENVOY_NEW_STORES_IN_GLOBAL.
 `
 
 const admissionInterval = 10 * time.Second
@@ -166,6 +176,10 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
+	newStores, err := readNewStores(os.LookupEnv)
+	if err != nil {
+		return usage(err.Error())
+	}
 
 	readToken := func(ctx context.Context, bounded bool) (string, error) {
 		if googleAudience != "" {
@@ -181,7 +195,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, newStores: newStores}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -203,7 +217,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held, topology.Declared())
+	awaits, err := newStores.awaiting(held.work, held, stderr)
+	var differences []reconcile.Difference
+	if err == nil {
+		differences, err = reconcile.Check(held.work, held, topology.Declared(), reconcile.Options{AwaitsAccounts: awaits})
+	}
 	if err == nil {
 		var readers []reconcile.Difference
 		readers, err = reconcile.CheckReaders(held.work, held, topology.FanoutLogReaders())
@@ -220,7 +238,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		printErrors(stderr, program, requestError(held.work, err))
 		return 1
 	}
-	if len(differences) > 0 {
+	if slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		return 1
 	}
 	return 0
@@ -328,6 +346,7 @@ type grantWait struct {
 	bound       time.Duration
 	end         time.Time
 	stderr      io.Writer
+	newStores   newStores
 	held        *attempt
 	lastSubject string
 	lastRefusal error
@@ -351,7 +370,11 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
+		var changes []reconcile.Change
+		awaits, err := g.newStores.awaiting(g.held.work, g.held, g.stderr)
+		if err == nil {
+			changes, err = reconcile.Apply(g.held.work, g.held, topology.Declared(), reconcile.Options{AwaitsAccounts: awaits})
+		}
 		made = append(made, changes...)
 		if reconcile.OnlyRefusals(err) {
 			changes, absent, readers := reconcile.ApplyReaders(g.held.work, g.held, topology.FanoutLogReaders())
@@ -528,12 +551,13 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 	}
 	list := func(change reconcile.Change, possiblyMade bool) {
 		at := len(changes)
-		if i := slices.IndexFunc(tentative, func(held reconcile.Change) bool {
-			return held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field
+		if i := slices.IndexFunc(changes, func(held reconcile.Change) bool {
+			return (held.Owed != "" || slices.Contains(tentative, held)) &&
+				held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field
 		}); i >= 0 {
-			at = slices.Index(changes, tentative[i])
-			changes = slices.Delete(changes, at, at+1)
-			tentative = slices.Delete(tentative, i, i+1)
+			at = i
+			tentative = slices.DeleteFunc(tentative, func(held reconcile.Change) bool { return held == changes[i] })
+			changes = slices.Delete(changes, i, i+1)
 		}
 		if slices.Contains(changes, change) {
 			return
