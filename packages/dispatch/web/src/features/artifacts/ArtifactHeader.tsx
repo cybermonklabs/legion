@@ -377,7 +377,7 @@ export function ArtifactHeader({
               <ApprovalChip
                 artifact={artifact}
                 key={artifact.id}
-                pageVersion={comparison?.pair?.to ?? version}
+                pageVersion={comparison?.toVersion ?? version}
                 variant="header"
               />
             </div>

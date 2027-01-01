@@ -102,6 +102,8 @@ big the version you read is and when it was saved, and has these controls:
 - **Download** saves the version you read.
 - **Compare** shows what changed from one version to another. For a document, **To** also offers
   **Current**, the text as it is now. For a file, Dispatch compares the size and the SHA-256 alone.
+  A link to a block of the document, or a press on a comment, closes the comparison and shows that
+  place in the text.
 
 On a phone, **Download** and **Compare** are in the header's **More** menu (`⋯`), with a document's
 **Correct title** and **Name version**.

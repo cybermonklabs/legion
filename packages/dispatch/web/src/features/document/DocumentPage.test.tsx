@@ -990,6 +990,58 @@ test("a comparison with an older version reviews nothing until the reader opens 
   }
 });
 
+test("a comparison with the current text reviews only the version whose text it shows", async () => {
+  const user = userEvent.setup();
+  const review = answerVersionReviews();
+  const mocks = documentReads();
+  const savedFifth = Promise.withResolvers<void>();
+  const waitingAt = (latest: number): Artifact => ({
+    ...fourVersions,
+    approval: { carries_version: null, latest_version: latest, state: "awaiting" },
+    versions: [...(fourVersions.versions ?? []), savedVersion(5)].slice(0, latest),
+  });
+  for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+    spyOn(api, read).mockResolvedValue(waitingAt(4));
+  }
+  const { queryClient, runtime, view } = renderDocumentPage();
+  const approve = () => inHeader().getByRole("button", { name: "Approve" });
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    await screen.findByTestId("change-view");
+    expect(approve()).not.toHaveAttribute("aria-disabled", "true");
+
+    spyOn(api, "getArtifactText").mockImplementation(async () => {
+      await savedFifth.promise;
+      return { ...liveText, markdown: "Use Redis\n", version: 5 };
+    });
+    for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+      spyOn(api, read).mockResolvedValue(waitingAt(5));
+    }
+    act(() => void queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(screen.getByTestId("artifact-header").textContent).toContain("Version 5 saved ")
+    );
+    expect(screen.getByTestId("change-view").textContent).toContain("Postgres");
+    expect(approve()).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve());
+    expect(review).not.toHaveBeenCalled();
+
+    await act(async () => savedFifth.resolve());
+    await waitFor(() => expect(screen.getByTestId("change-view").textContent).toContain("Redis"));
+    await user.click(approve());
+    await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["5"]));
+  } finally {
+    savedFifth.resolve();
+    view.unmount();
+    queryClient.clear();
+    review.mockRestore();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
 test("the Version menu lists the named versions, and the rest on a press of All versions or for a search", async () => {
   const user = userEvent.setup();
   const mocks = documentReads();

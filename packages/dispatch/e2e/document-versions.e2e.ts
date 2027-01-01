@@ -3,9 +3,11 @@ import { readFile } from "node:fs/promises";
 
 import { setLiveSessions } from "./agents";
 import {
+  createArtifactComment,
   createProject,
   createProjectDocument,
   editArtifact,
+  getArtifactBlocks,
   getArtifactVersion,
   uploadAgentFile,
 } from "./api";
@@ -118,6 +120,56 @@ test("an agent's file and a project's document open one page, which downloads th
         name: "words-v2.md",
         text: "markdown" in second ? second.markdown : "",
       });
+    });
+  }
+});
+
+// SLOW(>=2s): a long document is opened once, and three comparisons are each left by a press.
+test("a link to a block and a press on a comment's card each leave a comparison and show their place in the text", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const filler = Array.from({ length: 40 }, (_, index) => `Filler paragraph ${index}.`).join(
+    "\n\n"
+  );
+  const { artifact } = await createProjectDocument("CORE", {
+    content: `The linked words.\n\n${filler}\n\nThe cited words.\n`,
+    name: "long.md",
+  });
+  await editArtifact(
+    artifact.id,
+    { ops: [{ find: "Filler paragraph 20", op: "replace", with: "Changed paragraph 20" }] },
+    { as: "agent" }
+  );
+  const [linked] = await getArtifactBlocks(artifact.id);
+  if (linked === undefined) throw new Error("Expected the document's first block");
+  await createProjectDocument("CORE", {
+    content: `See dispatch://CORE/artifact/${artifact.slug}#b-${linked.id}.\n`,
+    name: "citing.md",
+  });
+  const comment = await createArtifactComment(artifact.id, {
+    anchor: { artifact: artifact.slug, quote: "The cited words" },
+    body: "Which words?",
+  });
+
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(`/projects/CORE/documents/${artifact.slug}`);
+  const text = documentEditor(page);
+  await expect(text).toContainText("Changed paragraph 20");
+  const changes = page.getByTestId("change-view");
+  const jumps = [
+    ["The linked words.", page.getByRole("link", { name: `block ${linked.id}` })],
+    ["The cited words.", page.getByTestId(`margin-comment-${comment.id}`)],
+    ["The linked words.", page.getByRole("link", { name: `block ${linked.id}` })],
+  ] as const;
+  for (const [words, place] of jumps) {
+    await test.step(words, async () => {
+      await press(page, 1440, "Compare");
+      await expect(changes).toBeVisible();
+      await expect(text).toBeHidden();
+      await place.click();
+      await expect(changes).toHaveCount(0);
+      await expect(text.getByText(words)).toBeInViewport();
     });
   }
 });

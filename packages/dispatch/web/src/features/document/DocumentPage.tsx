@@ -112,6 +112,7 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
           <ArtifactDocument
             artifact={artifact.data}
             askId={item?.kind === "ask" ? item.id : undefined}
+            closeComparison={comparison.pair === undefined ? undefined : comparison.toggle}
             commentId={item?.kind === "comment" ? item.id : undefined}
             factsInHeader
             highlightTerm={highlightTerm}

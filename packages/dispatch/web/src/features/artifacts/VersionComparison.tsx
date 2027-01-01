@@ -1,9 +1,11 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
-import { usePageAddress } from "../../lib/page-address";
+import { useAddressNavigate, usePageAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { ComparedVersions } from "./ComparedVersions";
 import { VersionMenu } from "./VersionMenu";
 
@@ -16,6 +18,7 @@ export interface Comparison {
   readonly pair: ComparedPair | undefined;
   readonly pick: (picked: Partial<ComparedPair>) => void;
   readonly toggle: () => void;
+  readonly toVersion: number | "loading" | undefined;
   readonly versions: readonly Version[];
 }
 
@@ -24,14 +27,17 @@ export function useComparison(
   version: number | undefined,
   versions: readonly Version[] = versionsNewestFirst(artifact?.versions ?? null)
 ): Comparison {
-  const { pathname, search } = usePageAddress();
-  const address = `${pathname}${search}`;
+  const { hash, pathname, search } = usePageAddress();
+  const navigate = useAddressNavigate();
+  const page = `${pathname}${search}`;
+  const address = `${page}${hash}`;
   const [held, setHeld] = useState<{ address: string; pair: ComparedPair | undefined }>({
     address,
     pair: undefined,
   });
   if (held.address !== address) setHeld({ address, pair: undefined });
   const { pair } = held;
+  const currentText = useQuery({ ...liveTextQueryOptions(artifact?.id ?? ""), enabled: false });
   const newest = versions[0]?.number;
   const shownOlder = versions.find(({ number }) => number === version && number !== newest);
   return {
@@ -39,17 +45,24 @@ export function useComparison(
     pick: (picked) => {
       if (pair !== undefined) setHeld({ address, pair: { ...pair, ...picked } });
     },
-    toggle: () =>
+    toggle: () => {
+      if (pair !== undefined) {
+        setHeld({ address, pair: undefined });
+        return;
+      }
+      if (hash !== "") navigate(page);
       setHeld({
-        address,
-        pair:
-          pair === undefined
-            ? {
-                from: (shownOlder ?? versions[1])?.number,
-                to: artifact?.kind === "doc" ? undefined : newest,
-              }
-            : undefined,
-      }),
+        address: page,
+        pair: {
+          from: (shownOlder ?? versions[1])?.number,
+          to: artifact?.kind === "doc" ? undefined : newest,
+        },
+      });
+    },
+    toVersion:
+      pair === undefined
+        ? undefined
+        : (pair.to ?? (currentText.isSuccess ? currentText.data.version : null) ?? "loading"),
     versions,
   };
 }
