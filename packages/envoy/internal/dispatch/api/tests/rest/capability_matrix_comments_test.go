@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -148,7 +149,7 @@ func TestACheckJudgesAStateACommentHoldsAlreadyAsItsCallDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 				Route: &route, Path: strings.Replace(route.Pattern, "{id}", row.id, 1), Values: core.StepPathForTest{"id": row.id}, Body: body,
 			})
 			advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step)
@@ -220,7 +221,7 @@ func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
 							core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"id": row.id}}), nil)
 						judge := testserver.JudgeVerdict(t, served, request, judged, err)
 						if gate != judge || gate.Passed != row.passes ||
-							!gate.Passed && (api.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || api.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
+							!gate.Passed && (requestkit.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || requestkit.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
 							t.Errorf("the gate answers %+v and its judge %+v, want both to pass %t or refuse 403 THREAD_FORBIDDEN", gate, judge, row.passes)
 						}
 					})
@@ -866,7 +867,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
 	{tool: "dispatch_follow", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
 
 	{tool: "dispatch_unfollow", state: "comment-never-followed",
 		targets: map[string]string{"comment": matrixDocumentComment},
@@ -883,7 +884,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
 	{tool: "dispatch_unfollow", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
 }
 
 func matrixWithProvingSession(byClass map[string]apitest.MatrixWant) map[string]apitest.MatrixWant {

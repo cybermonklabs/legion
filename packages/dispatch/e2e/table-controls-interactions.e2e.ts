@@ -2276,7 +2276,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Documents",
-      name: "the Spec tab's Version",
+      name: "the Spec view's Version",
       reach: async () => {
         await navigateInApp(page, `/issues/${seed.documented}/spec`);
       },
@@ -5502,7 +5502,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
       asSession()
     );
   }
-  const listBar = page.getByRole("toolbar", { name: "Selected issues" });
+  const listBar = page.getByRole("toolbar", { includeHidden: true, name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
   const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] [role="checkbox"]`);

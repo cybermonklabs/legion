@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWaitingTopicsShareTheStoredListLimit(t *testing.T) {
@@ -128,5 +129,33 @@ func TestAChangeFitsAfterItsRefusedWaitingTopicIsRemoved(t *testing.T) {
 	}
 	if !reflect.DeepEqual(standing.TopicList, before) {
 		t.Fatal("the change mutated the standing list")
+	}
+}
+
+func TestAWholeListOf40000TopicsTakesLessThanTwoSeconds(t *testing.T) {
+	const limit = 2 * time.Second
+	asked, old := make([]string, 40000), make([]string, 10000)
+	for i := range asked {
+		asked[i] = fmt.Sprintf("t%d", i)
+	}
+	for i := range old {
+		old[i] = fmt.Sprintf("old%d", i)
+	}
+	for _, reason := range []string{"", "no_right"} {
+		verdicts := make([]TopicVerdict, 0, len(asked)+len(old))
+		for _, topic := range asked {
+			verdicts = append(verdicts, TopicVerdict{Topic: topic, Reason: reason})
+		}
+		for _, topic := range old {
+			verdicts = append(verdicts, TopicVerdict{Topic: topic})
+		}
+		began := time.Now()
+		got := ChangeList(ListFacts{LogID: "l", AllSlicesPlaced: true, OldTopics: old}, ListChange{Start: true, Whole: true, Add: asked, Saved: asked}, verdicts)
+		if took := time.Since(began); took > limit {
+			t.Errorf("the reason %q: %v", reason, took)
+		}
+		if got.Status != "stored" || len(got.List.Topics)+len(got.Refused) != len(asked)+len(old) {
+			t.Errorf("the reason %q: %s with %d topics and %d refusals", reason, got.Status, len(got.List.Topics), len(got.Refused))
+		}
 	}
 }

@@ -1400,8 +1400,8 @@ test("words typed in Name this version before the panels' script has come change
   }
 });
 
-// SLOW(>=2s): an issue is read, and its tabs are gone through with a held script.
-test("Name this version opened before the panels' script has come leaves with its tab on Back, and Forward brings it back with its words, its caret and the focus @webkit @firefox", async ({
+// SLOW(>=2s): an issue is read, and its Activity tab and Spec view are gone through with a held script.
+test("Name this version opened before the panels' script has come leaves with its view on Back, and Forward brings it back with its words, its caret and the focus @webkit @firefox", async ({
   browser,
 }) => {
   const issue = await createIssue({ project: "CORE", spec: "## Plan", title: "A held name" });
@@ -1411,7 +1411,9 @@ test("Name this version opened before the panels' script has come leaves with it
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}/activity`, { waitUntil: "commit" });
     await panels.asked;
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
     await page.getByRole("button", { name: "Name version" }).focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Name this version" });

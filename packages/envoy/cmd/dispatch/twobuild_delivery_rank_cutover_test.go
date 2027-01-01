@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,7 +78,7 @@ func TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := builds.database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := storetest.RunScript(ctx, builds.database.Pool, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	var rows string

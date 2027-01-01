@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -155,7 +156,7 @@ func (r *rulesRig) observe(key, field string, value any) {
 	}
 	raw, err := json.Marshal(value)
 	must(r.t, err)
-	r.exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`, project, key, field, raw, r.now)
+	r.exec(legionseed.One, project, key, field, raw, r.now)
 }
 
 func (r *rulesRig) admission(key string, admission legion.Admission) {

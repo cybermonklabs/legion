@@ -6,7 +6,8 @@ body: |-
   says so, and the event id, `source_event_id` and dedupe key are those of the whole message. After
   72 hours, once the message has left the stream too, the session is told that messages may be
   missing. A session whose follows also take `….ci.receipt`, as `….ci.>` does, gets the receipt
-  alone, as before.
+  alone, as before. While the listener has not opened the store of its known-session records, such a
+  session can get both.
 time: 2026-12-30T12:00:00Z
 custom:
     Issue: INFRA-8612

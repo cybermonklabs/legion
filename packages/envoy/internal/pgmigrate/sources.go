@@ -94,7 +94,7 @@ func statementSpans(text string) [][2]int {
 			spans = append(spans, [2]int{from, token.start})
 			from = token.end
 		}
-	}, nil)
+	})
 	return append(spans, [2]int{from, len(text)})
 }
 

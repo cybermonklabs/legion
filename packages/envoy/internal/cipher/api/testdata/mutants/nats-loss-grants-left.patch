@@ -1,0 +1,13 @@
+# nats-loss-grants-left: a loss leaves the stored grants, from which new tokens are minted.
+# package: ./internal/cipher/api/
+# must fail: TestANoteEndsWhatItNamesOnce
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -197,7 +197,6 @@
+ 		on loss.person = who.person collate "C" and loss.project = what.project`
+ 
+ var endLost = []string{
+-	deleteLostGrants("result_grants"), deleteLostGrants("approve_grants"),
+ 	endLostTokens("oauth_access_tokens"), endLostTokens("oauth_narrowed_access_tokens"),
+ }
+ 
