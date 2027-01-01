@@ -156,10 +156,11 @@ const olderAgreementRows = `
 	select login, 'the answer ' || answer_event_id || ' of ' || ask_id::text, '', 0, coalesce(token_id, ''), coalesce(session, ''), agreed_at from answer_agreements
 	union all
 	select k.kept_by, 'the decision ' || k.block_id || ' of ' || k.artifact_id::text, k.text_sha256, k.changed_version,
-		coalesce(link.who -> 'act' ->> 'token_id', ''), coalesce(link.who -> 'act' ->> 'session', ''), k.kept_at
+		coalesce(writer.who -> 'act' ->> 'token_id', ''), coalesce(writer.who -> 'act' ->> 'session', ''), k.kept_at
 	from decision_keeps k join artifacts a on a.id = k.artifact_id
 	left join graph_tuples link on link.from_kind = 'block' and link.from_id = a.ref_key || '#' || k.block_id
-		and link.kind = 'kept_by' and link.to_id = k.kept_by and link.at = k.kept_at and link.asserted`
+		and link.kind = 'kept_by' and link.to_id = k.kept_by and link.at = k.kept_at and link.asserted
+	left join lateral (select coalesce(link.who, public.dispatch_event_actor(link.source_event)) as who) writer on true`
 
 func readAgreements(t *testing.T, database *store.Store, statement string) agreementLog {
 	t.Helper()
