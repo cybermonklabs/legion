@@ -66,17 +66,18 @@ func StartLeaderlessMemberAs(t testing.TB, own, target, stream string) *Leaderle
 	conn, ctx := Connect(t, own), Context(t)
 	t.Cleanup(conn.Close)
 	for _, question := range []struct {
-		subject, asked string
-		answering      *Answering
-		answer         func(leaders []byte) ([]byte, error)
+		subject, asked, kind string
+		answering            *Answering
+		answer               func(leaders []byte) ([]byte, error)
 	}{
-		{stateSubjects + stream, "test.leaderless.state." + stream, &m.states, m.stateWithoutLeader},
-		{"$JS.API.STREAM.MSG.GET." + stream, "test.leaderless.read." + stream, &m.reads, func([]byte) ([]byte, error) { return []byte(Unavailable), nil }},
+		{stateSubjects + stream, "test.leaderless.state." + stream, "stream_info_response", &m.states, m.stateWithoutLeader},
+		{"$JS.API.STREAM.MSG.GET." + stream, "test.leaderless.read." + stream, "stream_msg_get_response", &m.reads, nil},
 	} {
+		unavailable := []byte(`{"type":"io.nats.jetstream.api.v1.` + question.kind + `",` + Unavailable[1:])
 		if _, err := conn.Subscribe(question.asked, func(request *natsgo.Msg) {
 			members, silent, late := m.takes(question.answering, question.subject+string(request.Data))
 			if late {
-				time.AfterFunc(LateAnswer, func() { _ = request.Respond([]byte(Unavailable)) })
+				time.AfterFunc(LateAnswer, func() { _ = request.Respond(unavailable) })
 			}
 			if silent || late {
 				return
@@ -86,7 +87,9 @@ func StartLeaderlessMemberAs(t testing.TB, own, target, stream string) *Leaderle
 				return
 			}
 			answer := leaders.Data
-			if members {
+			if members && question.answer == nil {
+				answer = unavailable
+			} else if members {
 				if answer, err = question.answer(answer); err != nil {
 					t.Errorf("answer for %s as a member that knows no leader: %v", stream, err)
 					return

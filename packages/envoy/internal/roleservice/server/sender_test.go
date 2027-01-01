@@ -73,6 +73,7 @@ func TestASendThatTheServiceServesIsCountedByItsOutcome(t *testing.T) {
 		}
 		return do()
 	}))
+	require.NoError(t, conn.Flush())
 	answers, err := session.conn.SubscribeSync(session.replies + ".>")
 	require.NoError(t, err)
 	require.NoError(t, session.conn.Flush())

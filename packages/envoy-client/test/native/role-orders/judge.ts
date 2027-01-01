@@ -500,7 +500,8 @@ export class RoleJudge {
     const isOfBefore = isLastTry && isSameHolder && hasLeft;
     const isNew = newest.named < newest.epoch || !isSameHolder;
     const isNewcomer = isLastTry && then.epoch === newest.epoch && isNew;
-    const about = "holder_epoch" in answer ? answer.holder_epoch : then.epoch;
+    const said = "holder_epoch" in answer ? answer.holder_epoch : undefined;
+    const about = said ?? then.epoch;
     const isAskedLast = flight.id > Math.max(this.spoke, this.refusedBy);
     const isBelow = verb === "read" && about < newest.epoch && then.epoch === newest.epoch;
     const isOlder = isBelow && isAskedLast;
