@@ -113,7 +113,7 @@ var OwedBlockIndexDebts = `
 		from document_block_versions b
 		left join artifacts a on a.id = b.artifact_id
 		where (b.version is null or ` + OwedMarkListed("b", "$1::integer") + `)
-		  and not ` + DocumentRetired("b.artifact_id")
+		  and ` + DocumentNotRetired("b.artifact_id")
 
 func OwedTimeText(at time.Time) string {
 	if at.IsZero() {
