@@ -398,6 +398,31 @@ func TestAParkedKMSAppStillRefusesAnUnboundCopy(t *testing.T) {
 	}
 }
 
+// TestAnUnboundCopyDoesNotDelayAParkedKMSAppCheck: a secret that copies a github-app-kms value whose
+// check is parked, which the deployment binds no key version to, is refused at its first load 30
+// minutes after the park and asks GitHub nothing, and the parked value's hourly try still comes an
+// hour after the park, not an hour after the copy.
+// Named revert: count the copy's check as a try of the parked check, and the reload an hour after
+// the park asks GitHub nothing.
+func TestAnUnboundCopyDoesNotDelayAParkedKMSAppCheck(t *testing.T) {
+	t.Parallel()
+	p := newServingPark(t, parkStore(), policytest.AppProfile("APP_KEY"), policytest.AppProfile("COPY_KEY"))
+	p.reloadUntil(parkStart.Add(35 * time.Minute))
+	p.store.Put(kmsSecret("COPY_KEY", policytest.FixtureKMSKeyVersion))
+	p.reload()
+	if refusal := p.cur.Get().Refused[policytest.ID("COPY_KEY")]; refusal.Reason != policy.ReasonValueMalformed || !strings.Contains(refusal.Detail, "binds no Cloud KMS key version") {
+		t.Fatalf("COPY_KEY, stored 30 minutes after APP_KEY's check parked, is refused as %+v; want %s for its binding", refusal, policy.ReasonValueMalformed)
+	}
+	p.reloadUntil(parkStart.Add(65 * time.Minute))
+	if got := p.github.total(); got != 3 {
+		t.Fatalf("with GitHub failing, the reloads until 55 minutes after APP_KEY's check parked, COPY_KEY's first load among them, sent %d GET /app in all; want the 3 before the park, 3", got)
+	}
+	p.reload()
+	if got := p.github.total(); got != 4 {
+		t.Fatalf("the reload an hour after APP_KEY's check parked, 30 minutes after COPY_KEY was refused, sent %d GET /app in all; want the hourly try, 4", got)
+	}
+}
+
 // stagedPark is a staged broker of profile generation 2, replacing a process of generation 1 at the
 // one address https://a, whose loader checks github-app-kms values against a fake GitHub that fails
 // until the test says otherwise. Its Activate offers its candidate and waits (offer), loading again

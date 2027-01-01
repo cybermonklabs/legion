@@ -159,7 +159,8 @@ type appCheck struct{ app, keyVersion string }
 // appCheckRun is what Current knows of the checks of one appCheck since its last check that passed
 // or that GitHub refused: how many failed in a row (failed), the secrets whose own check of it
 // failed (names), and parkedAt, the moment the run reached appCheckFailures, zero until then.
-// triedAt is when its latest check began, and version the Version of the set Current published
+// triedAt is when its latest try began, a try being any check mayCheck let run but the first of a
+// secret outside names once the run parked, and version the Version of the set Current published
 // then.
 type appCheckRun struct {
 	failed   int
@@ -1621,14 +1622,15 @@ func appCheckOf(secretType, value string) (appCheck, bool) {
 
 // mayCheck reports whether the check of the App and key version check holds, for the secret name
 // whose value a read by cause found, runs now, and records the moment and the published set's
-// Version when it does. A check whose run has not parked runs, and so does the first of a secret
-// whose own check of it has not failed, since only its check refuses a secret the deployment does
-// not bind (secrets.ErrMintNotBound). Otherwise the check is parked. It runs at once where passed
-// says a check of the same App and key version passed elsewhere in the process since, which check
-// asks GitHub nothing. Else it runs at most once each parkedCheckEvery: at the first load or reread
-// within parkedCheckHourly of the park, and after that at a staged broker's load, a load whose
-// published Version differs from the one at its last check, or a reread of name; and at Activate's
-// re-check once, whenever its last check ran.
+// Version as the run's latest try when it does. A check whose run has not parked runs. So does the
+// first of a secret whose own check of it has not failed, since only its check refuses a secret the
+// deployment does not bind (secrets.ErrMintNotBound); it records no try, so a secret that asks
+// GitHub nothing moves no try of the parked check. Otherwise the check is parked. It runs at once
+// where passed says a check of the same App and key version passed elsewhere in the process since,
+// which check asks GitHub nothing. Else it runs at most once each parkedCheckEvery: at the first
+// load or reread within parkedCheckHourly of the park, and after that at a staged broker's load, a
+// load whose published Version differs from the one at its last try, or a reread of name; and at
+// Activate's re-check once, whenever its last try ran.
 func (c *Current) mayCheck(check appCheck, name string, cause readCause, passed bool) bool {
 	now, version := c.now(), c.Get().Version
 	c.checksMu.Lock()
@@ -1651,6 +1653,9 @@ func (c *Current) mayCheck(check appCheck, name string, cause readCause, passed 
 		case now.Sub(run.parkedAt) > parkedCheckHourly && !c.staged.Load() && cause.reread != name && version == run.version:
 			return false
 		}
+	}
+	if !run.parkedAt.IsZero() && !run.names[name] {
+		return true
 	}
 	run.triedAt, run.version = now, version
 	return true
