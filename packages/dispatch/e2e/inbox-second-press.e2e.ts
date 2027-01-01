@@ -10,10 +10,12 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { expectRootFont, setDefaultFont } from "./default-font";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxList, inboxPane, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, openThread, seedAskThread } from "./inbox-threads";
 import { inboxRead } from "./pick-writes";
+import { hasReadingPane } from "./reading-pane";
 import { expect, test } from "./test";
 
 const PROJECT = "TWICE";
@@ -83,6 +85,19 @@ const paneApprove = (page: Page, askId: string) =>
     .locator(`[data-ask-card="${askId}"]`)
     .getByRole("button", { exact: true, name: "Approve" });
 
+async function freeAt(page: Page, control: Locator, spot: Spot): Promise<void> {
+  await control.waitFor({ state: "visible" });
+  const drawn = await control.elementHandle();
+  if (drawn === null) throw new Error("the control is not drawn");
+  await page.waitForFunction(
+    ({ control: free, spot: { x, y } }) =>
+      free.getAttribute("aria-disabled") !== "true" &&
+      free.contains(document.elementFromPoint(x, y)),
+    { control: drawn, spot },
+    { polling: "raf" }
+  );
+}
+
 async function pressTwice(
   page: Page,
   press: (page: Page, spot: Spot) => Promise<void>,
@@ -91,22 +106,17 @@ async function pressTwice(
   second: Spot = spot
 ): Promise<() => Promise<void>> {
   await press(page, spot);
-  await next.waitFor({ state: "visible" });
-  const nextControl = await next.elementHandle();
-  if (nextControl === null) throw new Error("the next item's control is not drawn");
-  await page.waitForFunction(
-    ({ control, spot: { x, y } }) =>
-      control.getAttribute("aria-disabled") !== "true" &&
-      control.contains(document.elementFromPoint(x, y)),
-    { control: nextControl, spot: second },
-    { polling: "raf" }
-  );
+  await freeAt(page, next, second);
   await press(page, second);
   return () => press(page, second);
 }
 
-async function twoPicked(page: Page, place: "drawer" | "reading pane") {
-  await page.setViewportSize({ width: 1280, height: 900 });
+async function twoPicked(
+  page: Page,
+  place: "drawer" | "reading pane",
+  size = { height: 900, width: 1280 }
+) {
+  await page.setViewportSize(size);
   await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
   const asked = [await question("ledger"), await question("mirror")];
   await page.goto(place === "drawer" ? "/agents" : "/");
@@ -695,3 +705,195 @@ test.describe("on a phone", () => {
     await changesRefusedForANewVersion(page, asked, card, "tap");
   });
 });
+
+const BUTTONS = ':is(button, [role="button"])';
+
+interface Placed {
+  readonly height: number;
+  readonly name: string;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+// Each of `buttons` where the second of two frames draws it.
+const boxesOf = (buttons: Locator): Promise<Placed[]> =>
+  buttons.evaluateAll(async (controls) => {
+    for (const _ of [1, 2]) {
+      const { promise: drawn, resolve: draw } = Promise.withResolvers<number>();
+      requestAnimationFrame(draw);
+      await drawn;
+    }
+    return controls.map((control) => {
+      const { height, width, x, y } = control.getBoundingClientRect();
+      const name = control.getAttribute("aria-label") ?? control.textContent?.trim() ?? "";
+      return { height, name, width, x, y };
+    });
+  });
+
+// A tap this near a control may be moved onto it by the browser's touch adjustment: a tap 10 px
+// beside Request changes at 390 px with a 32 px font opened its reason box.
+const TOUCH_CLEAR_PX = 24;
+
+// The spot in the foot within `within`, or in `within` where it holds no foot, farthest from every
+// control, row and held line on the page and at least `clear` px from each. It is not the frame
+// itself where that is a dialog, which may read a press on itself as a press outside it.
+async function emptySpotIn(within: Locator, clear: number): Promise<Spot> {
+  const foot = within.locator("[data-held-foot]");
+  const frame = (await foot.count()) === 0 ? within : foot;
+  const spot = await frame.evaluate((box, least) => {
+    const taken = [
+      ...document.querySelectorAll(
+        'a, button, input, textarea, select, label, summary, [contenteditable], [data-held-press], [data-inbox-row], [role="button"], [role="link"], [role="radio"], [role="checkbox"], [role="menuitem"], [role="option"], [role="tab"], [role="textbox"], [role="combobox"]'
+      ),
+    ]
+      .map((element) => element.getBoundingClientRect())
+      .filter(({ height, width }) => height > 0 && width > 0);
+    const dialog = box.matches('dialog, [role="dialog"]');
+    const { bottom, left, right, top } = box.getBoundingClientRect();
+    let best: { readonly clear: number; readonly x: number; readonly y: number } | null = null;
+    for (let y = Math.max(top, 0) + 2; y < Math.min(bottom, innerHeight) - 2; y += 4) {
+      for (let x = Math.max(left, 0) + 2; x < Math.min(right, innerWidth) - 2; x += 4) {
+        const around = Math.min(
+          ...taken.map((near) =>
+            Math.hypot(
+              Math.max(near.left - x, 0, x - near.right),
+              Math.max(near.top - y, 0, y - near.bottom)
+            )
+          )
+        );
+        if (around <= 0 || around < least || (best !== null && around <= best.clear)) continue;
+        const at = document.elementFromPoint(x, y);
+        if (at !== null && box.contains(at) && !(dialog && at === box)) {
+          best = { clear: around, x, y };
+        }
+      }
+    }
+    return best;
+  }, clear);
+  if (spot === null) throw new Error(`no spot ${clear} px or more from every control`);
+  return { x: spot.x, y: spot.y };
+}
+
+interface HeldBoxes {
+  readonly after: readonly Placed[];
+  readonly before: readonly Placed[];
+  readonly during: readonly Placed[];
+}
+
+// Presses the first item's control at its centre and, once the next item's control is free at that
+// spot, presses there again, which the Inbox holds back. Measures `buttons` before that second
+// press, while the line shows `words`, and after a press on an empty spot in `within` takes it away.
+async function heldLine(
+  page: Page,
+  {
+    buttons,
+    control,
+    items: [first, next],
+    press,
+    within,
+    words,
+  }: {
+    readonly buttons: Locator;
+    readonly control: (askId: string) => Locator;
+    readonly items: readonly [string, string];
+    readonly press: (page: Page, spot: Spot) => Promise<void>;
+    readonly within: Locator;
+    readonly words: string;
+  }
+): Promise<HeldBoxes> {
+  const spot = await centreOf(control(first));
+  await press(page, spot);
+  await freeAt(page, control(next), spot);
+  const before = await boxesOf(buttons);
+  await press(page, spot);
+  const line = page.locator("[data-held-press]");
+  await expect(line).toBeVisible();
+  await expect(line).toHaveText(words);
+  const during = await boxesOf(buttons);
+  await press(page, await emptySpotIn(within, press === POINTERS.tap ? TOUCH_CLEAR_PX : 0));
+  await expect(line).toHaveCount(0);
+  return { after: await boxesOf(buttons), before, during };
+}
+
+function expectStill({ after, before, during }: HeldBoxes, named: readonly string[]): void {
+  expect(before.map(({ name }) => name)).toEqual(expect.arrayContaining([...named]));
+  expect(during, "the buttons while the line shows").toEqual(before);
+  expect(after, "the buttons after the line goes").toEqual(before);
+}
+
+for (const width of [390, 1023, 1024, 1440] as const) {
+  test.describe(`at ${width} px`, () => {
+    const height = width === 390 ? 844 : 900;
+    test.use(
+      width === 390
+        ? { isMobile: true, viewport: { height, width } }
+        : { viewport: { height, width } }
+    );
+    const press = width === 390 ? POINTERS.tap : POINTERS.click;
+
+    for (const look of ["light", "dark", "32 px font"] as const) {
+      // SLOW(>=2s): seeds two documents, approves one, holds a press on the other, and waits out the hold.
+      // If this test fails because it is brittle, delete it.
+      test(`the line over a held Approve comes and goes and moves no button: ${width} px, ${look}`, async ({
+        page,
+      }) => {
+        await page.emulateMedia({ colorScheme: look === "dark" ? "dark" : "light" });
+        if (look === "32 px font") await setDefaultFont(page, 32);
+        await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+        const asked = [await approval("Ledger"), await approval("Mirror")];
+        await page.goto("/");
+        if (look === "32 px font") await expectRootFont(page, 32);
+        const pane = hasReadingPane(page);
+        const [first, next] = await inListOrder(page.locator("body"), asked);
+        const card = (id: string) =>
+          (pane ? inboxPane(page) : readingView(page)).locator(`[data-ask-card="${id}"]`);
+        const approve = (id: string) =>
+          card(id).getByRole("button", { exact: true, name: "Approve" });
+        for (const id of pane ? [next, first] : [first]) {
+          await selectRow(page, id);
+          await expect(approve(id)).not.toHaveAttribute("aria-disabled", "true");
+        }
+        await expect(readingView(page)).toHaveCount(pane ? 0 : 1);
+
+        const held = await heldLine(page, {
+          buttons: card(next).locator(`[data-ask-box-controls] ${BUTTONS}`),
+          control: approve,
+          items: [first, next],
+          press,
+          within: card(next),
+          words: "Not approved: this appeared just as you pressed. Press again.",
+        });
+        const layout = pane ? "pane" : "reading view";
+        console.log(`HELD-ROW ${JSON.stringify({ ...held, layout, look, width })}`);
+        expectStill(held, ["Reply", "More actions", "Approve", "Request changes"]);
+        await expectOnlyTheFirst(page, first, next);
+      });
+    }
+
+    // On a phone the next question's Answer in the drawer does not come under the spot where the
+    // first one was pressed, so no second press there is held.
+    if (width === 1440) {
+      // SLOW(>=2s): seeds two questions, answers one, holds a press on the other, and waits out the hold.
+      // If this test fails because it is brittle, delete it.
+      test(`the line under a held Answer in the drawer comes and goes and moves no button: ${width} px`, async ({
+        page,
+      }) => {
+        const { answer, card, first, next } = await twoPicked(page, "drawer", { height, width });
+        const held = await heldLine(page, {
+          buttons: card(next).locator(BUTTONS),
+          control: answer,
+          items: [first, next],
+          press,
+          within: drawer(page),
+          words: "Not sent: this appeared just as you pressed. Press again.",
+        });
+        console.log(
+          `HELD-ROW ${JSON.stringify({ ...held, layout: "drawer", look: "light", width })}`
+        );
+        expectStill(held, ["Answer"]);
+        await expectOnlyTheFirst(page, first, next);
+      });
+    }
+  });
+}
