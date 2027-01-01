@@ -582,10 +582,9 @@ func TestAForwardWithNoAnswerWhoseBlockThenGoesBadMayHaveArrived(t *testing.T) {
 		}, nil
 	}
 	claimRoleWith(t, l.harness, holder, role, liveRoleActEntry)
-	sweepAgain(t, cfg, sweep)
-	sweepAgain(t, cfg, sweep)
 	l.harness.client = direct
-	if cursor := hours.cursor(role); cursor.Kept <= kept.Sequence || len(cursor.Gaps) != 1 || cursor.Gaps[0].Through != block.Through || cursor.Gaps[0].Unconfirmed != kept.Sequence {
+	sweepUntil(t, cfg, sweep, "the event behind the one whose forward got no answer to go out", func() bool { return hours.cursor(role).Kept > kept.Sequence })
+	if cursor := hours.cursor(role); len(cursor.Gaps) != 1 || cursor.Gaps[0].Through != block.Through || cursor.Gaps[0].Unconfirmed != kept.Sequence {
 		t.Fatalf("once the block went bad the cursor is %+v, want it past the event behind it, with a gap that ends at %d and names the forward there", cursor, kept.Sequence)
 	}
 	if _, err := l.harness.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
@@ -600,8 +599,7 @@ func TestAForwardWithNoAnswerWhoseBlockThenGoesBadMayHaveArrived(t *testing.T) {
 	hours.settle(role)
 
 	hours.moveClock(roleKeepWindow + time.Minute)
-	sweepAgain(t, cfg, sweep)
-	sweepAgain(t, cfg, sweep)
+	sweepUntil(t, cfg, sweep, "the gap to end after the hour", func() bool { return len(hours.cursor(role).Gaps) == 0 })
 	notices := hours.expiryNotices(role)
 	if len(notices) != 1 || notices[0].notice.Sequence != kept.Sequence || !notices[0].notice.ForwardUnconfirmed {
 		t.Errorf("after its hour Dispatch was told of %+v, want the event at %d alone, as one that its holder can have", notices, kept.Sequence)
@@ -715,7 +713,7 @@ func TestAGapEndsWhereNoMessageOfItIsLeft(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			walk := b.cfg.roleKeepDrains.walks.begin(gap.From+1, end, leader)
+			walk := b.cfg.roleKeepDrains.walks.begin(&keptRoleSweep{from: gap.From + 1}, end, leader)
 			if err := walkKeptCopies(testwait.Context(t), b.cfg, walk, gap.From+1); err != nil {
 				t.Fatal(err)
 			}
