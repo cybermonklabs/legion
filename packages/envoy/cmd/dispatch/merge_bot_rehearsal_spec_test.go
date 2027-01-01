@@ -557,44 +557,72 @@ func (r *specRun) expectGitWaits(check, head, mainAt string, unknown time.Time, 
 }
 
 // specGitAnswer is one answer of Dispatch's git worker, from the harness's record of its calls. At
-// is when the window asked; the record holds a call once its answer came.
+// is when Dispatch asked; the record holds a call once its answer came. Via is the worker's route:
+// /v1/conflicts, the window's question, or /v1/staging, the landing's own check before a merge.
 type specGitAnswer struct {
-	At                                    time.Time
-	Base, Below, Head, Protected, Verdict string
+	At                                         time.Time
+	Via, Base, Below, Head, Protected, Verdict string
 }
 
-// gitAnswers is each answer of Dispatch's git worker for head at base, in the order the window
-// asked.
+// gitAnswers is each answer of Dispatch's git worker for head at base, in the order Dispatch asked:
+// each answer of a /v1/conflicts question of head at base, and each /v1/staging call at base whose
+// last member is head, answered with a tree and no conflict, which the landing makes before a merge
+// (landing_trees.go): head staged on base merges clean, so it counts as a clean answer with base
+// protected.
 func (r *specRun) gitAnswers(head, base string) []specGitAnswer {
 	var out []specGitAnswer
 	for _, call := range r.h.workerRecorder.all() {
-		if call.Method != http.MethodPost || call.Status != http.StatusOK || !strings.HasSuffix(strings.SplitN(call.URL, "?", 2)[0], "/v1/conflicts") {
+		path := strings.SplitN(call.URL, "?", 2)[0]
+		if base == "" || call.Method != http.MethodPost || call.Status != http.StatusOK {
 			continue
 		}
-		var request struct {
-			Base string `json:"base"`
-		}
-		var response struct {
-			Answers []struct {
-				Question struct{ Below, Head, Protected string } `json:"question"`
-				Verdict  string                                  `json:"verdict"`
-			} `json:"answers"`
-		}
-		if base == "" || json.Unmarshal([]byte(call.Body), &request) != nil || request.Base != base || json.Unmarshal([]byte(call.Answer), &response) != nil {
-			continue
-		}
-		for _, a := range response.Answers {
-			if a.Question.Head == head {
-				out = append(out, specGitAnswer{At: call.At, Base: base, Below: a.Question.Below, Head: head, Protected: a.Question.Protected, Verdict: a.Verdict})
+		switch {
+		case strings.HasSuffix(path, "/v1/conflicts"):
+			var request struct {
+				Base string `json:"base"`
 			}
+			var response struct {
+				Answers []struct {
+					Question struct{ Below, Head, Protected string } `json:"question"`
+					Verdict  string                                  `json:"verdict"`
+				} `json:"answers"`
+			}
+			if json.Unmarshal([]byte(call.Body), &request) != nil || request.Base != base || json.Unmarshal([]byte(call.Answer), &response) != nil {
+				continue
+			}
+			for _, a := range response.Answers {
+				if a.Question.Head == head {
+					out = append(out, specGitAnswer{At: call.At, Via: "/v1/conflicts", Base: base, Below: a.Question.Below, Head: head, Protected: a.Question.Protected, Verdict: a.Verdict})
+				}
+			}
+		case strings.HasSuffix(path, "/v1/staging"):
+			var request struct {
+				Base    string `json:"base"`
+				Members []struct {
+					Head  string `json:"head"`
+					Below string `json:"below"`
+				} `json:"members"`
+			}
+			var response struct {
+				Tree     string          `json:"tree"`
+				Conflict json.RawMessage `json:"conflict"`
+			}
+			if json.Unmarshal([]byte(call.Body), &request) != nil || request.Base != base || len(request.Members) == 0 || json.Unmarshal([]byte(call.Answer), &response) != nil {
+				continue
+			}
+			last := request.Members[len(request.Members)-1]
+			if last.Head != head || response.Tree == "" || len(response.Conflict) > 0 && string(response.Conflict) != "null" {
+				continue
+			}
+			out = append(out, specGitAnswer{At: call.At, Via: "/v1/staging", Base: base, Below: last.Below, Head: head, Protected: base, Verdict: "clean"})
 		}
 	}
 	return out
 }
 
-// gitClean is when the window first asked Dispatch's git worker whether head merges with the head
-// of the default branch at base, of a question it answered clean: head landed on base, with base
-// itself protected. False where no such answer came.
+// gitClean is when Dispatch first asked its git worker whether head merges with the head of the
+// default branch at base, of a question it answered clean: head landed on base, with base itself
+// protected. False where no such answer came.
 func (r *specRun) gitClean(head, base string) (time.Time, bool) {
 	for _, a := range r.gitAnswers(head, base) {
 		if a.Protected == base && a.Verdict == "clean" {
