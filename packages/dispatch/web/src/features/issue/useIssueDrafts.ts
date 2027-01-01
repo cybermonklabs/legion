@@ -220,9 +220,7 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
   const onIssueSettled = (error: unknown) => {
     for (const field of fields) apply(field, { type: "settled", landed: error === null });
     updateIssueGuard.release();
-    if (error === null) {
-      drainPendingSubmits();
-    }
+    drainPendingSubmits();
   };
   const retry = () => {
     const { variables } = updateIssue;

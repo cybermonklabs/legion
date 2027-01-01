@@ -32,7 +32,7 @@ import { HEADER_SCROLLS_QUERY, useIdentityBlock, useTitleGone } from "./identity
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { SubscribersList } from "./subscribers-list";
-import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
+import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
 import { useIssueSubscribers } from "./useIssueSubscribers";
 
@@ -123,10 +123,11 @@ export function IssueHeader({
     },
   ];
 
-  const issueRefused =
-    updateIssue.isError &&
-    !statusPickOnly(updateIssue.variables?.input) &&
-    !writes.parentSaveFailed;
+  const fieldRefused = writes.fieldWrites.title.isError
+    ? { retry: drafts.requestTitleSubmit, write: writes.fieldWrites.title }
+    : writes.fieldWrites.route.isError
+      ? { retry: drafts.requestRouteSubmit, write: writes.fieldWrites.route }
+      : null;
   const pinFailure = writeFailure(
     writes.pin,
     "the pin status",
@@ -274,15 +275,15 @@ export function IssueHeader({
           </p>
         ) : null}
         <RefusalLine
-          failed={issueRefused && writes.titleRefusal === null}
+          failed={fieldRefused !== null && writes.titleRefusal === null}
           message={
-            updateIssue.error instanceof SendStoppedError
+            fieldRefused?.write.error instanceof SendStoppedError
               ? stoppedWriteNote("this change to the issue", "saved", {
                   anew: "Retry sends what the field holds now as a new write.",
                 })
               : "Could not update this issue."
           }
-          onRetry={drafts.retry}
+          onRetry={fieldRefused?.retry}
           pending={updateIssue.isPending}
         />
         <IssueStatusNotes
