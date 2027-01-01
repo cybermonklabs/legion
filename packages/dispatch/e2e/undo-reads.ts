@@ -254,7 +254,7 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
   return {
     field: inboxPane(page).getByRole("textbox", { exact: true, name: "Reply" }),
     read: () => route.continue(),
-    target: row,
+    target: row.getByRole("img", { exact: true, name: "Unread" }),
   };
 }
 

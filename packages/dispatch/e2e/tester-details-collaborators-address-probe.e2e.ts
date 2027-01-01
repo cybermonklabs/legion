@@ -3,7 +3,7 @@
  *  reader's key. */
 import { createIssue, createProject } from "./api";
 import { nextFrames, scrollOffsets } from "./frames";
-import { issuePage, issueRead } from "./issue-page";
+import { issuePage, issueRead, marginShell } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { expectOpenTab } from "./issue-views";
 import { expect, test } from "./test";
@@ -87,8 +87,11 @@ test("tester probe a collaborators address answered after the reader's first act
     release.resolve();
     expect((await answered).ok(), "the held issue read failed").toBe(true);
     await issueRead(page);
-    await expectOpenTab(page, "Collaborators");
-    await expect(page.locator("#issue-collaborators-panel")).toBeVisible();
+    await expectOpenTab(page, "Dashboard");
+    await expect(
+      marginShell(page).locator('[data-details-row="collaborators"]'),
+      "the address opened no Collaborators in Details"
+    ).toBeInViewport();
     await nextFrames(page);
     await nextFrames(page);
     const observed = await page.evaluate(() => {
