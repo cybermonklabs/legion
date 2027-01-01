@@ -73,12 +73,13 @@ import {
   excusedLines,
   excusedVisit,
   filesReachedBy,
+  refusalsOf,
   uncaughtBeside,
   unlessEnded,
   type VisitReads,
   type WatchedReads,
   watchReads,
-} from "./two-builds-ended";
+} from "./two-builds-answers";
 import {
   type Dist,
   distCommit,
@@ -1089,7 +1090,7 @@ async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly st
   await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
   await expect(page.locator("#root")).not.toBeEmpty();
   await expect(page.getByTestId("error-boundary")).toHaveCount(0);
-  return reads.refused;
+  return refusalsOf(reads);
 }
 
 function watchPage(page: Page, dist: Dist): WatchedReads {

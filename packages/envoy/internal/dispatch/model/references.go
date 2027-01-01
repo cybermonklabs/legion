@@ -79,7 +79,7 @@ type ReferenceLink struct {
 //
 // Kind is one of the node kinds a read of the graph answers - the kinds the read registry holds a
 // loader for (refs.ResolvesNodeKind) - and the OpenAPI document closes it over them: a kind a later
-// build resolves is a member that build adds, and api's TestTheGraphNodeKindEnumIsTheRegistrysKinds
+// build resolves is a member that build adds, and refs' TestTheGraphNodeKindEnumIsTheRegistrysKinds
 // holds the tag to the registry. A kind the registry holds a predicate for and no loader, a
 // supertag or an attribute of the block schema, is the kind of no node an answer carries, so the
 // enum leaves it out. A reader that meets a kind it does not know skips that node rather than
@@ -123,7 +123,7 @@ type ReferenceLink struct {
 // corrected post says so.
 //
 // A read that shows a node's text answers the tree of that text beside it on a read shape of its
-// own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
+// own (api's GraphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
 type GraphNode struct {
 	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
