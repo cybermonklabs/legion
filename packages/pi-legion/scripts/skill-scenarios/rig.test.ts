@@ -555,7 +555,9 @@ describe("a setup that fails after install_model_route", () => {
   });
 
   test("the judge's private key directory is gone when SIGTERM ends the judge", () => {
-    const makesKeys = fn("cmd_judge_omp").match(/^ {2}keys=\$\(mktemp[\s\S]*?^ {2}on_exit .*$/m)?.[0];
+    const makesKeys = fn("cmd_judge_omp").match(
+      /^ {2}keys=\$\(mktemp[\s\S]*?^ {2}on_exit .*$/m
+    )?.[0];
     if (!makesKeys) throw new Error("cmd_judge_omp makes no private key directory");
     const recorded = path.join(freshDir("judge-keys"), "keys");
     const script = [
