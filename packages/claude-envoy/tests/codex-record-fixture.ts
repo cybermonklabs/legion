@@ -835,7 +835,7 @@ exit "$(cat "$call/exit")"
         return (
           (subscribed() && registrations.length > before) ||
           takesNoMail() ||
-          native.hasOpened(transcript.thread)
+          native.hasOpened(options.podSession ?? transcript.thread)
         )
       })
     }

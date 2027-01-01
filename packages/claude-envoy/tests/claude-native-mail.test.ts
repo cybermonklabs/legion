@@ -470,6 +470,26 @@ test("a session whose record file is gone hears that once, and what comes again 
   expect(texts.filter((text) => text.includes("messages that it handled was lost"))).toHaveLength(1)
 })
 
+test("a session without a card whose record file is gone hears that once, at a gap of its mailbox", async () => {
+  const { machine, process } = await startNative()
+  await process.kill()
+  await rm(claudeHostRecordsFile(machine.configDir, SESSION))
+  const gap = {
+    gap_id: "f".repeat(32),
+    kind: "lost",
+    session: SESSION,
+    mailbox_id: "mailbox-a",
+    since: Date.now(),
+  }
+  const next = await startNative({ machine })
+  await next.envoy.library.save({ knewList: true, gap })
+  const old = { mail: { first_at: Date.now() - 3_600_000 } } as const
+  expect(await next.envoy.library.give("m-1", agentMail("card-1"), old)).toBe("handled")
+  const texts = await machine.texts()
+  expect(texts.filter((text) => text.includes("messages that it handled was lost"))).toHaveLength(1)
+  expect(texts).toContainEqual(expect.stringContaining(MAY_BE_A_REPEAT))
+})
+
 test("a person's message that is given again on purpose shows again", async () => {
   const { envoy, machine } = await startNative()
   const raw = personMail()
