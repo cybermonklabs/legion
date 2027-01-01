@@ -71,11 +71,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
-    expect(pane.askReads()).toEqual([
-      { gap: 0, kind: "arming" },
-      { gap: 1, kind: "turn-end" },
-      { gap: 1, kind: "self-check" },
-    ]);
+    expect(pane.askReads()).toEqual({ whole: 2, selfCheckGaps: [1] });
   },
   COLD_PANE_GUARD_MS
 );
@@ -119,12 +115,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
-    expect(pane.askReads()).toEqual([
-      { gap: 0, kind: "arming" },
-      { gap: 1, kind: "turn-end" },
-      { gap: 1, kind: "self-check" },
-      { gap: 2, kind: "turn-end" },
-    ]);
+    expect(pane.askReads()).toEqual({ whole: 3, selfCheckGaps: [1] });
   },
   COLD_PANE_GUARD_MS
 );

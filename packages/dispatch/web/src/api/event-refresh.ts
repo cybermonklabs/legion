@@ -9,6 +9,7 @@ import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { issueQueryListKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
@@ -54,6 +55,7 @@ import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
+const documentIssueQueries: RefreshTarget = { queryKey: issueQueryListKey };
 
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 
@@ -851,6 +853,17 @@ function issueWriteTargets(
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
   const targets: RefreshTarget[] = [];
+  if (
+    created ||
+    closed ||
+    priorityMoved ||
+    moved("parent") ||
+    moved("status") ||
+    moved("labels") ||
+    moved("closed_at")
+  ) {
+    targets.push(documentIssueQueries);
+  }
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -1055,6 +1068,7 @@ export const QUESTION_MAP_RULES: Record<
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
+  "issue.role_failed": "none",
   "issue.role_holders_changed": "none",
   "issue.stopped": "none",
   "issue.updated": "none",
@@ -1298,8 +1312,10 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 // An answer read before an access change may hold what the reader can no longer see, so these
 // reads drop their data, and any answer still in flight, rather than show it until the next read.
 export const accessSensitiveReads: readonly RefreshTarget[] = [
+  { queryKey: issueQueryListKey, discardData: true },
   { queryKey: ["project-plans"], discardData: true },
   { queryKey: ["handoffs"], discardData: true },
+  { queryKey: ["handoff"], discardData: true },
   {
     queryKey: ["events"],
     matchesKey: (key) => key.length === 3 && key[2] === "history",
@@ -1408,7 +1424,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? []
+      ? [...accessSensitiveReads]
       : [
           { exact: true, queryKey: projectAccessQuery(project).queryKey },
           { queryKey: projectsKey },
@@ -1475,6 +1491,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+    {
+      ...documentIssueQueries,
+      when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),
+    },
   ];
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
@@ -1521,7 +1541,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
     event.type === "issue.stopped" ||
-    event.type === "issue.role_holders_changed"
+    event.type === "issue.role_holders_changed" ||
+    event.type === "issue.role_failed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
@@ -1552,6 +1573,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       const artifactId = event.payload.artifact_id;
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
+      });
+      targets.push({
+        queryKey: ["comment"],
+        when: (_data, query) => query.meta?.positionArtifactId === artifactId,
       });
       targets.push({ queryKey: ["decisions", key] });
     } else {

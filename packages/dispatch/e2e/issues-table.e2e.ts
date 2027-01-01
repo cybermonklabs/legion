@@ -784,7 +784,7 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
 });
 
 for (const width of [390, 1280]) {
-  // SLOW(>=2s): a project and two issues seeded, five page loads, and eight taps on or beside three boxes.
+  // SLOW(>=2s): a project and two issues seeded, five or six page loads, and eight taps on or beside three boxes.
   test(`by touch at ${width} px a tap beside a 16 px box of the table's header or rows ticks that box alone`, async ({
     browser,
   }) => {
@@ -854,6 +854,15 @@ for (const width of [390, 1280]) {
             )
             .toEqual([]);
         }
+        for (const box of [one, two]) {
+          const down = await box.evaluate((button) => {
+            const { height, top } = button.getBoundingClientRect();
+            return top + height / 2 - (button.closest("tr")?.getBoundingClientRect().top ?? 0);
+          });
+          expect
+            .soft(down, `the box goes down with the words of its row, font ${font} px`)
+            .toBeCloseTo((22 * font) / 16, 0);
+        }
         const folds = page.locator("[data-list-group-toggle]");
         await expect(folds).toHaveCount(query === "" ? 0 : 1);
         for (const fold of await folds.all()) {
@@ -867,6 +876,22 @@ for (const width of [390, 1280]) {
           expect
             .soft(hears, `the first and last pixel of the group's button, font ${font} px`)
             .toEqual([true, true]);
+        }
+      }
+
+      if (width >= 1280) {
+        await page.goto("/projects/CORE/issues");
+        await setDefaultFont(page, 16);
+        await page.getByRole("button", { exact: true, name: "Columns" }).click();
+        const columns = page.getByRole("dialog", { name: "Columns" });
+        for (const column of await columns.getByRole("checkbox").all()) await column.uncheck();
+        await page.keyboard.press("Escape");
+        await expect(columns).toHaveCount(0);
+        await expect(page.locator("th[data-column]")).toHaveCount(1);
+        for (const box of [every, one, two]) {
+          expect
+            .soft(await pressFaults(box, "td button"), "with every other column hidden")
+            .toEqual([]);
         }
       }
     } finally {

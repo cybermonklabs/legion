@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,7 +49,7 @@ func (s *Server) StartEventsView(ctx context.Context, stream core.LiveStreamer, 
 }
 
 func (s *Server) StartEventsSubscription(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
+	return s.RunSubscription(ctx, &s.Subscriptions, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
 }
 
 func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) {
@@ -220,7 +221,12 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			after = event.Event.ID
 			continue
 		}
-		if err := d.cut(&event, &names); err != nil {
+		err := d.cut(&event, &names)
+		if d.leavesOut(event.Event, err) {
+			after = event.Event.ID
+			continue
+		}
+		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
 			return false
 		}
@@ -229,6 +235,15 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		}
 		after = event.Event.ID
 	}
+	return true
+}
+
+func (d *socketEventDelivery) leavesOut(event model.Event, err error) bool {
+	var undecodable *core.UndecodablePlanError
+	if !errors.As(err, &undecodable) {
+		return false
+	}
+	d.server.Log().Warn("dispatch: an events subscription leaves out a recorded plan that does not decode", "event_id", event.ID, "event_type", event.Type, "error", err)
 	return true
 }
 
@@ -261,7 +276,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 		}
 		placed, shown = append(placed, agents.Placed()...), append(shown, event.Event)
 	}
-	sessions, readable, unread := d.server.ReadEventNames(d.ctx, viewer, shown)
+	sessions, readable, unread := checkkit.Of(d.server).ReadEventNames(d.ctx, viewer, shown)
 	for _, session := range sessions {
 		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
@@ -334,7 +349,10 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	for _, relayed := range page {
 		event := relayed.Event
 		sight := eventSeen
-		if !seesAll {
+		switch {
+		case event.Type == model.ControllerFeedEventType:
+			sight = eventHidden
+		case !seesAll:
 			sight = seesEvent(caller, d.viewer, event)
 		}
 		switch {
@@ -525,7 +543,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 	for i, frame := range frames {
 		ids[i] = frame.Position
 	}
-	rows, err := d.server.ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+	rows, err := Of(d.server).ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)
@@ -560,7 +578,12 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			frames[i].Wire.Event = nil
 			continue
 		}
-		if err := d.cut(&page[i], &names); err != nil {
+		err := d.cut(&page[i], &names)
+		if d.leavesOut(page[i].Event, err) {
+			frames[i].Wire.Event = nil
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		frames[i].Wire.Event = page[i].Encoded
@@ -643,7 +666,7 @@ func (s *Server) resolveEventReplay(ctx context.Context, since *int64, subscript
 func (s *Server) replayThrough(ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (eventReplay, error) {
 	if behind < 0 {
 		if err := s.Deps.Store.Pool.QueryRow(ctx, `
-			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
+			select count(*) from (select 1 from events e where e.id > $1 and e.id <= $2 and `+notControllerFeedSQL+` order by e.id limit $3) as behind
 		`, from, published, maxLiveReplay+1).Scan(&behind); err != nil {
 			return eventReplay{}, err
 		}
@@ -653,12 +676,20 @@ func (s *Server) replayThrough(ctx context.Context, from, published int64, publi
 	}
 	lag := replayLag{events: lagExactly(behind)}
 	missed, err := s.ReadEventRows(core.WithHeldViewer(ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id >= least($1::bigint + 1, $2) and e.id <= $2 and (`+notControllerFeedSQL+` or e.id = $2)
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
-	`, from, published, publishedAt, maxLiveReplay)
+	`, from, published, publishedAt, maxLiveReplay+1)
 	if err != nil {
 		return eventReplay{lag: lag}, err
+	}
+	if published > 0 {
+		if len(missed) == 0 || missed[len(missed)-1].ID != published {
+			return eventReplay{lag: lag}, errSocketEventLogChanged
+		}
+		if from == published || missed[len(missed)-1].Type == model.ControllerFeedEventType {
+			missed = missed[:len(missed)-1]
+		}
 	}
 	if len(missed) != behind {
 		return eventReplay{lag: lag}, errSocketEventLogChanged
@@ -723,7 +754,7 @@ func eventSubscriptionCheck(ctx context.Context, q core.Queryer, cursor int64, s
 	if err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1),
 			case when $2::bigint is null or $2::bigint > $1 then -1
-			else (select count(*) from (select 1 from events where id > $2::bigint and id <= $1 order by id limit $3) as b)::int end,
+			else (select count(*) from (select 1 from events e where e.id > $2::bigint and e.id <= $1 and `+notControllerFeedSQL+` order by e.id limit $3) as b)::int end,
 			coalesce($2::bigint, 0) = 0 or exists (select 1 from events where id = $2::bigint)
 	`, cursor, since, maxLiveReplay+1).Scan(&maxID, &cursorAt, &behind, &resumeHeld); err != nil {
 		return 0, nil, 0, false, err

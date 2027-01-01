@@ -41,7 +41,7 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly roundReport: string;
   readonly owedAnswers: () => LegionOwed[];
   readonly recordReads: () => number;
-  readonly askReads: () => readonly AskRead[];
+  readonly askReads: () => AskReads;
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
@@ -73,11 +73,9 @@ export const READY_ROUTE = "/legion/v1/claims/ready";
 export const REGISTER_ROUTE = "/legion/v1/claims/register";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
-type AskReadKind = "arming" | "turn-end" | "self-check";
-
-interface AskRead {
-  readonly gap: number;
-  readonly kind: AskReadKind;
+interface AskReads {
+  readonly whole: number;
+  readonly selfCheckGaps: readonly number[];
 }
 
 interface Walked {
@@ -117,22 +115,18 @@ function recordedWith<Kept>(
   return new Map(recorded.map((request, index) => [request, kept[index]]));
 }
 
-function askReadKinds(
+function askReadsOf(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
-): AskRead[] {
+): AskReads {
   const queryOf = recordedWith(requests, ASKS_ROUTE, queries);
-  return turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE).map(
-    ({ request, turnsBefore }) => ({
-      gap: turnsBefore,
-      kind: queryOf.get(request)?.has("since")
-        ? "self-check"
-        : turnsBefore === 0
-          ? "arming"
-          : "turn-end",
-    })
-  );
+  const reads = turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE);
+  const selfChecks = reads.filter(({ request }) => queryOf.get(request)?.has("since"));
+  return {
+    whole: reads.length - selfChecks.length,
+    selfCheckGaps: selfChecks.map(({ turnsBefore }) => turnsBefore),
+  };
 }
 
 type OwedGap = { readonly turnEnd?: LegionOwed | "reported, no read" } & (
@@ -719,7 +713,7 @@ async function stallPane(
     pushedTip,
     roundReport: roundReport(),
     owedAnswers: () => [...owedAnswers],
-    askReads: () => askReadKinds(pane.requests, pane.turns(), askQueries),
+    askReads: () => askReadsOf(pane.requests, pane.turns(), askQueries),
     recordReads: () =>
       pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
     resume: (more, prompt) => pane.resume(more.map(counted), stepsOf(prompt)),

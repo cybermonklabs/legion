@@ -902,6 +902,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedKeepWarmDeployment, dispatch, "azureEmbedKeepWarmDeployment")})
 		}
 	}
+	if s.azure.rerankTimeout > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_RERANKER", "azure"),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_RERANK_ENDPOINT"), Value: refuseDispatchSeed(args.AzureRerankEndpoint, dispatch, "azureRerankEndpoint")},
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_RERANK_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureRerankDeployment, dispatch, "azureRerankDeployment")},
+			valueEnv("DISPATCH_RERANK_TIMEOUT", s.azure.rerankTimeout.String()))
+		if s.azure.rerankEvery != nil {
+			every := "off"
+			if *s.azure.rerankEvery {
+				every = "on"
+			}
+			appEnv = append(appEnv, valueEnv("DISPATCH_RERANK_EVERY_SEARCH", every))
+		}
+	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {
 		appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_EMBED_KEY_FILE", "/var/run/secrets/azure-embed/key"))
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(key.volume), MountPath: pulumi.String("/var/run/secrets/azure-embed"), ReadOnly: pulumi.Bool(true)})
@@ -1020,24 +1033,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return dispatchAccountUIDs{}, err
 		}
 		migratePrerequisites = append(migratePrerequisites, jobPolicy)
-		jobWait := dispatchMigrateJobWait(s.migrateDeadlineSeconds)
 		jobOpts := append([]pulumi.ResourceOption{
-			pulumi.Timeouts(&pulumi.CustomTimeouts{Create: jobWait, Update: jobWait}),
 			pulumi.DependsOn(migratePrerequisites), pulumi.DependsOn(database.migrateWaitFor), appGrantWait,
 		}, priorityClassWait...)
-		job, err := batchv1.NewJob(ctx, jobName, &batchv1.JobArgs{
-			Metadata: &metav1.ObjectMetaArgs{
-				Namespace:   pulumi.String(s.namespace),
-				Annotations: pulumi.StringMap{"pulumi.com/replaceUnready": pulumi.String("true")},
-			},
-			Spec: &batchv1.JobSpecArgs{
-				BackoffLimit:          pulumi.Int(2),
-				ActiveDeadlineSeconds: pulumi.Int(s.migrateDeadlineSeconds),
-				Template: corev1.PodTemplateSpecArgs{
-					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: jobPodAnnotations},
-					Spec:     jobPod,
-				},
-			},
+		job, err := newDispatchMigrateJob(ctx, jobName, s.namespace, s.migrateDeadlineSeconds, corev1.PodTemplateSpecArgs{
+			Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: jobPodAnnotations},
+			Spec:     jobPod,
 		}, append(jobOpts, child...)...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
@@ -1156,6 +1157,24 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 
 func dispatchMigrateJobName(s dispatchSettings) string {
 	return "migrate-" + s.hostname
+}
+
+func newDispatchMigrateJob(ctx *pulumi.Context, name, namespace string, deadlineSeconds int, template corev1.PodTemplateSpecArgs, opts ...pulumi.ResourceOption) (*batchv1.Job, error) {
+	wait := dispatchMigrateJobWait(deadlineSeconds)
+	return batchv1.NewJob(ctx, name, &batchv1.JobArgs{
+		Metadata: &metav1.ObjectMetaArgs{
+			Namespace:   pulumi.String(namespace),
+			Annotations: pulumi.StringMap{"pulumi.com/replaceUnready": pulumi.String("true")},
+		},
+		Spec: &batchv1.JobSpecArgs{
+			BackoffLimit:          pulumi.Int(2),
+			ActiveDeadlineSeconds: pulumi.Int(deadlineSeconds),
+			Template:              template,
+		},
+	}, append([]pulumi.ResourceOption{
+		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: wait, Update: wait}),
+		pulumi.ReplaceOnChanges([]string{"*"}),
+	}, opts...)...)
 }
 
 func dispatchMigrateJobWait(seconds int) string {

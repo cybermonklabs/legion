@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session gets its unconfirmed messages before newer ones also where the server put back only some of
+  them when the relay restarted. The relay restarted again only where none came, so the missing ones
+  followed the newer messages a minute later. It now restarts again, at most twice, while one can be
+  missing.
+time: 2026-12-28T17:10:00Z
+custom:
+  Issue: INFRA-7052

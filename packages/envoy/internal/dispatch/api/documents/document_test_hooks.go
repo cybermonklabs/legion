@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -38,7 +39,7 @@ type roomLimitInput struct {
 }
 
 func (s *Server) holdRoomLimit(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -48,7 +49,7 @@ func (s *Server) holdRoomLimit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := hooks.HoldRoomLimit(input.Full); err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -63,7 +64,7 @@ type liveWritePauseState struct {
 }
 
 func (s *Server) listResidentRooms(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -71,26 +72,26 @@ func (s *Server) listResidentRooms(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getLiveAskAttributes(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
 	blocks, err := hooks.AskBlockAttributes(r.Context(), r.PathValue("id"))
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, liveAskAttributes{Blocks: blocks})
 }
 
 func (s *Server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
 	counters, err := hooks.RoomCounters(r.PathValue("id"))
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, counters)
@@ -101,39 +102,39 @@ type holdVerdicts struct {
 }
 
 func (s *Server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
 	verdicts, err := hooks.HoldVerdicts(r.PathValue("id"))
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
 }
 
 func (s *Server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
 	counts, err := hooks.SchemaRechecks()
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, counts)
 }
 
 func (s *Server) getYjsState(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
 	state, err := hooks.YjsState(r.Context(), r.PathValue("id"))
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, state)
@@ -145,7 +146,7 @@ type holdPersistenceInput struct {
 }
 
 func (s *Server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -156,7 +157,7 @@ func (s *Server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Release {
 		if err := hooks.ReleaseRoomPersistenceHold(r.PathValue("id")); err != nil {
-			core.WriteDocumentTestHookError(w, r, err)
+			documentkit.WriteDocumentTestHookError(w, r, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -168,26 +169,26 @@ func (s *Server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := hooks.HoldRoomPersistence(r.PathValue("id"), duration); err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func armPauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Request, arm func(core.DocumentTestHooks, string, P) error) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+func armPauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Request, arm func(documentkit.DocumentTestHooks, string, P) error) {
+	hooks, ok := documentkit.Of(s).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
 	if err := arm(hooks, r.PathValue("id"), P(r.PathValue("point"))); err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func awaitPauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Request, await func(core.DocumentTestHooks, context.Context, string, P) error, state func(parked bool) any) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+func awaitPauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Request, await func(documentkit.DocumentTestHooks, context.Context, string, P) error, state func(parked bool) any) {
+	hooks, ok := documentkit.Of(s).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -204,18 +205,18 @@ func awaitPauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Re
 	case errors.Is(err, context.DeadlineExceeded):
 		core.WriteJSON(w, http.StatusOK, state(false))
 	default:
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 	}
 }
 
-func releasePauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Request, release func(core.DocumentTestHooks, string, P) (bool, error), state func(parked bool) any) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+func releasePauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Request, release func(documentkit.DocumentTestHooks, string, P) (bool, error), state func(parked bool) any) {
+	hooks, ok := documentkit.Of(s).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
 	parked, err := release(hooks, r.PathValue("id"), P(r.PathValue("point")))
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, state(parked))
@@ -224,13 +225,13 @@ func releasePauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.
 func liveWritePauseBody(parked bool) any { return liveWritePauseState{Parked: parked} }
 
 func (s *Server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
-	armPauseHook(s.Server, w, r, core.DocumentTestHooks.ArmLiveWritePause)
+	armPauseHook(s.Server, w, r, documentkit.DocumentTestHooks.ArmLiveWritePause)
 }
 
 func (s *Server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
-	awaitPauseHook(s.Server, w, r, core.DocumentTestHooks.AwaitLiveWriteParked, liveWritePauseBody)
+	awaitPauseHook(s.Server, w, r, documentkit.DocumentTestHooks.AwaitLiveWriteParked, liveWritePauseBody)
 }
 
 func (s *Server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
-	releasePauseHook(s.Server, w, r, core.DocumentTestHooks.ReleaseLiveWritePause, liveWritePauseBody)
+	releasePauseHook(s.Server, w, r, documentkit.DocumentTestHooks.ReleaseLiveWritePause, liveWritePauseBody)
 }

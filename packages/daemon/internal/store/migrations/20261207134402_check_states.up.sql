@@ -13,8 +13,7 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists. The release before names neither table, so it runs with them in place.
 -- Run the way back that closes this header, its last paragraph (migrations.WayBack), with every
--- daemon of the database stopped and before the earlier release starts, in its place among the
--- ways back of the rollback.
+-- daemon of the database stopped and before the earlier release starts.
 -- It drops both tables and deletes this migration's version row.
 --
 -- The drops and the delete of this migration's row go together, and are owed to the roll-forward

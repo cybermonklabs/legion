@@ -34,12 +34,12 @@ func testNamedLook(t *testing.T, at phase.Phase) {
 	t.Helper()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", at)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	c := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
-	completion(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "still checking", Verdict: "pending", WakeAt: &checkWakeAt, LookID: checkLookID}, checkOpenedAt))
+	completion(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "still checking", Verdict: "pending", LookID: checkLookID}, checkOpenedAt))
 	got := lastCheckReport(t, facts)
-	if got.Look != 2 || got.Verdict != "pending" || !got.WakeAt.Equal(checkWakeAt) {
-		t.Fatalf("report = %+v, want look 2 pending until %s", got, checkWakeAt)
+	if got.Look != 2 || got.Verdict != "pending" || got.WakeAt != nil {
+		t.Fatalf("report = %+v, want look 2 pending with no wake", got)
 	}
 }
 
@@ -47,7 +47,7 @@ func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	c := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass"}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	namesTheRuleAndNoLookID(t, h, "LEGION-208", message)
@@ -59,7 +59,7 @@ func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-208"
 	seedIssueAt(t, h, key, phase.Verifying)
-	seedCheck(t, h, key, claim.RoleTester, false, false)
+	seedCheck(t, h, key, claim.RoleTester, false)
 	c := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
 		Commit: headSHA, Report: c.report("test", 1)}),
@@ -88,12 +88,12 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 			takeTask(t, h, c.token, "outbox:testing-1", "test it", 1, 1)
 			m, _ := h.supervisor.Machine(c.token)
 			look := func() {
-				completion(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "still checking", Verdict: "pending", WakeAt: &checkWakeAt, LookID: checkLookID}, checkOpenedAt))
+				completion(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "still checking", Verdict: "pending", LookID: checkLookID}, checkOpenedAt))
 				if got := lastCheckReport(t, facts); got.Look != 2 || got.Verdict != "pending" {
 					t.Fatalf("report = %+v, want look 2 pending", got)
 				}
@@ -143,7 +143,7 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 			}
 			seedIssueAt(t, h, "LEGION-208", at)
 			if which == "replaced" || which == "wrong time" || which == "closed" {
-				seedCheck(t, h, "LEGION-208", claim.RoleTester, which == "closed", false)
+				seedCheck(t, h, "LEGION-208", claim.RoleTester, which == "closed")
 			}
 			c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 			opened := checkOpenedAt
@@ -194,7 +194,7 @@ func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			c := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			tc.req.GrantID, tc.req.Summary, tc.req.Verdict, tc.req.LookID = c.grant(t), "production passes", "pass", checkLookID
 			refused(t, completeCheck(h, tc.req, checkOpenedAt), http.StatusBadRequest, "CHECK_PHASE_FIELDS_UNEXPECTED")
@@ -210,7 +210,7 @@ func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	grant := c.grant(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	c.worksLook(t, 2, checkOpenedAt)
 	refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant, Summary: "passes", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_ROLE_MISMATCH")
 	assertNoNamedFact(t, h, facts)

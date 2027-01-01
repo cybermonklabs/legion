@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,8 +123,7 @@ func TestARetirementAtItsOwnStatementBoundDoesNotGiveWay(t *testing.T) {
 	holder := connectForTest(t, ctx, database)
 	otherTaskConnExec(t, holder, "begin; select from give_way_bounded_retired limit 1")
 	dropped, err := database.RetireIndexes(ctx)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the bounded retirement dropped %v (%v), want SQLSTATE 57014", dropped, err)
 	}
 	if errors.Is(err, ErrIndexBuildGaveWay) {
