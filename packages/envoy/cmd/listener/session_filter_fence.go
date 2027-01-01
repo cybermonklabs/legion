@@ -388,7 +388,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 	}
 	steps, err := m.consumers.UpdateFilter(ctx, sessionID, filter)
 	m.looks.calls(sessionID)
-	m.noteLostTopics(ctx, sessionID, steps, filter, filter)
+	m.noteLostTopics(sessionID, steps, filter, filter)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
 	}

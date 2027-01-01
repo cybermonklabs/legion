@@ -24,9 +24,8 @@ const (
 )
 
 // SessionConsumerStep is one thing that a call did to a session's consumer or read of it. Name and
-// CreatedAt are those of a found consumer, Filters what it followed when it was found, StartSeq where
-// it began, and Passed whether its server showed it past there, so that a message it does not follow
-// can be behind it. A consumer with one copy that has delivered nothing never shows that. Open
+// CreatedAt are those of a found consumer, Filters what it followed when it was found, and Passed
+// whether it was past its start then, so that a message it does not follow can be behind it. Open
 // says of a missing one that a restart's replacement was still open, its start kept. Prior holds
 // what a restart read of the consumer that it replaces or that went before the restart could keep
 // it, and Create is the create of a sent step.
@@ -35,7 +34,6 @@ type SessionConsumerStep struct {
 	Name      string
 	CreatedAt time.Time
 	Filters   []string
-	StartSeq  uint64
 	Passed    bool
 	Open      bool
 	Prior     SessionConsumerStart
@@ -143,7 +141,7 @@ func takeStep(ctx context.Context, step SessionConsumerStep) {
 func stepFound(ctx context.Context, info *jetstream.ConsumerInfo) {
 	if info != nil {
 		takeStep(ctx, SessionConsumerStep{Kind: ConsumerFound, Name: info.Name, CreatedAt: info.Created,
-			Filters: filterSubjectsOf(info.Config), StartSeq: info.Config.OptStartSeq, Passed: info.Delivered.Stream >= info.Config.OptStartSeq})
+			Filters: filterSubjectsOf(info.Config), Passed: info.Delivered.Stream >= info.Config.OptStartSeq})
 	}
 }
 
