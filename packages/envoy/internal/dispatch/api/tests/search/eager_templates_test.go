@@ -131,6 +131,10 @@ var (
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers",
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
 	}
+	searchResultsUsers = []string{
+		"TestJoinedMeaningPlansKeepOwnerLookupsBounded",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList",
+	}
 )
 
 type madeTemplate struct {
@@ -159,7 +163,8 @@ func besideTemplates() []storetest.Filled {
 	})
 	hiddenRows := filledInMain(hiddenRowsBaseFilled)
 	hiddenRowsVector := filledInMain(func(t testing.TB) storetest.Filled { return hiddenRowsVectorBaseFilled(t, hiddenRows) })
-	return selectedTemplates([]madeTemplate{{cutReads, cutReadsCorpusUsers}, {hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers}})
+	searchResults := filledInMain(searchResultsFilled)
+	return selectedTemplates([]madeTemplate{{cutReads, cutReadsCorpusUsers}, {hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers}, {searchResults, searchResultsUsers}})
 }
 
 func selectedTemplates(templates []madeTemplate) []storetest.Filled {

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -36,12 +38,28 @@ func NewCloseRig(t *testing.T, project string) CloseRig {
 	return newCloseRig(t, project, closeRigOptions(t, nil, nil))
 }
 
+func NewCloseRigWithComparison(t *testing.T, project string, compare func(base, head string) (int, string)) CloseRig {
+	t.Helper()
+	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", compare)
+	return newCloseRig(t, project, options)
+}
+
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
 	options := closeRigOptions(t, nil, nil)
 	options.ParentStatusRuleProjects = []string{project}
 	return newCloseRig(t, project, options)
+}
+
+// NewParkingCloseRig is NewCloseRig on the document service it also returns, whose writes a test can
+// park and which settles no document by its timer while the test runs.
+func NewParkingCloseRig(t *testing.T, project string) (CloseRig, *docs.Service) {
+	t.Helper()
+	options := closeRigOptions(t, nil, nil)
+	options.DocumentTestHooks, options.BrowserPeers, options.Settle = true, true, time.Hour
+	rig := newCloseRig(t, project, options)
+	return rig, rig.Served.Deps.Docs.(ContentWriteRecorder).Service
 }
 
 // NewCloseRigServing is NewCloseRig whose GitHub also serves each repository that branches names,
@@ -315,29 +333,6 @@ func (rig CloseRig) SeedAttemptAt(t *testing.T, task, attempt, receipt, pullRequ
 			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
 			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb, $6, $7)`,
 			[]any{rig.Issue, attempt, receipt, commit, pullRequest, repositoryID, pullID}},
-		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
-	} {
-		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)
-	}
-}
-
-func (rig CloseRig) SeedProductionCheck(t *testing.T, key, input, decision, commit string) {
-	t.Helper()
-	attempt := uuid.NewString()
-	for _, step := range []struct {
-		what, query string
-		args        []any
-	}{
-		{"the production check's attempt", `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
-			values ($1, $2, $3, $3, gen_random_uuid(), $4, 'plan', 1, jsonb_build_object('id', $3::text, 'role', 'tester', 'type', 'production'))`,
-			[]any{rig.Issue, attempt, key, rig.Project}},
-		{"its input", `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2, $3, false)`,
-			[]any{rig.Issue, attempt, input}},
-		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-			values ($1, $2, 1, $3, 'task', 0, (select coalesce(max(start_no), 0) + 1 from workflow_run_launches where issue_key = $1 and task = $3),
-			$4, gen_random_uuid())`, []any{rig.Issue, attempt, key, "session-" + attempt}},
-		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
-			values (gen_random_uuid(), $1, $2, 1, 'The production check.', $3, $4, '{}', $3)`, []any{rig.Issue, attempt, decision, commit}},
 		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
 	} {
 		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)
