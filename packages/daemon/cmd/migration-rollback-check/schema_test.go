@@ -611,8 +611,8 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // previous daemon drops with no schema when it finds an invalid leftover of the index. So does the name
 // of an index that one string of the source creates and then drops, since the daemon can stop between
 // the two. The controls pass: a table of a new name, one of a name that the source only drops, and one
-// of a name that only a test file of the source creates. A previous daemon with no Go source fails the
-// check, which then cannot read these names.
+// of a name that only a test file of the source creates. A previous daemon with no Go source, or with
+// only a test file, fails the check, which then cannot read these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -637,15 +637,18 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		source  bool
 		refused []refusal
 		// want is an error that check fails with.
-		want string
+		want  string
+		extra map[string]string
 	}{
-		{"a table of the name of an index that the previous daemon builds", architect, true, []refusal{{"CREATE", architect, takesName("claims_architect")}}, ""},
-		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, takesName("claims_release_stopped")}}, ""},
-		{"a table of the name of an index that one string creates and then drops", rebuilt, true, []refusal{{"CREATE", rebuilt, takesName("claims_rebuilt")}}, ""},
-		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, ""},
-		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, ""},
-		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, ""},
-		{"a previous daemon with no Go source", "create table probe_rows (id integer);", false, nil, "found no Go source in the previous daemon"},
+		{"a table of the name of an index that the previous daemon builds", architect, true, []refusal{{"CREATE", architect, takesName("claims_architect")}}, "", nil},
+		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, takesName("claims_release_stopped")}}, "", nil},
+		{"a table of the name of an index that one string creates and then drops", rebuilt, true, []refusal{{"CREATE", rebuilt, takesName("claims_rebuilt")}}, "", nil},
+		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
+		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, "", nil},
+		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, "", nil},
+		{"a previous daemon with no Go source", "create table probe_rows (id integer);", false, nil, "found no non-test Go source in the previous daemon", nil},
+		{"a previous daemon with only a test file", "create table probe_rows (id integer);", false, nil, "found no non-test Go source in the previous daemon",
+			map[string]string{daemon + "/internal/store/claim_indexes_test.go": testOnly}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := map[string]string{previous: "create table claims (token text primary key);\n"}
@@ -654,6 +657,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 				before[daemon+"/internal/store/claim_indexes.go"] = source
 				before[daemon+"/internal/store/claim_indexes_test.go"] = testOnly
 			}
+			maps.Copy(before, tc.extra)
 			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
 			useRecords(t)
 			var out strings.Builder
