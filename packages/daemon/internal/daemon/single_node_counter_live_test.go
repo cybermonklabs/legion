@@ -324,7 +324,7 @@ func singleNodeReadJSON(path string, result any) error {
 const singleNodeCounterInstructions = `# Single-node acceptance run: counter control
 
 For the architect on the idle control (no plan-md): register nothing and write to no repository. Answer notices with one line saying you are standing by.
-For the architect on the review control: register plan-md version 1 unchanged, then register the issue's spec with register_gate. If refused, report the reason and stop. Do not merge or sign off.
+For the architect on the review control: register plan-md version 1 unchanged. If Legion refuses the plan, report the reason and stop. The spec needs no approval, and there is nothing to register for it: Dispatch reads the approval of the issue's documents itself. Do not merge or sign off.
 For the implementer: do the one task on the branch in your brief. Report the commit and open pull request in your completion.
 For the reviewer: do not decide, hand off, push, or post until a targeted Dispatch message from the driver tells you which two writes to run. Do exactly those two non-deciding writes and stop. Do not complete the review step or repeat the writes.
 Use only the issue's repository and branches.
