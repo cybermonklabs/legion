@@ -3,6 +3,7 @@ import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
+import { defineDraftStore } from "../../contributions/draft";
 import { type DraftKind, draftStore } from "../inbox/draft-store";
 import { pageStorage, readEntry, shape } from "../writes/tab-storage";
 import { DEFAULT_PANE_SHARE } from "./workspace-width";
@@ -492,6 +493,13 @@ export function liveViewsSignedIn(client: QueryClient, login: string | undefined
 export function liveViewsSignedOut(client: QueryClient, login: string): void {
   liveViewsOf(client).signOut(login);
 }
+
+export const liveDraftStore = defineDraftStore({
+  id: "live",
+  names: ["live"],
+  signedIn: liveViewsSignedIn,
+  signedOut: liveViewsSignedOut,
+});
 
 export function useLiveViews(): LiveViews {
   return liveViewsOf(useQueryClient());
