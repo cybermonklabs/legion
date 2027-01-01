@@ -66,6 +66,7 @@ type Ledger struct {
 	latest          map[string]latestVersionRow
 	anchors         map[string][]*PendingAnchor
 	reviews         map[string]model.ArtifactReview
+	storedReviews   map[string]*model.ArtifactReview
 	referenced      map[refs.Target][]refs.Target
 	blockIndexes    map[string]refs.BlockIndex
 	owedAuthors     map[string]map[string]model.Actor
@@ -515,6 +516,27 @@ func (l *Ledger) PendingReview(artifactID string) (model.ArtifactReview, bool) {
 	return review, queued
 }
 
+func (l *Ledger) keepStoredReview(artifactID string, newest *model.ArtifactReview) {
+	if l == nil {
+		return
+	}
+	if l.storedReviews == nil {
+		l.storedReviews = make(map[string]*model.ArtifactReview, 1)
+	}
+	l.storedReviews[artifactID] = newest
+}
+
+// StoredReview answers the document's newest review as the transaction read it under its owner's
+// lock, nil where it has none, and whether the transaction read it. PendingReview has the review
+// that the transaction writes itself.
+func (l *Ledger) StoredReview(artifactID string) (newest *model.ArtifactReview, read bool) {
+	if l == nil || l.writes.Sealed() {
+		return nil, false
+	}
+	newest, read = l.storedReviews[artifactID]
+	return newest, read
+}
+
 type ledgerAnnouncement struct {
 	artifactID string
 	head       persistence.Version
@@ -892,6 +914,7 @@ func (l *Ledger) release() {
 	l.askAuthors = nil
 	l.anchors = nil
 	l.reviews = nil
+	l.storedReviews = nil
 	l.closing = nil
 	l.seeds = nil
 	l.rooms = nil
