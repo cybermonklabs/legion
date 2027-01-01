@@ -19,8 +19,8 @@ const IssueReadAtACutText = "At a cut the route reads the issue from its newest 
 	"comment_count, open_asks, children, progress and approval_gate from the same time: progress.tasks counts the " +
 	"task items of the primary document's newest version at the cut, and plan_needed_by and a child's plan_needs are " +
 	"absent. include= with design_gates, reach, referenced_by_count, legion, blocker_evidence, plan_needs, " +
-	"pull_request, conversation_nodes, check_in or check_in_reminders is 400 AS_OF_NOT_SERVED at a cut, and the refusal names the member: no " +
-	"record gives it at a past time."
+	"pull_request, conversation_nodes, check_in, check_in_reminders or milestones is 400 AS_OF_NOT_SERVED at a cut, " +
+	"and the refusal names the member."
 
 var issueMembersNotReadAtACut = []struct{ name, reason string }{
 	{"design_gates", asof.ReasonNoEvent},
@@ -33,6 +33,7 @@ var issueMembersNotReadAtACut = []struct{ name, reason string }{
 	{"conversation_nodes", asof.ReasonGraph},
 	{"check_in", checkInAtTheCut},
 	{"check_in_reminders", checkInAtTheCut},
+	{"milestones", "The milestone list checks missing tasks against the current selected plan."},
 }
 
 const checkInAtTheCut = "A check-in keeps only its newest state, and its reminders are read with it."

@@ -135,7 +135,12 @@ func leftOutOfTheLog(kind string) string {
 	return ""
 }
 
-func leftOutOfTheIssuesList(string) string { return "" }
+func leftOutOfTheIssuesList(kind string) string {
+	if kind == model.MilestoneRecordedEventType {
+		return "a milestone record does not belong to the issue's events"
+	}
+	return ""
+}
 
 // TestEventAnswersNameNothingThatTheListenerLeavesOut: every recorded payload of every event type names one hidden issue wherever the
 // recording names another issue, and one hidden agent wherever it names an agent otherwise than as an author, whom the lists keep.
@@ -163,6 +168,10 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	run := uuid.NewString()
 	seedStepRun(t, rig.Database, run, names.owner, model.Actor{Kind: "session", ID: "an-agent"}, 1)
 	after := apitest.EventHead(t, rig.Database)
+	milestone := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+names.owner, map[string]any{
+		"milestones": map[string]any{"first-eval": map[string]any{"name": "First evaluation"}},
+	})
+	apitest.RequireTaken(t, "record a milestone on the visible issue", milestone, http.StatusOK)
 
 	paths, err := filepath.Glob("../../../model/testdata/event_payloads/*.json")
 	if err != nil || len(paths) == 0 {
@@ -170,9 +179,21 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	}
 	type stored struct {
 		recording, kind string
-		payload         json.RawMessage
+		actor, payload  json.RawMessage
 	}
-	events := map[int64]stored{}
+	recordedMilestone := stored{recording: "the milestone write", kind: model.MilestoneRecordedEventType}
+	var milestoneEventID int64
+	var notify bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select id, actor, payload, notify from events
+		where issue_key is null and payload ->> 'issue' = $1 and type = $2 and id > $3`, names.owner, recordedMilestone.kind, after).
+		Scan(&milestoneEventID, &recordedMilestone.actor, &recordedMilestone.payload, &notify); err != nil {
+		t.Fatalf("read the recorded milestone event: %v", err)
+	}
+	want := fmt.Sprintf(`{"id":"first-eval","issue":%q,"removed":false}`, names.owner)
+	if got := string(apitest.SameShape(t, recordedMilestone.payload)); got != want || notify {
+		t.Fatalf("the milestone event has payload %s and notify=%t, want %s and notify=false", got, notify, want)
+	}
+	events := map[int64]stored{milestoneEventID: recordedMilestone}
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -185,7 +206,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 		if err := json.Unmarshal(raw, &recorded); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		if recorded.Type == "" {
+		if recorded.Type == "" || recorded.Type == model.MilestoneRecordedEventType {
 			continue
 		}
 		payload := names.in(recorded.Payload, "").(map[string]any)
@@ -206,7 +227,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 			names.owner, recorded.Type, agentActor, encoded).Scan(&id); err != nil {
 			t.Fatalf("store %s: %v", filepath.Base(path), err)
 		}
-		events[id] = stored{filepath.Base(path), recorded.Type, encoded}
+		events[id] = stored{filepath.Base(path), recorded.Type, json.RawMessage(agentActor), encoded}
 	}
 	rig.MakePrivate(t)
 	testserver.SettleServed(t, rig.Served)
@@ -217,7 +238,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	for id, event := range events {
 		text, err := json.Marshal(map[string]any{
 			"id": id, "type": event.kind, "issue_key": names.owner, "project": apitest.BrokerTestProject,
-			"actor": json.RawMessage(agentActor), "payload": event.payload,
+			"actor": event.actor, "payload": event.payload,
 		})
 		if err != nil {
 			t.Fatal(err)

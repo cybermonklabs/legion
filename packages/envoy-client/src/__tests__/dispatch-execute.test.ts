@@ -815,6 +815,22 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
+  test.each([
+    ["due", "due needs --due-date. Use --due-date '' to clear the deadline."],
+    ["set", "Give at least one of --name, --order, --task or --clear-tasks."],
+  ])("milestone %s names the missing flag and how to proceed", async (action, problem) => {
+    const rejected = executeDispatchTool({
+      tool: "dispatch_milestone",
+      args: { action, issue: "DSP-42", id: "first-eval" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+    });
+    await expect(rejected).rejects.toMatchObject({ problems: [problem] });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("refuses an ask, comment or message link where ref names the owner, naming what acts on it", async () => {
     const fetchImpl = (() => {

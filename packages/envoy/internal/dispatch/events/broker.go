@@ -587,6 +587,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
 		case model.CheckInRemindedPayload:
 			return recordOwnerKey(e.Type, model.CheckInReminded, payload.Issue)
+		case model.MilestoneRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.MilestoneRecordedEventType, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -724,7 +726,7 @@ func Quiet(e model.Event) bool {
 		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", model.IssueRoleFailedEventType, "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.MilestoneRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
 		edit, err := model.AskEdited.Payload(e)

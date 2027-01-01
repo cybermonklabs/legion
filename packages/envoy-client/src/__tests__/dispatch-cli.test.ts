@@ -960,6 +960,80 @@ const RESULT_ARGV = [
 
 describe("the dispatch CLI", () => {
   test.each([
+    ["set", ["--name", "First evaluation"], { name: "First evaluation" }],
+    ["done", [], { done: true }],
+    ["reopen", [], { done: false }],
+    ["due", ["--due-date", "2030-04-05"], { due_date: "2030-04-05" }],
+    ["remove", [], null],
+  ] as const)(
+    "an older Dispatch server refuses milestone %s without claiming a write",
+    async (action, options, fields) => {
+      const path = "/api/v2/issues/DSP-1";
+      const ordinary = leastAnswerFor("PATCH", path);
+      if (ordinary === undefined) throw new Error("the ordinary issue PATCH answer is missing");
+      const submitted: unknown[] = [];
+      const fetchImpl: typeof fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (request.method !== "PATCH" || new URL(request.url).pathname !== path)
+            return fetch(request);
+          submitted.push(await request.json());
+          const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+          expect(key).not.toBe("");
+          return Response.json(
+            { ...(ordinary.body as object), key: "DSP-1", title: "Native workspace" },
+            { status: 200, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+          );
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const result = await run(
+        ["milestone", action, "--issue", "DSP-1", "--id", "first-eval", ...options],
+        omp,
+        "",
+        { fetchImpl }
+      );
+      expect(result).toEqual({
+        code: 1,
+        stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+        stderr: "",
+      });
+      expect(submitted).toEqual([
+        expect.objectContaining({ milestones: { "first-eval": fields } }),
+      ]);
+    }
+  );
+
+  test("an older Dispatch server refuses milestone list without printing the query choices", async () => {
+    const fetched: string[] = [];
+    const detail =
+      "include takes blocks, comment_count, open_asks, children, progress, design_gates, reach, " +
+      "referenced_by_count, legion, blocker_evidence, plan_needs, pull_request, approval_gate, " +
+      'conversation_nodes, check_in, check_in_reminders; "milestones" is none of them';
+    const fetchImpl: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        if (request.method !== "GET" || url.pathname !== "/api/v2/issues/DSP-1")
+          return fetch(request);
+        fetched.push(url.searchParams.get("include") ?? "");
+        return Response.json(
+          { code: "INVALID_QUERY", error: detail, detail, status: 400, title: "Bad Request" },
+          { status: 400, headers: { "Content-Type": "application/problem+json" } }
+        );
+      },
+      { preconnect: fetch.preconnect }
+    );
+    const result = await run(["milestone", "list", "--issue", "DSP-1"], omp, "", { fetchImpl });
+    expect(result).toEqual({
+      code: 1,
+      stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+      stderr: "",
+    });
+    expect(fetched).toEqual(["milestones"]);
+  });
+
+  test.each([
     ["no", false],
     ["yes", true],
   ] as const)(

@@ -202,6 +202,32 @@ function answerFor(
         asks: [],
       });
   }
+  if (
+    segments[1] === "v2" &&
+    segments[2] === "issues" &&
+    rest === "" &&
+    method === "PATCH" &&
+    "milestones" in JSON.parse(String(body))
+  ) {
+    const milestone = {
+      id: "first-eval",
+      name: "First evaluation available",
+      order: 0,
+      tasks: [],
+      missing_tasks: [],
+      done_at: null,
+      due_date: null,
+      due_date_by: null,
+      due_date_set_at: null,
+      updated_at: AT,
+      updated_by: actor,
+    };
+    return response({
+      key: ISSUE,
+      milestones: [milestone],
+      milestones_change: { [milestone.id]: { ...milestone, created: true } },
+    });
+  }
   if (segments[2] === "results" && rest === "state") {
     return response({ id: UUID, retracted: { reason: "Superseded.", created_at: AT, actor } });
   }
@@ -537,6 +563,7 @@ function recordRequest(url: string, init: RequestInit | undefined): RecordedRequ
 const writeCommands = [
   "dispatch_issue",
   "dispatch_issue_update",
+  "dispatch_milestone",
   "dispatch_issue_blocker_add",
   "dispatch_issue_blocker_remove",
   "dispatch_claim",

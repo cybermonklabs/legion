@@ -14,13 +14,15 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "maker_project_key", Type: "text"},
 }
 
+const milestoneRecordType = "milestone.recorded"
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
-	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", milestoneRecordType, "plan.recorded",
 	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
 }
 
-var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded", milestoneRecordType}
 
 func recordParent(types []string) RowSecurityParent {
 	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
@@ -42,7 +44,7 @@ var judgedEventTypes = []string{
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
-	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
+	"message.delivery", "message.edited", "message.withdrawn", milestoneRecordType, "node.changed", "plan.recorded", "priority.updated",
 	"project.access_changed", "project.controller_changed", "project.created", "project.updated",
 	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
 	"settings.architecture_source.updated", "settings.project_default_assignee.updated",

@@ -120,6 +120,9 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 	handler := broker.Handler
 
 	owned := seedTwoProjects(t, broker)
+	t.Run("milestones belong to the issue named in the request", func(t *testing.T) {
+		probeMilestoneAcrossProjects(t, handler, owned)
+	})
 	reasoning := reasoningCrossProject(owned)
 	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
@@ -227,6 +230,39 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		otherIssue := strings.Replace(target, reportRead.Issue, owned.issue, 1)
 		apitest.RequireRefused(t, send(reportRead.Worker, otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
+	}
+}
+
+func probeMilestoneAcrossProjects(t *testing.T, handler http.Handler, owned crossProject) {
+	t.Helper()
+	home, other := "/api/v2/issues/"+owned.issue, "/api/v2/issues/"+owned.otherIssue
+	const milestone = testserver.DriveMilestoneID
+	patch := func(path string, change any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPatch, path, map[string]any{
+			"milestones": map[string]any{milestone: change},
+		}, "alice")
+	}
+	read := func(path string) []json.RawMessage {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?include=milestones", nil, "alice")
+		return apitest.DecodeBody[struct {
+			Milestones []json.RawMessage `json:"milestones"`
+		}](t, apitest.WantStatus(t, "read the issue's milestones", response, http.StatusOK)).Milestones
+	}
+	apitest.RequireTaken(t, "seed a milestone of this project", patch(home, map[string]any{"name": "A milestone of this project"}), http.StatusOK)
+	before := read(home)
+	if len(before) != 1 {
+		t.Fatalf("the original issue has %d milestones, want one", len(before))
+	}
+	apitest.WantAccess(t, "complete the milestone under the other project's issue",
+		patch(other, map[string]any{"done": true}), http.StatusNotFound, apicode.MilestoneNotFound)
+	apitest.WantAccess(t, "remove the milestone under the other project's issue",
+		patch(other, nil), http.StatusNotFound, apicode.MilestoneNotFound)
+	if got := read(other); got == nil || len(got) != 0 {
+		t.Errorf("the other project lists %s, want an empty milestone list", got)
+	}
+	if after := read(home); len(after) != 1 || string(after[0]) != string(before[0]) {
+		t.Errorf("the cross-project writes changed the original milestone from %s to %s", before, after)
 	}
 }
 

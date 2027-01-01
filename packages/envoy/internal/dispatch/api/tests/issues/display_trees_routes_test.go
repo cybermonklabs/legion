@@ -254,6 +254,7 @@ var plainTextFields = []plainTextField{
 	{model.MyReviewDocument{}, "Name", plainDocumentName},
 	{model.SearchArtifact{}, "Name", plainDocumentName},
 	{displaymodel.ReferenceTarget{}, "DocumentName", plainDocumentName},
+	{workflowstore.Milestone{}, "Name", "a milestone's name is plain text"},
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
 	{issues.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},

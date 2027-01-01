@@ -654,6 +654,19 @@ for (const [branch, event] of [
   });
 }
 
+test("a milestone record refreshes its issue without changing the issue log or offering Reload", async () => {
+  const event = {
+    type: "milestone.recorded",
+    notify: false,
+    payload: { issue: "CORE-1", id: "first-eval", removed: false },
+  };
+  expect(await deliverToFeed(event)).toEqual({
+    logKept: true,
+    refreshed: [["issue", "CORE-1"]],
+    reload: false,
+  });
+});
+
 test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {
   const event = { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} };
   expect(await deliverToFeed(event, { completeReplay: true })).toEqual({

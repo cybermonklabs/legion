@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/url"
+	"regexp"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -63,9 +64,12 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/issues/{key}/subscribers":   {From: "GET /api/v1/issues/{key}/subscribers"},
 	"GET /api/v2/settings/new-issue":         {From: "GET /api/v1/settings/new-issue"},
 	"GET /api/v2/issues/{key}": {
-		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion",
+		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion,milestones",
 		Change: func(drive *apitest.RowDrive) {
-			drive.AlsoStatement = apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)
+			drive.AlsoStatements = []*regexp.Regexp{
+				apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`),
+				apitest.StatementOf(`\bfrom\s+workflow_tuples\s+member\b`),
+			}
 		},
 	},
 	"GET /api/v2/issues/{key}/events":            {From: "GET /api/v1/issues/{key}/events"},

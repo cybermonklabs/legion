@@ -2443,6 +2443,15 @@ test("a check-in reminder refreshes nothing and requests no reload", () => {
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
 });
 
+test("a milestone record refreshes only its issue reads and requests no reload", () => {
+  const incoming = eventsByType["milestone.recorded"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+  ]);
+});
+
 test.each(["access_group.changed", "github_repository.invalidated"] as const)(
   "a live %s requests no reload",
   (type) => {
@@ -2658,6 +2667,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "milestone.recorded": event(
+    "milestone.recorded",
+    { issue: "CORE-1", id: "first-eval", removed: false },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "controller.feed": event(
     "controller.feed",
     {

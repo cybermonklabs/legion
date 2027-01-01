@@ -9,6 +9,7 @@ go_library(
         "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
+        "milestones.go",
         "native_steps.go",
         "people.go",
         "people_asks.go",

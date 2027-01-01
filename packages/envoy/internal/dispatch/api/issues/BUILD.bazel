@@ -91,6 +91,7 @@ go_library(
         "issue_tree_text.go",
         "issue_visibility.go",
         "list_answers.go",
+        "milestones.go",
         "new_issue_settings.go",
         "new_issue_settings_nohooks.go",
         "new_issue_settings_testhooks.go",
