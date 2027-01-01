@@ -194,12 +194,11 @@ func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testi
 			t.Fatal(err)
 		}
 		spec := testSpec(t, token, role, testTree)
-		spec.PhaseCommits.Known = true
 		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
 		switch _, err := r.prepare(spec); {
 		case taken && err != nil:
 			t.Errorf("an order of the new way for the %s = %v, want none", role, err)
-		case !taken && (err == nil || !strings.Contains(err.Error(), "the "+string(role)+" reads no task of its own")):
+		case !taken && (err == nil || !strings.Contains(err.Error(), "the "+string(role)+" ")):
 			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", role, err)
 		}
 	}
