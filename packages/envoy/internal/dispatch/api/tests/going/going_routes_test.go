@@ -258,7 +258,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	facts.Exec(t, base.Pool, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
+	facts.Exec(t, base.Pool, `update going_requests set lease_ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
 		run.ID, apitest.PastTheRun.Seconds())
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
 		if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame); err != nil {
