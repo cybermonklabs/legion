@@ -196,7 +196,10 @@ func confirmMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.
 			where a.id=$1 and (s.repo,s.id)=(a.repo,a.staging) and s.landing_wait is not null`, id); err != nil {
 			return err
 		}
-		return appendConfirmedMainIntent(ctx, tx, id, at)
+		if err := appendConfirmedMainIntent(ctx, tx, id, at); err != nil {
+			return err
+		}
+		return appendDiscardedMainIntent(ctx, tx, settledMergeStaging, `settled.id=$1`, id)
 	})
 }
 
@@ -344,8 +347,10 @@ func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.M
 			if plan := a.FailurePlan; plan.Reason != "" && plan.Posted != len(plan.Heads) {
 				return fmt.Errorf("merge %d has %d failure posts still unacknowledged", id, len(plan.Heads)-plan.Posted)
 			}
-			_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written)
-			return err
+			if _, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, written); err != nil {
+				return err
+			}
+			return appendDiscardedMainIntent(ctx, tx, settledMergeStaging, `settled.id=$1`, id)
 		})
 	})
 }

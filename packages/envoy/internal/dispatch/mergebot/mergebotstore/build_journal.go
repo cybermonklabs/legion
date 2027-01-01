@@ -69,11 +69,17 @@ const confirmedLandingMerge = `select 1 from merge_bot_merges a where (a.repo,a.
 const laterMemberFirst = `order by (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
 	where e.m->>'number'=a.layers->(-1)->>'number' and e.m->>'head'=a.layers->(-1)->>'head') desc nulls last, a.id desc`
 
+// confirmedLastLayer is the last layer that the staging's landing merged, of the member latest in the
+// staging: the top layer of a confirmed merge, or the top merged layer of a stack that GitHub merged
+// only in part, whose row holds the stack's failure.
 const confirmedLastLayer = `lateral (
-	select a.layers->(-1)->>'commit' as commit, a.layers->(-1)->>'parent' as parent, a.layers->(-1)->>'tree' as tree
-	from merge_bot_merges a
-	where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null
-	` + laterMemberFirst + ` limit 1
+	select l->>'commit' as commit, l->>'parent' as parent, l->>'tree' as tree
+	from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+	where (a.repo,a.staging)=(s.repo,s.id) and (a.confirmed_at is not null
+		or (a.action='failure_posted' and a.refused_kind<>'merged_outside_landing' and l->>'commit'<>''))
+	order by (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
+		where e.m->>'number'=l->>'number' and e.m->>'head'=l->>'head') desc nulls last, a.id desc
+	limit 1
 ) landed`
 
 const boundMainBuildIntent = `i.kind='main_intent' and i.job='' and i.push>1 and i.push=` + lastStagingPush + `+1
@@ -92,6 +98,27 @@ func appendFinishedMainIntent(ctx context.Context, tx pgx.Tx, repo string, stagi
 	}
 	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, openSuccessfulLanding+` and not (`+everyStagingMemberMerged+`)
 		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, repo, staging)
+}
+
+// noUnsettledLandingMerge: no merge of the staging waits for GitHub's answer, so none of its
+// landing moves main past the landing's last merge any more.
+const noUnsettledLandingMerge = `not exists (select 1 from merge_bot_merges u where (u.repo,u.staging)=(s.repo,s.id)
+	and u.confirmed_at is null and u.action in ('merge','success_posted'))`
+
+const settledMergeStaging = `from merge_bot_merges settled join merge_bot_stagings s on (s.repo,s.id)=(settled.repo,settled.staging)`
+
+// appendDiscardedMainIntent writes the main build intent of the last merge of a landing that failed
+// or drained after some of its members merged, once no merge of it waits for GitHub's answer (spec
+// R6: the deployment's full run tests the new main after the last merge). The staging is the one
+// that where names in from, with args. A landing that merged nothing, or whose last merge names no
+// parent or tree, owes none.
+func appendDiscardedMainIntent(ctx context.Context, tx pgx.Tx, from, where string, args ...any) error {
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+		return err
+	}
+	return appendMainIntent(ctx, tx, at, from, where+` and s.discarded_at is not null and `+noUnsettledLandingMerge+`
+		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, args...)
 }
 
 func appendMainIntent(ctx context.Context, tx pgx.Tx, at time.Time, from, where string, args ...any) error {
@@ -137,7 +164,7 @@ const mainBuildIntentFrom = `from merge_bot_build_journal i
 	join merge_bot_stagings s on (s.repo,s.id)=(i.repo,i.staging)
 	cross join ` + confirmedLastLayer
 
-const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and ` + everyStagingMemberSettled
+const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and (` + everyStagingMemberSettled + ` or s.discarded_at is not null)`
 
 const replayableBuildResultSQL = `(coalesce(payload->>'Result', '') not in ('passed','failed')
 	or payload->'bound' is not distinct from 'true'::jsonb)`
