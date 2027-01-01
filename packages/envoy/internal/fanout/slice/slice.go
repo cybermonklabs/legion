@@ -137,12 +137,7 @@ type Dependencies struct {
 	// gives the new turn, so that what it gave before counts for nothing. It runs on the slice's own
 	// goroutine and must not block.
 	Marked func(session string, mark native.FanoutBehind, turn uint64)
-	// Stored tells of a session's newest copy once its row is stored. It must not block either.
-	Stored func(session string, row native.FanoutRow)
 	Wakes  *Wakes
-	// ListChanged tells that an entry has changed the list of a session of the slice, or has made it the end of
-	// a replacement chain. It is called before the place can pass the entry, and must not block either.
-	ListChanged func(session string)
 }
 
 // Row is a stored row and its revision; revision zero is a session without one.

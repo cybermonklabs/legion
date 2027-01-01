@@ -530,9 +530,6 @@ func (c *core) rowStored(w *rowWrite, revision uint64) {
 	for _, d := range w.dues {
 		c.complete(s, d)
 	}
-	if newer && c.d.Stored != nil {
-		c.d.Stored(s.name, cloneRow(w.row))
-	}
 	if newer {
 		c.wakes.copied(s.name, w.row)
 	}

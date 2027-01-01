@@ -156,6 +156,20 @@ func TestEachFaultIsCountedByItsName(t *testing.T) {
 	}
 }
 
+func TestAForgedMessageIsCountedByItsReason(t *testing.T) {
+	registry := metrics.New()
+	s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &hourlyLog{first: 1, last: 90, hour: 100})
+	s.Runs(&fakeSlice{counts: slice.Counts{Forged: map[string]int64{"forged_topic": 2, "private_name": 1}}}, noPass)
+	s.Runs(nil, nil)
+	s.Runs(&fakeSlice{counts: slice.Counts{Forged: map[string]int64{"forged_topic": 3}}}, noPass)
+	s.Runs(nil, nil)
+	for reason, want := range map[string]float64{"forged_topic": 5, "private_name": 1, "lane_message_id": 0} {
+		if got := served(t, registry)[fmt.Sprintf("envoy_fanout_forged_messages_total{partition=\"3\",reason=%q}", reason)]; got != want {
+			t.Errorf("after two runs %v messages are counted as %s, want %v", got, reason, want)
+		}
+	}
+}
+
 type countedLog struct {
 	*hourlyLog
 	asked chan struct{}

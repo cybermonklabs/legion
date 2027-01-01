@@ -1133,7 +1133,6 @@ _CONTROLS = [
     ("gap-silent", ":missing_copy_live_test", "TestADueMessageWithoutACopyIsToldOnceInItsPlace", "has no copy under that of message", ":slice"),
     ("gap-time-from-newest-entry", ":late_copy_live_test", "TestAGapsNumberCoversNoMessageThatTheLogStoredAfterIt", "holds the messages [3 0 5], want", ":slice"),
     ("gap-without-older-copy", ":missing_copy_live_test", "TestALostPlaceBringsNoGapForServedMail", "after a lost place the session has the gaps", ":slice"),
-    ("handover-tells-nobody", ":handover_live_test", "TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber", "the entries told of changes for", ":slice"),
     ("held-back-as-served", ":late_copy_live_test", "TestAMessageMissingBelowALateCopyIsToldOnceInItsPlace", "has no copy under the late copy", ":slice"),
     ("hole-not-read-again", ":log_start_live_test", "TestANumberThatTheLeaderMissesForAWhileEndsNoReading", "and the slice still stands at", ":slice"),
     ("instruction-by-chain", ":handover_live_test", "TestAnInstructionStaysWithTheReplacedSessionItNames", "the replaced session has copies of", "//packages/envoy/internal/fanout/route"),

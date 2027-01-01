@@ -200,6 +200,9 @@ func (s *Slice) count() {
 	s.v.faults.Add(now.CopiesMissing-before.CopiesMissing, s.partition, copyNotFound)
 	s.v.faults.Add(now.CopiesImpossible-before.CopiesImpossible, s.partition, copyImpossible)
 	s.v.faults.Add(now.NoBorder-before.NoBorder, s.partition, noBorder)
+	for reason, forged := range now.Forged {
+		s.v.forged.Add(forged-before.Forged[reason], s.partition, reason)
+	}
 	s.counted = now
 }
 

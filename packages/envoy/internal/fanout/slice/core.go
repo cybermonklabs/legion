@@ -458,9 +458,6 @@ func (c *core) message(m route.Message) error {
 		work.open++
 		c.rowOwed(s, due{work: work})
 	}
-	if named {
-		c.chainChanged(listed, m)
-	}
 	for _, name := range verdict.BeforeList {
 		if s := c.session(name); s.row.SubagentBeforeList == nil {
 			s.row.SubagentBeforeList = &native.FanoutSubagentBeforeList{LogSeq: m.Seq, StoredAt: m.StoredAt}

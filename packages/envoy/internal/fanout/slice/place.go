@@ -189,6 +189,12 @@ func (c *core) writeMark(w markWrite) {
 				c.stop(err)
 			case answer.Outcome == state.Refused:
 				c.verifyClaim()
+			case errors.Is(err, state.ErrFormRefused):
+				slog.ErrorContext(c.ctx, "fanout: a session's mark does not fit its stored form, so it is tried again and holds its slice's place",
+					"slice", c.cfg.Slice, "session", w.s.name, "log_seq", mark.LogSeq, "error", err)
+				c.r.count.formsRefused.Add(1)
+				c.ownerBusy = true
+				c.later(func() { c.ownerBusy = false })
 			case err != nil || answer.Outcome != state.Stored:
 				c.renewal = true
 			case w.end:

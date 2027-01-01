@@ -11,12 +11,10 @@ After each of the last four the slice needs a new claim and a new `Start`.
 `Take` writes only the loss values, the place after a recovery, a note of a loss sign and why it waits.
 `Start` names everything that it read.
 The package needs inputs of the session records.
-`records` gives `Entries` and `ListOrigin` in the program, and `Wakes.Records` has a stand-in only in the tests.
+`records` gives `Entries`, `ListOrigin` and `Wakes.Records` in the program.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
-`Dependencies.Stored` hands on each session's newest copy once its row is stored.
-`Dependencies.ListChanged` tells of each session of the slice whose list an entry changed, or whose chain an entry now ends in.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
 The log reader is the provisioned durable of the slice, since fan-out makes no consumer.
 When another reading sets that durable back, the slice reads its claim before it opens the durable again.
@@ -49,7 +47,7 @@ A copy of the former owner can land as late as 1,180 seconds after the claim, in
 So for `Config.Hold` the slice reads the mailbox stream onward from the place, by single reads at its leader.
 The slice reads the mailboxes through `copywrite.Mailboxes`, as the copy writer does: an entry that a read does not find is gone only where the stream's leader says so.
 Until the hold ends, the mailbox place never passes what the slice has read there.
-A copy found this way is compared with the log, gets its row, and `Dependencies.Stored` hears of it.
+A copy found this way is compared with the log and gets its row.
 The log place does not wait for the hold.
 
 ## The first copy and the first row of a session
