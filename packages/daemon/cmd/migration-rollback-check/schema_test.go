@@ -645,17 +645,12 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		"const stage = `create index claims_staged_token on staging.claims_staged (token); alter table staging.claims_staged set schema public`\n\n" +
 		"const redo = `drop index if exists claims_redo; create index claims_redo on claims (token)`\n\n" +
 		"const locked = `lock table claims in share mode; create table claims_locked (id integer)`\n"
-	const forms = "package store\n\n" +
-		"const spaced = \"\\n\\t  CREATE INDEX claims_spaced ON claims (token)\"\n\n" +
-		"const indexStart = `create index `\n\n" +
-		"const indexName = `claims_joined`\n\n" +
-		"const joined = indexStart + indexName + ` on claims (token)`\n\n" +
-		"const qualified = `create table public.claims_public (id integer)`\n\n" +
-		"const rename = `alter index claims_old rename to claims_renamed`\n\n" +
-		"const move = `alter table side.claims_moved set schema public`\n\n" +
-		"const elsewhere = `create table side.claims_side (id integer)`\n\n" +
-		"const temporary = `create temp table claims_temporary (id integer)`\n\n" +
-		"const template = `create index claims_template on claims ({{.Column}})`\n"
+	form := func(decls ...string) map[string]string {
+		return map[string]string{daemon + "/internal/store/forms.go": "package store\n\n" + strings.Join(decls, "\n\n") + "\n"}
+	}
+	spaced := form("const spaced = \"\\n\\t  CREATE INDEX claims_spaced ON claims (token)\"")
+	joined := form("const indexStart = `create index `", "const indexName = `claims_joined`", "const joined = indexStart + indexName + ` on claims (token)`")
+	rename := form("const rename = `alter index claims_old rename to claims_renamed`")
 	const testOnly = "package store\n\nconst probe = `create table claims_probe (id integer)`\n"
 	const notGo = "this is not Go\n"
 	const architect = "create table claims_architect (id integer);"
@@ -681,15 +676,20 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a table of the name of an index that one string moves to public with its table", staged, true, []refusal{{"CREATE", staged, takesName("claims_staged_token")}}, "", nil},
 		{"a table of the name of an index that a string creates after a DROP", redo, true, []refusal{{"CREATE", redo, takesName("claims_redo")}}, "", nil},
 		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, takesName("claims_locked")}}, "", nil},
-		{"a table of the name that an upper-case CREATE after white space gives", table("claims_spaced"), true, refuses("claims_spaced"), "", nil},
-		{"a table of the name in a + of constants", table("claims_joined"), true, refuses("claims_joined"), "", nil},
-		{"a table of a name that a string creates in public", table("claims_public"), true, refuses("claims_public"), "", nil},
-		{"a table of the name that an ALTER ... RENAME TO gives", table("claims_renamed"), true, refuses("claims_renamed"), "", nil},
-		{"a table of the name of a table that an ALTER ... SET SCHEMA moves to public", table("claims_moved"), true, refuses("claims_moved"), "", nil},
-		{"control: a table of the name that an ALTER ... RENAME TO takes away", table("claims_old"), true, nil, "", nil},
-		{"control: a table of a name that a string creates in another schema", table("claims_side"), true, nil, "", nil},
-		{"control: a table of the name of a temporary table", table("claims_temporary"), true, nil, "", nil},
-		{"control: a table of a name in a string that does not parse", table("claims_template"), true, nil, "", nil},
+		{"a table of the name that an upper-case CREATE after white space gives", table("claims_spaced"), true, refuses("claims_spaced"), "", spaced},
+		{"a table of the name in a + of constants", table("claims_joined"), true, refuses("claims_joined"), "", joined},
+		{"a table of a name that a string creates in public", table("claims_public"), true, refuses("claims_public"), "",
+			form("const qualified = `create table public.claims_public (id integer)`")},
+		{"a table of the name that an ALTER ... RENAME TO gives", table("claims_renamed"), true, refuses("claims_renamed"), "", rename},
+		{"a table of the name of a table that an ALTER ... SET SCHEMA moves to public", table("claims_moved"), true, refuses("claims_moved"), "",
+			form("const move = `alter table side.claims_moved set schema public`")},
+		{"control: a table of the name that an ALTER ... RENAME TO takes away", table("claims_old"), true, nil, "", rename},
+		{"control: a table of a name that a string creates in another schema", table("claims_side"), true, nil, "",
+			form("const elsewhere = `create table side.claims_side (id integer)`")},
+		{"control: a table of the name of a temporary table", table("claims_temporary"), true, nil, "",
+			form("const temporary = `create temp table claims_temporary (id integer)`")},
+		{"control: a table of a name in a string that does not parse", table("claims_template"), true, nil, "",
+			form("const template = `create index claims_template on claims ({{.Column}})`")},
 		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
 		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, "", nil},
 		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, "", nil},
@@ -710,7 +710,6 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 			if tc.source {
 				maps.Copy(before, claimsReader)
 				before[daemon+"/internal/store/claim_indexes.go"] = source
-				before[daemon+"/internal/store/forms.go"] = forms
 				before[daemon+"/internal/store/claim_indexes_test.go"] = testOnly
 			}
 			maps.Copy(before, tc.extra)
