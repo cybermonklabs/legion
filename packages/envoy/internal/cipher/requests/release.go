@@ -183,15 +183,20 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 //
-// A route that has checked its caller before the release says so here, so that a release that waited
-// makes that check again with its own (auditGrantUsed): CheckedAt is no later than the start of that
-// check, by Machine.Clock's time, and Recheck makes it again for operator, the person the session's
-// enrollment names, "" for none. Both are zero for a caller that checked nothing.
+// Checked is the check that the route made of its caller before the release, nil for none.
 type ReleaseCall struct {
-	Command   []string
-	Reason    string
-	CheckedAt time.Time
-	Recheck   func(ctx context.Context, operator string) error
+	Command []string
+	Reason  string
+	Checked *CallerCheck
+}
+
+// CallerCheck is a check that a route made of its caller before a release, which a release that
+// waited makes again with its own (auditGrantUsed). Began is no later than the check's start, by
+// Machine.Clock's time. Again makes it for operator, the person the session's enrollment names, ""
+// for none.
+type CallerCheck struct {
+	Began time.Time
+	Again func(ctx context.Context, operator string) error
 }
 
 // releaseCheck is the whole check a release made before its reads: when it began, and how the
@@ -796,6 +801,23 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 }
 
+// lockHeldGrant holds grant grantID for share until tx, which is READ COMMITTED, ends, and answers
+// ErrGrantNotLive unless the grant is live and the live enrollment enrollmentID holds it then. Each writer
+// that ends or moves the grant, or takes its placeholders away, waits for tx.
+func lockHeldGrant(ctx context.Context, tx pgx.Tx, grantID, enrollmentID string) error {
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	var live bool
+	err := tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	return err
+}
+
 // commitGrantUsed is auditGrantUsed's transaction, which writes detail as the grant.used row and
 // answers errCheckAged, with nothing written, where the release's check began too long before the
 // commit.
@@ -816,17 +838,7 @@ func (m *Machine) commitGrantUsed(ctx context.Context, grantID string, checked g
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
-		return err
-	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
-	}
-	if err != nil {
+	if err := lockHeldGrant(ctx, tx.Tx, grantID, checked.enrollmentID); err != nil {
 		return err
 	}
 	for _, released := range read {

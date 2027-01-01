@@ -41,7 +41,16 @@ func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller,
 		s.refuseHoldCaller(w, "", errNotHoldReader)
 		return caller{}, false
 	}
-	return caller{holdReader: verified.Account.Address}, true
+	ended, err := s.serviceEnded(r.Context(), callerOrigin(verified))
+	switch {
+	case err != nil:
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
+	case ended:
+		writeHoldRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, nil)
+	default:
+		return caller{holdReader: verified.Account.Address}, true
+	}
+	return caller{}, false
 }
 
 var errNotHoldReader = errors.New("the caller's token is neither the operator's nor a listed hold reader's live identity token")
