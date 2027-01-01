@@ -116,18 +116,18 @@ func (s *Server) commentPlaceOf(ctx context.Context, tx pgx.Tx, actor, reader mo
 
 //carry:part comment_delivery_route.go
 
-func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner core.Owner) {
+func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner core.Owner, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	var input core.CommentInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ValidateAndWriteComment(w, r, owner, input, nil)
+	s.ValidateAndWriteComment(w, r, owner, input, nil, recovery)
 }
 
-func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, direct *DirectPost) {
+func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, direct *DirectPost, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.ValidateAndWriteComment(w, r, owner, input, direct)
+		s.ValidateAndWriteComment(w, r, owner, input, direct, recovery)
 	}) {
 		return
 	}
@@ -207,7 +207,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader, direct: direct})
+	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader, direct: direct}, recovery)
 }
 
 // addressReply gives a person's reply on an issue the recipient of its thread (Comment.AddressedTo of
@@ -246,7 +246,7 @@ type ValidatedComment struct {
 	Reader     model.Actor `json:"-" dispatch:"private"`
 }
 
-func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, validated ValidatedComment) {
+func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, validated ValidatedComment, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	input, actor, visibility, delivery, parties := validated.Input, validated.Actor, validated.Visibility, validated.Delivery, validated.Parties
 	direct, mentionTargets := validated.direct, parties.Targets
 	isSuggestion := input.Suggestion != nil
@@ -427,9 +427,9 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			if len(mentionTargets) > 0 {
 				point.Delivery = delivery
 			}
-			err = core.QueueRequestKeyRecovery(r.Context(), b, point)
+			err = core.RecoveryHandle[core.MessageRecovery]{}.Queue(r.Context(), b, point)
 		} else {
-			err = core.QueueRequestKeyRecovery(r.Context(), b, core.CommentRecovery{CommentID: rowID, LiveView: direct != nil && direct.LiveView, JoinedThread: joinedThread, Under: threadTarget.Under.address()})
+			err = recovery.Queue(r.Context(), b, core.CommentRecovery{CommentID: rowID, LiveView: direct != nil && direct.LiveView, JoinedThread: joinedThread, Under: threadTarget.Under.address()})
 		}
 		if err != nil {
 			return err
@@ -611,13 +611,16 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.AnswerBody = core.GoingValue(struct {
-				ID string `json:"id"`
-			}{comment.ID})
-			return mutation.Keep(ctx, tx, &goingplan.Effect{
-				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
-				Comment: comment.ID, Fields: []string{"suggestion"},
-			}, http.StatusCreated)
+			return mutation.Keep(ctx, tx, core.GoingKept{
+				Effect: &goingplan.Effect{
+					Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
+					Comment: comment.ID, Fields: []string{"suggestion"},
+				},
+				Status: http.StatusCreated,
+				Body: core.GoingValue(struct {
+					ID string `json:"id"`
+				}{comment.ID}),
+			})
 		}
 	}
 	err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
@@ -628,7 +631,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(events...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(events...)...)
 	if event.Payload.(model.CommentEventPayload).BodyTruncated {
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}

@@ -391,7 +391,7 @@ func TestAPairsFirstIntentIsRelayedOnceUnderTheGuard(t *testing.T) {
 			resume := sync.OnceFunc(func() { close(proceed) })
 			t.Cleanup(resume)
 			batch := func() <-chan error {
-				return relayIntentDestination(ctx, box.deps, unfenced{}, box.instance, message, model.NewSendTurn(nil))
+				return relayIntentDestination(ctx, box.deps, unfenced{}, box.instance, message, model.NewSendTurn(nil), new(time.Time))
 			}
 
 			if row.passFirst {

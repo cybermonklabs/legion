@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,32 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 // ServerTriggersForTest names the triggers that the key fill knows from a running server alone, by their table, each with the
 // table to which it adds rows.
 func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
+
+// RowSecurityClosingSQLForTest renders the key stamps and the row policies that the named tables get once a migration closes them.
+func RowSecurityClosingSQLForTest(names ...string) (string, error) {
+	classes := maps.Clone(RowSecurityClasses)
+	for _, name := range names {
+		table := classes[name]
+		table.Unkeyed, table.Activated = false, true
+		classes[name] = table
+	}
+	var closing strings.Builder
+	for _, name := range names {
+		if len(classes[name].Parents) != 0 {
+			stamp, err := classes.stampSQL(name)
+			if err != nil {
+				return "", err
+			}
+			closing.WriteString(stamp)
+		}
+		policies, err := rowSecurityPolicySQL(classes, name)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&closing, "drop policy if exists %s on %s;\n%s", openRolePolicy.Name, pgx.Identifier{"public", name}.Sanitize(), policies)
+	}
+	return closing.String(), nil
+}
 
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -38,25 +37,16 @@ func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	s.deleteCommentAs(w, r, actor)
 }
 
-const commentDeleteDeadlockAttempts = 5
-
-// deleteCommentAs deletes the comment again after a deadlock. While the fill of the row keys runs, the write of an attempt
-// can wait for the row of its post, comment or message, which the delete holds as it comes to the attempts.
 func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	for attempt := 1; ; attempt++ {
-		answer, err := s.deleteCommentAttempt(r, actor)
-		if err == nil {
-			conversationkit.AnswerPost(w, r, http.StatusOK, answer)
-			return
-		}
-		if attempt == commentDeleteDeadlockAttempts || !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	answer, err := s.deleteCommentAttempt(r, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
+	conversationkit.AnswerPost(w, r, http.StatusOK, answer)
 }
 
 func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model.Comment, error) {

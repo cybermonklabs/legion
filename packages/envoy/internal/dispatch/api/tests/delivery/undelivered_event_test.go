@@ -121,7 +121,7 @@ func (rig *postRig) requireTold(t *testing.T, end rolesend.End, want string, sec
 	if err != nil || commit == nil {
 		t.Fatalf("the end of the send queued a comment %t with error %v, want one", commit != nil, err)
 	}
-	if err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+	if _, err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatalf("commit the comment: %v", err)
 	}
 	var body, stored string
@@ -290,7 +290,7 @@ func TestNoCommentTellsASenderOfARoleThatTheyMayNotSee(t *testing.T) {
 					t.Fatalf("the end leaves its caller to commit: %t, %v, want a commit of its own", commit == nil, err)
 				}
 				told := false
-				err = commit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err = commit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
 					if err := tx.QueryRow(ctx, `select exists (select from comments where author ->> 'kind' = 'system')`).Scan(&told); err != nil {
 						return err
 					}

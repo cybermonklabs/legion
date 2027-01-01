@@ -523,6 +523,34 @@ func TestStepFReceiptCoverageLostWhileWaitingPagesOnce(t *testing.T) {
 	}
 }
 
+func TestStepFGrowingUnprovablePrefixPagesOnce(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t)
+	tag, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
+		where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), ciRigPositionKey)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expected one committed checkpoint older than the receipt window: %v (%v)", tag, err)
+	}
+	for i := range int64(4) {
+		r.missedRun(73010+i, fmt.Sprintf("step-f-growing-%d", i))
+	}
+	intake, client := r.openLane(ciRigDurable)
+	defer client.Close()
+	for _, lost := range r.lost[:3] {
+		r.purge(lost + 1)
+		if err := intake.watch(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var ranges, last int64
+		if err := r.pool.QueryRow(t.Context(), `select count(*), coalesce(max(last_seq), 0) from ci_loss_recovery`).Scan(&ranges, &last); err != nil {
+			t.Fatal(err)
+		}
+		if count := r.coverageAlarms(); count != 1 || ranges != 1 || last != int64(lost) {
+			t.Errorf("copies lost through %d: alarms=%d, ranges=%d through %d; want one alarm and one range through the last lost copy", lost, count, ranges, last)
+		}
+	}
+}
+
 func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t)

@@ -440,6 +440,19 @@ These times are of made-up rows on a build machine, read off a straight line bet
 The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
 Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
 
+**The count of the texts' lengths.**
+The job `search item lengths` counts how many items of each kind `search_items` holds and how many words their texts have, and writes one row for each kind to `search_item_lengths` (`store.CountSearchItemLengths`).
+It runs in a worker with `DISPATCH_SEARCH_KEYWORD_MEAN=live` alone, one process at a time, and only the one keyword list of a server with that setting reads the table.
+[The search guide](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/server/search.md) says what the list takes from it and how to compare the count with the index's own mean.
+The count takes no lock that a write waits for, and no trigger keeps it, so a save of an item does nothing for it.
+It sums the stored lengths of the long texts (`search_items_bm25_terms`), and of the texts without one, which are the short ones, it reads a sample of 4,000 to 8,000 of each kind.
+On 1.38 million and on 13.8 million made-up rows, 21 samples of 4,000 each put the mean at most 1.2% off for all kinds together and 3.9% for one kind. At the median a count took 1.4 s and 5.9 s.
+Between two counts the job waits for a minute, or for 20 times what the last one took.
+Files that are written one after the other at full speed move the mean by less than 3% in a minute, so it stays within about 5%.
+After one deletion of a large part of the rows it can be further off, until the next count.
+A count that fails is logged as `dispatch: counting the lengths of the search items failed; …`, and the last one holds for an hour (`store.SearchItemLengthsKept`).
+To turn `live` on, set it for the `worker` role first, and for the other roles after its first count. To turn it off, set the `worker` role last.
+
 **An index whose definition changes keeps its name.**
 A search of this release or the one before reads an index by its name and reads around a name it finds missing, so the builder makes the new index as `<name>_next` while the old one serves, and swaps the names in one transaction.
 The drop of the old index runs under `store.SearchIndexLockKey`, because a `DROP INDEX CONCURRENTLY` that queues behind another process's build of the table ends that build with "deadlock detected" ([Retired indexes](#retired-indexes)).
@@ -596,7 +609,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
   (`TestALateParentsInsertReachesItsRowsAlone`).
 
 - An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
-- From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `comments` has not reached a comment, the deletion of that comment and the relay of its delivery can meet in a deadlock. The delete runs its whole transaction again after `40P01`, at most five attempts, and writes no error response before deciding whether to retry. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `comments` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
+- From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `comments` has not reached a comment, the deletion of that comment and the relay of its delivery can meet in a deadlock. The delete is a write like any other, so it runs again as a new attempt, at most three times in all. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `comments` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
 - An update leaves a row that lacks its source rule to the fill, because its item can be in a transaction that is not committed yet (`leftToFill`).
@@ -748,6 +761,14 @@ The tests hold the record to the database: under the write oracle (`storetest.Un
 `storetest.SentStatements` leaves out the oracle's own statement, so a test that counts what the code sends counts the same with it.
 `DISPATCH_TEST_WRITE_ORACLE=off` turns the oracle off.
 A write in a function that the test itself creates is a miss too, since the record knows the functions of the migrations alone: run such a call on a connection from `Acquire`.
+
+### The attempt that a transaction writes to
+
+Each run of a write route's handler is an `Attempt`, which its context carries (`WithAttempt`) and the type and the `Pool` write to: each serialization failure (40001) and deadlock (40P01) that Postgres answered, wherever the caller read it, and each reason why the handler must not run again.
+Such a reason is a commit that wrote or that had no answer, a write on the pool itself, work that goes on without the request (`RecordDurable`), and a read that still runs when the handler returns (`StartRead`).
+The Legion fence's step (`WithFenceStep`) runs in the transactions of each run, so a fence raised between two runs refuses the second. That refusal is an answer, and no run follows it.
+`AsideFromRequest` leaves the attempt too, so a new attempt makes that write again: say in the pull request why that is safe.
+Two things that such work leaves still count: a document room that it failed holds the next attempt until the room is back, and no attempt follows while a read that it started still runs (`RoomAttemptFrom`).
 
 ## Row security switch
 
@@ -1176,10 +1197,11 @@ When a change gives a table a new source, a fill that is under way can have pass
 The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
 
 That file pauses each fill of which it begins a step again.
-The server of the release before goes on with a fill until the release has replaced it, and past the comments it does not come back to them.
+It leaves a fill that has not begun as it is, and what follows is not for that one: the same update would start it.
+The server of the release before goes on with a fill until the release has replaced it, and past the comments it does not come back to them in that round.
 So let the fill go on with `update key_fill_control set paused = false;` once no such server runs.
 One that comes to `comments` stops the fill by itself, because it does not know the stamp of direct posts.
-Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop` comes before the update.
+Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop --stop <that text> --repair <what was repaired>` comes before the update.
 
 ## Meaning vectors
 
@@ -1472,21 +1494,34 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
 It reads a slice whose issue or ask graph is missing exactly instead, which takes longer.
 
+### The test of a search's condition
+
+A search with quotes, an OR or an excluded word keeps the rows that meet its condition and hold a word that it ranks by.
+Where it ranks by every word that the condition asks for, a row that meets the condition holds such a word, and PostgreSQL drops the second test while it plans.
+That test opens the stored word list of each row. A condition without an order of words is answered by the index by words alone, and a phrase has opened the list once already.
+
 ### The pages of a phrase after a restart
 
 A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.
 After a restart of the database's machine all of them are on the disk.
 On a copy of production without uploaded files, two such searches then took 12 s with four worker processes, and about 1 s with the pages in memory.
 
-With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, `search_items_search`, the table and the long texts, in this order.
+With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, the table, the long texts and `search_items_search`, in this order.
 It reads them with the mode `read` of `pg_prewarm`, which fills the memory of the machine and leaves shared buffers to the graphs.
-It leaves out the relation with which they would exceed `effective_cache_size`, and each one after it.
-It stops after 10 minutes.
+`search_items_search` comes last, because a phrase reads only a few hundred of its pages.
+The pass reads no more than `effective_cache_size`: it reads the relation that no longer fits from its start as far as there is room, and none after it.
+It stops after 10 minutes, or where it has more than 24 GB to read, after the time that they take at 40 MB/s.
+It holds its lease as long as it runs: the lease belongs to its session and has no limit of time, and no other process begins a pass meanwhile.
+A pass in which a read fails is not recorded: the process tries again a minute later, three times at most for one start of the database.
 It cannot tell whether the machine restarted or PostgreSQL alone, so it also reads pages that are still in memory.
 
 The pass needs the extension `pg_prewarm`, as the prewarm below does.
 Where Dispatch's login may not create it, the pass logs that and reads nothing.
 At its end it logs `dispatch: read the pages of search_items into the memory of the database's machine`, with the bytes and the seconds.
+Its field `complete` is true when the pass read all four relations to their ends.
+Otherwise `left_out` names each relation that it did not, with the bytes left and the reason: `no room in memory` where `effective_cache_size` leaves them out, `out of time` where the limit does.
+A pass in which a read failed does not write this line.
+After the third failed pass the process logs `dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one`.
 
 ### Shared buffers and the prewarm
 

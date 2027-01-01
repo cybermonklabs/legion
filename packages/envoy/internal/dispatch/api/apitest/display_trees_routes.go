@@ -203,7 +203,7 @@ func (path StoredTextPath) NoReadFills(route string) bool {
 
 const (
 	noDocumentInAConversation = "an agent's conversation holds files and images alone " +
-		"(agent_artifacts.go's agentOwnsFilesOnly, refused by artifacts.go), " +
+		"(agent_artifacts.go's agentOwnsFilesOnly, refused by UploadKind), " +
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
@@ -219,7 +219,7 @@ const (
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
-		"(suggestions.go, suggestionFromResult)"
+		"(searchkit's suggestionFromResult)"
 	noTextOnTheIssuesDocuments = "the issue read builds its document rows with no include " +
 		"(v2_issues.go, artifactRowsV2 with artifactV2Include{}), and a markdown and its asks are include=text's"
 	noBlockAboveABroadcastCopy = "each recipient's message is the copy the broadcast sent, which replies to " +

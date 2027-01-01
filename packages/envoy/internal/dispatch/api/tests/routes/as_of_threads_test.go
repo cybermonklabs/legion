@@ -923,7 +923,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		}
 		return took
 	}
-	const added = 1000
+	const added = 2000
 	vacuum := func(tables string) {
 		t.Helper()
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`+tables); err != nil {

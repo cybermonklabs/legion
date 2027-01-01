@@ -460,13 +460,10 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		if looksUp := strings.Contains(plan, " on search_text_versions l"); looksUp != endsMissing {
 			t.Errorf("ends missing %t: the plan looks for a later version: %t:\n%s", endsMissing, looksUp, plan)
 		}
-		if looksUp := strings.Contains(plan, " on search_text_versions other"); looksUp == endsMissing {
-			t.Errorf("ends missing %t: the plan looks for a later version of the post's other kind: %t:\n%s", endsMissing, looksUp, plan)
-		}
-		if !strings.Contains(plan, "(id = v.id)") {
+		if endsMissing && !strings.Contains(plan, "(id = v.id)") {
 			t.Errorf("the test for a later version does not look its item up in the index:\n%s", plan)
 		}
-		if !strings.Contains(plan, "search_text_versions_item_start") && !strings.Contains(plan, "search_text_versions_pkey") {
+		if endsMissing && !strings.Contains(plan, "search_text_versions_item_start") && !strings.Contains(plan, "search_text_versions_pkey") {
 			t.Errorf("the test for a later version reads neither search_text_versions_item_start nor search_text_versions_pkey:\n%s", plan)
 		}
 	}

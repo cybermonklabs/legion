@@ -126,7 +126,7 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) seenFollowers(ctx context.Context, w http.ResponseWriter, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
-	visibility, err := s.AgentRosterVisibility(ctx, w, followingSessions(followers), false)
+	visibility, err := s.AgentRosterVisibility(ctx, w, followingSessions(followers), nil)
 	if err != nil {
 		return nil, err
 	}

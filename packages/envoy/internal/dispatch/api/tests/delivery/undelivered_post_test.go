@@ -248,7 +248,7 @@ func TestNoCommentTellsOfADirectPostToARole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("end the post: %v", err)
 	}
-	if err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+	if _, err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatalf("store the end of the post: %v", err)
 	}
 	if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {

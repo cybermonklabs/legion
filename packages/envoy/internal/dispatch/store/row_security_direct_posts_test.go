@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -36,6 +37,7 @@ func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 		('DIRPUB', 'direct public', 'alice', 'public', null), ('DIRPRIV', 'direct private', 'alice', 'private', 'alice')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person) values
 		($1, 'DIRPRIV', true, 'bob'), ($2, 'DIRPUB', true, 'bob'), ($3, null, null, 'bob')`, agentOfPrivate, agentOfPublic, agentUnplaced)
+	changeRow(t, database, messageBridgeOffForTest)
 	turnRowSecurityOnForTest(t, database)
 	beginKeyFills(t, database)
 	request, err := OpenRequestPoolForTest(t.Context(), database.Pool)
@@ -129,6 +131,19 @@ func TestAnOutsiderReadsNoBroadcastWhoseCommentWentToAPrivateProject(t *testing.
 	changeRow(t, database, WithoutInsertStepForTest("comments"))
 	open, _ := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate)
 	requireRecipientReads(t, request, outsider, "broadcasts", open, true)
+}
+
+// TestNoCopyIsStoredBeforeItsBroadcast: a broadcast takes the projects of its copies when they are stored, so a copy that
+// came first would leave it open.
+func TestNoCopyIsStoredBeforeItsBroadcast(t *testing.T) {
+	t.Parallel()
+	_, request := openDirectPostStore(t)
+	writer := Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
+	_, err := request.Exec(WithViewer(t.Context(), writer), `insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position)
+		values ($1::jsonb, 'For all.', $2, 'd1000000-0000-4000-8000-000000000001', 0)`, carolWrites, agentOfPrivate)
+	if !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Errorf("a copy whose broadcast is not stored gets %v, want the refusal of comments_broadcast_id_fkey", err)
+	}
 }
 
 type directWriter struct {

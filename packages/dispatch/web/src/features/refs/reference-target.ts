@@ -16,6 +16,7 @@ import {
   queryOptions,
 } from "@tanstack/react-query";
 import { useContext } from "react";
+import { ASK_LOOKUP_KEY } from "../../api/ask-refusals";
 import { ApiError, api, artifactVersionPath, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import {
@@ -124,7 +125,7 @@ const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
 export const askQuery = (id: string | undefined) =>
   queryOptions({
-    queryKey: ["ask", id],
+    queryKey: [ASK_LOOKUP_KEY, id],
     queryFn: () => api.getAsk(id ?? ""),
     ...singleRead("/api/v1/asks/{id}", { id }),
   });

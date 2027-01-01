@@ -13,6 +13,8 @@ import (
 
 const AcceptedAsUserTurnForTest = AcceptedAsUserTurn
 
+var AcceptedVersionNameForTest = acceptedVersionName
+
 type AgentConversationReadForTest = agentConversationRead
 
 type AgentInterruptInputForTest = agentInterruptInput
@@ -27,6 +29,8 @@ type AttemptClaimFieldsForTest struct {
 	Attempt   int
 	ClaimedAt time.Time
 }
+
+type BroadcastCreatedForTest = broadcastCreated
 
 type BroadcastReadForTest = BroadcastRead
 

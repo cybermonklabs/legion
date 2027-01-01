@@ -1503,7 +1503,7 @@ func waitForAClosedClientsCheck(t *testing.T, store *Store) {
 func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
 	databaseURL := os.Getenv(killedBuildChildEnv)
 	if databaseURL == "" {
-		t.Skip("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
+		t.Fatal("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
 	}
 	ctx := context.Background()
 	store, err := Open(ctx, databaseURL)

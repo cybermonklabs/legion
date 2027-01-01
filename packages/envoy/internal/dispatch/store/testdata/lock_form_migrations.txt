@@ -155,6 +155,8 @@
 20261230194435_merge_window_base_rewritten_at.up.sql
 20261230194436_merge_window_owed_moves_uncertain.up.sql
 20261230231800_merge_window_repairs_read_owed.up.sql
+20261230233510_merge_window_owed_moves_pushed_at.up.sql
+20261230233511_merge_window_current_lists_owed_moves.up.sql
 20261231001709_document_blocks_left_to_fill.up.sql
 20261231044551_controller_feeds.up.sql
 20261231050000_file_text_search_owed_closed.up.sql
@@ -167,6 +169,7 @@
 20270101082501_drop_event_notifications.up.sql
 20270101111500_comment_note.up.sql
 20270101114856_check_ins.up.sql
+20270101120001_document_search_words_missing.up.sql
 20270101125500_insert_pass.up.sql
 20270101140000_direct_post_columns_other.up.sql
 20270101140001_direct_post_columns_comments.up.sql

@@ -36,6 +36,8 @@ type heldPublisher struct {
 	again      []string
 	batches    []*heldBatch
 	afterBatch []int
+	clock      func() time.Time
+	read       map[<-chan error]time.Time
 }
 
 type heldAnswer struct {
@@ -169,6 +171,7 @@ func (p *heldPublisher) coverThrough(index, n int) {
 	defer p.mu.Unlock()
 	batch := p.batches[index]
 	for ; batch.covered < n; batch.covered++ {
+		p.acknowledge(batch.answers[batch.covered])
 		batch.answers[batch.covered] <- nil
 		p.answered++
 	}
@@ -244,9 +247,22 @@ func (p *heldPublisher) accept(from, to int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for index := from; index < to; index++ {
+		p.acknowledge(p.answers[index].answer)
 		p.give(index, nil)
 	}
 	p.answered += to - from
+}
+
+func (p *heldPublisher) acknowledge(answer <-chan error) {
+	if p.clock != nil {
+		p.read[answer] = p.clock()
+	}
+}
+
+func (w heldWindow) AcknowledgedAt(answer <-chan error) time.Time {
+	w.publisher.mu.Lock()
+	defer w.publisher.mu.Unlock()
+	return w.publisher.read[answer]
 }
 
 func (p *heldPublisher) taken(from, to int) bool {

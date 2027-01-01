@@ -156,7 +156,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.truncateAndCopy("refs", "to_id <> "+store.QuoteLiteral(w.ids.other))
 			})
 			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
-				w.write(`truncate comment_blocks`)
+				w.write(`truncate comment_block_refs`)
 			})
 		}},
 		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {

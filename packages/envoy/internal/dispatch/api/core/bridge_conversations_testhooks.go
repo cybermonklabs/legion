@@ -20,8 +20,6 @@ func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing 
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
 
-type BroadcastRecoveryForTest = BroadcastRecovery
-
 func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted }
 
 type CommentListCacheForTest = CommentListCache

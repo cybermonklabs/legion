@@ -124,10 +124,10 @@ func (p TextVersionParts) Whole() string {
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
 // version at any time, and none before its first version started. The row's ended_at is the
-// earliest start of its later versions of the same kind, so the relation reads this from the row, looks
-// for a later version of a post's other kind, which a change of the serving build leaves, and looks for
-// a later version of every kind only while EndsMissing. An issue version that no later one has replaced is never
-// narrowed, so with the ends its mark is not read. The cut is written into the
+// earliest start of its later versions, a post's of its other kind among them (migration
+// 20270101105524), so the relation reads this from the row, and looks for a later version only while
+// EndsMissing. An issue version that no later one has replaced is never narrowed, so with the ends
+// its mark is not read. The cut is written into the
 // text as a literal, cut to the microsecond in UTC, from the time value alone and never from text
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
@@ -135,11 +135,7 @@ func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
-	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", `v.ended_at > `+cut+`
-    and (v.kind not in ('comment', 'message')
-         or not exists (select from public.search_text_versions other
-                         where other.kind = case v.kind when 'comment' then 'message' else 'comment' end and other.id = v.id
-                           and other.event_seq > v.event_seq and other.started_at <= `+cut+`))`
+	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", `v.ended_at > `+cut
 	if v.EndsMissing {
 		replaced, holds = "", `not exists (select from public.search_text_versions l
                      where l.kind = any(`+TextVersionKinds("v.kind")+`) and l.id = v.id and l.event_seq > v.event_seq
