@@ -21,6 +21,7 @@ const (
 	deviceLoginStealNamed   = "the take-over lock beside " + deviceLoginFileNamed
 	deviceLoginLockRetry    = 100 * time.Millisecond
 	deviceLoginStealStale   = 5 * time.Second
+	deviceLoginLockStale    = 15 * time.Second
 	deviceLoginAttemptLimit = 30 * time.Second
 )
 
