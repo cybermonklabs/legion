@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,8 @@ type host struct {
 	args, env   []string
 	// said is what the last run wrote.
 	said string
+	// pattern names the packages, and is that of the root where it is empty.
+	pattern string
 }
 
 func newHost(t *testing.T, files map[string]string, args ...string) *host {
@@ -76,7 +79,7 @@ func (h *host) pass(span time.Duration) {
 func (h *host) run() (ran []string) {
 	h.t.Helper()
 	h.pass(3 * tick) // the plug-in doubts a file that changed just before it began
-	args := slices.Concat([]string{"run", "--store", h.store, "--root", h.root, "--", os.Args[0]}, h.args, []string{"."})
+	args := slices.Concat([]string{"run", "--store", h.store, "--root", h.root, "--", os.Args[0]}, h.args, []string{cmp.Or(h.pattern, ".")})
 	cmd := exec.Command(os.Getenv("INCREMENTAL_ENGINE"), args...)
 	cmd.Env = append(append(os.Environ(), "GOTESTS_PLUGIN=1"), h.env...)
 	var said strings.Builder
@@ -287,6 +290,66 @@ func TestOther(t *testing.T) { Other() }
 	h.expect("no edit, where the maker made nothing")
 	h.write("m.go", strings.Replace(strings.ReplaceAll(files["m.go"], `"made"`, `"made once more"`), "Other() {}", `Other() { println("other") }`, 1))
 	h.expect("an edit of what one test ran, where nobody knows what made the thing", "program m", "maker m", "m TestUses", "m TestOther")
+}
+
+func TestWhatTheMakerOfAnotherPackageRanCounts(t *testing.T) {
+	place := "/dev/shm/" + filepath.Base(t.TempDir()) + "-made"
+	t.Cleanup(func() { _ = os.Remove(place) })
+	files := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"lib/lib.go": `package lib
+
+import "os"
+
+// Made gives what the first process made and the others find.
+func Made(at string) string {
+	if text, err := os.ReadFile(at); err == nil {
+		return string(text)
+	}
+	return build(at)
+}
+
+func build(at string) string {
+	_ = os.WriteFile(at, []byte("made"), 0o644)
+	return "made"
+}
+`,
+		"first/first_test.go": `package first
+
+import (
+	"testing"
+
+	"example.com/m/lib"
+)
+
+func TestMakes(t *testing.T) { t.Log(lib.Made("` + place + `")) }
+func TestAlone(t *testing.T) {}
+`,
+		"uses/a/a_test.go": `package a
+
+import (
+	"testing"
+
+	"example.com/m/lib"
+)
+
+func TestUses(t *testing.T) { t.Log(lib.Made("` + place + `")) }
+`,
+		"plain/plain_test.go": `package plain
+
+import "testing"
+
+func TestPlain(t *testing.T) {}
+`,
+	}
+	h := newHost(t, files, "-maker=example.com/m/uses/...=example.com/m/first:TestMakes,example.com/m/lib.build")
+	h.pattern = "./..."
+	h.run()
+	h.expect("no edit")
+	_ = os.Remove(place)
+	h.write("lib/lib.go", strings.ReplaceAll(files["lib/lib.go"], `"made"`, `"made anew"`))
+	h.expect("an edit of what only the maker ran", "program m/first", "program m/uses/a", "maker m/first", "m/uses/a TestUses")
+	h.expect("no edit, once more")
 }
 
 // A person reads which changed code a kept test can reach without having run it, and from which commit its result is.

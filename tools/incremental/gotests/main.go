@@ -77,8 +77,8 @@ type plugin struct {
 	time           time.Duration
 	// byUse lets a start-up variable whose first value does nothing else count only for its users (groups.Rule).
 	byUse bool
-	// makers are the tests that run first and alone, by package, and what each has to have run for its record to be whole.
-	makers map[string]maker
+	// makers are the tests that run first and alone.
+	makers []maker
 	// targets are the targets of Bazel, by package (bazel.go).
 	targets map[string]target
 	// skip matches the tests that nobody runs, as the flag of go test does.
@@ -106,9 +106,37 @@ type plugin struct {
 	shown   sync.Mutex
 }
 
-// maker is a test that makes something which the others of its package copy, such as a database: what it ran counts for all of them. It has
-// done so only where the declaration ran too. Else the thing was there already, and nobody knows what made it.
-type maker struct{ test, ran string }
+// maker is a test of the package from that makes something which the tests of other packages, or the others of its own, copy, such as a
+// database: what it ran counts for all of them. It has done so only where the declaration ran too. Else the thing was there already, and
+// nobody knows what made it.
+type maker struct{ of, from, test, ran string }
+
+// serves says whether the tests of a package copy what this one makes.
+func (m maker) serves(path string) bool {
+	if all, ok := strings.CutSuffix(m.of, "/..."); ok {
+		return path == all || strings.HasPrefix(path, all+"/")
+	}
+	return path == m.of
+}
+
+// makerFor is the unit whose test makes what the tests of a package copy, and empty where they copy nothing.
+func (p *plugin) makerFor(path string) string {
+	for _, m := range p.makers {
+		if m.serves(path) {
+			return "maker " + p.options.analysis("").Name(m.from)
+		}
+	}
+	return ""
+}
+
+// makerIn is the test of a package that makes something.
+func (p *plugin) makerIn(path string) (maker, bool) {
+	i := slices.IndexFunc(p.makers, func(m maker) bool { return m.from == path })
+	if i < 0 {
+		return maker{}, false
+	}
+	return p.makers[i], true
+}
 
 // The kinds of units.
 const (
@@ -135,7 +163,7 @@ func main() {
 func run() error {
 	processors := runtime.GOMAXPROCS(0)
 	p := &plugin{
-		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), makers: map[string]maker{}, targets: map[string]target{},
+		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), targets: map[string]target{},
 		programs: map[string]func() (*program, error){}, binaries: map[string]func() (*binary, error){},
 		gaps: map[string]map[string]gap{}, ended: map[string]bool{},
 	}
@@ -147,13 +175,20 @@ func run() error {
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
 	flag.BoolVar(&p.byUse, "start-by-use", false, "let a start-up variable whose first value does nothing else count only for a process that uses it")
 	at := flag.Int("p", 0, "how many processes of tests run at the same time. Without it as many as together run no more tests at once than go test does, so that a server that the tests share has no more to bear")
-	flag.Func("maker", "<package>=<test>[,<declaration>]: a test that makes what the others of its package copy, such as a database, and what it runs only then", func(text string) error {
+	flag.Func("maker", "<packages>=[<package>:]<test>[,<declaration>]: a test that makes what those packages copy, such as a database, and what it runs only then. It is a test of the same package, where it names none. <packages> may end in /...", func(text string) error {
 		of, rest, ok := strings.Cut(text, "=")
 		if !ok {
 			return errors.New("it names no test")
 		}
+		from, rest, other := strings.Cut(rest, ":")
+		if !other {
+			from, rest = of, from
+		}
 		test, ran, _ := strings.Cut(rest, ",")
-		p.makers[of] = maker{test, ran}
+		if m, ok := p.makerIn(from); ok && (m.test != test || m.ran != ran) {
+			return fmt.Errorf("%s has the maker %s already", from, m.test)
+		}
+		p.makers = append(p.makers, maker{of, from, test, ran})
 		return nil
 	})
 	flag.Func("bazel", "<package>=<label>: the target of Bazel whose result the tests of a package stand for, so that they run again too where Bazel builds or starts it in another way", p.targetFlag)
@@ -332,6 +367,11 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, m := range p.makers {
+		if !slices.ContainsFunc(all, func(of listed) bool { return of.Path == m.from }) && slices.ContainsFunc(all, func(of listed) bool { return m.serves(of.Path) }) {
+			return nil, fmt.Errorf("%s is not among the packages of this run, and its test %s is to run first", m.from, m.test)
+		}
+	}
 	units, found := []unit{}, map[string]work{}
 	add := func(u unit, w work) {
 		u.Asker = w.of.Name
@@ -341,6 +381,13 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 		made := "program " + of.Name
 		code := []question{{"output", made, "code"}}
 		add(unit{Unit: made}, work{kind: aProgram, of: of})
+		makes, isMaker := p.makerIn(of.Path)
+		if isMaker {
+			if of.broken == "" && !slices.Contains(of.Tests, makes.test) {
+				return nil, fmt.Errorf("%s has no test %s, which is to run first", of.Path, makes.test)
+			}
+			add(unit{Unit: "maker " + of.Name, Needs: []string{made}, Sees: code}, work{kind: aMaker, of: of, tests: []string{makes.test}})
+		}
 		if of.broken != "" {
 			continue
 		}
@@ -348,13 +395,11 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 			add(unit{Unit: "start " + of.Name, Needs: []string{made}, Sees: code}, work{kind: aStart, of: of})
 		}
 		tests, needs := of.Tests, []string{made}
-		if m, ok := p.makers[of.Path]; ok {
-			if !slices.Contains(tests, m.test) {
-				return nil, fmt.Errorf("%s has no test %s, which is to run first", of.Path, m.test)
-			}
-			first := "maker " + of.Name
-			add(unit{Unit: first, Needs: needs, Sees: code}, work{kind: aMaker, of: of, tests: []string{m.test}})
-			tests, needs = slices.DeleteFunc(slices.Clone(tests), func(t string) bool { return t == m.test }), []string{made, first}
+		if isMaker {
+			tests = slices.DeleteFunc(slices.Clone(tests), func(t string) bool { return t == makes.test })
+		}
+		if first := p.makerFor(of.Path); first != "" {
+			needs = append(needs, first)
 		}
 		if p.skip != nil {
 			tests = slices.DeleteFunc(slices.Clone(tests), p.skip.MatchString)

@@ -196,8 +196,8 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 	r.Asked = []any{fact{own(kindLimits, ""), p.limits()}}
 	if w.kind == aGroup {
 		r.Asked = append(r.Asked, fact{own(kindMembers, name+" "+w.tests[0]), membersOf(w)})
-		if _, ok := p.makers[w.of.Path]; ok {
-			r.Asked = append(r.Asked, question{"output", "maker " + name, outRan})
+		if first := p.makerFor(w.of.Path); first != "" {
+			r.Asked = append(r.Asked, question{"output", first, outRan})
 		}
 	}
 	if b.doubt != "" {
@@ -282,8 +282,8 @@ func (p *plugin) whatRan(b *binary, w work, flagged string) (*groups.Record, err
 			return nil, fmt.Errorf("%s ran in it, which can start another program, and nobody hears what that one uses", id)
 		}
 	}
-	if must := p.makers[w.of.Path].ran; w.kind == aMaker && must != "" && record.Ran[must] == "" {
-		return nil, fmt.Errorf("it did not run %s, so what the others copy was there already, and nobody knows what made it", must)
+	if makes, _ := p.makerIn(w.of.Path); w.kind == aMaker && makes.ran != "" && record.Ran[makes.ran] == "" {
+		return nil, fmt.Errorf("it did not run %s, so what the others copy was there already, and nobody knows what made it", makes.ran)
 	}
 	return record, nil
 }
