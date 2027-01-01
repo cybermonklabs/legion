@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing.T) {
@@ -26,6 +27,7 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 			{ID: "away", Key: "away", Role: "scout", Attempt: "attempt-away"}},
 		Attempts: []dispatch.WorkflowAttempt{
 			{ID: "attempt-old", TaskKey: "plan-1/check", Definition: defined("check", "checker", stepplan.TypeTesting, "An earlier text.")},
+			{ID: "attempt-port-1", TaskKey: "port", Definition: defined("port", "porter", stepplan.TypeReview, "Look at it.")},
 			{ID: "attempt-port", TaskKey: "port", Current: true, Definition: defined("port", "porter", stepplan.TypeImplementation, "Port it.")},
 			{ID: "attempt-away", TaskKey: "away", Current: true, TeamIssue: "LEGION-77", Definition: defined("away", "scout", stepplan.TypeReview, "Look around.")}}}
 	apps := roleApps(planRoleOf(st))
@@ -65,6 +67,13 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 	}
 	if role, found, err := planRoleOf(st).of(ctx, custodyTestIssue, "checker"); err != nil || !found || role.Prompt != "Check the error messages." || role.Model != "a-model" {
 		t.Errorf("the role checker is %+v, found %t, %v; want the text and the model of the selected plan", role, found, err)
+	}
+
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: map[claim.Role]string{"checker": "pod-1"}}}
+	runner := w.newOutbox(nil, sup, nil, nil, false)
+	if pod, made, err := runner.missingStartPodRole(ctx, record.Issue{Key: custodyTestIssue}, claim.Agent(claim.RoleImplementer), "checker"); err != nil || made != "" {
+		t.Errorf("a start of checker in the implementer's place waits for %q, %q, %v; want no wait, because the pod has that place", pod, made, err)
 	}
 
 	snapshot.Open = false
