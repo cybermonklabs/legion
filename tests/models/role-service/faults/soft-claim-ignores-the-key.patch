@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -124,7 +124,7 @@
+@@ -163,7 +163,7 @@
    def claimAnswer(s: str, hard: bool, silent: bool, over: bool): str =
      val h = holding(silent, over)
      if (h.who == s and not(h.byKey) and not(now.lease.handedBack)) "held"
