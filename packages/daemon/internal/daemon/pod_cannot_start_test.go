@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -629,6 +630,46 @@ func TestAFailureFromBeforeAnAgentWasReadyAgainIsNotInTheNewCount(t *testing.T) 
 	r.want(2, true, "after a third new failure")
 }
 
+func TestTheControllerGetsOnlyThePodNoticeWhenTheRootArchitectCannotStartThere(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newFailedPodRig(t)
+	r.w.limits.LaunchFailures = 1
+	const issue = "LEGION-1"
+	noticeTree(t, r.pool, r.w.records, false)
+	st := outboxTreeStore(t, r.pool, issue)
+	st.PublishArchitectFailures(r.w.limits.LaunchFailures, r.w.queueArchitectFailure)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Limits.LaunchFailures = r.w.limits.LaunchFailures
+	sup.deps.Timeouts.Probe = time.Hour
+	onTheClaimsStore(sup, st, false)
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	c, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		t.Fatalf("read the root architect: found %t, err %v", found, err)
+	}
+	if _, err := sup.restore(ctx, []supervise.Claim{c}); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("the supervisor did not restore the architect")
+	}
+	rt.ScriptSpawn(fake.SpawnResult{Err: fmt.Errorf("%w: timed out waiting for the pod", runtime.ErrPodFailed)})
+	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("the failed pod start should leave the architect waiting: %v", err)
+	}
+	if got := m.Claim().Budgets.LaunchFailures; got != 0 {
+		t.Fatalf("the pod failure charged %d failed architect starts, want zero", got)
+	}
+	r.told(0, "before the pod's failure is recorded")
+	r.startFails(claim.RoleArchitect)
+	r.told(1, "at the pod limit")
+	if reason := r.notice(); !strings.Contains(reason, "The pod of LEGION-1 failed") {
+		t.Fatalf("the only controller notice says %q, want the failed pod notice", reason)
+	}
+}
+
 func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
@@ -782,6 +823,60 @@ func TestAnUpdateWhoseOldPodDoesNotGoIsToldOnceAndStopsNothing(t *testing.T) {
 	r.startFails(claim.RoleTester)
 	r.startFails(claim.RoleTester)
 	r.want(2, true, "after the third failed start, although the controller heard of the update")
+}
+
+func TestTheUpdateNoticeLeavesTheNextReplacementDue(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, leftByTheEarlierRelease(claim.RoleImplementer, true))
+	w := podUpdateWorkflow(rig.pool, rig.records, rig.clock, rig.log)
+	w.now = rig.clock.Now
+	const limit = 3
+	w.limits = supervise.Limits{LaunchFailures: limit}
+	rig.rt.FailReplacePod(errWaitedOut)
+	for attempt := 1; attempt <= limit; attempt++ {
+		rig.awaitReplacement(attempt, "while the old pod remains")
+		rig.clock.advance(time.Second)
+		f := runtime.PodFailure{
+			Issue: podUpdateIssue, PodUID: podUpdatePod, Pod: "agents/pod-update",
+			At: rig.clock.Now(), Update: true, Cause: "the old pod did not go",
+		}
+		if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.recordPodFailure(ctx, tx, f)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if attempt == limit {
+			want = 1
+		}
+		if got := controllerNoticesOf(t, rig.pool, podUpdateIssue); got != want {
+			t.Fatalf("after %d failed updates, got %d notices, want %d", attempt, got, want)
+		}
+	}
+	c := rig.claimOf(claim.RoleImplementer)
+	if err := w.podTriesStopped(rig.ctx, c); err != nil {
+		t.Fatalf("the planned update count held the issue's starts: %v", err)
+	}
+
+	rig.rt.FailReplacePod(nil)
+	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the next replacement after the controller was told of the failures", func() bool {
+		rig.tick()
+		return len(rig.replacements()) >= limit+1
+	})
+	calls := rig.replacements()
+	if len(calls) != limit+1 {
+		t.Fatalf("made %d replacement attempts, want exactly %d", len(calls), limit+1)
+	}
+	retried := calls[limit].Pod.Locator
+	if retried == nil || retried.Sandbox == nil || retried.Sandbox.PodUID != podUpdatePod {
+		t.Fatalf("the next replacement targeted %+v, want the same old pod %s", retried, podUpdatePod)
+	}
+	rig.awaitClaim(claim.RoleImplementer, "its round to end after the update retry", func(c supervise.Claim) bool {
+		return c.UpdateRound == ""
+	})
+	if got := controllerNoticesOf(t, rig.pool, podUpdateIssue); got != 1 {
+		t.Fatalf("after the successful retry the controller has %d notices, want one", got)
+	}
 }
 
 func TestAPodFailureOfNoIssueOrBeforeTheWorkflowIsToldToNobody(t *testing.T) {
