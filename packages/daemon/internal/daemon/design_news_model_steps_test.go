@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -298,8 +300,12 @@ func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 func (m *newsModel) result(a *newsModelAgent) {
 	m.t.Helper()
 	spent := m.claims.spentCount()
+	ran := a.machine.Claim().Pending
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
 	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true})
+	if ran != nil && ran.TaskLaunch != nil && ran.ID == a.turn {
+		m.reportTask(a, *ran.TaskLaunch)
+	}
 	a.took = append(a.took, a.turn)
 	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
 		a.ranAt[a.turn] = spent
@@ -309,6 +315,37 @@ func (m *newsModel) result(a *newsModelAgent) {
 		m.reviewed = true
 	}
 	a.turn = ""
+}
+
+// reportTask is the agent's report of the task its launch gave it, made in the turn that ran the launch's
+// delivery under the report identity the launch's text names, and the daemon's next read of the issue's
+// tasks, which holds that report's receipt. The claim keeps a launch's delivery until that read
+// (settleTaskDelivery), and every other task waits behind it.
+func (m *newsModel) reportTask(a *newsModelAgent, ran claim.TaskLaunch) {
+	m.t.Helper()
+	held, err := m.claims.Store.TaskClaimLaunches(m.r.ctx, a.token)
+	if err != nil {
+		m.fail("read the task launches of the %s: %v", a.name, err)
+	}
+	for _, launch := range held {
+		if launch.TaskLaunch != ran {
+			continue
+		}
+		receipt := report.Receipt{ID: fmt.Sprintf("model-report-%d", m.step), Issue: launch.Issue, Run: launch.Attempt, Launch: launch.Launch,
+			Session: launch.Session, Status: report.Accepted}
+		snapshot := dispatch.WorkflowSnapshot{Issue: launch.Issue, Project: "LEGION", Open: true, Status: "in_progress",
+			Attempts: []dispatch.WorkflowAttempt{{ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true, Report: &receipt}}}
+		if err := m.taskRuntime(newsModelBoard{confirmed: &atomic.Int32{}}).settleTaskDeliveries(m.r.ctx, snapshot); err != nil &&
+			!errors.Is(err, errModelWrite) {
+			m.fail("read the report of the %s's task %s: %v", a.name, launch.Task, err)
+		}
+		m.settle(a)
+		if p := a.machine.Claim().Pending; p != nil && p.TaskLaunch != nil && *p.TaskLaunch == ran {
+			m.fail("the %s holds the delivery of task launch %+v after the read of its task's report, want it dropped", a.name, ran)
+		}
+		return
+	}
+	m.fail("the %s ran task launch %+v, which the task path does not hold: %+v", a.name, ran, held)
 }
 
 func (m *newsModel) providerError(a *newsModelAgent) {
@@ -490,6 +527,7 @@ func (m *newsModel) readmit() {
 	before := readIssue(m.t, m.r.pool, pathRoot)
 	m.r.statusEvent(pathRoot, record.DoneStatus)
 	confirmOutboxNeverMerged(m.t, m.r.pool, pathRoot)
+	asked := m.readsOf(pathChild)
 	m.r.statusEvent(pathRoot, "todo")
 	if root := readIssue(m.t, m.r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
 		m.fail("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
@@ -498,9 +536,12 @@ func (m *newsModel) readmit() {
 	m.clear(m.child)
 	child := readIssue(m.t, m.r.pool, pathChild)
 	if child == nil || len(child.Running) == 0 {
-		m.fail("%s runs no step after the re-admission of its tree, want the step its promotion started again: %+v", pathChild, child)
+		m.fail("%s runs no step after the re-admission of its tree, want the step it held before: %+v", pathChild, child)
 	}
-	m.entered(child.Running[0].RunsAsAgent, newsModelUnknown)
+	if reads := m.readsOf(pathChild) - asked; reads != 1 {
+		m.fail("the re-admission of %s asked %d reads of %s's tasks, want the one from which its running step starts again", pathRoot, reads, pathChild)
+	}
+	m.relaunch(child.Running[0])
 	m.clear(m.root)
 	m.root.record("").base = m.latest
 	m.r.marks++
@@ -510,6 +551,119 @@ func (m *newsModel) readmit() {
 	m.opened()
 	m.markOpenings(m.rows()...)
 	m.startReviewer()
+}
+
+func (m *newsModel) relaunch(step record.RunningStep) {
+	m.t.Helper()
+	token := mustClaimToken(m.t, pathChild, step.Role)
+	held, err := m.claims.Store.TaskClaimLaunches(m.r.ctx, token)
+	if err != nil || len(held) != 1 {
+		m.fail("%s's %s holds the task launches %+v (%v), want the one its task workflow gave it", pathChild, step.Role, held, err)
+	}
+	launch := held[0]
+	attempt := dispatch.WorkflowAttempt{ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: launch.Task, Role: string(step.Role), Agent: string(step.RunsAsAgent)}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: pathChild, Project: "LEGION", Open: true, Status: "in_progress",
+		Attempts: []dispatch.WorkflowAttempt{attempt}}
+	board := newsModelBoard{confirmed: &atomic.Int32{}}
+	var worker *newsModelAgent
+	for _, a := range m.child.agents {
+		if a.role == step.Role && a.machine != nil {
+			worker = a
+		}
+	}
+	if worker == nil {
+		m.fail("%s's %s has no machine at the re-admission of its tree, want the one that ran its step", pathChild, step.Role)
+	}
+	m.settle(worker)
+	before := worker.machine.Claim()
+	if launch.ProcessGeneration == 0 && before.Locator != nil && before.ProcessEndedAt().IsZero() {
+		if err := errors.Join(m.claims.Store.BindTaskProcess(m.r.ctx, launch, before.Generation),
+			m.claims.Store.RecordTaskSession(m.r.ctx, launch, before.Session)); err != nil {
+			m.fail("bind %s's %s to its running process: %v", pathChild, step.Role, err)
+		}
+	}
+	board.placement = report.Placement{Workspace: "issue", PlaceKey: pathChild}
+	if before.WorkingRepository != nil {
+		board.placement.Repository = before.WorkingRepository.StringOrEmpty()
+	}
+	placement := board.placement
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: before.Session, Placement: &placement}}
+	records := m.agentRecords()
+	m.relaunches++
+	slot := dispatch.WorkflowTaskSlot{Key: launch.Task, TeamRun: launch.TeamRun, Attempt: launch.Attempt, LaunchReady: true,
+		ReadinessRevision: m.relaunches}
+	err = m.taskRuntime(board).launchSelectedTask(m.r.ctx, snapshot, slot)
+	if err != nil && !errors.Is(err, errModelWrite) {
+		m.fail("relaunch %s's %s from the read of its tasks: %v", pathChild, step.Role, err)
+	}
+	m.settle(worker)
+	after := worker.machine.Claim()
+	confirmed := board.confirmed.Load()
+	m.launchOwed = after.Pending == nil || after.Pending.TaskLaunch == nil || *after.Pending.TaskLaunch != launch.TaskLaunch
+	switch held := before.Pending; {
+	case err != nil:
+	case before.State == supervise.StateWorking || held != nil && held.TaskLaunch == nil && !held.Relaunch():
+		if confirmed != 0 {
+			m.fail("the relaunch of %s's %s, which was %s holding %+v, confirmed %d task launches, want none: the task it holds goes to its agent first",
+				pathChild, step.Role, before.State, held, confirmed)
+		}
+	case held == nil:
+		if confirmed != 1 || after.Pending == nil || after.Pending.TaskLaunch == nil || *after.Pending.TaskLaunch != launch.TaskLaunch {
+			m.fail("the relaunch of %s's %s, which was %s holding nothing, confirmed %d task launches (running process %t, session %q) and left it holding %+v, want launch %+v confirmed once and held for its agent",
+				pathChild, step.Role, before.State, confirmed, before.Locator != nil, before.Session, after.Pending, launch.TaskLaunch)
+		}
+	}
+	if wrote := m.agentRecords(); !slices.Equal(wrote, records) {
+		m.fail("the relaunch of %s's %s from the read of its tasks left the records of the agents %v, where it found %v: only the entry of a step writes them",
+			pathChild, step.Role, wrote, records)
+	}
+}
+
+func (m *newsModel) agentRecords() []string {
+	m.t.Helper()
+	var agents []string
+	m.r.inTx(func(tx pgx.Tx) error {
+		rows, err := tx.Query(m.r.ctx, `select agent from design_news_told where issue = $1 and audience = 'holder' and agent <> '' order by agent`, pathChild)
+		if err != nil {
+			return err
+		}
+		agents, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return agents
+}
+
+type newsModelBoard struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	confirmed *atomic.Int32
+	placement report.Placement
+}
+
+func (b newsModelBoard) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, _ report.Binding) (report.Confirmation, error) {
+	b.confirmed.Add(1)
+	placement := b.placement
+	return report.Confirmation{Placement: &placement}, nil
+}
+
+// taskRuntime is the daemon's task workflow over the model's records, claims and outbox, with board standing
+// for Dispatch.
+func (m *newsModel) taskRuntime(board newsModelBoard) *workflowRuntime {
+	return &workflowRuntime{pool: m.r.pool, bootStore: m.claims.Store, dispatch: board, dispatchProject: "LEGION",
+		projectID: "legion", outbox: m.r.runner, records: m.r.records, engine: m.r.engine, log: quietLogger(), now: time.Now}
+}
+
+func (m *newsModel) taskRead(key string) {
+	m.readsMu.Lock()
+	defer m.readsMu.Unlock()
+	m.reads[key]++
+}
+
+func (m *newsModel) readsOf(key string) int {
+	m.readsMu.Lock()
+	defer m.readsMu.Unlock()
+	return m.reads[key]
 }
 
 func (m *newsModel) rootTask() {

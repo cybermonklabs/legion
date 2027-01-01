@@ -403,7 +403,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 		if tx != nil {
 			_ = tx.Rollback(ctx)
 		}
-		if gave := w.queue.giveBack(w.turn); gave && w.step.most == 1 {
+		if gave := w.queue.giveBack(w.turn); gave && w.hasOneOwner() {
 			w.step.tries = time.Now()
 		}
 	}()
@@ -776,7 +776,7 @@ func (t *turnTx) Commit(ctx context.Context) error {
 	if !t.limit.stop() {
 		stored = false
 		_ = t.Tx.Rollback(context.WithoutCancel(ctx))
-		return errHoldEnded
+		return &CommitNotSentError{Err: errHoldEnded}
 	}
 	err := t.Tx.Commit(ctx)
 	stored = !CommitStoredNothing(err)

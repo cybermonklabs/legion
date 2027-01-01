@@ -187,6 +187,62 @@ func TestAnInstallBeforeACISupersessionCommitStoresNoMarkInThatAttempt(t *testin
 	}
 }
 
+type settlePartTraceKey struct{}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAnInstallRightAfterAPartOfASettlePublishesEachStateOnce(t *testing.T) {
+	const states = 6
+	for _, row := range []struct {
+		name            string
+		part, published int
+		owed            bool
+	}{
+		{"the first of three", 1, 2, true},
+		{"the last", 3, states, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			rig := newManyHeadsRig(t, 2, 3)
+			installed := pmdoctest.CalloutKindCreatableSince(t, 1)
+			endsPart, parts := false, 0
+			trace := &apitest.SweepQueryTrace{
+				Match: func(ctx context.Context, sql string) bool {
+					return ctx.Value(settlePartTraceKey{}) == true && (strings.Contains(sql, "insert into check_state_serials") || sql == "commit")
+				},
+				End: func(sql string, data pgx.TraceQueryEndData) {
+					if sql != "commit" {
+						endsPart = true
+						return
+					}
+					if !endsPart || data.Err != nil {
+						return
+					}
+					endsPart = false
+					if parts++; parts == row.part {
+						if err := pmdoc.Install(installed); err != nil {
+							t.Errorf("install right after part %d committed: %v", parts, err)
+						}
+					}
+				},
+			}
+			served, _ := testserver.NewSettlerServer(t, storetest.TracedStore(t, rig.Database, trace))
+			settler := rig.SettlerOf(t, (*api.ServerDepsForTest(served)), "the settler overtaken between its parts", *core.NewCheckStatesHooksForTest(core.CheckStatesHooksFieldsForTest{}))
+			(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) = 2
+			after := apitest.LastEventID(t, rig.Database)
+			ctx := context.WithValue(poolguard.WithTransactionTracking(t.Context()), settlePartTraceKey{}, true)
+			ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
+			if !ran || failed || owed != row.owed {
+				t.Errorf("the overtaken settle ran=%t failed=%t owed=%t, want owed=%t without a failure", ran, failed, owed, row.owed)
+			}
+			if events := apitest.CheckStateEventsAfter(t, rig.Database, after); len(events) != row.published {
+				t.Errorf("the overtaken settle published %v, want %d states", apitest.EventLines(events), row.published)
+			}
+			delivery.CheckStatesSettlerPassForTest(settler, ctx)
+			wantEachStateOnce(t, rig, after, states)
+		})
+	}
+}
+
 func checkStatesSupersessionSchemaRig(t *testing.T) (*testserver.CheckStatesRig, []string) {
 	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
