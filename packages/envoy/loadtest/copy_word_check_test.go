@@ -468,3 +468,400 @@ vacuum (full, verbose) public.search_items;`,
 	}
 	reach("after vacuum full")
 }
+
+func TestTryTheWordPairsFile(t *testing.T) {
+	t.Parallel()
+	db := openWordCheckFixture(t)
+	fillFixtureExec(t, db, `create function public.search_word_pairs(words tsvector) returns int4[]
+  language sql immutable strict parallel safe as $$
+  select coalesce(array_agg((((place & 4294967295) * 33
+                  # case when next < 16383::int8 << 32 then next & 4294967295 else 1515870810 end) & 2147483647)::int4), '{}')
+    from (select place, lead(place) over (order by place) as next
+            from (select (unnest(w.positions)::int8 << 32) | (hashtext(w.lexeme)::int8 & 4294967295) as place
+                    from unnest(words) w
+                   where w.lexeme in (
+                    '0', '00', '1', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '2', '20', '21', '22', '23', '24', '25', '26', '27',
+                    '28', '29', '3', '30', '31', '32', '33', '34', '35', '36', '38', '4', '40', '42', '45', '48', '5', '50', '53', '55', '6', '60',
+                    '64', '7', '72', '8', '80', '9', '90', 'abandon', 'abil', 'abl', 'abort', 'absenc', 'absent', 'absolut', 'abstract', 'accept',
+                    'access', 'accord', 'account', 'accumul', 'acknowledg', 'acquir', 'across', 'act', 'action', 'activ', 'actor', 'actual', 'adapt',
+                    'add', 'addit', 'address', 'admin', 'administr', 'admiss', 'admit', 'adopt', 'advanc', 'advertis', 'affect', 'afterward', 'age',
+                    'agent', 'aggreg', 'ago', 'agre', 'ahead', 'ai', 'ain', 'air', 'alert', 'algorithm', 'alia', 'alias', 'alic', 'align', 'alik',
+                    'alloc', 'allow', 'allowlist', 'almost', 'alon', 'along', 'alongsid', 'alreadi', 'also', 'alter', 'altern', 'although', 'alway',
+                    'amazon', 'ambigu', 'among', 'amount', 'analysi', 'anchor', 'annot', 'announc', 'anoth', 'answer', 'anthrop', 'anyon', 'anyth',
+                    'anyway', 'anywher', 'apach', 'apart', 'api', 'app', 'appear', 'append', 'appli', 'applic', 'approach', 'appropri', 'approv',
+                    'arbitrari', 'architect', 'architectur', 'archiv', 'arg', 'argument', 'arhiv', 'aris', 'arm', 'arn', 'around', 'array', 'arriv',
+                    'artifact', 'ascii', 'ask', 'assembl', 'assert', 'asset', 'assign', 'assigne', 'assist', 'associ', 'assum', 'asynchron', 'ate',
+                    'atom', 'attach', 'attempt', 'attribut', 'audienc', 'audit', 'auth', 'authent', 'author', 'authorit', 'auto', 'autom', 'automat',
+                    'avail', 'avoid', 'aw', 'await', 'awar', 'away', 'awsx', 'azur', 'back', 'backend', 'background', 'backlog', 'backward', 'bad',
+                    'balanc', 'bar', 'bare', 'base', 'baselin', 'bash', 'basic', 'batch', 'baz', 'bazel', 'bear', 'bearer', 'becam', 'becom',
+                    'bedrock', 'began', 'begin', 'behav', 'behavior', 'behaviour', 'behind', 'believ', 'belong', 'benchmark', 'besid', 'best', 'beta',
+                    'better', 'beyond', 'bgcolor', 'big', 'bin', 'binari', 'bind', 'bit', 'black', 'blank', 'blob', 'block', 'blue', 'board', 'bodi',
+                    'bold', 'book', 'bool', 'boolean', 'boot', 'bot', 'bottom', 'bound', 'boundari', 'box', 'boy', 'br', 'branch', 'break', 'bridg',
+                    'bring', 'broad', 'broken', 'broker', 'brought', 'browser', 'bucket', 'budget', 'buffer', 'bug', 'build', 'builder', 'built',
+                    'bump', 'bun', 'bundl', 'burst', 'bus', 'busi', 'byok', 'bypass', 'byte', 'ca', 'cach', 'calcul', 'call', 'callback', 'caller',
+                    'came', 'cancel', 'candid', 'cannot', 'canon', 'cap', 'capabl', 'capac', 'captur', 'card', 'care', 'carri', 'case', 'cat',
+                    'catalog', 'catch', 'categori', 'caus', 'cd', 'cell', 'centuri', 'certain', 'certif', 'cfnstacknam', 'chain', 'chanc', 'chang',
+                    'changelog', 'channel', 'charact', 'charg', 'chat', 'check', 'checkout', 'child', 'children', 'choic', 'choos', 'chose', 'chosen',
+                    'chunk', 'ci', 'cite', 'claim', 'clarifi', 'class', 'classif', 'classifi', 'claud', 'clean', 'cleanup', 'clear', 'cli', 'click',
+                    'client', 'clock', 'clone', 'close', 'closur', 'cloud', 'cluster', 'cm', 'cmd', 'co', 'code', 'codec', 'codex', 'cold', 'collect',
+                    'collector', 'color', 'colour', 'column', 'combin', 'come', 'comma', 'command', 'comment', 'commit', 'common', 'communic',
+                    'communiti', 'compact', 'compar', 'comparison', 'compat', 'compil', 'complet', 'complex', 'compon', 'compos', 'composit',
+                    'compress', 'comput', 'concept', 'concern', 'concret', 'concurr', 'condit', 'conduct', 'config', 'configur', 'confirm',
+                    'conflict', 'conform', 'confus', 'connect', 'consequ', 'consid', 'consider', 'consist', 'consol', 'const', 'constant',
+                    'constraint', 'construct', 'constructor', 'consum', 'consumpt', 'contact', 'contain', 'content', 'context', 'continu', 'contract',
+                    'contribut', 'contributor', 'control', 'conveni', 'convent', 'convers', 'convert', 'coordin', 'copi', 'copyright', 'core',
+                    'correct', 'correspond', 'cost', 'could', 'count', 'counter', 'coupl', 'cours', 'cover', 'coverag', 'cpu', 'crash', 'creat',
+                    'creation', 'credenti', 'cri', 'critic', 'cross', 'ctrl', 'ctx', 'curl', 'current', 'cursor', 'custom', 'cut', 'cycl', 'daemon',
+                    'damag', 'dark', 'dashboard', 'data', 'databas', 'date', 'day', 'db', 'de', 'dead', 'deadlin', 'deal', 'death', 'debug', 'decid',
+                    'decis', 'declar', 'decod', 'dedic', 'deep', 'default', 'defect', 'defer', 'defin', 'definit', 'delay', 'deleg', 'delet',
+                    'deliber', 'deliv', 'deliveri', 'delta', 'demand', 'demo', 'demonstr', 'deni', 'dep', 'depend', 'deploy', 'deprec', 'depth',
+                    'deriv', 'describ', 'descript', 'design', 'desir', 'destin', 'destroy', 'detach', 'detail', 'detect', 'determin', 'determinist',
+                    'dev', 'develop', 'devic', 'diagnost', 'dial', 'didn', 'die', 'diff', 'differ', 'digest', 'digit', 'dir', 'direct', 'directori',
+                    'disabl', 'discard', 'disconnect', 'discov', 'discoveri', 'discrimin', 'discuss', 'disk', 'dispatch', 'display', 'distanc',
+                    'distinct', 'distinguish', 'distribut', 'dns', 'doc', 'docker', 'dockerfil', 'document', 'doesn', 'dogener', 'domain', 'done',
+                    'door', 'dostream', 'dot', 'doubl', 'doubt', 'download', 'downstream', 'draft', 'drain', 'draw', 'drawn', 'dri', 'drift', 'drive',
+                    'driven', 'driver', 'drop', 'dsn', 'due', 'dump', 'duplic', 'durabl', 'durat', 'dynam', 'earli', 'earlier', 'earth', 'easi',
+                    'easier', 'easili', 'echo', 'edg', 'edit', 'editor', 'effect', 'effici', 'effort', 'egress', 'eight', 'eip', 'either', 'ek',
+                    'eksclustersecuritygroup', 'eksrol', 'element', 'elig', 'els', 'elsewher', 'email', 'emb', 'embed', 'emit', 'empti', 'enabl',
+                    'encod', 'encount', 'encrypt', 'end', 'endpoint', 'enforc', 'engin', 'enhanc', 'enough', 'enrich', 'enrol', 'ensur', 'enter',
+                    'entir', 'entri', 'entrypoint', 'enum', 'env', 'envelop', 'environ', 'envoy', 'eof', 'epoch', 'equal', 'equival', 'err', 'error',
+                    'escap', 'especi', 'establish', 'etc', 'evalu', 'even', 'event', 'eventu', 'ever', 'everi', 'everyth', 'evict', 'evid', 'exact',
+                    'exampl', 'exceed', 'except', 'exchang', 'exclud', 'exclus', 'exec', 'execut', 'exercis', 'exhaust', 'exist', 'exit', 'expand',
+                    'expans', 'expect', 'experi', 'experiment', 'expir', 'expiri', 'explain', 'explicit', 'export', 'expos', 'express', 'extend',
+                    'extens', 'extern', 'extra', 'extract', 'eye', 'face', 'fact', 'fail', 'failur', 'fair', 'fake', 'fall', 'fallback', 'fals',
+                    'famili', 'far', 'fast', 'faster', 'fault', 'featur', 'feed', 'feedback', 'feel', 'feet', 'fell', 'felt', 'fenc', 'fetch',
+                    'fewer', 'fg', 'field', 'figur', 'file', 'filenam', 'filesystem', 'fill', 'filter', 'final', 'find', 'fine', 'finish', 'fire',
+                    'first', 'fit', 'five', 'fix', 'fixtur', 'flag', 'flat', 'fleet', 'flight', 'float', 'floor', 'flow', 'flush', 'fmt', 'focus',
+                    'fold', 'folder', 'follow', 'foo', 'forbidden', 'forc', 'forget', 'fork', 'form', 'format', 'former', 'forward', 'found', 'four',
+                    'fragment', 'frame', 'framework', 'free', 'fresh', 'friend', 'front', 'frontend', 'frozen', 'fs', 'full', 'fulli', 'func',
+                    'function', 'futur', 'gain', 'gap', 'gate', 'gateway', 'gave', 'gcp', 'general', 'generat', 'generatetext', 'generic', 'get',
+                    'gh', 'git', 'github', 'give', 'given', 'gke', 'glagolit', 'glass', 'global', 'go', 'goal', 'god', 'godoc', 'goe', 'golang',
+                    'golden', 'gone', 'good', 'googl', 'goroutin', 'got', 'govern', 'grace', 'grafana', 'grammar', 'grant', 'graph', 'great',
+                    'greater', 'green', 'grep', 'ground', 'group', 'grow', 'grpc', 'guarante', 'guard', 'guid', 'guidanc', 'guidelin', 'gvisor',
+                    'half', 'hand', 'handl', 'handler', 'handoff', 'handshak', 'hang', 'happen', 'happi', 'har', 'hard', 'hash', 'hazu', 'head',
+                    'header', 'health', 'hear', 'heard', 'heart', 'heartbeat', 'heaven', 'heavi', 'held', 'hello', 'help', 'helper', 'hex', 'hidden',
+                    'hide', 'high', 'higher', 'highest', 'highlight', 'hint', 'histor', 'histori', 'hit', 'hold', 'holder', 'home', 'hook', 'hope',
+                    'host', 'hostnam', 'hour', 'hous', 'howev', 'hr', 'href', 'html', 'http', 'https', 'hub', 'huck', 'human', 'iam', 'id', 'idea',
+                    'idempot', 'ident', 'identifi', 'idl', 'ig', 'ignor', 'ii', 'imag', 'immedi', 'immut', 'impact', 'implement', 'impli', 'implicit',
+                    'import', 'improv', 'inact', 'inbox', 'includ', 'incompat', 'incomplet', 'incorrect', 'increas', 'increment', 'indent',
+                    'independ', 'index', 'indic', 'individu', 'infer', 'info', 'inform', 'infra', 'infrastructur', 'ingress', 'inherit', 'init',
+                    'initi', 'inject', 'inlin', 'input', 'insensit', 'insert', 'insid', 'inspect', 'instal', 'instanc', 'instancerol', 'instant',
+                    'instead', 'instruct', 'instrument', 'int', 'intak', 'integ', 'integr', 'intend', 'intent', 'interact', 'interest', 'interfac',
+                    'intermedi', 'intern', 'internetgateway', 'interpret', 'interrupt', 'interv', 'introduc', 'introduct', 'invalid', 'invent',
+                    'inventori', 'invoc', 'invok', 'involv', 'io', 'ip', 'isn', 'isol', 'issu', 'issuer', 'item', 'iter', 'iv', 'ivan', 'iz', 'java',
+                    'jetstream', 'jj', 'job', 'joe', 'join', 'journal', 'jq', 'json', 'judg', 'jwt', 'keep', 'kept', 'kernel', 'key', 'keyword',
+                    'kill', 'kind', 'kms', 'knew', 'know', 'knowledg', 'known', 'kubectl', 'kubernet', 'label', 'lack', 'land', 'lane', 'languag',
+                    'laps', 'larg', 'larger', 'largest', 'last', 'late', 'latenc', 'later', 'latest', 'latin', 'launch', 'launcher', 'lay', 'layer',
+                    'layout', 'lead', 'leader', 'leak', 'learn', 'leas', 'least', 'leav', 'left', 'legaci', 'legal', 'legion', 'len', 'length',
+                    'less', 'let', 'letter', 'level', 'librari', 'licens', 'lie', 'life', 'lifecycl', 'lifetim', 'light', 'like', 'limit', 'line',
+                    'link', 'lint', 'linux', 'list', 'listen', 'liter', 'littl', 'live', 'll', 'load', 'loader', 'local', 'localhost', 'locat',
+                    'lock', 'log', 'logger', 'logic', 'login', 'long', 'longer', 'look', 'lookup', 'loop', 'loopback', 'lose', 'loss', 'lost', 'love',
+                    'low', 'lower', 'lowercas', 'ls', 'machin', 'maco', 'made', 'mail', 'main', 'maintain', 'mainten', 'major', 'make', 'malform',
+                    'man', 'manag', 'mani', 'manifest', 'manner', 'manual', 'manuscript', 'map', 'march', 'mark', 'markdown', 'marker', 'marshal',
+                    'master', 'match', 'materi', 'matter', 'max', 'maximum', 'may', 'mayb', 'mb', 'mcp', 'mean', 'meant', 'meanwhil', 'measur',
+                    'mechan', 'media', 'medium', 'meet', 'member', 'memori', 'men', 'mention', 'mere', 'merg', 'messag', 'met', 'metadata', 'method',
+                    'metric', 'mib', 'microvm', 'mid', 'middl', 'middlewar', 'might', 'migrat', 'millisecond', 'min', 'mind', 'minim', 'minimum',
+                    'minor', 'mint', 'minut', 'mirror', 'mise', 'mismatch', 'miss', 'mit', 'mix', 'mock', 'mod', 'mode', 'model', 'modif', 'modifi',
+                    'modul', 'moment', 'monitor', 'morn', 'most', 'mount', 'move', 'ms', 'msg', 'much', 'multi', 'multipl', 'must', 'mutat', 'name',
+                    'namespac', 'narrow', 'nat', 'natgateway', 'nation', 'nativ', 'natur', 'near', 'necessari', 'need', 'negat', 'neither', 'nest',
+                    'net', 'network', 'never', 'new', 'newer', 'newest', 'newli', 'newlin', 'next', 'night', 'nil', 'nine', 'nobodi', 'node', 'non',
+                    'none', 'nonempti', 'normal', 'note', 'noth', 'notic', 'notif', 'null', 'number', 'numer', 'oauth', 'object', 'observ', 'obtain',
+                    'occur', 'off', 'offer', 'offici', 'offset', 'often', 'oh', 'oidc', 'ok', 'old', 'older', 'oldest', 'omit', 'omp', 'one', 'onto',
+                    'op', 'opaqu', 'open', 'openai', 'openapi', 'openspec', 'opentelemetri', 'oper', 'opt', 'optim', 'option', 'orchestr', 'order',
+                    'ordinari', 'org', 'organ', 'origin', 'os', 'otel', 'other', 'otherwis', 'outag', 'outbound', 'outbox', 'outcom', 'outer',
+                    'output', 'outsid', 'overflow', 'overlap', 'overlay', 'overrid', 'overview', 'overwrit', 'owe', 'own', 'owner', 'ownership',
+                    'pack', 'packag', 'page', 'pagin', 'pair', 'pane', 'panic', 'paper', 'paragraph', 'parallel', 'param', 'paramet', 'parent',
+                    'pariti', 'park', 'pars', 'parser', 'part', 'parti', 'partial', 'particip', 'particular', 'partit', 'pass', 'password', 'past',
+                    'patch', 'path', 'pattern', 'paus', 'payload', 'peer', 'pend', 'peopl', 'per', 'perfect', 'perform', 'perhap', 'period', 'perman',
+                    'permiss', 'permit', 'persist', 'person', 'pg', 'phase', 'photograph', 'physic', 'pi', 'pick', 'pid', 'piec', 'pin', 'pipe',
+                    'pipelin', 'pkga', 'place', 'placehold', 'placement', 'plain', 'plan', 'plane', 'platform', 'play', 'pleas', 'plugin', 'plus',
+                    'pod', 'point', 'pointer', 'polici', 'poll', 'pool', 'poor', 'popul', 'port', 'posit', 'possibl', 'post', 'postgr', 'postgresql',
+                    'potenti', 'power', 'pr', 'practic', 'pre', 'preced', 'precis', 'prefer', 'prefix', 'preflight', 'prepar', 'prerequisit',
+                    'presenc', 'present', 'preserv', 'press', 'pretti', 'prevent', 'preview', 'previous', 'primari', 'princip', 'print', 'prior',
+                    'prioriti', 'privaci', 'privat', 'privileg', 'probabl', 'probe', 'problem', 'proceed', 'process', 'processor', 'produc',
+                    'product', 'profil', 'program', 'programmat', 'progress', 'project', 'prometheus', 'promis', 'promot', 'prompt', 'proof',
+                    'propag', 'proper', 'properti', 'propos', 'protect', 'proto', 'protobuf', 'protocol', 'prova', 'prove', 'proven', 'provid',
+                    'providermetadata', 'provideropt', 'providerwir', 'provis', 'proxi', 'prs', 'ps', 'public', 'publish', 'pull', 'pulumi', 'pure',
+                    'purpos', 'push', 'put', 'python', 'qualiti', 'queri', 'question', 'queu', 'queue', 'quick', 'quiet', 'quit', 'quot', 'race',
+                    'rais', 'ran', 'random', 'randomsuffix', 'rang', 'rank', 'rate', 'rather', 'raw', 'ray', 're', 'reach', 'reachabl', 'read',
+                    'readabl', 'reader', 'readi', 'readm', 'real', 'realli', 'reason', 'rebuild', 'receipt', 'receiv', 'recent', 'recipi', 'recogn',
+                    'recommend', 'reconcil', 'reconnect', 'record', 'recov', 'recoveri', 'recreat', 'recurs', 'red', 'redact', 'redi', 'redirect',
+                    'reduc', 'ref', 'refactor', 'refer', 'referenc', 'reflect', 'refresh', 'refus', 'regard', 'regardless', 'regener', 'region',
+                    'regist', 'registr', 'registri', 'regress', 'regular', 'reject', 'relat', 'relaunch', 'relay', 'releas', 'relev', 'reli',
+                    'reload', 'remain', 'rememb', 'remot', 'remov', 'renam', 'render', 'renew', 'reopen', 'repair', 'repeat', 'replac', 'replay',
+                    'repli', 'replic', 'replica', 'repo', 'report', 'repositori', 'repres', 'represent', 'reproduc', 'request', 'requir', 'resa',
+                    'resb', 'resc', 'reserv', 'reset', 'resolut', 'resolv', 'resourc', 'respect', 'respond', 'respons', 'rest', 'restart', 'restor',
+                    'restrict', 'result', 'resum', 'retain', 'retent', 'retir', 'retri', 'retriev', 'retryabl', 'return', 'reus', 'reusabl', 'revers',
+                    'revert', 'review', 'revis', 'revok', 'rewrit', 'rfc', 'rig', 'right', 'rise', 'risk', 'rm', 'ro', 'role', 'rolepolicyattach',
+                    'roll', 'rollback', 'rollout', 'room', 'root', 'rotat', 'round', 'rout', 'router', 'routet', 'routetableassoci', 'row', 'rpc',
+                    'rule', 'run', 'runner', 'runtim', 'safe', 'safeti', 'sagemak', 'said', 'sampl', 'sandbox', 'sanit', 'sat', 'satisfi', 'save',
+                    'saw', 'say', 'scalar', 'scale', 'scan', 'scenario', 'schedul', 'schema', 'scheme', 'school', 'scope', 'scratch', 'scribe',
+                    'script', 'sdk', 'search', 'second', 'secondari', 'secret', 'section', 'secur', 'securitygroup', 'securitygrouprul', 'see',
+                    'seed', 'seem', 'seen', 'segment', 'select', 'selector', 'self', 'semant', 'send', 'sender', 'sens', 'sensit', 'sent', 'sentenc',
+                    'sentinel', 'separ', 'sequenc', 'seri', 'serial', 'serv', 'server', 'servic', 'serviceaccount', 'servicerol', 'session', 'set',
+                    'settl', 'settlement', 'setup', 'seven', 'sever', 'sg', 'sh', 'sha', 'shall', 'shape', 'share', 'shell', 'shim', 'ship', 'short',
+                    'shorter', 'show', 'shown', 'shut', 'shutdown', 'side', 'sign', 'signal', 'signatur', 'signific', 'silenc', 'silent', 'similar',
+                    'simpl', 'simpli', 'simplifi', 'sinc', 'singl', 'sit', 'site', 'situat', 'six', 'size', 'skill', 'skip', 'slack', 'sleep',
+                    'slice', 'slot', 'slow', 'small', 'smaller', 'smithi', 'smoke', 'snapshot', 'socket', 'soft', 'softwar', 'solut', 'someon',
+                    'someth', 'sometim', 'son', 'soon', 'sort', 'sound', 'sourc', 'space', 'span', 'speak', 'spec', 'special', 'specif', 'specifi',
+                    'speed', 'spell', 'spend', 'spirit', 'split', 'spread', 'sql', 'sse', 'st', 'stabil', 'stabl', 'stack', 'stage', 'stale', 'stall',
+                    'stamp', 'stand', 'standalon', 'standard', 'star', 'start', 'startup', 'stat', 'state', 'statement', 'static', 'status', 'stay',
+                    'stderr', 'stdin', 'stdout', 'step', 'still', 'stood', 'stop', 'storag', 'store', 'straight', 'strategi', 'stream', 'streamtext',
+                    'strict', 'string', 'strip', 'strong', 'struct', 'structur', 'stub', 'style', 'sub', 'subag', 'subject', 'submit', 'subnet',
+                    'subscrib', 'subscript', 'subsequ', 'subset', 'substitut', 'substrat', 'succeed', 'success', 'suffici', 'suffix', 'suggest',
+                    'suit', 'sum', 'summari', 'sun', 'supersed', 'suppli', 'support', 'suppos', 'suppress', 'sure', 'surfac', 'surviv', 'suspend',
+                    'sv', 'swap', 'swarm', 'sweep', 'switch', 'symbol', 'sync', 'synchron', 'syntax', 'synthet', 'system', 'tab', 'tabl', 'tag',
+                    'tail', 'take', 'taken', 'talk', 'tar', 'target', 'task', 'tcp', 'team', 'teardown', 'telemetri', 'tell', 'templat', 'temporari',
+                    'ten', 'tenant', 'term', 'termin', 'test', 'testcontain', 'tester', 'text', 'thank', 'therefor', 'thing', 'think', 'third',
+                    'though', 'thought', 'thread', 'three', 'threshold', 'throw', 'thus', 'tick', 'tie', 'tier', 'till', 'time', 'timeout', 'timer',
+                    'timestamp', 'tip', 'titl', 'tls', 'tmpdir', 'tmux', 'today', 'todo', 'togeth', 'token', 'told', 'tom', 'took', 'tool',
+                    'toolchain', 'top', 'topic', 'topolog', 'total', 'touch', 'toward', 'town', 'trace', 'track', 'trade', 'traffic', 'trail',
+                    'transact', 'transcript', 'transfer', 'transform', 'transit', 'translat', 'transport', 'treat', 'tree', 'tri', 'trigger', 'trim',
+                    'trip', 'troubl', 'true', 'truncat', 'trust', 'truth', 'ts', 'tti', 'tupl', 'turn', 'twice', 'two', 'typa', 'typb', 'type',
+                    'typescript', 'typic', 'ubuntu', 'ui', 'uid', 'unabl', 'unari', 'unavail', 'unbound', 'unchang', 'undefin', 'under', 'underlin',
+                    'understand', 'unexpect', 'unicod', 'unifi', 'union', 'uniqu', 'unit', 'univers', 'unix', 'unknown', 'unless', 'unlik', 'unmarsh',
+                    'unread', 'unrel', 'unsaf', 'unset', 'unsupport', 'unus', 'updat', 'upgrad', 'upload', 'upon', 'upper', 'upstream', 'uri', 'url',
+                    'urn', 'us', 'usabl', 'usag', 'use', 'user', 'usernam', 'usual', 'utc', 'utf', 'util', 'valid', 'valu', 'var', 'vari', 'variabl',
+                    'variad', 'variant', 'various', 've', 'vector', 'vendor', 'verbos', 'vercel', 'verdict', 'verif', 'verifi', 'version', 'vet',
+                    'via', 'video', 'view', 'violat', 'virtual', 'visibl', 'visit', 'vm', 'voic', 'volum', 'vpc', 'vs', 'vulner', 'wait', 'wake',
+                    'walk', 'wall', 'want', 'warm', 'warn', 'watch', 'water', 'way', 'web', 'webhook', 'websocket', 'week', 'weight', 'welcom',
+                    'well', 'went', 'west', 'whatev', 'whenev', 'wherev', 'whether', 'whichev', 'white', 'whitespac', 'whoever', 'whole', 'whose',
+                    'wide', 'width', 'win', 'window', 'wire', 'wish', 'wit', 'within', 'without', 'won', 'wonder', 'word', 'work', 'worker',
+                    'workflow', 'workload', 'workspac', 'world', 'would', 'wrap', 'wrapper', 'write', 'writer', 'written', 'wrong', 'wrote', 'yaml',
+                    'year', 'yes', 'yet', 'yield', 'za', 'zagreb', 'zero', 'zone')) words_at) pairs_at
+   where next >> 32 = (place >> 32) + 1
+$$;`, pgx.QueryExecModeSimpleProtocol)
+	fillFixtureExec(t, db, `insert into public.index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+		values (20270101200501, 'public', 'search_items', 'search_items_word_pairs', false, now())`)
+	made := `-- Builds search_items_word_pairs on a copy before its multiply, which drops the index and builds it again after the fill.
+-- The statement is that of 20270101200501_i.up.sql
+-- (sha256 fe6b1fc2dd8436b2a3ca42048c915b76129dd4325254445c7cdcde009df4ec4d)
+-- at 8fe43d3524af4db3d052f0abb5e2920ae9d7556c; no migration sets the statistics: 0 is what INFRA-7302 announced.
+-- "if not exists" keeps an index or a function of the same name and another definition in silence, so both are compared first.
+select to_regproc('public.search_word_pairs') is not null as known \gset
+\if :known
+create temp table word_pairs_asked (like public.search_items);
+create index word_pairs_asked_index on pg_temp.word_pairs_asked using gin (project_key, kind, public.search_word_pairs(search))
+  with (fastupdate = off) where (kind || '') is not null;
+do $check$
+declare
+    here text := (select prosrc from pg_proc where oid = to_regproc('public.search_word_pairs'));
+    asked text := $asked$
+  select coalesce(array_agg((((place & 4294967295) * 33
+                  # case when next < 16383::int8 << 32 then next & 4294967295 else 1515870810 end) & 2147483647)::int4), '{}')
+    from (select place, lead(place) over (order by place) as next
+            from (select (unnest(w.positions)::int8 << 32) | (hashtext(w.lexeme)::int8 & 4294967295) as place
+                    from unnest(words) w
+                   where w.lexeme in (
+                    '0', '00', '1', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '2', '20', '21', '22', '23', '24', '25', '26', '27',
+                    '28', '29', '3', '30', '31', '32', '33', '34', '35', '36', '38', '4', '40', '42', '45', '48', '5', '50', '53', '55', '6', '60',
+                    '64', '7', '72', '8', '80', '9', '90', 'abandon', 'abil', 'abl', 'abort', 'absenc', 'absent', 'absolut', 'abstract', 'accept',
+                    'access', 'accord', 'account', 'accumul', 'acknowledg', 'acquir', 'across', 'act', 'action', 'activ', 'actor', 'actual', 'adapt',
+                    'add', 'addit', 'address', 'admin', 'administr', 'admiss', 'admit', 'adopt', 'advanc', 'advertis', 'affect', 'afterward', 'age',
+                    'agent', 'aggreg', 'ago', 'agre', 'ahead', 'ai', 'ain', 'air', 'alert', 'algorithm', 'alia', 'alias', 'alic', 'align', 'alik',
+                    'alloc', 'allow', 'allowlist', 'almost', 'alon', 'along', 'alongsid', 'alreadi', 'also', 'alter', 'altern', 'although', 'alway',
+                    'amazon', 'ambigu', 'among', 'amount', 'analysi', 'anchor', 'annot', 'announc', 'anoth', 'answer', 'anthrop', 'anyon', 'anyth',
+                    'anyway', 'anywher', 'apach', 'apart', 'api', 'app', 'appear', 'append', 'appli', 'applic', 'approach', 'appropri', 'approv',
+                    'arbitrari', 'architect', 'architectur', 'archiv', 'arg', 'argument', 'arhiv', 'aris', 'arm', 'arn', 'around', 'array', 'arriv',
+                    'artifact', 'ascii', 'ask', 'assembl', 'assert', 'asset', 'assign', 'assigne', 'assist', 'associ', 'assum', 'asynchron', 'ate',
+                    'atom', 'attach', 'attempt', 'attribut', 'audienc', 'audit', 'auth', 'authent', 'author', 'authorit', 'auto', 'autom', 'automat',
+                    'avail', 'avoid', 'aw', 'await', 'awar', 'away', 'awsx', 'azur', 'back', 'backend', 'background', 'backlog', 'backward', 'bad',
+                    'balanc', 'bar', 'bare', 'base', 'baselin', 'bash', 'basic', 'batch', 'baz', 'bazel', 'bear', 'bearer', 'becam', 'becom',
+                    'bedrock', 'began', 'begin', 'behav', 'behavior', 'behaviour', 'behind', 'believ', 'belong', 'benchmark', 'besid', 'best', 'beta',
+                    'better', 'beyond', 'bgcolor', 'big', 'bin', 'binari', 'bind', 'bit', 'black', 'blank', 'blob', 'block', 'blue', 'board', 'bodi',
+                    'bold', 'book', 'bool', 'boolean', 'boot', 'bot', 'bottom', 'bound', 'boundari', 'box', 'boy', 'br', 'branch', 'break', 'bridg',
+                    'bring', 'broad', 'broken', 'broker', 'brought', 'browser', 'bucket', 'budget', 'buffer', 'bug', 'build', 'builder', 'built',
+                    'bump', 'bun', 'bundl', 'burst', 'bus', 'busi', 'byok', 'bypass', 'byte', 'ca', 'cach', 'calcul', 'call', 'callback', 'caller',
+                    'came', 'cancel', 'candid', 'cannot', 'canon', 'cap', 'capabl', 'capac', 'captur', 'card', 'care', 'carri', 'case', 'cat',
+                    'catalog', 'catch', 'categori', 'caus', 'cd', 'cell', 'centuri', 'certain', 'certif', 'cfnstacknam', 'chain', 'chanc', 'chang',
+                    'changelog', 'channel', 'charact', 'charg', 'chat', 'check', 'checkout', 'child', 'children', 'choic', 'choos', 'chose', 'chosen',
+                    'chunk', 'ci', 'cite', 'claim', 'clarifi', 'class', 'classif', 'classifi', 'claud', 'clean', 'cleanup', 'clear', 'cli', 'click',
+                    'client', 'clock', 'clone', 'close', 'closur', 'cloud', 'cluster', 'cm', 'cmd', 'co', 'code', 'codec', 'codex', 'cold', 'collect',
+                    'collector', 'color', 'colour', 'column', 'combin', 'come', 'comma', 'command', 'comment', 'commit', 'common', 'communic',
+                    'communiti', 'compact', 'compar', 'comparison', 'compat', 'compil', 'complet', 'complex', 'compon', 'compos', 'composit',
+                    'compress', 'comput', 'concept', 'concern', 'concret', 'concurr', 'condit', 'conduct', 'config', 'configur', 'confirm',
+                    'conflict', 'conform', 'confus', 'connect', 'consequ', 'consid', 'consider', 'consist', 'consol', 'const', 'constant',
+                    'constraint', 'construct', 'constructor', 'consum', 'consumpt', 'contact', 'contain', 'content', 'context', 'continu', 'contract',
+                    'contribut', 'contributor', 'control', 'conveni', 'convent', 'convers', 'convert', 'coordin', 'copi', 'copyright', 'core',
+                    'correct', 'correspond', 'cost', 'could', 'count', 'counter', 'coupl', 'cours', 'cover', 'coverag', 'cpu', 'crash', 'creat',
+                    'creation', 'credenti', 'cri', 'critic', 'cross', 'ctrl', 'ctx', 'curl', 'current', 'cursor', 'custom', 'cut', 'cycl', 'daemon',
+                    'damag', 'dark', 'dashboard', 'data', 'databas', 'date', 'day', 'db', 'de', 'dead', 'deadlin', 'deal', 'death', 'debug', 'decid',
+                    'decis', 'declar', 'decod', 'dedic', 'deep', 'default', 'defect', 'defer', 'defin', 'definit', 'delay', 'deleg', 'delet',
+                    'deliber', 'deliv', 'deliveri', 'delta', 'demand', 'demo', 'demonstr', 'deni', 'dep', 'depend', 'deploy', 'deprec', 'depth',
+                    'deriv', 'describ', 'descript', 'design', 'desir', 'destin', 'destroy', 'detach', 'detail', 'detect', 'determin', 'determinist',
+                    'dev', 'develop', 'devic', 'diagnost', 'dial', 'didn', 'die', 'diff', 'differ', 'digest', 'digit', 'dir', 'direct', 'directori',
+                    'disabl', 'discard', 'disconnect', 'discov', 'discoveri', 'discrimin', 'discuss', 'disk', 'dispatch', 'display', 'distanc',
+                    'distinct', 'distinguish', 'distribut', 'dns', 'doc', 'docker', 'dockerfil', 'document', 'doesn', 'dogener', 'domain', 'done',
+                    'door', 'dostream', 'dot', 'doubl', 'doubt', 'download', 'downstream', 'draft', 'drain', 'draw', 'drawn', 'dri', 'drift', 'drive',
+                    'driven', 'driver', 'drop', 'dsn', 'due', 'dump', 'duplic', 'durabl', 'durat', 'dynam', 'earli', 'earlier', 'earth', 'easi',
+                    'easier', 'easili', 'echo', 'edg', 'edit', 'editor', 'effect', 'effici', 'effort', 'egress', 'eight', 'eip', 'either', 'ek',
+                    'eksclustersecuritygroup', 'eksrol', 'element', 'elig', 'els', 'elsewher', 'email', 'emb', 'embed', 'emit', 'empti', 'enabl',
+                    'encod', 'encount', 'encrypt', 'end', 'endpoint', 'enforc', 'engin', 'enhanc', 'enough', 'enrich', 'enrol', 'ensur', 'enter',
+                    'entir', 'entri', 'entrypoint', 'enum', 'env', 'envelop', 'environ', 'envoy', 'eof', 'epoch', 'equal', 'equival', 'err', 'error',
+                    'escap', 'especi', 'establish', 'etc', 'evalu', 'even', 'event', 'eventu', 'ever', 'everi', 'everyth', 'evict', 'evid', 'exact',
+                    'exampl', 'exceed', 'except', 'exchang', 'exclud', 'exclus', 'exec', 'execut', 'exercis', 'exhaust', 'exist', 'exit', 'expand',
+                    'expans', 'expect', 'experi', 'experiment', 'expir', 'expiri', 'explain', 'explicit', 'export', 'expos', 'express', 'extend',
+                    'extens', 'extern', 'extra', 'extract', 'eye', 'face', 'fact', 'fail', 'failur', 'fair', 'fake', 'fall', 'fallback', 'fals',
+                    'famili', 'far', 'fast', 'faster', 'fault', 'featur', 'feed', 'feedback', 'feel', 'feet', 'fell', 'felt', 'fenc', 'fetch',
+                    'fewer', 'fg', 'field', 'figur', 'file', 'filenam', 'filesystem', 'fill', 'filter', 'final', 'find', 'fine', 'finish', 'fire',
+                    'first', 'fit', 'five', 'fix', 'fixtur', 'flag', 'flat', 'fleet', 'flight', 'float', 'floor', 'flow', 'flush', 'fmt', 'focus',
+                    'fold', 'folder', 'follow', 'foo', 'forbidden', 'forc', 'forget', 'fork', 'form', 'format', 'former', 'forward', 'found', 'four',
+                    'fragment', 'frame', 'framework', 'free', 'fresh', 'friend', 'front', 'frontend', 'frozen', 'fs', 'full', 'fulli', 'func',
+                    'function', 'futur', 'gain', 'gap', 'gate', 'gateway', 'gave', 'gcp', 'general', 'generat', 'generatetext', 'generic', 'get',
+                    'gh', 'git', 'github', 'give', 'given', 'gke', 'glagolit', 'glass', 'global', 'go', 'goal', 'god', 'godoc', 'goe', 'golang',
+                    'golden', 'gone', 'good', 'googl', 'goroutin', 'got', 'govern', 'grace', 'grafana', 'grammar', 'grant', 'graph', 'great',
+                    'greater', 'green', 'grep', 'ground', 'group', 'grow', 'grpc', 'guarante', 'guard', 'guid', 'guidanc', 'guidelin', 'gvisor',
+                    'half', 'hand', 'handl', 'handler', 'handoff', 'handshak', 'hang', 'happen', 'happi', 'har', 'hard', 'hash', 'hazu', 'head',
+                    'header', 'health', 'hear', 'heard', 'heart', 'heartbeat', 'heaven', 'heavi', 'held', 'hello', 'help', 'helper', 'hex', 'hidden',
+                    'hide', 'high', 'higher', 'highest', 'highlight', 'hint', 'histor', 'histori', 'hit', 'hold', 'holder', 'home', 'hook', 'hope',
+                    'host', 'hostnam', 'hour', 'hous', 'howev', 'hr', 'href', 'html', 'http', 'https', 'hub', 'huck', 'human', 'iam', 'id', 'idea',
+                    'idempot', 'ident', 'identifi', 'idl', 'ig', 'ignor', 'ii', 'imag', 'immedi', 'immut', 'impact', 'implement', 'impli', 'implicit',
+                    'import', 'improv', 'inact', 'inbox', 'includ', 'incompat', 'incomplet', 'incorrect', 'increas', 'increment', 'indent',
+                    'independ', 'index', 'indic', 'individu', 'infer', 'info', 'inform', 'infra', 'infrastructur', 'ingress', 'inherit', 'init',
+                    'initi', 'inject', 'inlin', 'input', 'insensit', 'insert', 'insid', 'inspect', 'instal', 'instanc', 'instancerol', 'instant',
+                    'instead', 'instruct', 'instrument', 'int', 'intak', 'integ', 'integr', 'intend', 'intent', 'interact', 'interest', 'interfac',
+                    'intermedi', 'intern', 'internetgateway', 'interpret', 'interrupt', 'interv', 'introduc', 'introduct', 'invalid', 'invent',
+                    'inventori', 'invoc', 'invok', 'involv', 'io', 'ip', 'isn', 'isol', 'issu', 'issuer', 'item', 'iter', 'iv', 'ivan', 'iz', 'java',
+                    'jetstream', 'jj', 'job', 'joe', 'join', 'journal', 'jq', 'json', 'judg', 'jwt', 'keep', 'kept', 'kernel', 'key', 'keyword',
+                    'kill', 'kind', 'kms', 'knew', 'know', 'knowledg', 'known', 'kubectl', 'kubernet', 'label', 'lack', 'land', 'lane', 'languag',
+                    'laps', 'larg', 'larger', 'largest', 'last', 'late', 'latenc', 'later', 'latest', 'latin', 'launch', 'launcher', 'lay', 'layer',
+                    'layout', 'lead', 'leader', 'leak', 'learn', 'leas', 'least', 'leav', 'left', 'legaci', 'legal', 'legion', 'len', 'length',
+                    'less', 'let', 'letter', 'level', 'librari', 'licens', 'lie', 'life', 'lifecycl', 'lifetim', 'light', 'like', 'limit', 'line',
+                    'link', 'lint', 'linux', 'list', 'listen', 'liter', 'littl', 'live', 'll', 'load', 'loader', 'local', 'localhost', 'locat',
+                    'lock', 'log', 'logger', 'logic', 'login', 'long', 'longer', 'look', 'lookup', 'loop', 'loopback', 'lose', 'loss', 'lost', 'love',
+                    'low', 'lower', 'lowercas', 'ls', 'machin', 'maco', 'made', 'mail', 'main', 'maintain', 'mainten', 'major', 'make', 'malform',
+                    'man', 'manag', 'mani', 'manifest', 'manner', 'manual', 'manuscript', 'map', 'march', 'mark', 'markdown', 'marker', 'marshal',
+                    'master', 'match', 'materi', 'matter', 'max', 'maximum', 'may', 'mayb', 'mb', 'mcp', 'mean', 'meant', 'meanwhil', 'measur',
+                    'mechan', 'media', 'medium', 'meet', 'member', 'memori', 'men', 'mention', 'mere', 'merg', 'messag', 'met', 'metadata', 'method',
+                    'metric', 'mib', 'microvm', 'mid', 'middl', 'middlewar', 'might', 'migrat', 'millisecond', 'min', 'mind', 'minim', 'minimum',
+                    'minor', 'mint', 'minut', 'mirror', 'mise', 'mismatch', 'miss', 'mit', 'mix', 'mock', 'mod', 'mode', 'model', 'modif', 'modifi',
+                    'modul', 'moment', 'monitor', 'morn', 'most', 'mount', 'move', 'ms', 'msg', 'much', 'multi', 'multipl', 'must', 'mutat', 'name',
+                    'namespac', 'narrow', 'nat', 'natgateway', 'nation', 'nativ', 'natur', 'near', 'necessari', 'need', 'negat', 'neither', 'nest',
+                    'net', 'network', 'never', 'new', 'newer', 'newest', 'newli', 'newlin', 'next', 'night', 'nil', 'nine', 'nobodi', 'node', 'non',
+                    'none', 'nonempti', 'normal', 'note', 'noth', 'notic', 'notif', 'null', 'number', 'numer', 'oauth', 'object', 'observ', 'obtain',
+                    'occur', 'off', 'offer', 'offici', 'offset', 'often', 'oh', 'oidc', 'ok', 'old', 'older', 'oldest', 'omit', 'omp', 'one', 'onto',
+                    'op', 'opaqu', 'open', 'openai', 'openapi', 'openspec', 'opentelemetri', 'oper', 'opt', 'optim', 'option', 'orchestr', 'order',
+                    'ordinari', 'org', 'organ', 'origin', 'os', 'otel', 'other', 'otherwis', 'outag', 'outbound', 'outbox', 'outcom', 'outer',
+                    'output', 'outsid', 'overflow', 'overlap', 'overlay', 'overrid', 'overview', 'overwrit', 'owe', 'own', 'owner', 'ownership',
+                    'pack', 'packag', 'page', 'pagin', 'pair', 'pane', 'panic', 'paper', 'paragraph', 'parallel', 'param', 'paramet', 'parent',
+                    'pariti', 'park', 'pars', 'parser', 'part', 'parti', 'partial', 'particip', 'particular', 'partit', 'pass', 'password', 'past',
+                    'patch', 'path', 'pattern', 'paus', 'payload', 'peer', 'pend', 'peopl', 'per', 'perfect', 'perform', 'perhap', 'period', 'perman',
+                    'permiss', 'permit', 'persist', 'person', 'pg', 'phase', 'photograph', 'physic', 'pi', 'pick', 'pid', 'piec', 'pin', 'pipe',
+                    'pipelin', 'pkga', 'place', 'placehold', 'placement', 'plain', 'plan', 'plane', 'platform', 'play', 'pleas', 'plugin', 'plus',
+                    'pod', 'point', 'pointer', 'polici', 'poll', 'pool', 'poor', 'popul', 'port', 'posit', 'possibl', 'post', 'postgr', 'postgresql',
+                    'potenti', 'power', 'pr', 'practic', 'pre', 'preced', 'precis', 'prefer', 'prefix', 'preflight', 'prepar', 'prerequisit',
+                    'presenc', 'present', 'preserv', 'press', 'pretti', 'prevent', 'preview', 'previous', 'primari', 'princip', 'print', 'prior',
+                    'prioriti', 'privaci', 'privat', 'privileg', 'probabl', 'probe', 'problem', 'proceed', 'process', 'processor', 'produc',
+                    'product', 'profil', 'program', 'programmat', 'progress', 'project', 'prometheus', 'promis', 'promot', 'prompt', 'proof',
+                    'propag', 'proper', 'properti', 'propos', 'protect', 'proto', 'protobuf', 'protocol', 'prova', 'prove', 'proven', 'provid',
+                    'providermetadata', 'provideropt', 'providerwir', 'provis', 'proxi', 'prs', 'ps', 'public', 'publish', 'pull', 'pulumi', 'pure',
+                    'purpos', 'push', 'put', 'python', 'qualiti', 'queri', 'question', 'queu', 'queue', 'quick', 'quiet', 'quit', 'quot', 'race',
+                    'rais', 'ran', 'random', 'randomsuffix', 'rang', 'rank', 'rate', 'rather', 'raw', 'ray', 're', 'reach', 'reachabl', 'read',
+                    'readabl', 'reader', 'readi', 'readm', 'real', 'realli', 'reason', 'rebuild', 'receipt', 'receiv', 'recent', 'recipi', 'recogn',
+                    'recommend', 'reconcil', 'reconnect', 'record', 'recov', 'recoveri', 'recreat', 'recurs', 'red', 'redact', 'redi', 'redirect',
+                    'reduc', 'ref', 'refactor', 'refer', 'referenc', 'reflect', 'refresh', 'refus', 'regard', 'regardless', 'regener', 'region',
+                    'regist', 'registr', 'registri', 'regress', 'regular', 'reject', 'relat', 'relaunch', 'relay', 'releas', 'relev', 'reli',
+                    'reload', 'remain', 'rememb', 'remot', 'remov', 'renam', 'render', 'renew', 'reopen', 'repair', 'repeat', 'replac', 'replay',
+                    'repli', 'replic', 'replica', 'repo', 'report', 'repositori', 'repres', 'represent', 'reproduc', 'request', 'requir', 'resa',
+                    'resb', 'resc', 'reserv', 'reset', 'resolut', 'resolv', 'resourc', 'respect', 'respond', 'respons', 'rest', 'restart', 'restor',
+                    'restrict', 'result', 'resum', 'retain', 'retent', 'retir', 'retri', 'retriev', 'retryabl', 'return', 'reus', 'reusabl', 'revers',
+                    'revert', 'review', 'revis', 'revok', 'rewrit', 'rfc', 'rig', 'right', 'rise', 'risk', 'rm', 'ro', 'role', 'rolepolicyattach',
+                    'roll', 'rollback', 'rollout', 'room', 'root', 'rotat', 'round', 'rout', 'router', 'routet', 'routetableassoci', 'row', 'rpc',
+                    'rule', 'run', 'runner', 'runtim', 'safe', 'safeti', 'sagemak', 'said', 'sampl', 'sandbox', 'sanit', 'sat', 'satisfi', 'save',
+                    'saw', 'say', 'scalar', 'scale', 'scan', 'scenario', 'schedul', 'schema', 'scheme', 'school', 'scope', 'scratch', 'scribe',
+                    'script', 'sdk', 'search', 'second', 'secondari', 'secret', 'section', 'secur', 'securitygroup', 'securitygrouprul', 'see',
+                    'seed', 'seem', 'seen', 'segment', 'select', 'selector', 'self', 'semant', 'send', 'sender', 'sens', 'sensit', 'sent', 'sentenc',
+                    'sentinel', 'separ', 'sequenc', 'seri', 'serial', 'serv', 'server', 'servic', 'serviceaccount', 'servicerol', 'session', 'set',
+                    'settl', 'settlement', 'setup', 'seven', 'sever', 'sg', 'sh', 'sha', 'shall', 'shape', 'share', 'shell', 'shim', 'ship', 'short',
+                    'shorter', 'show', 'shown', 'shut', 'shutdown', 'side', 'sign', 'signal', 'signatur', 'signific', 'silenc', 'silent', 'similar',
+                    'simpl', 'simpli', 'simplifi', 'sinc', 'singl', 'sit', 'site', 'situat', 'six', 'size', 'skill', 'skip', 'slack', 'sleep',
+                    'slice', 'slot', 'slow', 'small', 'smaller', 'smithi', 'smoke', 'snapshot', 'socket', 'soft', 'softwar', 'solut', 'someon',
+                    'someth', 'sometim', 'son', 'soon', 'sort', 'sound', 'sourc', 'space', 'span', 'speak', 'spec', 'special', 'specif', 'specifi',
+                    'speed', 'spell', 'spend', 'spirit', 'split', 'spread', 'sql', 'sse', 'st', 'stabil', 'stabl', 'stack', 'stage', 'stale', 'stall',
+                    'stamp', 'stand', 'standalon', 'standard', 'star', 'start', 'startup', 'stat', 'state', 'statement', 'static', 'status', 'stay',
+                    'stderr', 'stdin', 'stdout', 'step', 'still', 'stood', 'stop', 'storag', 'store', 'straight', 'strategi', 'stream', 'streamtext',
+                    'strict', 'string', 'strip', 'strong', 'struct', 'structur', 'stub', 'style', 'sub', 'subag', 'subject', 'submit', 'subnet',
+                    'subscrib', 'subscript', 'subsequ', 'subset', 'substitut', 'substrat', 'succeed', 'success', 'suffici', 'suffix', 'suggest',
+                    'suit', 'sum', 'summari', 'sun', 'supersed', 'suppli', 'support', 'suppos', 'suppress', 'sure', 'surfac', 'surviv', 'suspend',
+                    'sv', 'swap', 'swarm', 'sweep', 'switch', 'symbol', 'sync', 'synchron', 'syntax', 'synthet', 'system', 'tab', 'tabl', 'tag',
+                    'tail', 'take', 'taken', 'talk', 'tar', 'target', 'task', 'tcp', 'team', 'teardown', 'telemetri', 'tell', 'templat', 'temporari',
+                    'ten', 'tenant', 'term', 'termin', 'test', 'testcontain', 'tester', 'text', 'thank', 'therefor', 'thing', 'think', 'third',
+                    'though', 'thought', 'thread', 'three', 'threshold', 'throw', 'thus', 'tick', 'tie', 'tier', 'till', 'time', 'timeout', 'timer',
+                    'timestamp', 'tip', 'titl', 'tls', 'tmpdir', 'tmux', 'today', 'todo', 'togeth', 'token', 'told', 'tom', 'took', 'tool',
+                    'toolchain', 'top', 'topic', 'topolog', 'total', 'touch', 'toward', 'town', 'trace', 'track', 'trade', 'traffic', 'trail',
+                    'transact', 'transcript', 'transfer', 'transform', 'transit', 'translat', 'transport', 'treat', 'tree', 'tri', 'trigger', 'trim',
+                    'trip', 'troubl', 'true', 'truncat', 'trust', 'truth', 'ts', 'tti', 'tupl', 'turn', 'twice', 'two', 'typa', 'typb', 'type',
+                    'typescript', 'typic', 'ubuntu', 'ui', 'uid', 'unabl', 'unari', 'unavail', 'unbound', 'unchang', 'undefin', 'under', 'underlin',
+                    'understand', 'unexpect', 'unicod', 'unifi', 'union', 'uniqu', 'unit', 'univers', 'unix', 'unknown', 'unless', 'unlik', 'unmarsh',
+                    'unread', 'unrel', 'unsaf', 'unset', 'unsupport', 'unus', 'updat', 'upgrad', 'upload', 'upon', 'upper', 'upstream', 'uri', 'url',
+                    'urn', 'us', 'usabl', 'usag', 'use', 'user', 'usernam', 'usual', 'utc', 'utf', 'util', 'valid', 'valu', 'var', 'vari', 'variabl',
+                    'variad', 'variant', 'various', 've', 'vector', 'vendor', 'verbos', 'vercel', 'verdict', 'verif', 'verifi', 'version', 'vet',
+                    'via', 'video', 'view', 'violat', 'virtual', 'visibl', 'visit', 'vm', 'voic', 'volum', 'vpc', 'vs', 'vulner', 'wait', 'wake',
+                    'walk', 'wall', 'want', 'warm', 'warn', 'watch', 'water', 'way', 'web', 'webhook', 'websocket', 'week', 'weight', 'welcom',
+                    'well', 'went', 'west', 'whatev', 'whenev', 'wherev', 'whether', 'whichev', 'white', 'whitespac', 'whoever', 'whole', 'whose',
+                    'wide', 'width', 'win', 'window', 'wire', 'wish', 'wit', 'within', 'without', 'won', 'wonder', 'word', 'work', 'worker',
+                    'workflow', 'workload', 'workspac', 'world', 'would', 'wrap', 'wrapper', 'write', 'writer', 'written', 'wrong', 'wrote', 'yaml',
+                    'year', 'yes', 'yet', 'yield', 'za', 'zagreb', 'zero', 'zone')) words_at) pairs_at
+   where next >> 32 = (place >> 32) + 1
+$asked$;
+begin
+    if here is distinct from asked then
+        raise exception using message = 'the function public.search_word_pairs stands here with another text than in 20270101200500_f.up.sql, so the index is not built',
+            detail = 'here: ' || here || E'\nasked for: ' || asked;
+    end if;
+    here := regexp_replace(pg_get_indexdef(to_regclass('public.search_items_word_pairs')), '^.*? USING ', 'USING ');
+    asked := regexp_replace(pg_get_indexdef('pg_temp.word_pairs_asked_index'::regclass), '^.*? USING ', 'USING ');
+    if here <> asked then
+        raise exception using message = 'the index search_items_word_pairs stands here with another definition than in 20270101200501_i.up.sql',
+            detail = 'here: ' || here || E'\nasked for: ' || asked;
+    end if;
+end $check$;
+drop table pg_temp.word_pairs_asked;
+\endif
+select to_regproc('public.search_word_pairs') is not null and to_regclass('public.search_items_word_pairs') is null
+    and exists (select from public.index_build_declarations where schema = 'public' and index_name = 'search_items_word_pairs') as owed \gset
+\if :owed
+set synchronize_seqscans = off;
+set maintenance_work_mem = '8GB';
+set max_parallel_maintenance_workers = 7;
+create index concurrently if not exists search_items_word_pairs
+  on public.search_items using gin (project_key, kind, public.search_word_pairs(search))
+  with (fastupdate = off) where (kind || '') is not null;
+alter index public.search_items_word_pairs alter column 3 set statistics 0;
+\else
+\echo no search_items_word_pairs is owed on this copy, so none is built
+\endif
+`
+	at := db.Pool.Config().ConnConfig
+	env := append(os.Environ(), "PGHOST="+at.Host, fmt.Sprintf("PGPORT=%d", at.Port), "PGUSER="+at.User, "PGPASSWORD="+at.Password, "PGDATABASE="+at.Database)
+	run := func(state, want string, fails bool) {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "pairs.sql")
+		if err := os.WriteFile(file, []byte(made), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", "-f", file)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		var stands string
+		if err := db.Pool.QueryRow(t.Context(), `select coalesce((select pg_get_indexdef(x.indexrelid) || ' valid ' || x.indisvalid || ' statistics ' || coalesce((select string_agg(attnum || ':' || attstattarget, ' ') from pg_attribute where attrelid = x.indexrelid and attstattarget is not null), 'none') from pg_index x where x.indexrelid = to_regclass('public.search_items_word_pairs')), 'none')`).Scan(&stands); err != nil {
+			t.Fatal(err)
+		}
+		said := string(out)
+		if len(said) > 1500 {
+			said = said[:700] + " ... " + said[len(said)-700:]
+		}
+		t.Logf("TRY %s: %v; the index: %s\n%s", state, err, stands, said)
+		if (err != nil) != fails || !strings.Contains(string(out), want) {
+			t.Errorf("TRY %s: ended with %v, want failure %v and %q", state, err, fails, want)
+		}
+	}
+	run("none stands", "ALTER INDEX", false)
+	run("the same stands", "no search_items_word_pairs is owed on this copy", false)
+	fillFixtureExec(t, db, `drop index public.search_items_word_pairs`)
+	fillFixtureExec(t, db, `create index search_items_word_pairs on public.search_items using gin (project_key, kind, public.search_word_pairs(search)) with (fastupdate = off)`)
+	run("the old form stands", "the index search_items_word_pairs stands here with another definition", true)
+	fillFixtureExec(t, db, `drop index public.search_items_word_pairs`)
+	fillFixtureExec(t, db, `create or replace function public.search_word_pairs(words tsvector) returns int4[] language sql immutable strict parallel safe as $$ select array[1] $$`)
+	run("another function stands", "the function public.search_word_pairs stands here with another text", true)
+}
