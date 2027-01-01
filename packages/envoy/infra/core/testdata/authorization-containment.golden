@@ -173,8 +173,8 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_known_sessions"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_known_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_legion_agents"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_legion_agents"}
+      {"accounts": ["CLIENTS", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_legion_agents"}
+      {"accounts": ["CLIENTS", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_legion_agents"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_legion_agents.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_legion_agents.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_legion_agents.>"}
@@ -1021,6 +1021,8 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}}
       {"service": {"account": "PRESENCE", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
       {"service": {"account": "PRESENCE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.INFO.KV_legion_agents"}}
+      {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_legion_agents"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}

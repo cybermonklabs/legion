@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -467,7 +467,7 @@
+ 	}
+ 	var impossible error
+ 	for _, drop := range verdict.Dropped {
+-		if drop.Reason == route.DropUnreadable {
++		if drop.Reason == route.DropUnreadable || drop.Reason == route.DropWithheld {
+ 			impossible = drop.Err
+ 			s := c.session(drop.Session)
+ 			c.takeLive(s, work, c.noCopy(s, m))
