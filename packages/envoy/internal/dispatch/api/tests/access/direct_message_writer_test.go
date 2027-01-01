@@ -254,13 +254,21 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), listed, asking, limited}
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
+		nobodys, answers := uuid.NewString(), map[string]*httptest.ResponseRecorder{}
+		get := func(reader messageCaller, path string) *httptest.ResponseRecorder {
+			asked := reader.who + " " + path
+			if answers[asked] == nil {
+				answers[asked] = serve(reader.request(t, http.MethodGet, path, nil))
+			}
+			return answers[asked]
+		}
 		for _, conversation := range conversations {
 			for _, reader := range readers {
 				expected := want(conversation, reader)
 				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
 					for _, version := range []string{"v1", "v2"} {
 						path := "/api/" + version + "/messages/"
-						response, missing := serve(reader.request(t, http.MethodGet, path+id, nil)), serve(reader.request(t, http.MethodGet, path+uuid.NewString(), nil))
+						response, missing := get(reader, path+id), get(reader, path+nobodys)
 						got := whole
 						switch held := strings.Contains(response.Body.String(), conversation.word); {
 						case response.Code == http.StatusOK && !held:
