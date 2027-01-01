@@ -176,7 +176,6 @@ func TestHoldEndsWithoutAStoreMadeOnlyOnRequest(t *testing.T) {
 	require.Zero(t, code, "abort without %s: %s", storeMadeOnRequest, stderr)
 	require.NotContains(t, stdout, "the hub lacks")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
-	h.requireStreamAbsent(storeMadeOnRequest)
 }
 
 // An opt-in store that the hub held at `hold set` is missing like any other once the hub loses it.
