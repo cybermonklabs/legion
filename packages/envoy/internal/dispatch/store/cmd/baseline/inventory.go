@@ -141,7 +141,7 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	for _, version := range check.NoFile {
 		line("version %d has no file in this set; the next run leaves its row as it is", version)
 	}
-	if len(check.Refusals) > 0 {
+	if len(check.Refusals) > 0 || len(check.Missing) > 0 {
 		line("the next run refuses this table, so it applies and records nothing")
 	} else {
 		writeNextRun(line, set, versions, baselines)
