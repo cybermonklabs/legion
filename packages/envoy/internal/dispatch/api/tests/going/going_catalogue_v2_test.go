@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
@@ -29,7 +31,7 @@ func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
 	contract := testserver.NewTourContract(t)
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		catalogue, err := api.BuildGoingCatalogueForTest(routes, version)
+		catalogue, err := going.BuildGoingCatalogueForTest(routes, version)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +92,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	screenshot := "dispatch://" + apitest.CarryIssue + "/artifact/" + apitest.UploadImage(t, rig.Handler, apitest.CarryIssue, "carry.png", "pixels").Artifact.Slug
 	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
+	catalogue, err := going.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +137,7 @@ var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	served := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	catalogue, err := api.BuildGoingCatalogueForTest(served, core.ApiV2ForTest)
+	catalogue, err := going.BuildGoingCatalogueForTest(served, core.ApiV2ForTest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,14 +154,14 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 			route := routes[row.Method+" "+row.Pattern]
 			arguments := map[string]any{}
 			for _, field := range action.Request {
-				if !taken[field.Name] && (action.Action != core.GoingCLIOnlyForTest.Action || field.Name != core.GoingCLIOnlyForTest.Argument) {
+				if !taken[field.Name] && (action.Action != going.GoingCLIOnlyForTest.Action || field.Name != going.GoingCLIOnlyForTest.Argument) {
 					arguments[field.Name] = field.Name
 				}
 			}
 			for _, argument := range core.GoingRoutePathForTest(&row) {
 				taken[argument] = true
 			}
-			if set := core.GoingOneOfArgumentsForTest[action.Action]; set != nil {
+			if set := going.GoingOneOfArgumentsForTest[action.Action]; set != nil {
 				for _, argument := range set {
 					if !slices.Contains(slices.Collect(maps.Values(core.GoingRoutePathForTest(&row))), argument) {
 						delete(arguments, argument)
@@ -169,8 +171,8 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 			if route == nil || !core.ApiRouteDecodedForTest(*route) || route.Body.Kind == core.BodyUploadForTest {
 				continue
 			}
-			encoded := core.GoingRequestBodyForTest(action, row, apitest.GoingArguments(t, arguments)).JSON()
-			arm, err := api.V2DecoderArmOfForTest(api.MustV2DecoderForTest(*route), core.StepPathForTest{}, encoded)
+			encoded := going.GoingRequestBodyForTest(action, row, apitest.GoingArguments(t, arguments)).JSON()
+			arm, err := usecases.V2DecoderArmOfForTest(usecases.MustV2DecoderForTest(*route), core.StepPathForTest{}, encoded)
 			if err != nil {
 				t.Fatalf("%s %s %s: %v", action.Action, row.Method, row.Pattern, err)
 			}
@@ -218,7 +220,7 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 func TestACallSendsOnlyTheArgumentsItsRouteReads(t *testing.T) {
 	t.Parallel()
 	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
+	catalogue, err := going.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
 	if err != nil {
 		t.Fatal(err)
 	}

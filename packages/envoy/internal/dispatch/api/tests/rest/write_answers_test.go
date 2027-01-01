@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -179,7 +180,7 @@ func TestThePatchStillLocksTheControllerBindingItRechecks(t *testing.T) {
 func TestALensRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
-	missingLens := core.LensAddressForTest(writeMissingID)
+	missingLens := graphkit.LensAddressForTest(writeMissingID)
 	for _, row := range []struct {
 		name, class, code string
 		arguments, added  map[string]any

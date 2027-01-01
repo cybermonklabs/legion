@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -649,7 +651,7 @@ func fillWriteMatrixRecords(t *testing.T, fill writeMatrixFill) error {
 	if err := writeMatrixLenses(t, fill); err != nil {
 		return err
 	}
-	apitest.RequireTaken(t, "take a lens gone", fill.AsPerson(t, http.MethodPost, apitest.StatePath(matrixRecord(matrixLenses), core.LensAddressForTest(matrixGoneLens), "state"), map[string]any{"state": "gone"}), http.StatusOK)
+	apitest.RequireTaken(t, "take a lens gone", fill.AsPerson(t, http.MethodPost, apitest.StatePath(matrixRecord(matrixLenses), graphkit.LensAddressForTest(matrixGoneLens), "state"), map[string]any{"state": "gone"}), http.StatusOK)
 	tx, err := fill.database.Pool.Begin(fill.ctx)
 	if err != nil {
 		return err
@@ -689,18 +691,18 @@ func writeMatrixLenses(t *testing.T, fill writeMatrixFill) error {
 	if err != nil {
 		return err
 	}
-	kind, err := core.LensKindNamedForTest(fill.ctx, tx, reader, "trade-off")
+	kind, err := issuekit.LensKindNamedForTest(fill.ctx, tx, reader, "trade-off")
 	if err != nil {
 		return err
 	}
-	at, err := core.TransactionNowForTest(fill.ctx, tx)
+	at, err := issuekit.TransactionNowForTest(fill.ctx, tx)
 	if err != nil {
 		return err
 	}
 	for id, visibility := range map[string]string{matrixAuthorLens: graphstore.VisibilityAuthor, matrixGoneLens: graphstore.VisibilityProject} {
-		if _, err := core.WriteReasoningNodesForTest(fill.ctx, tx, *core.NewReasoningWriteForTest(core.ReasoningWriteFieldsForTest{
-			ReasoningCaller: *core.NewReasoningCallerForTest(core.ReasoningCallerFieldsForTest{Proving: person, Recorded: person}), Issue: key, At: at,
-			Nodes: []core.ReasoningNodeForTest{core.NewLensForTest(id, kind.ID, on, visibility, nil)},
+		if _, err := issuekit.WriteReasoningNodesForTest(fill.ctx, tx, *issuekit.NewReasoningWriteForTest(issuekit.ReasoningWriteFieldsForTest{
+			ReasoningCaller: *issuekit.NewReasoningCallerForTest(core.ReasoningCallerFieldsForTest{Proving: person, Recorded: person}), Issue: key, At: at,
+			Nodes: []issuekit.ReasoningNodeForTest{issuekit.NewLensForTest(id, kind.ID, on, visibility, nil)},
 		})); err != nil {
 			return fmt.Errorf("write the lens %s: %w", id, err)
 		}
@@ -1093,25 +1095,25 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": matrixLensSpec, "kind": "matrix-no-such-kind"},
 		want: matrixRecordsWant(apitest.CallRefused("INVALID_POINTER"))},
 	{tool: "dispatch_lens", state: "missing-on",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": core.LensAddressForTest(matrixMissingLens), "kind": "trade-off"},
+		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": graphkit.LensAddressForTest(matrixMissingLens), "kind": "trade-off"},
 		want: matrixRecordsWant(targetHidden)},
 	{tool: "dispatch_lens", state: "missing-trigger",
 		targets:   map[string]string{"issue": matrixRecord(matrixLenses)},
-		arguments: map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": core.LensAddressForTest(matrixMissingLens)},
+		arguments: map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": graphkit.LensAddressForTest(matrixMissingLens)},
 		want:      matrixRecordsWant(targetHidden)},
 	{tool: "dispatch_lens", state: "trigger-of-no-lens",
 		targets:   map[string]string{"issue": matrixRecord(matrixLenses)},
 		arguments: map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": matrixLensSpec},
 		want:      matrixRecordsWant(apitest.CallRefused("INVALID_POINTER"))},
 	{tool: "dispatch_lens", state: "gone-on",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": core.LensAddressForTest(matrixGoneLens), "kind": "trade-off"},
+		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": graphkit.LensAddressForTest(matrixGoneLens), "kind": "trade-off"},
 		want: matrixRecordsWant(apitest.CallRefused("NODE_GONE"))},
 	{tool: "dispatch_lens", state: "on-a-deleted-document",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": matrixDeletedNotes, "kind": "trade-off"},
 		want: matrixRecordsWant(apitest.CallRefused("ARTIFACT_DELETED"))},
 	{tool: "dispatch_lens", state: "project-lens-on-an-author-only-lens",
 		targets:   map[string]string{"issue": matrixRecord(matrixLenses)},
-		arguments: map[string]any{"on": core.LensAddressForTest(matrixAuthorLens), "kind": "inversion", "visibility": graphstore.VisibilityProject},
+		arguments: map[string]any{"on": graphkit.LensAddressForTest(matrixAuthorLens), "kind": "inversion", "visibility": graphstore.VisibilityProject},
 		want:      matrixRecordsWant(targetHidden, matrixLensAuthor),
 		unseen:    &targetHidden, restricted: &targetHidden},
 	{tool: "dispatch_lens", state: "author-only",

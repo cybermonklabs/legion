@@ -11,10 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -36,12 +38,12 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	}
 	routeOf := func(name, auth string, reaches func(core.ApiRouteForTest) bool) core.ApiRouteForTest {
 		route, held := mounted[name]
-		if !held || api.CallerRuleAuthForTest(route.Caller) != auth || !reaches(route) || route.Sight != core.SightPathForTest {
+		if !held || requestkit.CallerRuleAuthForTest(route.Caller) != auth || !reaches(route) || route.Sight != core.SightPathForTest {
 			t.Fatalf("%s is not mounted as this test reads it: held %v, %+v", name, held, route)
 		}
 		return route
 	}
-	privacy := routeOf("GET /api/v2"+core.ProjectPrivacyStatePatternForTest, "any", func(route core.ApiRouteForTest) bool {
+	privacy := routeOf("GET /api/v2"+access.ProjectPrivacyStatePatternForTest, "any", func(route core.ApiRouteForTest) bool {
 		return route.PrivacyStoresReach && !route.AdminsReach && !route.AccessAccountsReach
 	})
 	access := routeOf("GET /api/v2/projects/{key}/access", "any", func(route core.ApiRouteForTest) bool {
@@ -112,12 +114,12 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 			switch {
 			case err != nil:
 				t.Fatalf("the judge's sight step: %v", err)
-			case api.LayerJudgementRefusalForTest(&judged) != nil:
-				t.Fatalf("the judge's sight step answered the refusal %v", api.LayerJudgementRefusalForTest(&judged))
-			case api.LayerJudgementMarkedForTest(&judged) == nil:
+			case requestkit.LayerJudgementRefusalForTest(&judged) != nil:
+				t.Fatalf("the judge's sight step answered the refusal %v", requestkit.LayerJudgementRefusalForTest(&judged))
+			case requestkit.LayerJudgementMarkedForTest(&judged) == nil:
 				t.Fatal("the judge's sight step answered no context for the step to go on with")
 			}
-			if judgePasses := !api.LayerJudgementUndecidedForTest(&judged); judgePasses != row.passes {
+			if judgePasses := !requestkit.LayerJudgementUndecidedForTest(&judged); judgePasses != row.passes {
 				t.Errorf("the judge's sight step passes the caller without reading the project's row: %v, want %v", judgePasses, row.passes)
 			}
 		})

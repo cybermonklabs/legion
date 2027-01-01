@@ -23,13 +23,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -919,7 +921,7 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 
 	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
 		rig := newSharesRig(t)
-		ended := &failedQuery{sql: api.AnswerEndedQueryForTest}
+		ended := &failedQuery{sql: requestkit.AnswerEndedQueryForTest}
 		rig.options.Store = tracedStore(t, ended)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose replay fails", "A spec")
@@ -983,8 +985,8 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			lost.armed.Store(true)
 			defer lost.armed.Store(false)
 			repeat(t, change(), http.StatusConflict)
-			if got := lost.taken.Load(); got != api.KeyedClaimTriesForTest {
-				t.Errorf("the repeat lost %d take-overs, want all its %d tries", got, api.KeyedClaimTriesForTest)
+			if got := lost.taken.Load(); got != requestkit.KeyedClaimTriesForTest {
+				t.Errorf("the repeat lost %d take-overs, want all its %d tries", got, requestkit.KeyedClaimTriesForTest)
 			}
 		})
 		for _, next := range []struct {

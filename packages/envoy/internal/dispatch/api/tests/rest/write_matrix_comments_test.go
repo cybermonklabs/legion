@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -195,7 +196,7 @@ func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
 							core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"id": row.id}}), nil)
 						judge := testserver.JudgeVerdict(t, served, request, judged, err)
 						if gate != judge || gate.Passed != row.passes ||
-							!gate.Passed && (api.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || api.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
+							!gate.Passed && (requestkit.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || requestkit.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
 							t.Errorf("the gate answers %+v and its judge %+v, want both to pass %t or refuse 403 THREAD_FORBIDDEN", gate, judge, row.passes)
 						}
 					})

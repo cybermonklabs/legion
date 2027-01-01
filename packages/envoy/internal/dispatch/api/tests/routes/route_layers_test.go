@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,9 +36,9 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 					next(w, r)
 				}
 			},
-			Judge: func(*api.ServerForTest, context.Context, core.QueryerForTest, core.RuleCallerForTest, *core.RuleStepForTest, []byte) (api.LayerJudgementForTest, error) {
+			Judge: func(*api.ServerForTest, context.Context, core.QueryerForTest, core.RuleCallerForTest, *core.RuleStepForTest, []byte) (requestkit.LayerJudgementForTest, error) {
 				judged = append(judged, row)
-				return api.LayerJudgementForTest{}, nil
+				return requestkit.LayerJudgementForTest{}, nil
 			},
 		})
 	}
@@ -82,8 +84,8 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	readingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{ReadOnly: true}}
 	publisherNamedAccount := model.Actor{Service: &publisherService,
 		Credential: &model.Credential{ServiceAccount: true, ServiceAccountIssuer: "https://issuer.example"}}
-	unauthorized := testserver.LayerVerdict{Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: http.StatusUnauthorized, Code: apicode.Unauthorized.Name(), Message: "invalid bearer token"})}
-	publisherRefused := testserver.LayerVerdict{Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: http.StatusForbidden, Code: apicode.ReadOnlyToken.Name(), Message: (*api.ServerPublisherRefusalForTest(served))})}
+	unauthorized := testserver.LayerVerdict{Refusal: *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: http.StatusUnauthorized, Code: apicode.Unauthorized.Name(), Message: "invalid bearer token"})}
+	publisherRefused := testserver.LayerVerdict{Refusal: *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: http.StatusForbidden, Code: apicode.ReadOnlyToken.Name(), Message: (*api.ServerPublisherRefusalForTest(served))})}
 	for _, row := range []struct {
 		name, route, path string
 		actor             model.Actor
@@ -155,7 +157,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			if route.Caller.Kind == core.CallerFollowerForTest {
 				body, err := json.Marshal(core.ActorInputForTest{Actor: caller.names})
 				if err == nil {
-					decoded, err = api.V2DecoderDecodeBodyForTest(api.MustV2DecoderForTest(route), values, body)
+					decoded, err = usecases.V2DecoderDecodeBodyForTest(usecases.MustV2DecoderForTest(route), values, body)
 				}
 				if err != nil {
 					t.Fatalf("%s, %s: decode the body the request sends: %v", name, caller.name, err)
@@ -166,7 +168,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 				request.SetPathValue(name, value)
 			}
 			ctx := context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: caller.actor, Human: caller.human}))
-			request = testserver.VersionedRequest(route, api.WithDecodedV2ForTest(request.WithContext(core.WithHeldViewerForTest(ctx, caller.viewer)), decoded))
+			request = testserver.VersionedRequest(route, requestkit.WithDecodedV2ForTest(request.WithContext(core.WithHeldViewerForTest(ctx, caller.viewer)), decoded))
 			gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
 				return api.ServerGateCallerScopesForTest(served, route, api.ServerGateCallerRuleForTest(served, route, api.ServerGateCallerRuleLateForTest(served, route, next)))
 			}, request)
@@ -187,7 +189,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 	}
 	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest} {
 		if !refused[kind] {
-			t.Errorf("no route of the caller rule %s refused a caller of this test", api.CallerKindNameForTest(kind))
+			t.Errorf("no route of the caller rule %s refused a caller of this test", requestkit.CallerKindNameForTest(kind))
 		}
 	}
 }

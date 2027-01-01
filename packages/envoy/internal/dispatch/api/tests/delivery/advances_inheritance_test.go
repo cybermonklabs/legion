@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -432,10 +433,10 @@ func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
 	sorted := func(target string) []string {
 		return slices.Sorted(slices.Values(apitest.ListedIssueKeys(t, handler, target)))
 	}
-	if got := sorted("advances=" + core.AnyAdvancesFilterForTest); !slices.Equal(got, wantAny) {
+	if got := sorted("advances=" + issues.AnyAdvancesFilterForTest); !slices.Equal(got, wantAny) {
 		t.Fatalf("advances=any answers %v, want the issues that state the kept goal or sit below one that does: %v", got, wantAny)
 	}
-	if got := sorted("advances=" + core.NoAdvancesFilterForTest); !slices.Equal(got, wantNone) {
+	if got := sorted("advances=" + issues.NoAdvancesFilterForTest); !slices.Equal(got, wantNone) {
 		t.Fatalf("advances=none answers %v, want %v", got, wantNone)
 	}
 	every := apitest.ListedIssueKeys(t, handler, "")

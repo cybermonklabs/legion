@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -310,8 +314,8 @@ func readHiddenTargetFixtures(t *testing.T, rig testserver.WriteRig) hiddenTarge
 			missingRow: apitest.MissingIssue,
 		},
 		authorLens: hiddenTargetPair{
-			hidden:  core.LensAddressForTest(matrixAuthorLens),
-			missing: core.LensAddressForTest(matrixMissingLens),
+			hidden:  graphkit.LensAddressForTest(matrixAuthorLens),
+			missing: graphkit.LensAddressForTest(matrixMissingLens),
 		},
 		privateSpecNode: hiddenTargetPair{
 			of:         core.ProjectPathIssueForTest,
@@ -377,7 +381,7 @@ func routePathObjectKinds(route *core.ApiRouteForTest) []core.ProjectPathForTest
 	segments := strings.Split(route.Pattern, "/")
 	var kinds []core.ProjectPathForTest
 	for index := 1; index < len(segments); index++ {
-		of := api.PathObjectOfForTest(segments[index-1], segments[index])
+		of := requestkit.PathObjectOfForTest(segments[index-1], segments[index])
 		if of == core.ProjectPathNoneForTest {
 			continue
 		}
@@ -412,7 +416,7 @@ func goingPathArgument(t *testing.T, catalogue core.GoingCatalogue, tool string,
 func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive {
 	otherActor := map[string]any{"actor": matrixOtherSession}
 	longQuestion := strings.Repeat("x", 999) + "\U0001F600"
-	longArtifactName := strings.Repeat("a", core.MaxNewArtifactKeyBytesForTest)
+	longArtifactName := strings.Repeat("a", documentkit.MaxNewArtifactKeyBytesForTest)
 	asString := func(value string) any { return value }
 	asList := func(value string) any { return []any{value} }
 	issuePair := targets.byPath[core.ProjectPathIssueForTest]
@@ -835,15 +839,15 @@ func sendPlannedWrite(t *testing.T, rig testserver.WriteRig, class apitest.Crede
 		session = apitest.WriteActingSession
 	}
 	given := apitest.GoingArguments(t, sent)
-	chosen, path, ok := core.ChooseGoingRoute(entry, given, session)
+	chosen, path, ok := apigoing.ChooseGoingRoute(entry, given, session)
 	if !ok || chosen.Method != route.Method || chosen.Pattern != route.Pattern {
 		t.Fatalf("%s with %v takes %s %s, want %s %s", tool, sent, chosen.Method, chosen.Pattern, route.Method, route.Pattern)
 	}
-	if route.Body.Kind == api.BodyNoneForTest {
+	if route.Body.Kind == requestkit.BodyNoneForTest {
 		return rig.SendCall(t, class, route.Method, route.Pattern, path, nil)
 	}
 	var body map[string]any
-	if err := json.Unmarshal(core.GoingRequestBody(entry, chosen, given).JSON(), &body); err != nil {
+	if err := json.Unmarshal(apigoing.GoingRequestBody(entry, chosen, given).JSON(), &body); err != nil {
 		t.Fatalf("%s: read its body: %v", tool, err)
 	}
 	if actor != nil {

@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -90,7 +92,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	}
 	var runs atomic.Int32
 	handler := testserver.MountMadeUpRows(served, &runs, transition, change, inbox)
-	if faults := api.UndecodableRoutesForTest(append(append(api.MountRowForTest(transition), api.MountRowForTest(change)...), api.MountRowForTest(inbox)...)); len(faults) > 0 {
+	if faults := usecases.UndecodableRoutesForTest(append(append(requestkit.MountRowForTest(transition), requestkit.MountRowForTest(change)...), requestkit.MountRowForTest(inbox)...)); len(faults) > 0 {
 		t.Fatalf("the made-up rows are refused: %q", faults)
 	}
 
@@ -363,14 +365,14 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 							SentPath: target, Body: data,
 						})
 						decoded, err := api.ServerJudgeV2BodyForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
-						if err != nil || api.LayerJudgementRefusalForTest(&decoded) != nil {
+						if err != nil || requestkit.LayerJudgementRefusalForTest(&decoded) != nil {
 							t.Fatalf("decode the mark's body: %+v, %v", decoded, err)
 						}
 						judged, err := api.ServerJudgeV2AuthoritiesForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
 						request := testserver.VersionedRequest(*route, httptest.NewRequest(route.Method, target, nil))
 						got := testserver.JudgeVerdict(t, rig.Served, request, judged, err)
 						if input.refused {
-							if got.Passed || api.HandlerRefusalStatusForTest(&got.Refusal) != http.StatusForbidden || api.HandlerRefusalCodeForTest(&got.Refusal) != "SESSION_SCOPE" {
+							if got.Passed || requestkit.HandlerRefusalStatusForTest(&got.Refusal) != http.StatusForbidden || requestkit.HandlerRefusalCodeForTest(&got.Refusal) != "SESSION_SCOPE" {
 								t.Errorf("the authority judge answered %+v, want 403 SESSION_SCOPE", got)
 							}
 						} else if !got.Passed {
@@ -389,7 +391,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 							t.Fatalf("the mounted mark route answered %d %s for the proven session, want 200", response.Code, response.Body.String())
 						}
 						if write.name == "single" {
-							mark := apitest.DecodeBody[core.MarkV2ForTest](t, response)
+							mark := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, response)
 							if mark.Kind != "agent" || mark.ID != apitest.BrokerTestSession || mark.Pinned == nil || !*mark.Pinned {
 								t.Errorf("the own-session pin answered %+v, want the proven session pinned", mark)
 							}
@@ -401,7 +403,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 							if read.Code != http.StatusOK {
 								t.Fatalf("read the own-session mark: %d %s", read.Code, read.Body.String())
 							}
-							if mark := apitest.DecodeBody[core.MarkV2ForTest](t, read); mark.Pinned == nil || !*mark.Pinned {
+							if mark := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, read); mark.Pinned == nil || !*mark.Pinned {
 								t.Errorf("the own-session bulk pin left %+v, want the mark pinned", mark)
 							}
 						}
