@@ -289,6 +289,28 @@ func TestASetWithoutItsCoveredFilesAsksForTheirVersions(t *testing.T) {
 			t.Errorf("the version check counts a fault: %+v", check)
 		}
 	})
+	t.Run("a version below the newest that the baseline does not cover is missing", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openEmptyTestStore(t)
+		earlier := maps.Clone(gone)
+		delete(earlier, "migrations/"+baselineRunnerName(25))
+		if err := store.migrate(ctx, earlier); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Fatalf("before the late file schema_migrations records %v, want %v", got, want)
+		}
+		if err := store.migrate(ctx, gone); err != nil {
+			t.Fatalf("apply the late file: %v", err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 25, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Errorf("schema_migrations records %v, want %v", got, want)
+		}
+		if got := readText(t, store, "select count(*)::text from "+baselineRunnerTable(25)); got != "1" {
+			t.Errorf("the table of the late file holds %s rows, want 1", got)
+		}
+	})
 	t.Run("a covered version is missing", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()

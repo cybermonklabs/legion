@@ -281,7 +281,7 @@ func applyMigrationsAsync(t *testing.T, ctx context.Context, db *Store, from, th
 			if migration.Version < from || migration.Version > through {
 				continue
 			}
-			_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration, nil)
+			_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration, nil, true)
 			attempts = append(attempts, migrationAttempt{migration.Name, err})
 			if err != nil {
 				break

@@ -63,9 +63,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261223213700_issues_project_status": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
+		"20261229080401_issues_open_role": {
+			"issues": {"AccessExclusiveLock"},
+		},
+		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
 		"20261229101900_drop_issues_open_notify": {
 			"issues": {"AccessExclusiveLock"},
 		},
+		// Only rights of functions change, so a writer of events waits for neither.
+		"20261230085000_delivery_trigger_functions_closed":  {},
+		"20261230085001_delivery_trigger_owners":            {},
 		"20261230225200_embedding_window_membership_repair": {},
 		"20261230225300_embedding_queue_by_owner":           {},
 		"20261230232000_search_upkeep_switch_functions": {

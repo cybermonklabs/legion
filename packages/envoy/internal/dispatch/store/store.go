@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -383,6 +384,24 @@ func declaredParams(databaseURL string) (map[string]string, error) {
 	return config.RuntimeParams, nil
 }
 
+// Migrate applies every pending migration of the store's set.
+//
+// ensureReadRole makes dispatch_reader, where the role is absent, on a database that records
+// 20261224052013, before the runner applies a later migration, so a database restored into a
+// server without the role migrates; a login that may not make roles stops there, before any
+// migration. On an empty database the newest baseline makes the role.
+//
+// If a run commits its baseline but fails or stops before finishing the subsequent vacuums,
+// rerunning migration does not repeat them because the versions are already recorded. With
+// statement_timeout at 0, run VACUUM (INDEX_CLEANUP ON) <table> for each table that an UPDATE of
+// the newest baseline rewrites and whose vacuum did not finish: the run stops at its first failure
+// and names only that table; pruning alone cannot free dead items, and a plain VACUUM can skip
+// index cleanup while they sit on fewer than 2% of the table's pages. PostgreSQL sets no page
+// all-visible while it holds a dead item, so until that vacuum the table's index-only scans also
+// read the heap. The runner's vacuum also leaves dead rows, without an error, while a snapshot that
+// reaches back before the baseline's commit is open in the database, such as one of an automatic
+// ANALYZE: at most the rows that the newest baseline rewrites. No answer changes by it, and a later
+// autovacuum or the VACUUM above removes them.
 func (s *Store) Migrate(ctx context.Context) error {
 	_, err := s.MigrateLoaded(ctx, s.migrationSet, pgmigrate.Through(math.MaxInt))
 	return err
@@ -476,6 +495,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	openRoleServes := recorded[openRoleMigration]
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return selected(m.Version) && createsTextsearch(m)
 	}) {
@@ -509,7 +529,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	}
 	step := &runState{builds: indexBuildStep{budget: s.budget}}
 	for _, migration := range plan.Steps {
-		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
+		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step, openRoleServes)
 		if ran {
 			applied = append(applied, migration.Version)
 		}
@@ -517,7 +537,10 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, s.grantRunnerTables(ctx, run)
+	if err := s.grantRunnerTables(ctx, run); err != nil {
+		return applied, err
+	}
+	return applied, s.finishRequestRoles(ctx, run)
 }
 
 type runState struct {
@@ -735,10 +758,10 @@ func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgm
 	return nil
 }
 
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
-		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step)
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step, equalRoles)
 		ran = ran || recorded
 		return err
 	}
@@ -746,7 +769,7 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
@@ -775,6 +798,14 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
 		}); err != nil {
 			return executeError{err}
+		}
+		if equalRoles && changesRights.MatchString(migration.SQL) {
+			if err := equalRequestRoles(ctx, tx); err != nil {
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
+				}
+				return err
+			}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})

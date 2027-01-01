@@ -119,8 +119,7 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // and graph_tuples_as_of_in alone, and so is the walk of the nodes beneath one node, every step of
 // it a read into a node it reached (storeReads says why).
 //
-// It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
-// figure the sizing's growth projection does not read.
+// It also prints the bytes a row the store costs at this test's own size (reportBytesARow).
 //
 // The seed's floor (planSeedFloor) is proven only for the 8 plans this test reads, the 4 reads
 // of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
@@ -540,9 +539,8 @@ func requirePlanSeedSize(t *testing.T, ctx context.Context, pool *store.Pool) in
 
 // reportBytesARow prints what one tuple costs the database at this test's own size: the row
 // count, the table with its indexes and TOAST (pg_total_relation_size), and the quotient. The
-// sizing's growth projection does not read this figure: it reads measuredBytesARow
-// (graphcensus/sizing.go), measured on a store of 1,050,010 tuples. The test prints all three
-// numbers rather than the quotient alone, so the size the figure is taken at is on the record.
+// test prints all three numbers rather than the quotient alone, so the size the figure is taken
+// at is on the record.
 func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows int64) {
 	t.Helper()
 	var total int64
@@ -1218,6 +1216,9 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 // that a document, a comment, a question or a message finds the tuples at its blocks through: a
 // block's address starts with its owner's, and no other index keys that part of it. No read of this
 // package compares that part, and the predicate's test of it for null keeps them off the index.
+// graph_tuples_placed_in is the index through which the read of what ends inside an issue finds its
+// risks, lenses and constraints (refs.EdgesWithin). It orders addresses by their bytes, so the
+// blocks of a document are one range of it.
 var laterGraphTuplesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_tuples_current_in", table: "graph_tuples",
@@ -1255,6 +1256,11 @@ var laterGraphTuplesIndexes = []requiredGraphIndex{
 		name: "graph_tuples_person_nodes_in", table: "graph_tuples",
 		keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
 		predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
+	},
+	{
+			name: "graph_tuples_placed_in", table: "graph_tuples",
+			keys:      `to_kind, to_id collate "c", kind, from_kind, from_id, seq desc`,
+			predicate: "to_kind <> 'value' and (kind = 'prevented_by' or kind = 'part_of' and from_kind in ('lens', 'constraint'))",
 	},
 }
 

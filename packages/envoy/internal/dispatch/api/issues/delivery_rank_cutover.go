@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -71,11 +72,7 @@ func (s *Server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (committed 
 	if !admitted {
 		return nil, errDeliveryRankCutoverRefused
 	}
-	rows, err := tx.Query(ctx, `select key from projects order by key`)
-	if err != nil {
-		return nil, fmt.Errorf("read every project under the lock of project_rank_orders: %w", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	projects, err := access.ProjectKeys(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read every project under the lock of project_rank_orders: %w", err)
 	}

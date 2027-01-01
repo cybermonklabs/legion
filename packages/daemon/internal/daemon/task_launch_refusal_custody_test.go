@@ -214,8 +214,11 @@ func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *
 	}
 	before, slot := r.read()
 	attempt, _ := taskAttemptOf(before, reserved.Attempt)
-	confirmed, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, reserved.Attempt, reserved.Launch,
-		taskLaunchBinding(before, attempt, slot, reserved, taskAgentKey(before, attempt)))
+	binding, err := taskLaunchBinding(before, attempt, slot, reserved, taskAgentKey(before, attempt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, reserved.Attempt, reserved.Launch, binding)
 	if err != nil || confirmed.Placement == nil || confirmed.Placement.Revision != "" {
 		t.Fatalf("Dispatch confirmed launch 2 at %+v, %v; want a placement with no revision", confirmed.Placement, err)
 	}

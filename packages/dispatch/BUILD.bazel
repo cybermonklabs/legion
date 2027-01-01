@@ -385,6 +385,16 @@ bun_test(
 )
 
 bun_test(
+    name = "outside_agent_probe_test",
+    size = "small",
+    srcs = ["e2e/outside-agent-probe.test.ts"],
+    bun_args = ["e2e/outside-agent-probe.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
@@ -753,6 +763,52 @@ bun_script_test(
     script = "lint:gate",
     tags = ["cpu:4"],
     tools = ["node"],
+)
+
+# The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
+# known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
+bun_script_test(
+    name = "check_modules",
+    size = "small",
+    timeout = "short",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-modules.ts",
+    ],
+    data = [
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+        "web/tsconfig.app.json",
+        "web/tsconfig.scripts.json",
+        "web/tsconfig.test.json",
+        ":design_lint_sources",
+        "//:.dependency-cruiser.json",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//packages/proof-editor:design_lint_sources",
+        "@design_lint_base//:base",
+        "@dispatch_modules_base//:base",
+    ],
+    directory = "",
+    env = {
+        "CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)",
+        "TREE_BASE_STATE": "$(rlocationpath @design_lint_base//:base)",
+    },
+    tools = ["node"],
+)
+
+bun_test(
+    name = "check_modules_test",
+    size = "small",
+    srcs = ["scripts/check-modules.test.ts"],
+    bun_args = ["scripts/check-modules.test.ts"],
+    data = [
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+    ],
+    script = "test:harness",
 )
 
 _ROUTE_BUDGET_DATA = [
@@ -2392,7 +2448,9 @@ test_suite(
 e2e_population(
     name = "e2e_population",
     discovery = ["e2e_cross_build_roster"],
-    on_demand = {},
+    on_demand = {
+        "e2e/doc-links.e2e.ts": "it is one side of the c-doc-links comparison of two builds, which scripts/e2e/dispatch-doc-links.sh runs with DOC_LINKS_MODE, DOC_LINKS_OUT and, in head mode, DOC_LINKS_BASE; chromium lists its row only where DOC_LINKS_MODE is set (e2e/README.md, The c-doc-links driver)",
+    },
     specs = glob(["e2e/**/*.e2e.ts"]),
 )
 

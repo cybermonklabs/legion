@@ -4,8 +4,13 @@ package issues_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"regexp"
 	"runtime"
 	"slices"
@@ -17,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -409,6 +415,25 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
+// migrationReadByHand is the SHA-256 of the text that was read, and how many statements of it the guard leaves unresolved.
+type migrationReadByHand struct {
+	text       string
+	unresolved int
+}
+
+var migrationsReadByHand = map[string]migrationReadByHand{
+	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
+	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
+}
+
+func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
+	sum := sha256.Sum256([]byte(sql))
+	if migrationsReadByHand[name].text == hex.EncodeToString(sum[:]) {
+		return nil
+	}
+	return report.unresolved
+}
+
 type catalogRoutine struct {
 	label    string
 	language string
@@ -484,6 +509,11 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		}
 	}
 	inspect := inspectEachSQL(t, definitions)
+	bodies := map[string]string{}
+	for _, r := range routines {
+		name, _, _ := strings.Cut(r.label, "(")
+		bodies[name] += r.prosrc
+	}
 	checkRoutine := func(kind string, r catalogRoutine) {
 		switch {
 		case r.language == "sql" || r.language == "plpgsql":
@@ -509,6 +539,9 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 				t.Errorf("%s %s writes %s: %s", kind, r.label, write.table, write.clause)
 			}
 			for _, unresolved := range report.unresolved {
+				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) || runsJudgedSearchRead(unresolved, bodies) {
+					continue
+				}
 				t.Errorf("%s %s holds unresolved dynamic SQL: %s", kind, r.label, unresolved)
 			}
 		case r.language == "c" && r.extname != "" && r.probin != "" && r.prosrc != "":
@@ -891,6 +924,190 @@ create index issues_title on issues (title);`) {
 			}
 			if len(report.unresolved) != 0 {
 				t.Errorf("unexpected unresolved dynamic SQL: %v", report.unresolved)
+			}
+		})
+	}
+}
+
+const openRoleFile = "20261229080400_open_role.up.sql"
+
+var (
+	formatConstant   = regexp.MustCompile(`(?i)\bformat\s*\(\s*'([^']*)'`)
+	requestRoleTexts = []string{" (%I)", "revoke all on %s from dispatch_open", "; grant %s on %s to dispatch_open",
+		"create policy dispatch_open_role on %s to dispatch_open using (true) with check (true)", "drop policy dispatch_open_role on %s"}
+	otherTextSource = regexp.MustCompile(`(?i):=|\binto\b`)
+	executedText    = regexp.MustCompile(`(?i)\bexecute\b[^;]*`)
+)
+
+func changesOnlyRequestRoles(definition string) bool {
+	var texts []string
+	for _, match := range formatConstant.FindAllStringSubmatch(definition, -1) {
+		texts = append(texts, match[1])
+	}
+	return slices.Equal(texts, requestRoleTexts) && !otherTextSource.MatchString(definition) &&
+		slices.Equal(executedText.FindAllString(definition, -1), []string{"execute change"})
+}
+
+func requestRolesFunction(migration string) string {
+	_, made, _ := strings.Cut(migration, "create function public.dispatch_equal_request_roles()")
+	definition, _, _ := strings.Cut(made, "$$;")
+	return definition
+}
+
+func openRoleRuns(migration, unresolved string) bool {
+	return unresolved == "execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)" ||
+		unresolved == "execute: change" && changesOnlyRequestRoles(requestRolesFunction(migration))
+}
+
+func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
+	t.Parallel()
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+openRoleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := requestRolesFunction(string(body))
+	if !changesOnlyRequestRoles(definition) {
+		t.Fatalf("the function's own text is not known:\n%s", definition)
+	}
+	for _, control := range []struct{ name, old, replacement string }{
+		{"another statement", "'drop policy dispatch_open_role on %s'", "'delete from %s'"},
+		{"one more statement", "execute change;", "execute 'delete from comments'; execute change;"},
+		{"another source of the text", "execute change;", "change := 'delete from comments'; execute change;"},
+	} {
+		if strings.Count(definition, control.old) != 1 {
+			t.Fatalf("control: %s: the function does not hold %q once", control.name, control.old)
+		}
+		if changesOnlyRequestRoles(strings.Replace(definition, control.old, control.replacement, 1)) {
+			t.Errorf("control: %s is taken for a right or a policy", control.name)
+		}
+	}
+}
+
+const (
+	searchCandidatesFile        = "20261229080406_search_items_candidates.up.sql"
+	searchBuiltinCandidatesFile = "20261229080520_search_builtin_candidates.up.sql"
+)
+
+var (
+	searchReadFiles   = []string{searchCandidatesFile, searchBuiltinCandidatesFile}
+	judgedSearchReads = map[string]string{
+		"dispatch_search_items_policy":       "3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363",
+		"dispatch_search_items_statement":    "daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
+		"dispatch_search_items":              "5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e",
+		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
+		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
+	}
+	functionStart = regexp.MustCompile(`(?s)create function public\.(\w+)\(.*?\bas (\$\w*\$)`)
+)
+
+func functionBodies(sql string) map[string]string {
+	bodies := map[string]string{}
+	for _, at := range functionStart.FindAllStringSubmatchIndex(sql, -1) {
+		bodies[sql[at[2]:at[3]]], _, _ = strings.Cut(sql[at[1]:], sql[at[4]:at[5]])
+	}
+	return bodies
+}
+
+func runsJudgedSearchRead(unresolved string, bodies map[string]string) bool {
+	statement, executed := strings.CutPrefix(unresolved, "execute: ")
+	judged := false
+	for function, digest := range judgedSearchReads {
+		body := bodies[function]
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(body))) != digest {
+			return false
+		}
+		judged = judged || strings.Contains(compactSQL(body), "execute "+statement)
+	}
+	return executed && judged
+}
+
+func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for _, name := range searchReadFiles {
+		body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(body)
+	}
+	refusals := func(t *testing.T, files map[string]string) []string {
+		t.Helper()
+		bodies := map[string]string{}
+		for _, sql := range files {
+			maps.Copy(bodies, functionBodies(sql))
+		}
+		var refused []string
+		for name, sql := range files {
+			report, err := inspectSQLForProjectionWrites(sql)
+			if err != nil {
+				t.Fatalf("parse %s: %v", name, err)
+			}
+			for _, unresolved := range report.unresolved {
+				if !runsJudgedSearchRead(unresolved, bodies) {
+					refused = append(refused, name+": "+unresolved)
+				}
+			}
+		}
+		return refused
+	}
+	if refused := refusals(t, files); len(refused) != 0 {
+		t.Fatalf("keyword search runs statements that nobody has judged; read the functions of judgedSearchReads again before a new digest:\n  %s", strings.Join(refused, "\n  "))
+	}
+	for _, control := range []struct{ name, file, old, replacement string }{
+		{"a write in the statement that search builds", searchCandidatesFile,
+			"' as score from public.search_items s where '", "' as score from public.search_items s; delete from public.comments s where '"},
+		{"another access rule in that statement", searchCandidatesFile,
+			"immutable parallel safe set search_path = pg_catalog, public, pg_temp as $policy$ select '", "immutable parallel safe set search_path = pg_catalog, public, pg_temp as $policy$ select 'true or "},
+		{"a write around that statement", searchBuiltinCandidatesFile,
+			"with builtin_words as materialized (", "with gone as (delete from public.comments returning 1), builtin_words as materialized ("},
+		{"one more statement in a judged function", searchCandidatesFile,
+			"return query execute public.dispatch_search_items_statement(", "execute 'delete from public.comments';\n  return query execute public.dispatch_search_items_statement("},
+		{"one more function that runs text", searchBuiltinCandidatesFile,
+			"create function public.dispatch_search_builtin_candidates(",
+			"create function public.dispatch_run(statement text) returns void language plpgsql as $$ begin execute statement; end $$;\ncreate function public.dispatch_search_builtin_candidates("},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
+			if strings.Count(files[control.file], control.old) != 1 {
+				t.Fatalf("%s does not hold %q once", control.file, control.old)
+			}
+			changed := maps.Clone(files)
+			changed[control.file] = strings.Replace(files[control.file], control.old, control.replacement, 1)
+			if len(refusals(t, changed)) == 0 {
+				t.Error("the changed text is taken for a judged select")
+			}
+		})
+	}
+}
+
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the delivery freshness run the
+// definition that delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body
+// writes no projected table. Both files of the item vector alter each table that the catalog names
+// meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the catalog, so it
+// holds each file to the text that was read.
+func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
+	t.Parallel()
+	for name, byHand := range migrationsReadByHand {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := string(body)
+			changed := read + "delete from comments;\n"
+			for _, text := range []struct {
+				sql        string
+				unresolved int
+			}{{read, 0}, {changed, byHand.unresolved}} {
+				report, err := inspectSQLForProjectionWrites(text.sql)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := unresolvedDynamicSQL(name, text.sql, report); len(got) != text.unresolved {
+					t.Errorf("unresolved dynamic SQL %v, want %d for\n%s", got, text.unresolved, text.sql)
+				}
 			}
 		})
 	}

@@ -211,7 +211,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration, nil)
+				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration, nil, true)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})

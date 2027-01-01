@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -828,8 +829,8 @@ func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, r
 }
 
 func ExternalProjectRefusal(ctx context.Context, q core.Queryer, ref, key, project string) error {
-	var ownerProject string
-	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
+	ownerProject, err := issues.ProjectOf(ctx, q, key)
+	if err != nil {
 		return fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)
 	}
 	if ownerProject == project {
@@ -853,20 +854,17 @@ func (s *Server) respondWithExistingExternalIssue(
 	actor model.Actor,
 	opening *model.OpeningGitHubReference,
 ) {
-	adviceReadTx, err := s.Begin(r.Context())
+	var existingStatus string
+	adviceReadTx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(existingKey), `
+			select status from issues where key = $1
+		`, []any{existingKey}, &existingStatus)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer adviceReadTx.Rollback(r.Context())
-	var existingStatus string
-	// The owner lock, then the read in a statement of its own (store.LockOwnerAndRead).
-	if err := store.LockOwnerAndRead(r.Context(), adviceReadTx, store.IssueOwner(existingKey), `
-		select status from issues where key = $1
-	`, []any{existingKey}, &existingStatus); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	existing, err := s.LoadIssue(r.Context(), adviceReadTx, existingKey)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -35,7 +35,6 @@ API_DATA = [
     "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
-    "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
@@ -96,17 +95,6 @@ _LISTENER_BINARY = {
     "command": "envoy-listener",
 }
 
-_CIPHERD_BINARY = {
-    "binaries": [{
-        "flags": [
-            "-tags",
-            "cipher_test_time_unit",
-        ],
-        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
-    }],
-    "command": "cipherd-test-time-unit",
-}
-
 def _limit(size, timeout, deadline):
     return struct(size = size, timeout = timeout, deadline = deadline)
 
@@ -122,6 +110,7 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
+        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -135,6 +124,7 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
+        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -165,7 +155,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
         "branch_discovery",
         "carried_results",
         "defined_terms",
@@ -189,20 +179,44 @@ _PARTS = {
     )
     for part in range(1, 6)
 } | {
-    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
     group + "_test": _part(
         [group],
         check = _SKIPS_CHECK,
     )
     for group in [
+        "cut_asks_messages",
+        "cut_candidate_reads",
+        "cut_nearest_items",
+        "cut_one_project",
+        "cut_rankings",
+        "cut_task_comments",
+        "cut_vector_index",
+        "cut_word_time",
+        "cut_words_out_of_time",
+        "hidden_direct_messages",
+        "hidden_keyword_answers",
+        "hidden_keyword_stopped",
+        "hidden_mark_rows",
+        "hidden_meaning_stopped",
+        "hidden_token_answers",
+        "index_builds",
+        "index_missing",
+        "joined_meaning_plans",
         "one_list_depth",
         "one_list_depth_counts",
         "one_list_equal_scores",
+        "one_list_hidden_meaning",
         "one_list_index_builds",
         "one_list_indexes",
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
         "one_list_long_texts",
+        "one_list_main_asks",
+        "one_list_main_comments",
+        "one_list_main_documents",
+        "one_list_main_issues",
+        "one_list_main_keywords",
+        "one_list_main_messages",
         "one_list_order",
         "one_list_pages",
         "one_list_private_full",
@@ -210,14 +224,20 @@ _PARTS = {
         "one_list_private_full_stopped",
         "one_list_private_keyword_routes",
         "one_list_private_keywords",
+        "one_list_reader_cost",
         "one_list_scan_counts",
         "one_list_scores",
         "one_list_settings",
+        "one_list_tied_rows",
         "one_list_ties",
         "one_list_totals",
         "one_list_twins",
         "one_list_upkeep",
         "one_list_ways",
+        "one_list_word_index_twins",
+        "ownerless_comments",
+        "project_items",
+        "word_counts",
     ]
 } | {
     "access_cases_test": _part(
@@ -246,14 +266,6 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
-    ),
-    # A change of cmd/cipherd runs this part and no shard.
-    "broker_program_test": _part(
-        ["broker_program"],
-        limit = _SHORT,
-        check = _SKIPS_CHECK,
-        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
-        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
     ),
     "capability_checks_test": _part(
         ["capability_checks"],
@@ -375,6 +387,15 @@ _PARTS = {
             "resources:memory:9600",
         ],
     ),
+    "walk_templates_test": _part(
+        ["walk_templates"],
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
     "issue_key_census_test": _part(
         ["issue_key_census"],
         check = _CASES_CHECK,
@@ -452,6 +473,10 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "phrase_bound_test": _part(
+        ["phrase_bound"],
         check = _SKIPS_CHECK,
     ),
     "reader_cost_test": _part(
@@ -779,13 +804,13 @@ _PARTS = {
         tags = _ALONE,
     ),
 } | {
-    "sight_walk_%d_test" % part: _part(
-        ["sight_walk_%d" % part],
+    group + "_test": _part(
+        [group],
         check = _SKIPS_CHECK,
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["sight_walk_%d" % part for part in range(1, 13)]
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
@@ -834,7 +859,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
+def _declare(name, part, pattern, plain, long, capped, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -850,7 +875,7 @@ def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
         args = [
             "-test.run",
             pattern,
-        ],
+        ] + (["-test.parallel=%d" % part.parallel] if part.parallel else []),
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,
@@ -889,7 +914,6 @@ def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
             plain,
             name in long_parts,
             name in capped_parts,
-            groups,
             part_tools.get(name, []),
         )
         declared.append(name)

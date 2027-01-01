@@ -197,6 +197,28 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 	return rows.Err()
 }
 
+// TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema: a migration that adds a column or a table
+// grants the read role the columns it may read. The read role dispatch_reader reads by column, and
+// only the columns a migration grants it by name; a deployment makes its operators' read-only login
+// a member. A column a migration adds, and a table or a view it makes, are unreadable to the role
+// until a migration grants them: write "grant select (<column>, ...) on <table> to
+// dispatch_reader;" in the migration that adds them. Grant no column that holds a credential, a
+// key, a token or its hash, and name it in dispatchReaderNeverRead. Grant the role nothing else: no
+// table privilege, no write, no sequence, no default privilege and no membership. A table
+// privilege, a default privilege and a membership each reach a later column too.
+//
+// schema_migrations and index_build_declarations are the runner's tables, so the runner grants the
+// role their named columns after each run's migrations, also a run that applies none
+// (read_role.go). It grants only the columns it holds with grant option, so a migrating login that
+// neither owns a runner table nor holds its columns with grant option grants nothing on it, rather
+// than failing the run.
+//
+// The newest baseline holds the cutover, 20261224052013_dispatch_reader_columns, so each database
+// runs a migration that merges late, with a lower number than the cutover, after it. The cutover
+// grants nothing of what such a migration adds, so the migration grants its columns itself where
+// the role exists, or a later migration grants them. A deployed database also keeps a column that
+// only an earlier text of an edited migration made, and a fresh database never shows it: grant it
+// where it stands, and test the grant on a database that holds the column.
 func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	t.Parallel()
 	headColumns := []string{
@@ -269,6 +291,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	for _, query := range []string{
 		"select status from public.request_keys limit 1",
+		"select task_base_refresh_after, task_base_route_event_at, task_base_route_read_at, task_repository_refresh_after, verified_repository_pull_repository_id, verified_repository_pull_request_id from public.pull_request_heads limit 1",
+		"select verified_cross_repository, verified_pull_repository_id, verified_pull_request_id, verified_repository_head_sha, verified_repository_event_at, verified_repository_received_at from public.pull_request_window_facts limit 1",
+		"select verified_pull_repository_id, verified_pull_request_id from public.merge_bot_pull_request_claims limit 1",
 		"select activated_at, singleton from public.qualified_need_activation",
 		"select key_owner, receipt_id, submitter_session from public.workflow_run_report_acceptances limit 1",
 		"select code, issue_key, key_owner, launch, reason, run_id, status, submitter_session from public.workflow_run_report_refusals limit 1",
@@ -301,7 +326,11 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}
 		readerSQL(t, child, query)
 	})
-	for _, column := range headColumns {
+	for _, column := range slices.Concat(headColumns, []string{
+		"task_base_refresh_after", "task_base_route_event_at", "task_base_route_read_at",
+		"task_repository_refresh_after",
+		"verified_repository_pull_repository_id", "verified_repository_pull_request_id",
+	}) {
 		t.Run("missing "+column+" grant", func(t *testing.T) {
 			child, err := tx.Begin(t.Context())
 			if err != nil {
@@ -321,6 +350,14 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		})
 	}
 	for _, name := range []string{
+		"merge_bot_pull_request_claims.verified_pull_repository_id",
+		"merge_bot_pull_request_claims.verified_pull_request_id",
+		"pull_request_window_facts.verified_cross_repository",
+		"pull_request_window_facts.verified_pull_repository_id",
+		"pull_request_window_facts.verified_pull_request_id",
+		"pull_request_window_facts.verified_repository_head_sha",
+		"pull_request_window_facts.verified_repository_event_at",
+		"pull_request_window_facts.verified_repository_received_at",
 		"workflow_run_launches.placement",
 		"workflow_run_report_refusals.submitter_session",
 		"workflow_task_pull_requests.original_repository_id",
@@ -423,6 +460,9 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select pg_database_size(current_database())",
 		"select max(version), max(applied_at) from public.schema_migrations",
 		"select type, count(*) from public.events group by type limit 1",
+		"select * from public.event_delivery limit 1",
+		"select * from public.event_delivery_outstanding limit 1",
+		"select * from public.event_delivery_published limit 1",
 		"select * from public.issues limit 1",
 		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by from public.agent_tokens limit 1",
 		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by from public.agent_read_tokens limit 1",
@@ -442,6 +482,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select status from public.request_keys limit 1",
 		"explain select ctid, kind, id from public.search_items limit 1",
+		"select xmin, ctid from public.events limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
