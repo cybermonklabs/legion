@@ -21,20 +21,13 @@ export function ReviewGroup({
   documentArtifact,
   fold,
   issue,
+  reading,
 }: {
   documentArtifact: Artifact | undefined;
   fold: PropertyGroupFold;
   issue: IssueDetails;
+  reading: boolean;
 }): ReactNode {
-  const waiting = useWaitingItems(issue.key, { trees: true }).items;
-  const requested = waiting.flatMap((item) =>
-    item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
-  );
-  const entries = gatedStepEntries(issue);
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
-  );
-  const approval = documentArtifact?.approval;
   const review = useRef<HTMLDivElement>(null);
   useFocusKeeper(review, REVIEW_FOCUS_FALLBACKS);
   useKeymap("issue", [
@@ -58,48 +51,69 @@ export function ReviewGroup({
   return (
     <PropertyGroup fold={fold} id={groupId("review")} title={GROUP_TITLES.review}>
       <div className="contents" ref={review}>
-        <Property
-          label={PROPERTY_LABELS.approval}
-          labelShown={false}
-          marks={rowMarks(PROPERTY_LABELS.approval)}
-        >
-          <div
-            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
-            data-node-words=""
-            data-testid="issue-review"
-          >
-            {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval ===
-                undefined || approval.state === "draft" ? (
-              <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-                {CONTROL_LABELS.not_requested}
-              </span>
-            ) : (
-              <ApprovalChip
-                artifact={documentArtifact}
-                keepActionsTogether
-                layout="contents"
-                quietActions
-                showActions={requested.includes(documentArtifact.id)}
-                size="compact"
-                variant="header"
-              />
-            )}
-            {entries.length === 0 ? null : (
-              <ApprovalSteps
-                actionsOn={requested}
-                entries={entries}
-                layout="contents"
-                primaryArtifactId={issue.primary_artifact_id}
-                quietActions
-                reasons
-                size="compact"
-                testId="issue-details-approval-steps"
-                versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
-              />
-            )}
-          </div>
-        </Property>
+        {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
       </div>
     </PropertyGroup>
+  );
+}
+
+function ReviewRows({
+  documentArtifact,
+  issue,
+}: {
+  documentArtifact: Artifact | undefined;
+  issue: IssueDetails;
+}): ReactNode {
+  const waiting = useWaitingItems(issue.key, { trees: true }).items;
+  const requested = waiting.flatMap((item) =>
+    item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
+  );
+  const entries = gatedStepEntries(issue);
+  const stepHoldsPrimaryDocument = entries.some(
+    (entry) => entry.document?.id === issue.primary_artifact_id
+  );
+  const approval = documentArtifact?.approval;
+  return (
+    <Property
+      label={PROPERTY_LABELS.approval}
+      labelShown={false}
+      marks={rowMarks(PROPERTY_LABELS.approval)}
+    >
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+        data-node-words=""
+        data-testid="issue-review"
+      >
+        {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval ===
+            undefined || approval.state === "draft" ? (
+          <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
+            {CONTROL_LABELS.not_requested}
+          </span>
+        ) : (
+          <ApprovalChip
+            artifact={documentArtifact}
+            keepActionsTogether
+            layout="contents"
+            quietActions
+            showActions={requested.includes(documentArtifact.id)}
+            size="compact"
+            variant="header"
+          />
+        )}
+        {entries.length === 0 ? null : (
+          <ApprovalSteps
+            actionsOn={requested}
+            entries={entries}
+            layout="contents"
+            primaryArtifactId={issue.primary_artifact_id}
+            quietActions
+            reasons
+            size="compact"
+            testId="issue-details-approval-steps"
+            versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
+          />
+        )}
+      </div>
+    </Property>
   );
 }

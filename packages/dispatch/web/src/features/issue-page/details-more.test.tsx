@@ -31,6 +31,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import * as queries from "../../api/queries";
 import {
   issueCoverageQuery,
   issueResultsQuery,
@@ -124,11 +125,12 @@ import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { PeopleGroup } from "./sidebar/PeopleGroup";
-import { COUNT_THEM, PeopleLists } from "./sidebar/people-lists";
+import { PeopleLists } from "./sidebar/people-lists";
 import { usePropertyFolds } from "./sidebar/property-folds";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import { SubscribersList } from "./subscribers-list";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
-import * as issueSubscribers from "./useIssueSubscribers";
+import { useIssueSubscribers } from "./useIssueSubscribers";
 
 const KEY = "CORE-1";
 
@@ -364,30 +366,45 @@ const SUBSCRIBER: Subscriber = {
   topics: [`dispatch.issue.${KEY}`],
 };
 
-function renderPeople() {
+function NewPageFollowing(): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={opener} type="button">
+        Issue actions
+      </button>
+      <SubscribersList issueKey={KEY} open opener={opener} subscribers={useIssueSubscribers(KEY)} />
+    </>
+  );
+}
+
+function renderFollowing() {
   const client = readsHeld();
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
       <QueryClientProvider client={client}>
-        <PeopleLists issue={issue} />
+        <NewPageFollowing />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { client, unmount: view.unmount };
+  return {
+    client,
+    opener: screen.getByRole("button", { name: "Issue actions" }),
+    unmount: view.unmount,
+  };
 }
 
-function peopleControl(
-  row: "collaborators" | "subscribers",
-  scope: ParentNode = document
-): HTMLElement {
-  const found = scope.querySelector<HTMLElement>(`[${DETAILS_ROW_ATTRIBUTE}="${row}"] button`);
-  if (found === null) throw new Error(`the People rows drew no ${row} control`);
+function listedAgents(): readonly HTMLElement[] {
+  const list = screen.queryByRole("region", { name: "Subscribed agents" });
+  return list === null ? [] : within(list).getAllByRole("listitem");
+}
+
+function collaboratorsControl(scope: ParentNode = document): HTMLElement {
+  const found = scope.querySelector<HTMLElement>(
+    `[${DETAILS_ROW_ATTRIBUTE}="collaborators"] button`
+  );
+  if (found === null) throw new Error("the People rows drew no Collaborators control");
   return found;
-}
-
-function expectCount(control: HTMLElement, count: number, message?: string): void {
-  expect(control.textContent, message).toBe(String(count));
-  expect(control, message).toHaveAccessibleName(`${PROPERTY_LABELS.subscribers} ${count}`);
 }
 
 function failRefreshThenFirstRead(
@@ -416,23 +433,17 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
       new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
     )
     .mockResolvedValue([SUBSCRIBER]);
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
     expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
-    const subscribers = peopleControl("subscribers");
-    expect(subscribers.textContent).toBe(COUNT_THEM);
 
     await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
 
     await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledTimes(2));
     expect(getIssueSubscribers).toHaveBeenLastCalledWith(KEY);
-    await waitFor(() => expectCount(subscribers, 1));
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
-
-    expect(enterPresses(subscribers), "Enter held on Subscribers").toEqual(ONCE);
-    await userEvent.click(subscribers);
     await screen.findByRole("button", { name: "Unsubscribe" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement, "the focus fell to the page with Retry").toBe(view.opener);
     getIssueSubscribers.mockRejectedValueOnce(
       new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
     );
@@ -445,7 +456,6 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
       screen.queryByRole("alert"),
       "a failed refetch said a failure over the agents it held"
     ).toBeNull();
-    expectCount(subscribers, 1, "a failed refetch dropped the count it held");
     expect(
       screen.queryByRole("button", { name: "Unsubscribe" }),
       "a failed refetch dropped the agents it held"
@@ -472,11 +482,9 @@ test("a failed Unsubscribe says so, with Retry", async () => {
       await landed;
       subscribed = [];
     });
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 1));
-    await userEvent.click(subscribers);
+    await waitFor(() => expect(listedAgents()).toHaveLength(1));
     await userEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
     expect(unsubscribeIssueSession, "Unsubscribe wrote before Confirm").not.toHaveBeenCalled();
     await userEvent.click(
@@ -507,9 +515,9 @@ test("a failed Unsubscribe says so, with Retry", async () => {
     ).toBe(retry);
 
     land();
-    await waitFor(() => expectCount(subscribers, 0));
+    await waitFor(() => expect(listedAgents()).toHaveLength(0));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
+    expect(document.activeElement, "the focus fell to the page with Retry").toBe(view.opener);
   } finally {
     view.unmount();
     getIssueSubscribers.mockRestore();
@@ -529,11 +537,9 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
       await landed;
       subscribed = [];
     });
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 1));
-    await userEvent.click(subscribers);
+    await waitFor(() => expect(listedAgents()).toHaveLength(1));
     await userEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
@@ -566,7 +572,7 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
     ).toHaveBeenCalledTimes(2);
 
     land();
-    await waitFor(() => expectCount(subscribers, 0));
+    await waitFor(() => expect(listedAgents()).toHaveLength(0));
     expect(unsubscribeIssueSession).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
@@ -580,12 +586,10 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
     new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" });
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
   const restoreFocus = emulateChromiumFocusFixup();
-  const view = renderPeople();
+  const view = renderFollowing();
   const key = ["subscribers", KEY];
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 1));
-    await userEvent.click(subscribers);
+    await waitFor(() => expect(listedAgents()).toHaveLength(1));
     await screen.findByRole("button", { name: "Unsubscribe" });
     await failRefreshThenFirstRead(view.client, getIssueSubscribers, "the agents", () =>
       expect(screen.queryByRole("button", { name: "Unsubscribe" })).not.toBeNull()
@@ -619,12 +623,11 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
 
 test("two presses of the subscribers' Retry before a render send one read", async () => {
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 1));
-    await failRefreshThenFirstRead(view.client, getIssueSubscribers, "the count", () =>
-      expectCount(subscribers, 1)
+    await waitFor(() => expect(listedAgents()).toHaveLength(1));
+    await failRefreshThenFirstRead(view.client, getIssueSubscribers, "the agents", () =>
+      expect(listedAgents()).toHaveLength(1)
     );
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
     const again = Promise.withResolvers<Subscriber[]>();
@@ -656,11 +659,10 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
     .mockRejectedValueOnce(refusal())
     .mockResolvedValue([SUBSCRIBER]);
   const restoreFocus = emulateChromiumFocusFixup();
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
     const failed = await screen.findByRole("alert");
     expect(failed.textContent).toBe(STATE_LINES.subscribers_unreadable);
-    const subscribers = peopleControl("subscribers");
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
     const again = Promise.withResolvers<Subscriber[]>();
     getIssueSubscribers.mockImplementationOnce(() => again.promise);
@@ -706,12 +708,12 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
     expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
 
     await userEvent.keyboard("{Enter}");
-    await waitFor(() => expectCount(subscribers, 1));
+    await waitFor(() => expect(listedAgents()).toHaveLength(1));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       document.activeElement,
-      "the agents answered, and the focus fell to the page rather than to the Subscribers control"
-    ).toBe(subscribers);
+      "the agents answered, and the focus fell to the page rather than to the list's opener"
+    ).toBe(view.opener);
   } finally {
     restoreFocus();
     view.unmount();
@@ -731,17 +733,15 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
       subscribed = subscribed.filter((one) => one.session_id !== session);
     }
   );
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 3));
-    await userEvent.click(subscribers);
+    await waitFor(() => expect(listedAgents()).toHaveLength(3));
     const [plannerOff] = await screen.findAllByRole("button", { name: "Unsubscribe" });
     act(() => plannerOff?.focus());
 
     subscribed = [tester, reviewer];
     await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    await waitFor(() => expectCount(subscribers, 2));
+    await waitFor(() => expect(listedAgents()).toHaveLength(2));
     expect(plannerOff?.isConnected, "the planner's Unsubscribe stayed").toBe(false);
     expect(
       document.activeElement,
@@ -754,7 +754,7 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
-    await waitFor(() => expectCount(subscribers, 1));
+    await waitFor(() => expect(listedAgents()).toHaveLength(1));
     expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt);
     expect(
       document.activeElement,
@@ -780,18 +780,16 @@ test("an Unsubscribe of an agent that Dispatch no longer finds hands the focus t
       throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
     }
   );
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
     const user = userEvent.setup();
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 3));
-    await user.click(subscribers);
+    await waitFor(() => expect(listedAgents()).toHaveLength(3));
     const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
     act(() => testerOff?.focus());
     await user.keyboard("{Enter}");
     act(() => within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }).focus());
     await user.keyboard("{Enter}");
-    await waitFor(() => expectCount(subscribers, 2));
+    await waitFor(() => expect(listedAgents()).toHaveLength(2));
     expect(screen.getByRole("alert")).toBeDefined();
     expect(document.activeElement).toBe(reviewerOff ?? null);
   } finally {
@@ -815,7 +813,7 @@ test("an Unsubscribe that turns into its request's mark hands the focus to the n
       );
     }
   );
-  const view = renderPeople();
+  const view = renderFollowing();
   const marks = () => screen.queryAllByText("Unsubscribe requested").length;
   const press = async (control: HTMLElement | undefined) => {
     if (control === undefined) throw new Error("the agent's Unsubscribe is not drawn");
@@ -825,9 +823,7 @@ test("an Unsubscribe that turns into its request's mark hands the focus to the n
     );
   };
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 3));
-    await userEvent.click(subscribers);
+    await waitFor(() => expect(listedAgents()).toHaveLength(3));
     const [testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
     expect(marks()).toBe(1);
 
@@ -843,8 +839,8 @@ test("an Unsubscribe that turns into its request's mark hands the focus to the n
     await waitFor(() => expect(marks()).toBe(3));
     expect(
       document.activeElement,
-      "no agent keeps an Unsubscribe, and the focus did not go to the Subscribers control"
-    ).toBe(subscribers);
+      "no agent keeps an Unsubscribe, and the focus did not go to the list's opener"
+    ).toBe(view.opener);
   } finally {
     view.unmount();
     getIssueSubscribers.mockRestore();
@@ -867,14 +863,11 @@ test.each([
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
       new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
-    const view = renderPeople();
+    const view = renderFollowing();
     try {
       await onFakeClock(async () => {
         const user = userOnFakeClock();
         await tick(100);
-        const subscribers = peopleControl("subscribers");
-        act(() => subscribers.focus());
-        await user.keyboard("{Enter}");
         const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
         if (testerOff === undefined) throw new Error("the tester's Unsubscribe is not drawn");
         act(() => testerOff.focus());
@@ -928,13 +921,11 @@ test("an Unsubscribe whose write lands after a live update took away the control
       subscribed = subscribed.filter((one) => one.session_id !== session);
     }
   );
-  const view = renderPeople();
+  const view = renderFollowing();
   const elsewhere = document.body.appendChild(document.createElement("button"));
   elsewhere.textContent = "Elsewhere";
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 3));
-    await userEvent.click(subscribers);
+    await waitFor(() => expect(listedAgents()).toHaveLength(3));
     const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
     if (testerOff === undefined || reviewerOff === undefined) {
       throw new Error("the tester's and the reviewer's Unsubscribe are not drawn");
@@ -962,7 +953,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
       written.resolve();
       await written.promise;
     });
-    await waitFor(() => expectCount(subscribers, 2));
+    await waitFor(() => expect(listedAgents()).toHaveLength(2));
     expect(testerOff.isConnected, "the tester's Unsubscribe stayed").toBe(false);
     expect(reviewerOff.isConnected, "the reviewer's Unsubscribe left the page").toBe(true);
     await nextFrame();
@@ -992,14 +983,13 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
     async () => subscribed
   );
-  const view = renderPeople();
+  const view = renderFollowing();
   const agents = () =>
     within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 45));
-    await userEvent.click(subscribers);
-    expect(agents(), "the list does not draw its first 20 agents").toHaveLength(20);
+    await waitFor(() =>
+      expect(agents(), "the list does not draw its first 20 agents").toHaveLength(20)
+    );
     const more = screen.getByRole("button", { name: SHOW_MORE });
     expect(more.textContent).toBe(showMoreName(25));
 
@@ -1014,9 +1004,10 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
 
     subscribed = [...subscribed, ...subscribedAgents(1, subscribed.length)];
     await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    await waitFor(() => expectCount(subscribers, 46));
-    expect(more.textContent, "an agent read after the list's own is not in its count").toBe(
-      showMoreName(6)
+    await waitFor(() =>
+      expect(more.textContent, "an agent read after the list's own is not in its count").toBe(
+        showMoreName(6)
+      )
     );
 
     act(() => more.focus());
@@ -1040,14 +1031,13 @@ test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of 
       subscribed = subscribed.filter((one) => one.session_id !== session);
     }
   );
-  const view = renderPeople();
+  const view = renderFollowing();
   const agents = () =>
     within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 25));
-    await userEvent.click(subscribers);
-    expect(agents(), "the list does not draw its first 20 agents").toHaveLength(PAGE_SIZE);
+    await waitFor(() =>
+      expect(agents(), "the list does not draw its first 20 agents").toHaveLength(PAGE_SIZE)
+    );
     const last = agents()[PAGE_SIZE - 1];
     if (last === undefined) throw new Error("the list draws no 20th agent");
     await userEvent.click(within(last).getByRole("button", { name: "Unsubscribe" }));
@@ -1055,7 +1045,9 @@ test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of 
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
 
-    await waitFor(() => expectCount(subscribers, 24));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: SHOW_MORE }).textContent).toBe(showMoreName(4))
+    );
     expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "agent-20", keyedAttempt);
     expect(last.isConnected, "the 20th agent's row stayed").toBe(false);
     expect(agents(), "the list does not draw 20 agents after the Unsubscribe").toHaveLength(
@@ -1084,7 +1076,7 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
       new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
     )
     .mockResolvedValue([SUBSCRIBER]);
-  const view = renderPeople();
+  const view = renderFollowing();
   try {
     expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
@@ -1126,7 +1118,7 @@ test("each following of the collaborators' address opens their list, though the 
     </MemoryRouter>
   );
   try {
-    const collaborators = peopleControl("collaborators");
+    const collaborators = collaboratorsControl();
     expect(collaborators.getAttribute("aria-expanded")).toBe("true");
     expect(enterPresses(collaborators), "Enter held on Collaborators").toEqual(ONCE);
     await userEvent.click(collaborators);
@@ -1145,8 +1137,7 @@ test("each following of the collaborators' address opens their list, though the 
 });
 
 test("a preset switch draws the People rows no more", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
-  const draws = spyOn(issueSubscribers, "useIssueSubscribers");
+  const draws = spyOn(queries, "issueCollaboratorsQuery");
   const client = readsHeld();
   const view = renderAtBrowserEntry(
     presetPath(KEY, "plan"),
@@ -1155,16 +1146,16 @@ test("a preset switch draws the People rows no more", async () => {
     </QueryClientProvider>
   );
   try {
-    const subscribers = peopleControl("subscribers");
-    await waitFor(() => expectCount(subscribers, 1));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const drawn = draws.mock.calls.length;
+    expect(drawn, "the People rows were never drawn, so the case proves nothing").toBeGreaterThan(
+      0
+    );
     view.follow(presetPath(KEY, "spec"));
     expect(draws.mock.calls.length, "the preset switch drew the People rows again").toBe(drawn);
   } finally {
     view.unmount();
     draws.mockRestore();
-    getIssueSubscribers.mockRestore();
   }
 });
 
@@ -2283,6 +2274,11 @@ function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDet
   );
 }
 
+function pressShowTheHistory(): void {
+  const show = screen.getByRole("button", { name: CONTROL_LABELS.show_history });
+  act(() => show.click());
+}
+
 const HISTORY_UNITS = "[data-history-day] > ol > li";
 
 test("the line that says what is new holds across a close and an open of Details", async () => {
@@ -2318,6 +2314,7 @@ test("the line that says what is new holds across a close and an open of Details
     expect(getIssueEvents).not.toHaveBeenCalled();
 
     act(() => hold.open?.(true));
+    pressShowTheHistory();
     await waitFor(() => expect(drawn()).toEqual(atTheMark));
     expect(
       outlineReads.map((read) => read.mock.calls.length),
@@ -2440,6 +2437,7 @@ describe("the runs are read as their table says", () => {
         expect(readsAt, "the runs were read with Details shut").toEqual([]);
         openedAt = Date.now();
         act(() => hold.open?.(true));
+        pressShowTheHistory();
         await tick(1_900, 100);
         expect(readsAt, "opening Details sent more than one request for the runs").toEqual([0]);
 
@@ -2502,6 +2500,7 @@ describe("the runs are read as their table says", () => {
       return stepsOf();
     });
     act(() => hold.open?.(true));
+    pressShowTheHistory();
     await tick(0);
     const socket = sockets.latest();
     act(() => socket.open());
@@ -2568,6 +2567,7 @@ describe("the runs are read as their table says", () => {
         await tick(0);
         openedAt = Date.now();
         act(() => hold.open?.(true));
+        pressShowTheHistory();
         await tick(0);
         const socket = sockets.latest();
         act(() => socket.open());
@@ -2674,6 +2674,7 @@ describe("a fold lasts while the reader stays on the issue", () => {
     );
     const view = render(drawIn(issue));
     act(() => hold.open?.(true));
+    pressShowTheHistory();
     await waitFor(() =>
       expect(document.querySelector(`[data-handoff-line="${shown}"]`)).not.toBeNull()
     );
@@ -2795,11 +2796,13 @@ describe("a fold lasts while the reader stays on the issue", () => {
     try {
       await userEvent.click(foldControl("handoff-1"));
       opened.redraw(other);
+      pressShowTheHistory();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
       expect(folded("handoff-1"), "another issue's page drew a handoff folded").toBe(false);
       opened.redraw(issue);
+      pressShowTheHistory();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
@@ -3637,6 +3640,7 @@ test("t o pressed again at /collaborators with Details read far below a collabor
   });
   try {
     await page.focused("a load of /collaborators");
+    pressShowTheHistory();
     await page.historyDrawn(PAGE_SIZE);
     page.grow("collaborators", 2 * BOX_HEIGHT);
     page.heightsChanged();
@@ -3773,6 +3777,7 @@ test("t v with the history's log read leaves the history's heading at the top of
   let frames: HeldFrames | undefined;
   try {
     act(() => page.hold.open?.(true));
+    pressShowTheHistory();
     await page.historyDrawn(PAGE_SIZE);
     await nextFrames(2);
     const history = screen.getByTestId("issue-history");
@@ -4092,6 +4097,7 @@ async function readerLeftAPlace(place: EarlierPlace) {
   };
   try {
     act(() => page.hold.open?.(true));
+    pressShowTheHistory();
     await page.historyDrawn(PAGE_SIZE);
     const entries = [...page.box.querySelectorAll<HTMLElement>("[data-history-entry]")];
     const entry =
@@ -4270,6 +4276,7 @@ for (const [reader, readerName] of READER_ON_ENTRY) {
       });
       try {
         act(() => page.hold.open?.(true));
+        pressShowTheHistory();
         await page.historyDrawn(PAGE_SIZE);
         await userEvent.keyboard("tv");
         const history = screen.getByTestId("issue-history");
@@ -4318,6 +4325,7 @@ test("after t o and the pointer resting on an entry of the history, the reader's
   const page = drawPeopleInDrawer(`/issues/${KEY}`, { heldClock: true, log: Promise.resolve(log) });
   try {
     act(() => page.hold.open?.(true));
+    pressShowTheHistory();
     await page.historyDrawn(PAGE_SIZE);
     await userEvent.keyboard("to");
     await page.focused("t o");
@@ -4355,6 +4363,7 @@ for (const chord of ["tv", "to"] as const) {
       let frames: HeldFrames | undefined;
       try {
         act(() => page.hold.open?.(true));
+        pressShowTheHistory();
         await waitFor(() => expect(page.box.querySelector(HISTORY_BLOCK)).not.toBeNull());
         await nextFrames(2);
         const source = controls.getByRole("button", { name: "Chord source" });
@@ -4717,7 +4726,7 @@ for (const address of ["collaborators", "activity"] as const) {
           );
           const target =
             address === "collaborators"
-              ? peopleControl("collaborators", page.drawer)
+              ? collaboratorsControl(page.drawer)
               : within(page.drawer).getByTestId("details-close");
           expect(
             document.activeElement,
@@ -4750,7 +4759,7 @@ test.each(["tv", "to"] as const)(
       const target =
         chord === "tv"
           ? within(page.drawer).getByTestId("issue-history")
-          : peopleControl("collaborators", page.drawer);
+          : collaboratorsControl(page.drawer);
       expect(
         document.activeElement,
         "the fresh phone chord lost its final intended destination"
@@ -4769,7 +4778,7 @@ test.each(["reader", "automatic"] as const)(
     try {
       act(() => page.hold.draw?.());
       await nextFrames(4);
-      const collaborators = peopleControl("collaborators", page.drawer);
+      const collaborators = collaboratorsControl(page.drawer);
       expect(collaborators, "the setup did not reach Collaborators before Close").toHaveFocus();
       expect(dialogOpen()).toBe(true);
       const pending = abortOnReaderAct();
@@ -4818,6 +4827,7 @@ test("a cancelled Collaborators chord leaves People closed, while Back reveals a
   let frames: HeldFrames | undefined;
   try {
     act(() => page.hold.open?.(true));
+    pressShowTheHistory();
     await waitFor(() => expect(page.box.querySelector(HISTORY_BLOCK)).not.toBeNull());
     await nextFrames(2);
     const people = within(page.box).getByRole("button", { name: PROPERTY_GROUP_NAMES.people });
@@ -4903,7 +4913,7 @@ test.each(
   (["is requested", "leaves with its agent"] as const).flatMap((ending) => [
     { ending, lands: "subscriber:reviewer", listed: "tester, wide, reviewer" },
     { ending, lands: "subscriber:reviewer", listed: "reviewer, tester, wide" },
-    { ending, lands: "Subscribers", listed: "tester, wide" },
+    { ending, lands: "the opener", listed: "tester, wide" },
   ])
 )(
   "among $listed, tester's Unsubscribe that $ending hands the focus past wide's, which cannot be pressed, to $lands",
@@ -4926,11 +4936,9 @@ test.each(
             : subscribed.filter((one) => one.session_id !== session);
       }
     );
-    const view = renderPeople();
+    const view = renderFollowing();
     try {
-      const opener = peopleControl("subscribers");
-      await waitFor(() => expect(opener.textContent).toContain(String(rows.length)));
-      await userEvent.click(opener);
+      await waitFor(() => expect(listedAgents()).toHaveLength(rows.length));
       const pressed = (await screen.findAllByRole("button", { name: "Unsubscribe" })).find(
         (button) => button.closest("li")?.dataset.detailsProperty === "subscriber:tester"
       );
@@ -4942,7 +4950,7 @@ test.each(
       await waitFor(() => expect(pressed).not.toBeInTheDocument());
       const landed = document.activeElement;
       const row = landed?.closest("li")?.dataset.detailsProperty;
-      expect(landed === opener ? "Subscribers" : row).toBe(lands);
+      expect(landed === view.opener ? "the opener" : row).toBe(lands);
     } finally {
       view.unmount();
       list.mockRestore();
