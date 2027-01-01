@@ -707,6 +707,45 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   );
 
+  test("a topic that a person took off through one process and another one followed again before it was killed stays on the row, and the first sends no second unsubscribe", async () => {
+    const sessionID = "ses_rows_followed_after_removal";
+    const topic = "notifications.dispatch.issue.INFRA-93";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 93 });
+    const { scheduler } = processes;
+    const saved = { sessionID, entries: [] };
+    const follower = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+    const follow = (label: string) =>
+      acted(scheduler, follower, label, () =>
+        follower.tool("envoy_subscribe", { topics: [topic] })
+      );
+    await follow("follow");
+    const remover = await opened(processes, processes.start("p2", { offset: 2_000 }), saved);
+    try {
+      await scheduler.inject("p2:removal", () =>
+        dispatchRemoval(remover, "rows-followed-after-removal", 9, remover.process.now(), [topic])
+      );
+      await takeEveryFrame(scheduler, remover);
+      await scheduler.settle();
+      const onTheRow = [registered(listener, sessionID, topic)];
+      await follow("follow-again");
+      onTheRow.push(registered(listener, sessionID, topic));
+      processes.kill(follower.process);
+      for (let beat = 0; beat < 2; beat += 1) {
+        await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+        await takeDueTimers(scheduler, "p2");
+        onTheRow.push(registered(listener, sessionID, topic));
+      }
+
+      expect({
+        onTheRow,
+        unsubscribes: listener.log().filter(({ op }) => op === "unsubscribe").length,
+      }).toEqual({ onTheRow: [false, true, true, true], unsubscribes: 1 });
+    } finally {
+      await scheduler.settled("p2's shutdown", remover.shutdown());
+    }
+  });
+
   test("a topic that the lost first try of a follow puts back on the row, after its second try was answered and the topic was unfollowed, is taken out again", async () => {
     const sessionID = "ses_rows_lost_try";
     const topic = "notifications.team.rows-lost-try";

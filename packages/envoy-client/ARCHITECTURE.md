@@ -201,6 +201,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A registration that was answered cannot arrive after the unfollow, since the calls of one process go out one after another.
   Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.
   One loss is left: where a late call was possible, and another process follows the topic before that look, its follow goes off the row.
+  The other process's own next heartbeat puts it back, so while that process runs the topic is off for at most one heartbeat.
   A list without a follow has no mark, and so has one that was saved while the row could not be read, so the next start asks the row again.
   An older plugin that runs in between keeps the mark, so a follow that it could not save is lost at the next start of the newer one.
 
