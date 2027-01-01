@@ -99,7 +99,7 @@ func refusedThenAgain[T any](r refusalReads, ctx context.Context, subjects func(
 		return refusedByMatch(r.owner, r.conn, subjectIn(named), func() (T, error) { return send(r) }, nil, named...)
 	}, func(sent error) (T, bool, error) {
 		owner := definiteOwner(r.owner, r.conn)
-		if len(named) == 1 {
+		if again == nil && len(named) == 1 {
 			if denial := probedRefusal(ctx, owner, &nats.Msg{Subject: named[0]}, sent); denial != nil {
 				var none T
 				return none, true, denial

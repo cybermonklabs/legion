@@ -129,30 +129,55 @@ func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *te
 	if err != nil {
 		t.Fatalf("encode the create of %s: %v", refused, err)
 	}
-	_, err = client.CreateConsumer(t.Context(), Stream, refusedConfig)
-	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
-		t.Fatalf("a create the grant refuses = %v, want ErrPublishDenied from its second send on a connection of its own", err)
+	reads, ok := client.servedJS().(refusalReads)
+	if !ok {
+		t.Fatalf("the client's JetStream is a %T, want refusalReads: the retention durable's create would not go through refusalReads.createConsumer", client.servedJS())
 	}
-	if want := `Permissions Violation for Publish to "` + refusedSubject + `"`; !strings.Contains(err.Error(), want) {
-		t.Fatalf("the refused create = %v, want it to name %q", err, want)
-	}
-	if _, err := owner.JS().ConsumerInfo(Stream, refused); !errors.Is(err, nats.ErrConsumerNotFound) {
-		t.Fatalf("the read of consumer %s after the refused create = %v, want nats.ErrConsumerNotFound", refused, err)
-	}
-	sends.Lock()
-	sent, opens := slices.Clone(bodies), slices.Clone(own)
-	sends.Unlock()
-	if len(opens) != 1 {
-		t.Fatalf("the refused create opened %d connections of its own, want 1: it goes again once, alone on a connection of its own", len(opens))
-	}
-	if got := opens[0]; got.stats.OutMsgs != 1 || len(got.bodies) != 1 {
-		t.Fatalf("the refused create's own connection sent %d messages, %d of them to %s, want 1 to %s: the create sent again alone", got.stats.OutMsgs, len(got.bodies), refusedSubject, refusedSubject)
-	}
-	if got := opens[0]; !bytes.Equal(got.bodies[0], create) || got.stats.OutBytes != uint64(len(create)) {
-		t.Fatalf("the send on the refused create's own connection carried %q (%d bytes), want the whole create body %q", got.bodies[0], got.stats.OutBytes, create)
-	}
-	if len(sent) != 2 || !bytes.Equal(sent[0], create) {
-		t.Fatalf("the sends of %s carried %q, want the create %q on the client's connection and then on a connection of its own", refusedSubject, sent, create)
+	for _, path := range []struct {
+		name   string
+		create func(context.Context) error
+	}{
+		{name: "Client.CreateConsumer", create: func(ctx context.Context) error {
+			_, err := client.CreateConsumer(ctx, Stream, refusedConfig)
+			return err
+		}},
+		{name: "refusalReads.createConsumer, as ensureRetentionDurable sends it", create: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+			defer cancel()
+			_, err := reads.createConsumer(ctx, Stream, refusedConfig)
+			return err
+		}},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			sends.Lock()
+			bodies, own = nil, nil
+			sends.Unlock()
+			err := path.create(t.Context())
+			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+				t.Fatalf("a create the grant refuses = %v, want ErrPublishDenied from its second send on a connection of its own", err)
+			}
+			if want := `Permissions Violation for Publish to "` + refusedSubject + `"`; !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refused create = %v, want it to name %q", err, want)
+			}
+			if _, err := owner.JS().ConsumerInfo(Stream, refused); !errors.Is(err, nats.ErrConsumerNotFound) {
+				t.Fatalf("the read of consumer %s after the refused create = %v, want nats.ErrConsumerNotFound", refused, err)
+			}
+			sends.Lock()
+			sent, opens := slices.Clone(bodies), slices.Clone(own)
+			sends.Unlock()
+			if len(opens) != 1 {
+				t.Fatalf("the refused create opened %d connections of its own, want 1: it goes again once, alone on a connection of its own", len(opens))
+			}
+			if got := opens[0]; got.stats.OutMsgs != 1 || len(got.bodies) != 1 {
+				t.Fatalf("the refused create's own connection sent %d messages, %d of them to %s, want 1 to %s: the create sent again alone", got.stats.OutMsgs, len(got.bodies), refusedSubject, refusedSubject)
+			}
+			if got := opens[0]; !bytes.Equal(got.bodies[0], create) || got.stats.OutBytes != uint64(len(create)) {
+				t.Fatalf("the send on the refused create's own connection carried %q (%d bytes), want the whole create body %q", got.bodies[0], got.stats.OutBytes, create)
+			}
+			if len(sent) != 2 || !bytes.Equal(sent[0], create) || !bytes.Equal(sent[1], create) {
+				t.Fatalf("the sends of %s carried %q, want the create %q on the client's connection and then on a connection of its own, and no empty probe", refusedSubject, sent, create)
+			}
+		})
 	}
 	client.definiteDialIn.Store(nil)
 	client.definiteClose.Store(nil)
