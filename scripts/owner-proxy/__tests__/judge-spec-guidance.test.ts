@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   type JudgeJob,
@@ -354,6 +355,7 @@ const draftSource = `dispatch://PILOT/artifact/${loggingId}@v3`;
 const draftMarkdown =
   "# Logging\n\nRollouts with audited logging must keep the audit feed active through sign-off.";
 const blankDraftText = "\n ";
+const missingReviews = "repos/example/repo/pulls/21/reviews?per_page=100&page=1";
 
 type JudgeScenario =
   | "final failure"
@@ -369,13 +371,23 @@ type JudgeScenario =
   | "blank drafts"
   | "pinned Dispatch architecture"
   | "remote Dispatch architecture"
-  | "failed main read";
+  | "failed main read"
+  | "GitHub review 404";
 
 async function guidanceJudge(
   directory: string,
   scenario: JudgeScenario,
-  architectureRevision?: string
+  options: {
+    approvalTarget?: { artifact_id: string; name: string; version: number };
+    architectureRevision?: string;
+  } = {}
 ) {
+  const { approvalTarget, architectureRevision } = options;
+  const rejudges =
+    scenario === "new instructions" ||
+    scenario === "new decision" ||
+    scenario === "new Spec version";
+  const githubCredential = "FIXTURE_GITHUB";
   const draft = scenario === "linked draft" || scenario === "cover draft";
   const omitLinkedRead = scenario === "omitted linked read";
   const dualLink = scenario === "linked versions";
@@ -408,6 +420,7 @@ async function guidanceJudge(
           payload: { artifact_id: loggingId, version: 2, actor: loggingActor, kind: "person" },
         },
       ];
+  const missingReview = scenario === "GitHub review 404";
   const configPath = join(directory, "config.json");
   const ledgerPath = join(directory, "ledger.md");
   const packetDir = join(directory, "packet");
@@ -439,6 +452,7 @@ async function guidanceJudge(
     instructions: "Apply the rollout exception.",
     specs: { PILOT: dispatchItem && !architectureRepository ? [] : [service] },
     ...(linked && { principles: { document: principlesRef } }),
+    ...(rejudges && { github: { orgs: ["example"] }, credentials: { github: githubCredential } }),
   };
   const binding = {
     kind: dispatchItem ? ("approvals" as const) : ("code_owner_reviews" as const),
@@ -481,14 +495,27 @@ async function guidanceJudge(
         item: {
           ...binding,
           ...(dispatchItem
-            ? { id: linkedAsk, issue: "PILOT-21", documents: [] }
+            ? {
+                id: linkedAsk,
+                issue: "PILOT-21",
+                documents: approvalTarget ? [approvalTarget] : [],
+              }
             : { repository: "example/repo" }),
           evidence_at: caseCutoff,
         },
         facts: {
           subject: rolloutSubject,
           evidence: [
-            ...(dispatchItem ? [{ link: linkedItem, text: rolloutSubject }] : []),
+            ...(approvalTarget?.name === "spec.md"
+              ? [
+                  {
+                    link: `dispatch://PILOT-21/artifact/${approvalTarget.artifact_id}@v${approvalTarget.version}`,
+                    text: `# Issue Spec\n\n[Logging guidance](${logging})`,
+                  },
+                ]
+              : dispatchItem
+                ? [{ link: linkedItem, text: rolloutSubject }]
+                : []),
             ...(architectureRepository
               ? [{ link: "dispatch://PILOT-21", text: '{"resolved_repo":"example/repo"}' }]
               : []),
@@ -595,6 +622,17 @@ function dispatch(cmd) {
     case "/api/v1/projects/PILOT/artifacts/spec-logging-md":
       return jsonResponse({ id: ${JSON.stringify(loggingId)}, project: "PILOT",
         slug: "spec-logging-md", issue_key: null, kind: "doc" });
+    case ${JSON.stringify(`/api/v1/artifacts/${approvalTarget?.artifact_id}`)}:
+      return jsonResponse(${JSON.stringify(
+        approvalTarget && {
+          id: approvalTarget.artifact_id,
+          project: "PILOT",
+          name: approvalTarget.name,
+          slug: approvalTarget.name.replace(".", "-"),
+          issue_key: approvalTarget.name === "spec.md" ? "PILOT-21" : null,
+          kind: "doc",
+        }
+      )});
     case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/events?order=desc&limit=100`)}:
       return jsonResponse(${JSON.stringify(loggingApprovals)});
     case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/2?blocks=true`)}:
@@ -743,7 +781,16 @@ async function dispatchModelReply(tools, { id, message }) {
     }
     const { records } = await read("dispatch_decision_support");
     if (${dualLink}) writeFileSync(join(root, "dual-link-evidence.json"), JSON.stringify(records));
-    if (first) await read("owner_proxy_thread");
+    if (first) {
+      try {
+        await read("owner_proxy_thread");
+      } catch (error) {
+        if (${missingReview}) writeFileSync(join(root, "github-read-error.json"), JSON.stringify({
+          kind: error.constructor.name, status: error.status, read: error.read, source: error.source,
+        }));
+        throw error;
+      }
+    }
     const governing = records.find(({ kind }) => kind === "principle");
     result = governing
       ? { verdict: "act", action: "approve", act_text: "Keep the audit feed active.",
@@ -773,7 +820,7 @@ async function fixtureTools(extension, env) {
 }
 
 function modelProcess(options, extension) {
-  const tools = ${dispatchItem} ? fixtureTools(extension, options.env) : undefined;
+  const tools = ${dispatchItem || missingReview} ? fixtureTools(extension, options.env) : undefined;
   const { promise: exited, resolve: finish } = Promise.withResolvers();
   let output;
   const stdout = new ReadableStream({ start(controller) { output = controller; } });
@@ -855,6 +902,16 @@ Bun.spawn = (input, options) => {
   const cmd = Array.isArray(input) ? input : input.cmd;
   if (cmd[0] === "dispatch") return dispatch(cmd);
   if (${remoteArchitecture} && cmd[0] === "gh") return remoteArchitecture(cmd);
+  if (${Boolean(approvalTarget)} && cmd.some((arg) => arg.endsWith("/judge-run.ts"))) {
+    appendFileSync(join(root, "worker-launches.jsonl"), JSON.stringify(cmd) + "\\n");
+    return { pid: 31337, exited: Promise.resolve(0), unref() {} };
+  }
+  if (${missingReview} && cmd[0] === "gh") {
+    if (cmd.join(" ") !== ${JSON.stringify(`gh api --include ${missingReviews}`)})
+      throw new Error("Unexpected GitHub fixture command: " + cmd.join(" "));
+    return dispatchResponse(1, 'HTTP/2.0 404 Not Found\\n\\n{"message":"Not Found"}\\n',
+      "gh: Not Found (HTTP 404)\\n");
+  }
   if (cmd[0] === "timeout" && cmd[3] === ${JSON.stringify(model)})
     return modelProcess(options, cmd.at(-1));
   if (cmd[0] === "git") {
@@ -872,6 +929,11 @@ Bun.spawn = (input, options) => {
     ),
   ]);
 
+  const lifecycle = { kind: "proxy" as const, actor: "fixture", session: "fixture" };
+  const start = rejudges
+    ? await ledger.append(newEntry({ ...lifecycle, type: "start", at: approvedAt }))
+    : undefined;
+
   const work = readWork({ ...binding, mode: "decide", entry_id: null, free_at: null, packetDir });
   let stagedResume: ReturnType<typeof stageFixtureProcess> | undefined;
   const worker = fileURLToPath(new URL("judge-run.ts", modules));
@@ -886,6 +948,26 @@ Bun.spawn = (input, options) => {
     session = crypto.randomUUID(),
     staged?: ReturnType<typeof stageFixtureProcess>
   ) {
+    if (start) {
+      // Each new judgement has a grant for the config it will read, including after an edit.
+      const { changed_at } = loadConfig(configPath);
+      const grants = { [githubCredential]: "fixture-grant" };
+      const expiries = { [githubCredential]: null };
+      await ledger.append(
+        newEntry({
+          ...lifecycle,
+          type: "grant_status",
+          at: changed_at,
+          start_id: start.id,
+          config_at: changed_at,
+          github_project_repositories: { PILOT: "example/repo" },
+          read_grants: grants,
+          read_grant_expiries: expiries,
+          write_grants: grants,
+          write_grant_expiries: expiries,
+        })
+      );
+    }
     const job: JudgeJob = {
       work,
       session,
@@ -922,6 +1004,36 @@ Bun.spawn = (input, options) => {
       return receipt(status, new TextDecoder().decode(stderr));
     }
   }
+  async function launch() {
+    const cli = fileURLToPath(new URL("../owner-proxy.ts", modules));
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--preload",
+        preload,
+        cli,
+        "judge",
+        "--config",
+        configPath,
+        "--work-json",
+        "-",
+      ],
+      { env, stdin: new Blob([JSON.stringify(work)]), stdout: "pipe", stderr: "pipe" }
+    );
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    const rows = (await ledger.readDays()).filter((row) => row.item === work.item);
+    return {
+      status,
+      stdout,
+      stderr,
+      rows,
+      launched: await Bun.file(join(directory, "worker-launches.jsonl")).exists(),
+    };
+  }
   async function ageFailure(read: string, firstFailureAt: string) {
     const history = join(directory, "state", "legion", "owner-proxy", "judge-reads");
     for (const name of await readdir(history)) {
@@ -940,7 +1052,7 @@ Bun.spawn = (input, options) => {
     const staged = stageFixtureProcess(workerCommand(session), { env });
     return { start: () => judge(session, staged), stop: staged.stop };
   }
-  return { judge, ageFailure, stageNextJudgement, stopResume: () => stagedResume?.stop() };
+  return { judge, ageFailure, launch, stageNextJudgement, stopResume: () => stagedResume?.stop() };
 }
 
 test("a links-only principles document lets the verdict cite its second Spec", async () => {
@@ -1175,7 +1287,9 @@ test("a Dispatch judge resumes with the main architecture pinned before its firs
       revision,
       text: quote,
     };
-    const fixture = await guidanceJudge(directory, "pinned Dispatch architecture", revision);
+    const fixture = await guidanceJudge(directory, "pinned Dispatch architecture", {
+      architectureRevision: revision,
+    });
     stopResume = fixture.stopResume;
     const first = await fixture.judge();
     expect(first.status, first.stderr).toBe(42);
@@ -1286,6 +1400,72 @@ test("a failed main revision read retries and becomes cannot-judge after thirty 
     expect(reason).toContain("Git main revision");
     expect(reason).toContain(failedAt);
     expect(await Bun.file(join(later.jobDir, "decision-main-revision.json")).exists()).toBe(false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  {
+    name: "the configured principles document",
+    id: principlesId,
+    filename: "owner-principles.md",
+    held: true,
+  },
+  { name: "a linked project Spec", id: loggingId, filename: "spec-logging.md", held: true },
+  {
+    name: "an unlinked project Spec",
+    id: "66666666-6666-4666-8666-666666666666",
+    filename: "spec-other.md",
+    held: false,
+  },
+  {
+    name: "an issue’s own Spec that links to guidance",
+    id: "77777777-7777-4777-8777-777777777777",
+    filename: "spec.md",
+    held: false,
+  },
+])("the principles approval guard routes $name before launch", async ({ id, filename, held }) => {
+  const directory = await mkdtemp(join(tmpdir(), "guidance-approval-hold-"));
+  try {
+    const { launch } = await guidanceJudge(directory, "linked principles", {
+      approvalTarget: { artifact_id: id, name: filename, version: 2 },
+    });
+    const { status, stdout, stderr, rows, launched } = await launch();
+    expect(status, `${stdout}\n${stderr}`).toBe(0);
+    expect(launched).toBe(!held);
+    if (held) {
+      expect(rows.map(({ type }) => type)).toEqual(["owner_wait"]);
+      expect(rows.at(-1)).toMatchObject({
+        state: "owner_wait",
+        reason: expect.stringContaining("changes-these-skills"),
+      });
+    } else {
+      expect(rows.map(({ type }) => type)).toEqual(["judging"]);
+      expect(JSON.parse(stdout).pid).toBe(31337);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an answered GitHub review 404 uses the shared read classification", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "guidance-github-review-404-"));
+  try {
+    const { judge } = await guidanceJudge(directory, "GitHub review 404");
+    const { status, stderr, rows } = await judge();
+    expect(status, stderr).toBe(0);
+    expect(rows.at(-1)).toMatchObject({
+      type: "verdict",
+      verdict: "cannot_judge",
+      cannot_judge_reason: expect.stringContaining("404"),
+    });
+    expect(await Bun.file(join(directory, "github-read-error.json")).json()).toMatchObject({
+      kind: "JudgeReadHttpAnswer",
+      status: 404,
+      read: missingReviews,
+      source: "GitHub",
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

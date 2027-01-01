@@ -8,7 +8,11 @@ import { decisionContext } from "./judge-context.ts";
 import { readDispatchThread, readGitHubJudgementReviews } from "./judge-established-evidence.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
-import { PersistentJudgeReadFailure, withJudgeRead } from "./judge-read-failures.ts";
+import {
+  PersistentJudgeReadFailure,
+  requireJudgeReadAnswer,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
 import {
   DECISION_READ_PHASE,
   linkedPrincipleCatalog,
@@ -39,11 +43,10 @@ interface ReaderInput {
 
 async function readGitHub(path: string): Promise<unknown> {
   const result = await captureCommand(["gh", "api", "--include", path], { timeoutMs: 45_000 });
-  const { status, body } = ghAnswer(result.stdout, result.code);
-  if (status === 404 || status === 410)
-    throw new UnreadableDispatchFact(`GitHub returned HTTP ${status} at ${path}`);
-  if (status !== 200 || typeof body === "string")
-    throw new Error(`GitHub could not read ${path} (HTTP ${status})`);
+  const answer = ghAnswer(result.stdout, result.code);
+  const body = requireJudgeReadAnswer(path, answer, "GitHub");
+  if (answer.status !== 200 || typeof body === "string")
+    throw new Error(`GitHub could not read ${path} (HTTP ${answer.status})`);
   return body;
 }
 

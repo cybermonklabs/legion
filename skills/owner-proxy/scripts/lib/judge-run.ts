@@ -19,6 +19,7 @@ import {
 } from "./judge-citation-reads.ts";
 import { DECISION_READ_FAILURE_FILE } from "./judge-context.ts";
 import {
+  type JudgeQualifier,
   prepareJudgeInputs,
   readJudgeArgument,
   readJudgeFacts,
@@ -71,7 +72,7 @@ function unreadableJudgement(error: unknown): Extract<JudgeVerdict, { verdict: "
   return { verdict: "cannot_judge", cannot_judge_reason: error.message, evidence: [] };
 }
 
-async function runJudge(job: JudgeJob) {
+export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
   const { session, work } = job;
   const readActiveConfig = () => loadActiveJudgeConfig(job);
   const config = readActiveConfig();
@@ -144,7 +145,7 @@ async function runJudge(job: JudgeJob) {
       mayPrompt || (first?.instructions_revision !== undefined && firstVerdict === "hold");
     const inputs = work.packetDir
       ? await (needsInstructions
-          ? prepareJudgeInputs(directory, job, config, records)
+          ? prepareJudgeInputs(directory, job, config, records, qualify)
           : readJudgeFacts(job))
       : undefined;
     const savedMissing = first?.missing_approved_specs;

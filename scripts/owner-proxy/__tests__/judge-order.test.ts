@@ -547,6 +547,7 @@ test.each([
       verdict_before_hash: createHash("sha256").update(JSON.stringify(before)).digest("hex"),
     },
     seal: {},
+    guidanceReceipt: { missing_architecture: "example/service" },
     finished: at,
     cost: 0,
     records: [{ ...seed, type: "sample_draw", sampled, rate: 0.5 }],
@@ -555,6 +556,7 @@ test.each([
   if (current) expect(entry).toHaveProperty("sample", sampled);
   else expect(entry).not.toHaveProperty("sample");
   expect(entry).not.toHaveProperty("sample_draw");
+  expect(entry.missing_architecture).toBe("example/service");
 });
 
 test.each([

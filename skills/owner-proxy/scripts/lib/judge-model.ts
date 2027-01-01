@@ -58,8 +58,8 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
     ...process.env,
     ...reader?.env,
     OWNER_PROXY_JUDGE_DIRECTORY: directory,
+    OMP_SESSION_STORAGE: "file",
   };
-  delete env.OMP_SESSION_STORAGE;
   delete env.OMP_SESSION_SQL_DSN_FILE;
   const stderr = openSync(join(directory, "omp.stderr"), "a", 0o600);
   let child: ReturnType<typeof spawn>;

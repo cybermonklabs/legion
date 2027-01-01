@@ -1,16 +1,17 @@
+import { mkdir, open } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { captureDispatchLedgerCommand, type DispatchGet } from "./commands.ts";
-import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { datedDays } from "./entry-format.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { field, stringField } from "./json.ts";
 import type { InsertResult, LedgerBackend, LedgerInsert, LedgerSnapshot } from "./ledger.ts";
 import {
   createProjectDay,
   type DayCreateResult,
-  dayCreateProblem,
   dayHeading,
   dayOfDocument,
   dispatchLedgerGet,
-  hasProjectDayCreateReceipt,
   ledgerCommandTimeoutMs,
   readCanonicalProjectDay,
 } from "./ledger-day-create.ts";
@@ -23,16 +24,10 @@ import {
   recordSectionPlacement,
   recordSlug,
 } from "./record-doc.ts";
-import { WakeDeadlineExceeded } from "./wake-deadline.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 
 type Scope = "issue" | "project";
 
-function createDetail(created: DayCreateResult): string {
-  if ("text" in created) return created.text || "New day did not read back";
-  return created.status === "uncertain"
-    ? created.detail
-    : `New day did not read back (${created.status})`;
-}
 interface Edit {
   scope: Scope;
   key: string;
@@ -167,35 +162,14 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
 
   async function createDay(day: string): Promise<InsertResult> {
     const created = await deps.create(key, recordName(day), dayHeading(day));
-    if ("status" in created && created.status === "refused") {
-      throw new DispatchCreateRefused(created.code);
+    if ("status" in created) {
+      return created.status === "confirmed"
+        ? { status: "stale" }
+        : { status: "ambiguous", reason: created.detail };
     }
-    const problem =
-      "status" in created &&
-      (created.status === "expired" || created.status === "committed_no_receipt")
-        ? dayCreateProblem(key, day, created.status === "committed_no_receipt")
-        : undefined;
-    const canonical = await readExisting(day).catch((error: unknown) => {
-      if (!problem || error instanceof WakeDeadlineExceeded) throw error;
-      return null;
-    });
-    if (canonical && "confirm" in created) {
-      const confirmed =
-        created.status === "confirmed" ||
-        (await hasProjectDayCreateReceipt(deps.get, canonical, day, created.writingSession).catch(
-          (error: unknown) => {
-            if (error instanceof WakeDeadlineExceeded) throw error;
-            return false;
-          }
-        ));
-      if (confirmed) await created.confirm();
-      else if (problem) throw problem;
-    }
-    if (canonical) {
-      return { status: "stale" };
-    }
-    if (problem) throw problem;
-    return { status: "ambiguous", reason: createDetail(created) };
+    return (await readExisting(day))
+      ? { status: "stale" }
+      : { status: "ambiguous", reason: created.text || "New day did not read back" };
   }
 
   const sendBatch = deps.insertBatch;
@@ -224,6 +198,22 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
     dated,
     reuseWriteSnapshot: true,
     insertBatch,
+    ...(!dated && {
+      async serializeControl<T>(action: () => Promise<T>, waitForRelease: boolean): Promise<T> {
+        checkWakeDeadline();
+        const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+        const directory = join(state, "owner-proxy", "ledger-locks");
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        const lock = await open(join(directory, `${key}.lock`), "a", 0o600);
+        try {
+          if (!(await acquireExclusiveFlock(lock.fd, waitForRelease ? Infinity : 30_000)))
+            throw new Error("The Dispatch ledger control lock stayed busy");
+          return await action();
+        } finally {
+          await lock.close();
+        }
+      },
+    }),
     async days() {
       if (dated) {
         const doc = await readExisting("");

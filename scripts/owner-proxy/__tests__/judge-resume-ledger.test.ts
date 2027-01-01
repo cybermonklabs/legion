@@ -1002,6 +1002,14 @@ test.concurrent.each([
         })
       ),
       writeFile(
+        join(fixture.job.checkout, "dispatch"),
+        `#!/bin/sh
+[ "$1:$2:$3" = 'api:--path:/api/v1/projects' ] || exit 92
+printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: null }])}'
+`,
+        { mode: 0o700 }
+      ),
+      writeFile(
         launcher,
         `#!/bin/sh
 IFS= read -r prompt || exit 1
@@ -1116,7 +1124,7 @@ ${
   recovered
     ? `printf '%s\\n' '{"results":[]}'`
     : deleted
-      ? `printf '%s\\n' 'warning: settings changed' 'ARTIFACT_DELETED: document deleted'\nexit 1`
+      ? `printf '%s\\n' 'warning: settings changed' 'ARTIFACT_DELETED: document deleted'\nprintf '%s\\n' 'dispatch: status: 410' >&2\nexit 1`
       : "exit 1"
 }
 `,

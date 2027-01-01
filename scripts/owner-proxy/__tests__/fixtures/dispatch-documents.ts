@@ -122,9 +122,8 @@ export class DispatchDocuments {
       const [, project, slug] = meta as unknown as [string, string, string];
       const doc = this.#doc(project, slug);
       if (doc === undefined) {
-        // What `dispatch api` exits with, which dispatchApiAnswer reads as a 500 with its text.
         return {
-          status: 500,
+          status: 404,
           body: {
             error: `ARTIFACT_NOT_FOUND: document "${slug}" not found by slug; this project's documents: none`,
           },

@@ -28,16 +28,6 @@ export async function listOk(get: DispatchGet, path: string, key: string): Promi
   return list;
 }
 
-const STATUS_OF_CODE: Record<string, number> = {
-  ARTIFACT_DELETED: 410,
-  ARTIFACT_NOT_FOUND: 404,
-  HTTP_404: 404,
-  HTTP_410: 410,
-  UNAUTHORIZED: 401,
-  FORBIDDEN: 403,
-  NOT_FOUND: 404,
-};
-
 export function ghAnswer(stdout: string, code: number | null): Answer {
   const lines = stdout.split(/\r?\n/);
   const start = lines.findIndex((line) => line.startsWith("HTTP/"));
@@ -62,6 +52,21 @@ export function ghAnswer(stdout: string, code: number | null): Answer {
   }
 }
 
+export function dispatchApiHttpFailure(
+  code: number | null,
+  stdout: string,
+  stderr: string
+): Answer | undefined {
+  if (code !== 1) return undefined;
+  const lastLine = stderr
+    .replace(/\r?\n$/, "")
+    .split(/\r?\n/)
+    .at(-1);
+  const native = /^dispatch: status: ([45]\d\d)$/.exec(lastLine ?? "");
+  if (!native) return undefined;
+  return { status: Number(native[1]), body: { error: stdout.trim() || stderr.trim() } };
+}
+
 export function dispatchApiAnswer(code: number | null, stdout: string, stderr: string): Answer {
   if (code === 0) {
     try {
@@ -73,15 +78,10 @@ export function dispatchApiAnswer(code: number | null, stdout: string, stderr: s
       };
     }
   }
-  const text = (stderr || stdout).trim();
-  if (code === 1) {
-    const native = [...stderr.matchAll(/^dispatch: status: ([45]\d\d)\r?$/gm)].at(-1);
-    if (native) return { status: Number(native[1]), body: { error: stdout.trim() || text } };
-    for (const line of `${stdout}\n${stderr}`.split(/\r?\n/)) {
-      const tag = /^([A-Z][A-Z_0-9]+):/.exec(line)?.[1];
-      if (tag && Object.hasOwn(STATUS_OF_CODE, tag))
-        return { status: STATUS_OF_CODE[tag], body: { error: line } };
+  return (
+    dispatchApiHttpFailure(code, stdout, stderr) ?? {
+      status: 500,
+      body: { error: (stderr || stdout).trim() },
     }
-  }
-  return { status: 500, body: { error: text } };
+  );
 }

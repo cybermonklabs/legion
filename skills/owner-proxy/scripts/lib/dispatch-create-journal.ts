@@ -1,4 +1,5 @@
 import type { FileHandle } from "node:fs/promises";
+import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
 import { readReportRows } from "./run-report-file.ts";
 
@@ -27,14 +28,16 @@ interface AttemptIdentity {
 
 export type CreateObservation =
   | { type: "dispatch_create_refused"; code: string }
-  | { type: "dispatch_create_committed" | "dispatch_create_confirmed" };
+  | { type: "dispatch_create_committed" | "dispatch_create_confirmed" | "dispatch_create_unknown" };
 
 type AttemptRow = AttemptIdentity &
   (
     | { type: "dispatch_create_attempt"; session: string; body: Record<string, unknown> }
-    | { type: "dispatch_create_started"; at: number }
+    | { type: "dispatch_create_started"; at: number; endpoint?: string }
     | CreateObservation
   );
+
+export const commentIssuePath = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-\d+)\/comments$/;
 
 async function readAttempts(file: FileHandle): Promise<AttemptRow[]> {
   return (await readReportRows(file, "create-attempt journal")).map<AttemptRow>((row) => {
@@ -55,12 +58,25 @@ async function readAttempts(file: FileHandle): Promise<AttemptRow[]> {
         return { ...identity, type, session: row.session, body };
       }
     } else if (type === "dispatch_create_started") {
-      if (typeof row.at === "number" && Number.isSafeInteger(row.at) && row.at >= 0) {
-        return { ...identity, type, at: row.at };
+      const { at, endpoint } = row;
+      if (
+        typeof at === "number" &&
+        Number.isSafeInteger(at) &&
+        at >= 0 &&
+        (endpoint === undefined ||
+          (typeof endpoint === "string" &&
+            commentIssuePath.test(path) &&
+            commentIssuePath.test(endpoint)))
+      ) {
+        return { ...identity, type, at, endpoint };
       }
     } else if (type === "dispatch_create_refused" && typeof row.code === "string" && row.code) {
       return { ...identity, type, code: row.code };
-    } else if (type === "dispatch_create_committed" || type === "dispatch_create_confirmed") {
+    } else if (
+      type === "dispatch_create_committed" ||
+      type === "dispatch_create_confirmed" ||
+      type === "dispatch_create_unknown"
+    ) {
       return { ...identity, type };
     }
     throw new Error("Invalid saved Dispatch create record");
@@ -70,9 +86,11 @@ async function readAttempts(file: FileHandle): Promise<AttemptRow[]> {
 interface AttemptState {
   request?: { session: string; body: Record<string, unknown> };
   firstPostAt?: number;
+  endpoint?: string;
   refusal?: string;
   committed?: boolean;
   confirmed?: boolean;
+  unknown?: boolean;
 }
 
 export async function attemptsByKey(file: FileHandle, origin: string, path: string) {
@@ -81,20 +99,47 @@ export async function attemptsByKey(file: FileHandle, origin: string, path: stri
     if (row.origin !== origin || row.path !== path) continue;
     const state = attempts.get(row.key) ?? {};
     if (row.type === "dispatch_create_attempt") state.request ??= row;
-    if (row.type === "dispatch_create_started") state.firstPostAt ??= row.at;
+    if (row.type === "dispatch_create_started" && state.firstPostAt === undefined) {
+      state.firstPostAt = row.at;
+      state.endpoint = row.endpoint;
+    }
     if (row.type === "dispatch_create_refused") state.refusal ??= row.code;
     if (row.type === "dispatch_create_committed") state.committed = true;
     if (row.type === "dispatch_create_confirmed") state.confirmed = true;
+    if (row.type === "dispatch_create_unknown") state.unknown = true;
     attempts.set(row.key, state);
   }
   for (const state of attempts.values()) {
     if (
       (!state.request && (state.firstPostAt !== undefined || state.confirmed)) ||
-      ((state.refusal || state.committed) && state.firstPostAt === undefined) ||
+      ((state.refusal || state.committed || state.unknown) && state.firstPostAt === undefined) ||
       (state.refusal && state.committed)
     ) {
       throw new Error("Invalid Dispatch create journal history");
     }
   }
   return attempts;
+}
+
+export function replacementDispatchCreateKey(path: string, key: string): string {
+  return dispatchCreateKey(
+    path.endsWith("/comments") ? "failure-comment-replacement" : "dispatch-create-replacement",
+    key
+  );
+}
+
+export function savedDispatchCreateKeys(
+  path: string,
+  key: string,
+  attempts?: ReadonlyMap<string, AttemptState>
+): string[] {
+  const keys = [key];
+  for (
+    let next = replacementDispatchCreateKey(path, key);
+    attempts?.has(next);
+    next = replacementDispatchCreateKey(path, next)
+  ) {
+    keys.push(next);
+  }
+  return keys;
 }

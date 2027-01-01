@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ProxyEntry } from "./entry.ts";
+import { isLifecycleEntry, type ProxyEntry } from "./entry.ts";
 import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { sameRequestInstance } from "./request-binding.ts";
 
@@ -8,33 +8,31 @@ export function sameItemRevision(a: ProxyEntry, b: ProxyEntry): boolean {
 }
 
 export function matchesLifecycleItem(record: ProxyEntry, entry: ProxyEntry): boolean {
-  return (
-    record.type !== "sample_draw" && record.kind === entry.kind && sameItemRevision(record, entry)
-  );
+  return isLifecycleEntry(record) && record.kind === entry.kind && sameItemRevision(record, entry);
 }
 
-function requestSequence(entry: ProxyEntry): number {
-  return typeof entry.request_seq === "number" && Number.isSafeInteger(entry.request_seq)
-    ? entry.request_seq
-    : 0;
+type Timestamped = { at: string };
+
+export function ledgerAppendId(entry: object): number {
+  if (!("ledger_append_id" in entry)) return 0;
+  const id = entry.ledger_append_id;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+    throw new Error("entry.ledger_append_id needs a positive safe integer");
+  }
+  return id;
 }
 
-function ordered(entries: ProxyEntry[]): ProxyEntry[] {
-  return entries.sort((a, b) => {
-    const millis = Date.parse(a.at) - Date.parse(b.at);
-    if (millis) return millis;
-    const left = requestMicros(a.at);
-    const right = requestMicros(b.at);
-    if (left !== undefined && right !== undefined && left !== right) return left < right ? -1 : 1;
-    const item = (a.item ?? "").localeCompare(b.item ?? "") || a.kind.localeCompare(b.kind);
-    if (item) return item;
-    const sequence = requestSequence(a) - requestSequence(b);
-    if (sequence) return sequence;
-    const aRequest = requestMicros(a.revision_arrived ?? a.arrived) ?? 0n;
-    const bRequest = requestMicros(b.revision_arrived ?? b.arrived) ?? 0n;
-    if (aRequest !== bRequest) return aRequest < bRequest ? -1 : 1;
-    return a.id.localeCompare(b.id);
-  });
+export function compareEntryTimes(a: Timestamped, b: Timestamped): number {
+  const millis = Date.parse(a.at) - Date.parse(b.at);
+  if (millis) return millis;
+  const left = requestMicros(a.at);
+  const right = requestMicros(b.at);
+  if (left !== undefined && right !== undefined && left !== right) return left < right ? -1 : 1;
+  return 0;
+}
+
+function ordered<T extends Timestamped>(entries: T[]): T[] {
+  return entries.sort((a, b) => compareEntryTimes(a, b) || ledgerAppendId(a) - ledgerAppendId(b));
 }
 
 function latestForItem(records: readonly ProxyEntry[], entry: ProxyEntry): ProxyEntry | undefined {

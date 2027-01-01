@@ -244,6 +244,7 @@ export default function readerTools(host: ReaderHost): void {
   const cut = process.env.OWNER_PROXY_READER_CUT ?? "";
   const checkout = process.env.OWNER_PROXY_READER_CHECKOUT;
   const pinnedRevision = process.env.OWNER_PROXY_READER_REVISION || undefined;
+  const packetRepository = process.env.OWNER_PROXY_READER_REPOSITORY;
   const architectureRepository = process.env.OWNER_PROXY_READER_ARCHITECTURE_REPO;
   const architectureCutoff = process.env.OWNER_PROXY_READER_ARCHITECTURE_CUT;
   const owner = process.env.OWNER_PROXY_READER_OWNER;
@@ -459,13 +460,43 @@ export default function readerTools(host: ReaderHost): void {
     "Read a root or component ARCHITECTURE.md as dated precedent. Supply the issue's resolved owner/repository and a checkout-relative path.",
     ["repository", "path"],
     async ({ repository, path }) => {
-      if (
-        !repository ||
-        !path ||
-        !/^(?:[a-zA-Z\d_-][a-zA-Z\d._-]*\/)*ARCHITECTURE\.md$/.test(path)
-      ) {
-        throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+      if (!repository || !path) throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+      const packet = Bun.file(join(directory, "architecture.json"));
+      if (packetRepository || (await packet.exists())) {
+        const segments = path.split("/");
+        if (
+          segments.at(-1) !== "ARCHITECTURE.md" ||
+          segments.some((part) => !part || part === "." || part === ".." || part.includes("\0"))
+        )
+          throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+        const documents: unknown = await packet.json();
+        if (!Array.isArray(documents)) throw new Error("The architecture packet is unreadable");
+        const requested = repository.toLowerCase();
+        const bound = documents.filter(
+          (document) => stringField(document, "repository").toLowerCase() === requested
+        );
+        if (packetRepository ? packetRepository.toLowerCase() !== requested : !bound.length)
+          throw new Error("The requested repository is not bound to this judgement");
+        const document = bound.find((value) => field(value, "path") === path);
+        if (!document) return { path, missing: true };
+        const revision = stringField(document, "revision");
+        const date = stringField(document, "date");
+        const link = stringField(document, "link");
+        const source = stringField(document, "repository");
+        const text = field(document, "text");
+        const encoded = segments.map(encodeURIComponent).join("/");
+        if (
+          !gitObject.test(revision) ||
+          (pinnedRevision !== undefined && revision !== pinnedRevision) ||
+          !Number.isFinite(Date.parse(date)) ||
+          link !== `https://github.com/${source}/blob/${revision}/${encoded}` ||
+          typeof text !== "string"
+        )
+          throw new Error("The architecture packet does not bind to the judged revision");
+        return { repository: source, path, revision, date, text, link };
       }
+      if (!/^(?:[a-zA-Z\d_-][a-zA-Z\d._-]*\/)*ARCHITECTURE\.md$/.test(path))
+        throw new Error("Name a checkout-relative ARCHITECTURE.md path");
       if (architectureRepository && repository.toLowerCase() !== architectureRepository)
         throw new Error("The requested repository does not match the item");
       if (!pinnedRevision && architectureRepository && architectureCutoff) {

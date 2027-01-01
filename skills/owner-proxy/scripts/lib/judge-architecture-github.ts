@@ -8,7 +8,7 @@ import {
   gitObject,
   trackedBlob,
 } from "./judge-architecture-source.ts";
-import { UnreadableJudgeFact } from "./judge-read-failures.ts";
+import { requireJudgeReadAnswer, UnreadableJudgeFact } from "./judge-read-failures.ts";
 
 const remoteDeadlineMs = 30_000;
 const responseByteLimit = 16 * 1024 * 1024;
@@ -17,6 +17,177 @@ const blobByteLimit = 1024 * 1024;
 export interface ArchitecturePullRequest {
   item: string;
   revision: unknown;
+}
+
+type ReadGitHub = (source: string, suffix: string) => Promise<unknown>;
+
+async function readBranchHead(
+  read: ReadGitHub,
+  repository: string,
+  branch: string
+): Promise<string> {
+  const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
+  const ref = await read("the architecture branch head", `/git/ref/heads/${encodedBranch}`);
+  const object = field(ref, "object");
+  const head = stringField(object, "sha");
+  if (
+    field(ref, "ref") !== `refs/heads/${branch}` ||
+    field(object, "type") !== "commit" ||
+    !gitObject.test(head)
+  ) {
+    throw new UnreadableJudgeFact(
+      `GitHub did not confirm the architecture branch head in ${repository}`
+    );
+  }
+  return head;
+}
+
+async function readReviewBase(
+  read: ReadGitHub,
+  repository: string,
+  pullRequest: ArchitecturePullRequest
+): Promise<{ base: string; head: string }> {
+  const { item, revision } = pullRequest;
+  const url = URL.parse(item);
+  const [, itemRepository, number] =
+    /^\/([^/]+\/[^/]+)\/pull\/([1-9]\d*)$/.exec(url?.pathname ?? "") ?? [];
+  if (
+    url?.origin !== "https://github.com" ||
+    itemRepository?.toLowerCase() !== repository ||
+    !number ||
+    !Number.isSafeInteger(Number(number)) ||
+    typeof revision !== "string" ||
+    !gitObject.test(revision)
+  ) {
+    throw new UnreadableJudgeFact(
+      `Cannot bind the architecture read to a pull request in ${repository}`
+    );
+  }
+  const path = `/pulls/${number}`;
+  async function readReview() {
+    const review = await read("the pull request's base branch", path);
+    const base = field(review, "base");
+    const branch = stringField(base, "ref");
+    if (
+      field(review, "number") !== Number(number) ||
+      stringField(field(base, "repo"), "full_name").toLowerCase() !== repository ||
+      !branch ||
+      stringField(field(review, "head"), "sha") !== revision
+    ) {
+      throw new UnreadableJudgeFact(
+        `GitHub did not confirm the pull request revision and base branch for architecture in ${repository}`
+      );
+    }
+    return { review, base, branch, merged: field(review, "merged"), state: field(review, "state") };
+  }
+  let snapshot = await readReview();
+  if (snapshot.merged === false && snapshot.state === "open") {
+    const branch = snapshot.branch;
+    const sha = await readBranchHead(read, repository, branch);
+    if (sha !== stringField(snapshot.base, "sha")) snapshot = await readReview();
+    if (snapshot.merged === false && snapshot.state === "open" && snapshot.branch === branch) {
+      if (sha !== revision) return { base: sha, head: revision };
+    }
+  }
+  const { review, base, merged, state } = snapshot;
+  if (merged === false && state === "closed") {
+    const sha = stringField(base, "sha");
+    if (gitObject.test(sha) && sha !== revision) return { base: sha, head: revision };
+  }
+  if (merged === true && state === "closed") {
+    const merge = stringField(review, "merge_commit_sha");
+    if (gitObject.test(merge)) {
+      const result = await read("the pull request merge commit", `/git/commits/${merge}`);
+      const parents = commitParents(result, merge);
+      if (parents?.length === 2 && parents[1] === revision && parents[0] !== revision) {
+        return { base: parents[0], head: revision };
+      }
+      if (parents?.length === 1 && parents[0] !== revision) {
+        const sha =
+          merge === revision
+            ? await readFastForwardBase(read, path, revision, parents[0], field(review, "commits"))
+            : await readBeforeRewrittenCommits(read, parents[0], revision);
+        if (sha) return { base: sha, head: revision };
+      }
+    }
+  }
+  throw new UnreadableJudgeFact(
+    `GitHub did not confirm the pre-merge base for architecture in ${repository}`
+  );
+}
+
+async function readBeforeRewrittenCommits(
+  read: ReadGitHub,
+  parent: string,
+  head: string
+): Promise<string | undefined> {
+  const history = await read(
+    "the base shared by the integration parent and the reviewed commit",
+    `/compare/${parent}...${head}?per_page=1`
+  );
+  const base = stringField(field(history, "merge_base_commit"), "sha");
+  const status = field(history, "status");
+  if (
+    stringField(field(history, "base_commit"), "sha") !== parent ||
+    !gitObject.test(base) ||
+    base === head ||
+    (status !== "ahead" && status !== "diverged") ||
+    (status === "ahead" && base !== parent)
+  ) {
+    return undefined;
+  }
+  return base;
+}
+
+function commitParents(commit: unknown, sha: string): string[] | undefined {
+  const entries = field(commit, "parents");
+  if (field(commit, "sha") !== sha || !Array.isArray(entries)) return undefined;
+  const parents = entries.map((entry) => stringField(entry, "sha"));
+  return parents.every((parent) => gitObject.test(parent) && parent !== sha) ? parents : undefined;
+}
+
+async function readFastForwardBase(
+  read: ReadGitHub,
+  path: string,
+  head: string,
+  headParent: string,
+  count: unknown
+): Promise<string | undefined> {
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 250)
+    return undefined;
+  const commits = new Map<string, string[]>();
+  for (let page = 1; commits.size < count; page++) {
+    const list = await read(
+      "the fast-forwarded pull request commits",
+      `${path}/commits?per_page=100&page=${page}`
+    );
+    if (!Array.isArray(list) || list.length !== Math.min(100, count - commits.size))
+      return undefined;
+    for (const commit of list) {
+      const sha = stringField(commit, "sha");
+      const parents = commitParents(commit, sha);
+      if (!gitObject.test(sha) || !parents?.length || commits.has(sha)) return undefined;
+      commits.set(sha, parents);
+    }
+  }
+  const confirmedHeadParents = commits.get(head);
+  if (confirmedHeadParents?.length !== 1 || confirmedHeadParents[0] !== headParent)
+    return undefined;
+  const visited = new Set<string>();
+  const boundary = new Set<string>();
+  const pending = [head];
+  for (const sha of pending) {
+    if (visited.has(sha)) continue;
+    const parents = commits.get(sha);
+    if (parents) {
+      visited.add(sha);
+      pending.push(...parents);
+    } else {
+      boundary.add(sha);
+    }
+  }
+  if (visited.size === count && boundary.size === 1) return boundary.values().next().value;
+  return undefined;
 }
 
 export async function readGitHubArchitecture(
@@ -46,68 +217,23 @@ export async function readGitHubArchitecture(
     if (Buffer.byteLength(answer.stdout) > responseByteLimit) {
       throw new Error(`GitHub response is too large for ${source} in ${repository}`);
     }
-    const { status, body } = ghAnswer(answer.stdout, answer.code);
-    if (status !== 200) {
-      const message = `GitHub could not read ${source} in ${repository} (HTTP ${status})`;
-      if (status === 404 || status === 410) throw new UnreadableJudgeFact(message);
-      throw new Error(message);
-    }
-    if (typeof body === "string")
+    const statusAnswer = ghAnswer(answer.stdout, answer.code);
+    const answerBody = requireJudgeReadAnswer(`${source} in ${repository}`, statusAnswer, "GitHub");
+    if (statusAnswer.status === 204 || statusAnswer.status === 205) return undefined;
+    if (typeof answerBody === "string")
       throw new Error(`GitHub returned an unparseable response for ${source} in ${repository}`);
-    return body;
+    return answerBody;
   };
 
   const identity = await read("the repository identity", "");
-  let branch = stringField(identity, "default_branch");
+  const branch = stringField(identity, "default_branch");
   if (stringField(identity, "full_name").toLowerCase() !== repository || !branch) {
     throw new UnreadableJudgeFact(`GitHub did not confirm the expected repository ${repository}`);
   }
-  if (pullRequest) {
-    const url = URL.parse(pullRequest.item);
-    const [, itemRepository, number] =
-      /^\/([^/]+\/[^/]+)\/pull\/([1-9]\d*)$/.exec(url?.pathname ?? "") ?? [];
-    if (
-      url?.origin !== "https://github.com" ||
-      itemRepository?.toLowerCase() !== repository ||
-      !number ||
-      !Number.isSafeInteger(Number(number)) ||
-      typeof pullRequest.revision !== "string" ||
-      !gitObject.test(pullRequest.revision)
-    ) {
-      throw new UnreadableJudgeFact(
-        `Cannot bind the architecture read to a pull request in ${repository}`
-      );
-    }
-    const review = await read("the pull request's base branch", `/pulls/${number}`);
-    const base = field(review, "base");
-    branch = stringField(base, "ref");
-    if (
-      field(review, "number") !== Number(number) ||
-      stringField(field(base, "repo"), "full_name").toLowerCase() !== repository ||
-      !branch
-    ) {
-      throw new UnreadableJudgeFact(
-        `GitHub did not confirm the pull request's base branch in ${repository}`
-      );
-    }
-    if (stringField(field(review, "head"), "sha") !== pullRequest.revision)
-      throw new Error(`The pull request head moved before the architecture read in ${repository}`);
-  }
-  let snapshot = pullRequest ? undefined : pinned;
+  const review = pullRequest && (await readReviewBase(read, repository, pullRequest));
+  let snapshot = review ? undefined : pinned;
   if (!snapshot) {
-    const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
-    const ref = await read("the architecture branch head", `/git/ref/heads/${encodedBranch}`);
-    const object = field(ref, "object");
-    const head = stringField(object, "sha");
-    if (
-      field(ref, "ref") !== `refs/heads/${branch}` ||
-      field(object, "type") !== "commit" ||
-      !gitObject.test(head)
-    ) {
-      throw new UnreadableJudgeFact(
-        `GitHub did not confirm the architecture branch head in ${repository}`
-      );
-    }
+    const head = review?.base ?? (await readBranchHead(read, repository, branch));
     snapshot = head;
     if (cut) {
       const query = new URLSearchParams({ sha: head, until: cut, per_page: "1" });
@@ -119,6 +245,23 @@ export async function readGitHubArchitecture(
     throw new UnreadableJudgeFact(
       `No readable architecture revision at the cutoff in ${repository}`
     );
+  }
+  if (review) {
+    const message = `GitHub did not confirm the architecture revision is on the pre-merge base in ${repository}`;
+    if (snapshot === review.head) throw new UnreadableJudgeFact(message);
+    if (snapshot !== review.base) {
+      const history = await read(
+        "the architecture snapshot's base ancestry",
+        `/compare/${review.base}...${snapshot}?per_page=1`
+      );
+      if (
+        field(history, "status") !== "behind" ||
+        stringField(field(history, "base_commit"), "sha") !== review.base ||
+        stringField(field(history, "merge_base_commit"), "sha") !== snapshot
+      ) {
+        throw new UnreadableJudgeFact(message);
+      }
+    }
   }
   const commit = await read("the architecture commit", `/git/commits/${snapshot}`);
   const tree = stringField(field(commit, "tree"), "sha");
@@ -168,7 +311,8 @@ export async function readGitHubArchitecture(
       path,
       field(entry, "mode"),
       field(entry, "type"),
-      field(entry, "sha")
+      field(entry, "sha"),
+      UnreadableJudgeFact
     );
     const size = field(entry, "size");
     if (
@@ -190,6 +334,11 @@ export async function readGitHubArchitecture(
     const last = Array.isArray(history) && history.length === 1 ? history[0] : undefined;
     const revision = stringField(last, "sha");
     const date = stringField(field(field(last, "commit"), "committer"), "date");
+    if (!gitObject.test(revision) || !Number.isFinite(Date.parse(date))) {
+      throw new UnreadableJudgeFact(
+        `GitHub did not confirm the revision for ${path} in ${repository}`
+      );
+    }
     const content = await read(path, `/git/blobs/${blob}`);
     if (
       field(content, "sha") !== blob ||
@@ -212,7 +361,9 @@ export async function readGitHubArchitecture(
       );
     }
     const text = data.toString("utf8");
-    files.push(architectureFile(repository, { path, revision, date, blob, text }, cut));
+    files.push(
+      architectureFile(repository, { path, revision, date, blob, text }, cut, UnreadableJudgeFact)
+    );
   }
   return files;
 }

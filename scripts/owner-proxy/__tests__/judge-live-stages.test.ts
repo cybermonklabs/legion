@@ -13,6 +13,7 @@ import {
 const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
 const cli = join(lib, "../owner-proxy.ts");
 const scratchRoot = memoryRoot();
+const preparationAdvanceMs = 60_000;
 const askId = "01222222-1111-4222-8333-444444444444";
 const issue = "dispatch://TEST-42";
 const item = `${issue}/ask/${askId}`;
@@ -839,11 +840,16 @@ Bun.spawn = (input, options) => {
       !(firstFailure === "reader SIGKILL" && cmd.includes("--skills=dispatch-decision-support,using-dispatch"))) {
     return modelProcess(cmd, options);
   }
-  if (cmd[0] === "flock" && cmd[4] === process.execPath && cmd[5] === worker) {
-    const workerCommand = [...cmd.slice(0, 5), "--preload", preload, ...cmd.slice(5)];
-    const workerOptions = { ...options, cwd: ${JSON.stringify(directory)}, env: process.env };
+  const directJudge = cmd.length === 3 && cmd[0] === process.execPath && cmd[1] === worker &&
+    typeof options?.stdin === "number";
+  const wrappedJudge = cmd.length === 7 && cmd[0] === "flock" && cmd[1] === "-n" &&
+    cmd[2] === "-F" && cmd[4] === process.execPath && cmd[5] === worker;
+  if (Array.isArray(input) && (directJudge || wrappedJudge)) {
+    const scriptIndex = directJudge ? 1 : 5;
+    const workerCommand = cmd.toSpliced(scriptIndex, 0, "--preload", preload);
+    const workerOptions = { cwd: ${JSON.stringify(directory)}, env: process.env, ...options };
     const stderrPath = process.env.OWNER_PROXY_FIXTURE_QUEUED_STDERR;
-    if (!stderrPath) return spawn(workerCommand, workerOptions);
+    if (!stderrPath || workerOptions.stderr !== "inherit") return spawn(workerCommand, workerOptions);
     const stderr = openSync(stderrPath, "a", 0o600);
     try {
       return spawn(workerCommand, { ...workerOptions, stderr });
@@ -871,6 +877,24 @@ import { prepareJudgePacket } from ${JSON.stringify(join(lib, "judge-files.ts"))
 import { startJudge, judgeDirectory } from ${JSON.stringify(join(lib, "judge-runtime.ts"))};
 import { readWork } from ${JSON.stringify(join(lib, "judge-work.ts"))};
 process.cwd = () => ${JSON.stringify(directory)};
+let markPreparation;
+if (${!!fixture.measurePreparation}) {
+  const RealDate = Date;
+  const preparationAt = RealDate.now();
+  let now = preparationAt - ${preparationAdvanceMs};
+  globalThis.Date = new Proxy(RealDate, {
+    get(target, property, receiver) {
+      return property === "now" ? () => now : Reflect.get(target, property, receiver);
+    },
+    construct(target, args, newTarget) {
+      return Reflect.construct(target, args.length ? args : [now], newTarget);
+    },
+  });
+  markPreparation = async () => {
+    now = preparationAt;
+    await Bun.write(${JSON.stringify(preparing)}, String(now));
+  };
+}
 const config = loadConfig(${JSON.stringify(config)});
 const ledger = openLedger(config.ledger);
 const found = await ledger.append(newEntry({ type:"found", kind:"questions", item:${JSON.stringify(item)},
@@ -909,8 +933,8 @@ const preparePacket = ${
         "), expected (" + [expectedPhase, expectedPath, expectedCutoff].join(", ") + ")"
       );
     }
-    if (${!!fixture.measurePreparation} && phase === "facts" && path === issuePath + "/comments")
-      await Bun.write(${JSON.stringify(preparing)}, String(Date.now()));
+    if (markPreparation && phase === "facts" && path === issuePath + "/comments")
+      await markPreparation();
     return response;
   };
   await prepareJudgePacket({
@@ -1286,7 +1310,7 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
         const root = join(directory, "legion", "owner-proxy", "judges", final.judge_session);
         const { deadline } = await Bun.file(join(root, "decision-request.json")).json();
         expect(prepareStart).toBeGreaterThan(0);
-        expect(deadline - prepareStart).toBeLessThan(20 * 60_000);
+        expect(deadline - prepareStart).toBe(20 * 60_000 - preparationAdvanceMs);
       }
       const firstPacket = reads.find(
         (read: { name: string }) => read.name === "owner_proxy_facts"
