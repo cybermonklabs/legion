@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,5 +18,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "approval-mode", Kind: core.KindSingletonForAPI,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: goingApprovalMode{}},
 		Read:  core.ReadNoHistory,
+		Going: goingapi.Declared{LeftOut: "it is the command bar's own route: it reads the person's approval mode, which decides what the command bar may do without them"},
 	}
 })
