@@ -15,6 +15,7 @@ import { brokerCredential, heldTokenFor } from "../broker-credential";
 import { createTransportPath } from "../host/transport-path";
 import { brokerSignIn } from "../native/broker-sign-in";
 import type { SignedIn } from "../native/mail-connection";
+import { NatsListHeldError } from "../nats-connection";
 import { type NatsToken, type NatsTokenFunctions, sharedTokenFunctions } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 
@@ -714,3 +715,60 @@ for (const isBehindPath of [false, true])
     await signed.connection.close();
     await host?.controller.close();
   });
+
+test("RI9, RI17: each new token is asked for as before, one at a time with a pause, until a valid one comes", async () => {
+  const r = rig();
+  const shown: string[] = [];
+  const asked: number[] = [];
+  const problem = (isOver: boolean) => {
+    r.change(rightsTo("OPS"));
+    Object.assign(r.options.tokens.held(SESSION)?.token ?? {}, {
+      pathProblem: isOver ? "" : "try_again",
+    });
+  };
+  problem(false);
+  r.trades(() => {
+    asked.push(r.clock.now());
+    problem(asked.length > 3);
+  });
+  const signingIn = brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      shown.push(await authenticate(options));
+      if (asked.length <= 3) throw new errors.AuthorizationError(REFUSED);
+      return r.hub.connect();
+    },
+  });
+  let signed: SignedIn | undefined;
+  while (signed === undefined) {
+    const ends = signingIn().catch(() => undefined);
+    await r.clock.runUntil(r.clock.now() + 60_000);
+    signed = await ends;
+  }
+  expect(signed.rights?.projects).toEqual(["OPS"]);
+  const pauses = asked.slice(1).map((at, one) => at - (asked[one] ?? 0));
+  expect(Math.min(...pauses.slice(1))).toBeGreaterThanOrEqual(2_000);
+  expect(r.dropped).toEqual([]);
+  await signed.connection.close();
+});
+
+test("RI14: a token of another list ends the dial at its first refusal, with the parts that differ", async () => {
+  const r = rig();
+  Object.assign(r.options.tokens.held(SESSION)?.token ?? {}, {
+    pathProblem: "another_list",
+    listDiffers: "projects",
+  });
+  let dials = 0;
+  const signingIn = brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      dials += 1;
+      await authenticate(options);
+      throw new errors.AuthorizationError(REFUSED);
+    },
+  })();
+  const error = await signingIn.catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(NatsListHeldError);
+  expect(error).toMatchObject({ listDiffers: "projects" });
+  expect(dials).toBe(1);
+});

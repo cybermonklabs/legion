@@ -64,7 +64,13 @@ export function brokerSignIn(
     isReplaced: () => boolean = () => false
   ) => {
     await broker.ready({ waitForReady: true, ...(signal === undefined ? {} : { life: signal }) });
-    const credential = { kind: "broker", broker } as const;
+    let isListHeld = false;
+    const refused: SessionNatsCredential["refused"] = (error) => {
+      const refusal = broker.refused(error);
+      isListHeld ||= refusal?.listDiffers !== undefined;
+      return refusal;
+    };
+    const credential = { kind: "broker", broker: { ...broker, refused } } as const;
     return connectNats(
       (opened) => {
         const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
@@ -81,7 +87,7 @@ export function brokerSignIn(
       {
         credential,
         clock: dialClock(clock),
-        stopped: () => signal?.aborted === true || isReplaced(),
+        stopped: () => signal?.aborted === true || isReplaced() || isListHeld,
       }
     );
   };
