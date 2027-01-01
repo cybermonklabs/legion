@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The secrets broker's introspection of many tokens in one request no longer gets slow where many sessions signed in to a table that was nearly empty before.
-time: 2027-01-01T13:00:00.000000000Z
-custom:
-    Issue: INFRA-9351
