@@ -2,10 +2,12 @@ package mergebot_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -201,6 +204,40 @@ func requireStagedIssueDeparture(t *testing.T, r *stagingRig, staging uuid.UUID,
 	requireDepartureComment(t, r, staging, number, stagedHead, issue)
 }
 
+// pullRequestNotices is GitHub's side of the comments that the teller writes on pull requests with no
+// issue.
+type pullRequestNotices struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (p *pullRequestNotices) RepositoryPullRequestsToken(context.Context, string, string) (string, time.Time, error) {
+	return "token", time.Time{}, nil
+}
+
+func (p *pullRequestNotices) AppIdentity(context.Context) (int64, string, error) {
+	return 41, "dispatch-test", nil
+}
+
+func (p *pullRequestNotices) ListIssueCommentsSince(context.Context, string, string, string, int, time.Time) ([]githubapp.IssueComment, error) {
+	return nil, nil
+}
+
+func (p *pullRequestNotices) CreateIssueComment(_ context.Context, _, owner, repo string, number int, body string) (githubapp.IssueComment, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = append(p.sent, fmt.Sprintf("%s/%s#%d: %s", owner, repo, number, body))
+	return githubapp.IssueComment{ID: int64(len(p.sent)), CreatedAt: time.Now()}, nil
+}
+
+func (p *pullRequestNotices) comments() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sent)
+}
+
+// A landing member with no issue is told on its pull request, with the reason it left (R8; plan
+// t-landing-wait (7)), and a member with an issue is told there alone.
 func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 	const moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
@@ -214,6 +251,8 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := stagedClaimRig(t, tc.number, tc.issue)
+			pulls := &pullRequestNotices{}
+			r.b.Teller = r.b.Teller.(*delivery.MergeBotTeller).OnPullRequests(pulls)
 			_, g := startLandingRig(t, r)
 			staging := r.first(t)
 			relinkAt(t, r, tc.number, moved)
@@ -222,6 +261,14 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 				g.mergeOutside(tc.number)
 			}
 			requireStagedIssueDeparture(t, r, staging.ID, tc.number, tc.issue, tc.fact)
+			want := 0
+			if tc.issue == "" {
+				want = 1
+			}
+			sent := slices.DeleteFunc(pulls.comments(), func(c string) bool { return !strings.HasPrefix(c, fmt.Sprintf("%s#%d: ", stagingRepo, tc.number)) })
+			if len(sent) != want || want == 1 && (!strings.Contains(sent[0], "\nReason: it was not ready when the merge bot read it again.\n") || !strings.Contains(sent[0], tc.fact)) {
+				t.Fatalf("comments on #%d = %q; want %d, with the reason it left", tc.number, sent, want)
+			}
 		})
 	}
 }
