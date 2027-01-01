@@ -51,8 +51,8 @@ func startTimedStore(t *testing.T) *timedStore {
 
 func startTimedStoreFor(t *testing.T, token string) *timedStore {
 	t.Helper()
-	server, url := testnats.StartConfig(t, strings.ReplaceAll(hubUsers(t, natsgrant.CatchupAnswer()), serviceToken, token), nil, true)
-	s := &timedStore{server: server, url: url, admin: connectAs(t, url), clock: clocktest.New(time.Now().Truncate(time.Second))}
+	server, url := testnats.StartConfig(t, timedStoreUsers(t, token), nil, true)
+	s := &timedStore{server: server, url: url, admin: connectAs(t, url, comesBack), clock: clocktest.New(time.Now().Truncate(time.Second))}
 	record := "$KV." + native.PresenceBucket + "." + native.ReadServiceKey
 	_, err := s.admin.Subscribe("$JS.API.DIRECT.GET."+presenceStream+"."+record, func(get *natsgo.Msg) { _ = get.RespondMsg(s.last(record)) })
 	require.NoError(t, err)
@@ -60,6 +60,16 @@ func startTimedStoreFor(t *testing.T, token string) *timedStore {
 	require.NoError(t, err)
 	require.NoError(t, s.admin.FlushWithContext(testnats.Context(t)))
 	return s
+}
+
+func timedStoreUsers(t *testing.T, token string) string {
+	t.Helper()
+	return strings.ReplaceAll(hubUsers(t, natsgrant.CatchupAnswer()), serviceToken, token)
+}
+
+func comesBack(options *natsgo.Options) error {
+	options.AllowReconnect, options.MaxReconnect, options.ReconnectWait, options.ReconnectBufSize = true, -1, 10*time.Millisecond, -1
+	return nil
 }
 
 func (s *timedStore) last(subject string) *natsgo.Msg {
