@@ -983,6 +983,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository)
+	retroCopy := retroWorktree(snapshot, attempt, issue, expected)
 	if placementMatches && podWorktrees && c.Locator.Sandbox != nil {
 		liveWorktree := ""
 		for _, previous := range held {
@@ -992,6 +993,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		switch {
+		case retroCopy.Name != "":
+			placementMatches = liveWorktree == retroCopy.Name ||
+				liveWorktree == "" && sandboxWorktree != nil && *sandboxWorktree == "" &&
+					c.Session != "" && taskSessionOwnsLaunch(c, launch, attempt.TeamRun)
 		case expected.Workspace != "worktree":
 			placementMatches = liveWorktree == ""
 		case sandboxWorktree != nil:
@@ -1014,6 +1019,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if err := w.verifyTaskPane(ctx, tmuxRuntime, snapshot, attempt, c, expected); err != nil {
 				return err
 			}
+		}
+		if readyProcess && retroCopy.Name != "" && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
+			placementMatches = false
 		}
 	}
 	sessionOwed := readyProcess && launch.Session == ""
@@ -1359,7 +1367,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	launchSpec.ConfirmedReviewBase = &confirmed.ReviewBase
 	launchSpec.SandboxWorktree = sandboxWorktree
 	if (tmuxRuntime != nil || podWorktrees) && launchSpec.usesTaskWorktree() &&
-		launchSpec.Placement.Revision == "" && launchSpec.ImportedWorktree == "" {
+		launchSpec.taskWorktree(issue).Revision == "" && launchSpec.ImportedWorktree == "" {
 		return fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", slot.Key)
 	}
 	if podWorktrees && launchSpec.usesTaskWorktree() {
@@ -1501,6 +1509,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	var mismatch runtime.MissingCheckout
+	if launchSpec.RetroWorktree.Name != "" && errors.As(err, &mismatch) {
+		w.deferTaskLaunch(launch, snapshot.Revision, "its retrospective checkout could not be opened at the reviewed input", err)
+		return nil
+	}
 	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
 		confirmed.Placement.Revision == "" && (launchSpec.ImportedWorktree == "" || tmuxRuntime == nil && !podWorktrees) {
 		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
@@ -1695,6 +1707,16 @@ func (w *workflowRuntime) verifyTaskDeliveryPlacement(ctx context.Context, clien
 		current.BindingID != "" && current.BindingID != proof.BindingID {
 		return store.ErrTaskCustodyChanged
 	}
+	if copy := retroWorktree(snapshot, attempt, worker.Issue, *current.Placement); copy.Name != "" {
+		repo, err := ghrepo.Parse("retrospective placement repository", current.Placement.Repository)
+		if err != nil {
+			return err
+		}
+		if worker.Locator == nil {
+			return store.ErrTaskCustodyChanged
+		}
+		return rt.VerifyTaskWorktree(ctx, *worker.Locator, repo, worker.Issue, copy.Name)
+	}
 	switch current.Placement.Workspace {
 	case "issue":
 		return nil
@@ -1725,6 +1747,7 @@ func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, 
 
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
+	launch.RetroWorktree = retroWorktree(snapshot, attempt, issue, placement)
 	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, placement, nil)
 	if err != nil {
 		return taskLaunchSpec{}, err

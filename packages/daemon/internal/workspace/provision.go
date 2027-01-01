@@ -192,6 +192,7 @@ const (
 	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
 	TaskWorktreeNameVariable  = "LEGION_TASK_WORKTREE_NAME"
 	TaskWorktreeHeadVariable  = "LEGION_TASK_WORKTREE_REVISION"
+	TaskWorktreeBaseVariable  = "LEGION_TASK_WORKTREE_REQUIRE_BASE"
 )
 
 // A pod can start several roles for the same outside repository. Hold the existing working
@@ -429,6 +430,10 @@ func NativeTaskWorktree(issue, placeKey string) string {
 	return claim.TaskBranch(issue, fmt.Sprintf("task-%x", key[:16])) + nativeTaskSuffix
 }
 
+func NativeRetroWorktree(issue, task, revision string) string {
+	return NativeTaskWorktree(issue, task+"/"+revision)
+}
+
 func workspaceName(branch string) (string, error) {
 	if _, name, ok := claim.BranchName(branch); ok {
 		return name, nil
@@ -578,22 +583,27 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	return provisionTask(ctx, checkout, run, issue, branch, log, false)
 }
 
+type BaseRequirement bool
+
+const RequireBase BaseRequirement = true
+
 // ProvisionTaskAt opens an existing task workspace or creates it at revision. A missing
 // revision permits reopening only. The name selects the directory and Jujutsu workspace.
-func ProvisionTaskAt(ctx context.Context, run Runner, issue Workspace, name, revision string, log func(string), locker sync.Locker, origin ReviewOrigin) (Workspace, error) {
-	if revision != "" && !commitid.Valid(revision) {
+func ProvisionTaskAt(ctx context.Context, run Runner, issue Workspace, name, revision string, log func(string), locker sync.Locker, origin ReviewOrigin, requirements ...BaseRequirement) (Workspace, error) {
+	requireBase := slices.Contains(requirements, RequireBase)
+	if (revision != "" || requireBase) && !commitid.Valid(revision) {
 		return Workspace{}, fmt.Errorf("task workspace %s needs a full commit ID, got %q", name, revision)
 	}
 	if !located(issue) {
 		return Workspace{}, fmt.Errorf("task workspace %s has an invalid issue checkout %s", name, issue.Dir)
 	}
 	return provisionTaskCopy(ctx, ctx, run, issue, name, log, taskCheckout{
-		revision: revision, locker: locker, origin: origin, existingOnly: revision == "",
+		revision: revision, locker: locker, origin: origin, existingOnly: revision == "", requireBase: requireBase,
 	})
 }
 
 // ProvisionPodTaskAt opens an assigned task copy with the issue pod's Git credential helper.
-func ProvisionPodTaskAt(ctx context.Context, run Runner, dir, defaultBranch, name, revision string, gitOrigin GitOrigin, log func(string)) (Workspace, error) {
+func ProvisionPodTaskAt(ctx context.Context, run Runner, dir, defaultBranch, name, revision string, gitOrigin GitOrigin, log func(string), requirements ...BaseRequirement) (Workspace, error) {
 	issue, err := layoutWorkspace(dir)
 	if err != nil {
 		return Workspace{}, &TaskCheckoutUnavailable{Revision: revision, Err: err}
@@ -603,7 +613,7 @@ func ProvisionPodTaskAt(ctx context.Context, run Runner, dir, defaultBranch, nam
 		gitOrigin.CAFile, _ = keptOriginCA(issue.Clone)
 	}
 	origin := originWithHelper(gitOrigin.URL(issue.Repo), GitHubCredentialHelper).Trusting(gitOrigin)
-	return ProvisionTaskAt(ctx, run, issue, name, revision, log, nil, origin)
+	return ProvisionTaskAt(ctx, run, issue, name, revision, log, nil, origin, requirements...)
 }
 
 type taskCheckout struct {
@@ -612,6 +622,7 @@ type taskCheckout struct {
 	origin       ReviewOrigin
 	restore      bool
 	existingOnly bool
+	requireBase  bool
 }
 
 // TaskCheckoutUnavailable names the requested revision when its assigned workspace cannot open.
@@ -788,6 +799,12 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 	}
 	if err != nil {
 		return Workspace{}, err
+	}
+	if start.requireBase {
+		_, err := RunChecked(ctx, run, []string{"git", "--no-replace-objects", "merge-base", "--is-ancestor", start.revision, "HEAD"}, nil, task.Dir)
+		if err != nil {
+			return Workspace{}, start.openError(ctx, fmt.Errorf("the retrospective workspace %s does not contain its reviewed parent %s: %w", task.Dir, start.revision, err))
+		}
 	}
 	return task, nil
 }

@@ -24,6 +24,7 @@ type taskLaunchSpec struct {
 	Definition          dispatch.WorkflowTask
 	Placement           report.Placement
 	ImportedWorktree    string
+	RetroWorktree       runtime.TaskWorktree
 	SandboxWorktree     *string
 	ConfirmedReviewBase *string
 	ReviewComparison    *report.ReviewComparison
@@ -46,11 +47,35 @@ func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
 }
 
+func retroWorktree(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, place report.Placement) runtime.TaskWorktree {
+	task := taskLaunchSpec{Definition: attempt.Definition}
+	if !task.generatedRetro(taskRuntimeRole(attempt.Definition.Role)) || place.Repository == "" {
+		return runtime.TaskWorktree{}
+	}
+	_, sourceKey, _ := strings.Cut(strings.TrimPrefix(attempt.TaskKey, "generated/retro/"), "/")
+	revision := place.Revision
+	for _, input := range attempt.Inputs {
+		if source, ok := taskAttemptOf(snapshot, input.Attempt); ok && source.TaskKey == sourceKey &&
+			source.Report != nil && preparedCommit(source.Report.Commit) {
+			revision = source.Report.Commit
+			break
+		}
+	}
+	if !preparedCommit(revision) {
+		return runtime.TaskWorktree{}
+	}
+	return runtime.TaskWorktree{Name: workspace.NativeRetroWorktree(issue, attempt.TaskKey, revision), Revision: revision, RequireBase: true}
+}
+
 func (task taskLaunchSpec) usesTaskWorktree() bool {
-	return task.Placement.Workspace == "worktree" && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+	return task.RetroWorktree.Name != "" ||
+		task.Placement.Workspace == "worktree" && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
+	if task.RetroWorktree.Name != "" {
+		return task.RetroWorktree
+	}
 	name := task.ImportedWorktree
 	if task.SandboxWorktree != nil {
 		name = *task.SandboxWorktree

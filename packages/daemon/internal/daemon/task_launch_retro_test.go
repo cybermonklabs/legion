@@ -34,6 +34,54 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 	checkGeneratedRetroDelivery(t)
 }
 
+func TestGeneratedRetroCheckoutFollowsTheOriginalInput(t *testing.T) {
+	t.Parallel()
+	const original = "0123456789abcdef0123456789abcdef01234567"
+	const receipt = "original-reviewed-work"
+	for _, state := range []string{"open", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			definition := dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro", Repository: generatedRetroRepository, PullRequest: 5}
+			a := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: generatedRetroTask, Definition: definition,
+				Inputs: []dispatch.WorkflowInput{{Attempt: "producer"}}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION",
+				Attempts: []dispatch.WorkflowAttempt{a, {ID: "producer", TaskKey: "default/build", Delivered: state == "merged",
+					Report: &report.Receipt{ID: receipt, Run: "producer", Launch: 1, Commit: original,
+						PullRequest: &report.ResultPullRequest{Repository: generatedRetroRepository, Number: 5}}}},
+				PullRequests: []dispatch.WorkflowPull{{Repository: generatedRetroRepository, Number: 5, Head: generatedRetroHead, State: state}}}
+			if state == "merged" {
+				snapshot.PullRequests[0].Merge = strings.Repeat("d", 40)
+			}
+			confirmed := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: generatedRetroRepository,
+				PullRequest: 5, Revision: generatedRetroHead}
+			w := &workflowRuntime{}
+			s, err := w.selectedTaskLaunchSpec(t.Context(), snapshot, a, custodyTestIssue, confirmed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !s.usesTaskWorktree() {
+				t.Fatal("the generated retro would start in the shared issue directory, which can be recreated from main")
+			}
+			if got := s.taskWorktree(custodyTestIssue); got.Revision != original || got.Name == "" {
+				t.Fatalf("the retro would open %+v; want a separate checkout of the reviewed commit %s", got, original)
+			}
+			if s.Placement != confirmed {
+				t.Fatalf("physical checkout changed the confirmed placement: %+v", s.Placement)
+			}
+			launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: custodyTestIssue, Task: generatedRetroTask, Attempt: a.ID, Launch: 1}}
+			brief, err := renderTaskLaunchBrief(snapshot, a, launch, report.Confirmation{Placement: &confirmed}, taskTextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(brief, "Use "+generatedRetroRepository+" at revision "+original+".") ||
+				!strings.Contains(brief, "Input report "+receipt+" (attempt producer, launch 1).") ||
+				!strings.Contains(brief, "Assigned pull request: "+generatedRetroRepository+"#5.") {
+				t.Fatalf("the worker's brief did not bind its checkout to the original reviewed receipt:\n%s", brief)
+			}
+		})
+	}
+}
+
 func checkGeneratedRetroDelivery(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()

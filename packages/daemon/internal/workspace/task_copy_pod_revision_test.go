@@ -87,3 +87,104 @@ func TestAPodTaskCopyStartedAgainAtAnotherRevisionKeepsItsWork(t *testing.T) {
 		t.Errorf("the failed start changed what stands at %s: %q (%v)", blocked.Dir, data, err)
 	}
 }
+
+func TestRetroCheckoutRejectsTheSameTreeOnTheWrongParent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	reviewed := pushRemoteBranch(t, run.remote, "reviewed", "reviewed.txt")
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make a commit whose tree is identical to the reviewed tree, but that does not contain it.
+	git := []string{"git", "--git-dir", run.remote}
+	tree := strings.TrimSpace(runSetup(t, issue.Dir, append(git, "rev-parse", reviewed+"^{tree}")...))
+	base := strings.TrimSpace(runSetup(t, issue.Dir, append(git, "rev-parse", "refs/heads/main")...))
+	wrong := strings.TrimSpace(runSetup(t, issue.Dir, append(git, "commit-tree", tree, "-p", base, "-m", "A different commit with the same tree")...))
+	runSetup(t, issue.Dir, append(git, "update-ref", "refs/heads/wrong", wrong)...)
+	name := NativeRetroWorktree(req.Issue, "retro/first", reviewed)
+	open := func(revision string) (Workspace, error) {
+		return ProvisionPodTaskAt(ctx, run, issue.Dir, issue.DefaultBranch, name, revision, req.Origin, req.Log, RequireBase)
+	}
+	// Populate the assigned path with the wrong commit, as an earlier launch could have done.
+	copy, err := open(wrong)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const localEdit = "don't replace this file\n"
+	edit := filepath.Join(copy.Dir, "local.txt")
+	if err := os.WriteFile(edit, []byte(localEdit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := open(reviewed); got.Dir != "" || err == nil {
+		t.Fatalf("the requested review accepted the same tree on the wrong revision: %v, %v", got, err)
+	}
+	if data, err := os.ReadFile(edit); err != nil || string(data) != localEdit {
+		t.Fatalf("the refusal changed the existing edit: %q, %v", data, err)
+	}
+}
+
+func TestRetroCheckoutRestoresTheReviewedParentBeforeAndAfterSquash(t *testing.T) {
+	t.Parallel()
+	for _, afterSquash := range []bool{false, true} {
+		label := "before squash"
+		if afterSquash {
+			label = "after branch deletion"
+		}
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			run, req := newLocalRunner(t), provisionRequest(t)
+			const branch = "pull-source"
+			reviewed := pushRemoteBranch(t, run.remote, branch, "reviewed.txt")
+			d := t.TempDir()
+			git := []string{"git", "--git-dir", run.remote}
+			runSetup(t, d, append(git, "update-ref", "refs/pull/5/head", reviewed)...)
+			main := strings.TrimSpace(runSetup(t, d, append(git, "rev-parse", "refs/heads/main")...))
+			if afterSquash {
+				tree := strings.TrimSpace(runSetup(t, d, append(git, "rev-parse", reviewed+"^{tree}")...))
+				main = strings.TrimSpace(runSetup(t, d, append(git, "commit-tree", tree, "-p", main, "-m", "Squash the reviewed work")...))
+				runSetup(t, d, append(git, "update-ref", "refs/heads/main", main)...)
+				runSetup(t, d, append(git, "update-ref", "-d", "refs/heads/"+branch)...)
+			}
+			// Recreate the issue copy with no issue branch. The remote pull ref, if needed, holds the review.
+			issue, err := Provision(ctx, run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := commitOf(t, issue.Dir, "@-"); got != main || main == reviewed {
+				t.Fatalf("the recreated issue copy is on %s, want main %s, not the review %s", got, main, reviewed)
+			}
+			if out := strings.TrimSpace(runSetup(t, d, "git", "ls-remote", run.remote, "refs/heads/"+branch)); (out == "") != afterSquash {
+				t.Fatalf("unexpected delivery branch after squash=%t: %s", afterSquash, out)
+			}
+			name := NativeRetroWorktree(req.Issue, "retro/recover", reviewed)
+			open := func() (Workspace, error) {
+				return ProvisionPodTaskAt(ctx, run, issue.Dir, issue.DefaultBranch, name, reviewed, req.Origin, req.Log, RequireBase)
+			}
+			copy, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if copy.Dir == issue.Dir || commitOf(t, copy.Dir, "@-") != reviewed ||
+				strings.TrimSpace(runSetup(t, copy.Dir, "git", "rev-parse", "HEAD")) != reviewed {
+				t.Fatalf("the replacement copy %s does not have the exact reviewed parent %s", copy.Dir, reviewed)
+			}
+			edited := filepath.Join(copy.Dir, "reviewed.txt")
+			const local = "keep this edit\n"
+			if err := os.WriteFile(edited, []byte(local), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if again, err := open(); err != nil || again.Dir != copy.Dir {
+				t.Fatalf("reopen the assigned edited copy: %v, %v", again, err)
+			}
+			if bytes, err := os.ReadFile(edited); err != nil || string(bytes) != local {
+				t.Fatalf("reopening changed the edit: %q, %v", bytes, err)
+			}
+			if got := commitOf(t, issue.Dir, "@-"); got != main {
+				t.Fatalf("opening the retro moved the shared workspace from %s to %s", main, got)
+			}
+		})
+	}
+}

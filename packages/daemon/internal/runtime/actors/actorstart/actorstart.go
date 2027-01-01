@@ -260,6 +260,9 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	if task := spec.TaskWorktree; task != nil {
 		s.env = append(s.env, workspace.TaskDefaultBranchVariable+"="+spec.DefaultBranch,
 			workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
+		if task.RequireBase {
+			s.env = append(s.env, workspace.TaskWorktreeBaseVariable+"=1")
+		}
 	}
 	if runtime.Of(spec.Backend) == runtime.BackendOmp {
 		name := runtime.OMPWorkerSettingsFile
