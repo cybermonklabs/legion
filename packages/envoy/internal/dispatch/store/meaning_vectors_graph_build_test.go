@@ -145,7 +145,7 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 	go func() {
 		f.sleep(spec.build)
 		f.mu.Lock()
-		f.past[backend] = true
+		f.past[backend] = spec.fails == nil
 		var behind chan struct{}
 		if spec.behind != "" && slices.ContainsFunc(f.runningNames(), func(n string) bool { return n == spec.behind }) {
 			behind = f.returned[spec.behind]
