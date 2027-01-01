@@ -1,0 +1,12 @@
+{
+  "project": "SDR",
+  "reviews": {
+    "asks the reader": "SDR-1",
+    "asks another person": "SDR-2",
+    "stale": "SDR-3",
+    "changes requested": "SDR-4",
+    "approved": "SDR-5",
+    "draft, a request open on another document": "SDR-6",
+    "draft, no request": "SDR-7"
+  }
+}
