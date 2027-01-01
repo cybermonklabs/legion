@@ -20,7 +20,6 @@ import (
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,13 +59,12 @@ var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
 func callerGoingPlanWrite(reversal bool) callerRequest {
 	return func(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 		return w.writesBuild(mount, func(t *testing.T) callerSend {
-			signed, _ := w.forCaller(t, mount, capturedCaller{id: "iap"})
+			signed, _ := w.forMount(t, mount)
 			create := callerSend{method: http.MethodPost, target: "/api/v2/going-runs",
 				body:   map[string]string{"words": "Review the caller's rename"},
 				header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 			created := httptest.NewRecorder()
-			request := create.Request(t, "", "")
-			request.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+			request := callerCookie("alice")(t, signed, create, callerTarget{})
 			signed.handler.ServeHTTP(created, request)
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create the signed-in caller's run: %d %s", created.Code, created.Body)
@@ -106,10 +104,9 @@ func callerGoingPlanWrite(reversal bool) callerRequest {
 			send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 			if reversal {
 				stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
-					header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
-				stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+					header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 				stopped := httptest.NewRecorder()
-				signed.handler.ServeHTTP(stopped, stop)
+				signed.handler.ServeHTTP(stopped, callerCookie("alice")(t, signed, stop, callerTarget{}))
 				if stopped.Code != http.StatusOK {
 					t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 				}

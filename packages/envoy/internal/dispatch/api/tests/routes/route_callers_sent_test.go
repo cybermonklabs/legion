@@ -251,7 +251,7 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMou
 
 func (w *callerWorld) answersUnder(t *testing.T, mount callerMount, rule core.CallerRuleForTest, kind capturedCaller, built callerBuilt) (answer string) {
 	t.Helper()
-	selected, bound := w.forCaller(t, mount, kind)
+	selected, bound := w.forMount(t, mount)
 	bound.route.Caller = rule
 	request := kind.present(t, selected, callerReleaseProof(t, mount, kind, built.send).rekeyed(), built.target)
 	if rule.Kind != mount.rule().Kind {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -215,7 +216,7 @@ func recheckCredentialRouteScopes(r *http.Request, current []string) error {
 		return errors.New("no decoded request for the personal token's credential authority")
 	}
 	for _, rule := range route.Authorities {
-		if !rule.HoldsFor(decoded) {
+		if !requestkit.HoldsFor(rule, decoded) {
 			continue
 		}
 		for _, scope := range rule.Scopes {
