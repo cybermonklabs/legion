@@ -271,6 +271,7 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 		sameAuthor, testing      bool
 	}{
 		{name: "explicit", role: "implementer", declaredType: "implementation"},
+		{name: "explicit_testing", role: "tester", declaredType: "testing", testing: true},
 		{name: "repository", role: "repo-checker"},
 		{name: "same_author", role: "repo-checker", sameAuthor: true},
 		{name: "repository_testing", role: "repo-checker", testing: true},
@@ -297,7 +298,13 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 			}
 			apitest.RequireRefused(t, selectPlan(apitest.WithFields(check, map[string]any{"attests": []string{"b"}})),
 				http.StatusBadRequest, "PLAN_INPUT")
-			apitest.WantStatus(t, "select a producer and its only assigned checker", selectPlan(check), http.StatusOK)
+			selected := apitest.DecodeBody[model.PlanRecord](t,
+				apitest.WantStatus(t, "select a producer and its only assigned checker", selectPlan(check), http.StatusOK))
+			index := slices.IndexFunc(selected.Tasks, func(task model.PlanTask) bool { return task.ID == "b" })
+			if index < 0 || selected.Tasks[index].Type != row.declaredType ||
+				!slices.Equal(selected.Tasks[index].Attests, []string{"a"}) {
+				t.Fatalf("selected checker does not preserve type %q and target a: %+v", row.declaredType, selected.Tasks)
+			}
 
 			apitest.SeedExec(t, f.Database, "record the protected default branch", `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
