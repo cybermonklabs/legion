@@ -164,16 +164,6 @@ func pick[T any](values []T, indices []int) []T {
 	return picked
 }
 
-func without(items []item, taken []int) []item {
-	var left []item
-	for i, item := range items {
-		if _, ok := slices.BinarySearch(taken, i); !ok {
-			left = append(left, item)
-		}
-	}
-	return left
-}
-
 // LockIssues takes the issues in keys that no other transaction holds (see TakeItems), and returns
 // their keys in order.
 func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
