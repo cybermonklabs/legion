@@ -795,6 +795,22 @@ go_test rule //pkg:userns_test_shard_1
         self.assertIn('UNKNOWN:', result.stderr)
         self.assertIn("Bazel did not enumerate packages: ['pkg']", result.stderr)
 
+    def test_a_docs_only_change_requires_all_five_biome_parts(self):
+        self.write('.github/scripts/ci-required.py', selector_text(always_required=True))
+        self.base = self.commit()
+        self.write('docs/biome-control.md')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        actual = self.select(head, rows).stdout.splitlines()
+        self.assertEqual([
+            '//scripts:check_biome_tree_daemon',
+            '//scripts:check_biome_tree_dispatch_server',
+            '//scripts:check_biome_tree_dispatch_web',
+            '//scripts:check_biome_tree_envoy',
+            '//scripts:check_biome_tree_rest',
+        ], [label for label in actual if label.startswith('//scripts:check_biome_tree_')])
+
     def test_known_failures_cannot_hide_a_deleted_migration_check(self):
         squawk = '//packages/envoy:squawk_migrations'
         self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))
