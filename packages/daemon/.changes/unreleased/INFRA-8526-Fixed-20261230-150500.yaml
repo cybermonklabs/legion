@@ -15,7 +15,7 @@ body: |-
   A move forward after a person's `todo`, such as one to `in_progress`, no longer holds the start back. Before, the architect waited after such a move once the root had closed on its checks.
   A person's `todo` after a later close or stop frees the start also when only a listing showed them. Before, the architect waited without an end.
   A `todo` whose event never arrives is taken also when the root moved on to `in_progress` after it. Before, the root stayed stopped.
-  A verified close that only a listing showed can no longer be reopened by a session's `todo`.
+  A session's `todo` no longer reopens a root with a parent once the daemon has taken its verified close, also where only a listing showed that close; a person's `todo` does. Before, it started such a root.
   A listing that shows an edit of a root closed on its checks keeps the record of those checks. Before, that record was lost, and a check that failed after the close was missing from the root's next change.
   A session's `todo` that ends its own park of a root which a parent task binds is taken also when its event never arrives. Before, the root stayed stopped.
   A listing no longer starts a waiting root over a stop that the daemon has not taken yet. Before, the listing moved the record past the stop, and the root started although an issue above it was parked.

@@ -515,7 +515,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A listing decides on a root in full: where Dispatch does not answer a read that the decision needs, the listing applies nothing to the root, and the issue reconcile decides on it again.
   Where Dispatch answers with a log that no later read repairs, such as one with a gap, the listing takes the close it shows with no word of its checks (`ErrTaskLogUnusable` in `internal/intake/task_issue.go`).
   The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, which a listing hands to the issue worker where the event was lost, and a session's `todo` never ends a verified close from before the binding (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
-  A `todo` by the project's controller reopens the verified close of a root straight from `done`, or after parks alone where a person or the controller made the first of them; a person's `todo` does so from any status.
+  A `todo` by the project's controller reopens the verified close of a root only straight from `done`; a person's `todo` does so from any status.
   A `todo` that reopens nothing still leaves the close before it to be taken: the root stops, and the daemon logs why it stays closed.
 
 - A listing that shows the `legion` label gone stops the issue and releases every issue beneath it, as the delivered removal does, though a listing names nobody: Dispatch lets only a person or the project's controller remove that label.
