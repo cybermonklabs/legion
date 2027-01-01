@@ -44,12 +44,14 @@ import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quot
 import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/write-store";
+import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await preloadRoute(routeAt("/"));
 });
 
 afterEach(() => {

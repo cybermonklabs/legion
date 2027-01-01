@@ -138,10 +138,9 @@ func (s *Server) reopenComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.reopenCommentAs(w, r, actor)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.reopenCommentAs(w, r, actor)
+	}) {
 		return
 	}
 	if !s.requireCommentReads(w, r) {
@@ -247,10 +246,9 @@ func (s *Server) editComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input EditCommentInput, match *ifMatch) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.editCommentAs(w, r, actor, input, match)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.editCommentAs(w, r, actor, input, match)
+	}) {
 		return
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
@@ -531,10 +529,9 @@ func (s *Server) commentAction(w http.ResponseWriter, r *http.Request, action st
 }
 
 func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.commentActionAs(w, r, actor, action)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.commentActionAs(w, r, actor, action)
+	}) {
 		return
 	}
 	if !s.requireCommentReads(w, r) {
