@@ -194,7 +194,7 @@ type childTodoStopBoundary struct {
 	HeldBy                                   string
 }
 
-func recordChildTodoStopBoundaries(t *testing.T, pool *store.Pool) {
+func recordChildTodoStopBoundaries(t *testing.T, pool *store.Pool, child string) {
 	t.Helper()
 	for _, statement := range []string{
 		`create table child_todo_boundaries (
@@ -210,7 +210,7 @@ func recordChildTodoStopBoundaries(t *testing.T, pool *store.Pool) {
 			end $$`,
 		fmt.Sprintf(`create constraint trigger child_todo_boundary after insert or update on issues
 			deferrable initially deferred for each row when (new.key = '%s')
-			execute function capture_child_todo_boundary()`, writeChild),
+			execute function capture_child_todo_boundary()`, child),
 	} {
 		if _, err := pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("install committed child boundary monitor: %v", err)
@@ -243,7 +243,7 @@ func newInterruptedChildTodoRig(t *testing.T, person dispatch.Actor) (listedTodo
 	}
 	r.w.dispatch = b
 	r.queue.client = childTodoStopOrderSnapshots{TaskIssueClient: r.queue.client, board: b}
-	recordChildTodoStopBoundaries(t, r.w.pool)
+	recordChildTodoStopBoundaries(t, r.w.pool, writeChild)
 	return r, b
 }
 
@@ -505,7 +505,7 @@ func TestRecoveredChildReopenCannotResumeAfterCommittedAncestorStop(t *testing.T
 			map[string]any{"by": writeRoot, "by_seq": 8, "cause": "backlog"}),
 	}
 	board.show(t, 5, 4, "todo", person)
-	recordChildTodoStopBoundaries(t, r.w.pool)
+	recordChildTodoStopBoundaries(t, r.w.pool, writeChild)
 	local := readIssue(t, r.w.pool, writeChild)
 	if local == nil || local.StoppedBy != writeRoot || local.StopSeq != 1 || local.Generation != 1 {
 		t.Fatalf("the fixture must start with an older hold: %+v", local)
@@ -572,7 +572,7 @@ func TestMissedBoundChildTodoWithoutAStopHold(t *testing.T) {
 	history := &unheldChildTodoHistory{childTodoStopOrderBoard: board}
 	w.dispatch = history
 	queue.client = childTodoStopOrderSnapshots{TaskIssueClient: queue.client, board: board}
-	recordChildTodoStopBoundaries(t, w.pool)
+	recordChildTodoStopBoundaries(t, w.pool, writeChild)
 	before := readIssue(t, w.pool, writeChild)
 	if before == nil || before.Parent == nil || *before.Parent != writeRoot || before.StoppedBy != "" || before.StopSeq != 0 ||
 		before.Generation != 1 || before.LastDispatchSeq != 1 {

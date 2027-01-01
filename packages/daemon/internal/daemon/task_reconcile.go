@@ -769,6 +769,14 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
+	result, err := q.applyStopNoticeFact(ctx, event, fact)
+	if err != nil || recipient == nil || result.Duplicate {
+		return err
+	}
+	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
+}
+
+func (q *taskIssueQueue) applyStopNoticeFact(ctx context.Context, event int64, fact intake.StopReached) (intake.Result, error) {
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
 	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
@@ -802,11 +810,7 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
 		return err
 	})
-	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
-	if err != nil || recipient == nil || result.Duplicate {
-		return err
-	}
-	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
+	return intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
@@ -1429,15 +1433,15 @@ func (q *taskIssueQueue) recoverMissedChildReopen(ctx context.Context, snapshot 
 	return err
 }
 
-func (q *taskIssueQueue) laterChildStopSupersedesTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot, todo intake.DispatchIssue,
+func (q *taskIssueQueue) childTodoStops(ctx context.Context, snapshot dispatch.WorkflowSnapshot, todo intake.DispatchIssue,
 	later []intake.TaskMissedEvent,
-) (bool, error) {
+) (superseded bool, afterReopen []intake.TaskStopNotice, err error) {
 	var heldBy string
 	var locallyClosed bool
 	if slices.ContainsFunc(later, func(event intake.TaskMissedEvent) bool { return event.Notice != nil }) {
 		local, err := q.readTaskIssue(ctx, "read the child before ordering its Todo and later Stop", todo.Key)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if local != nil {
 			heldBy = local.StoppedBy
@@ -1446,31 +1450,66 @@ func (q *taskIssueQueue) laterChildStopSupersedesTodo(ctx context.Context, snaps
 		}
 	}
 	verifiedReopen := intake.TaskChildReopenOf(ctx, todo) != nil
-	var stopAwaitsReopen bool
 	for _, event := range later {
 		if notice := event.Notice; notice != nil {
 			if notice.Fact.By == heldBy || verifiedReopen && !locallyClosed {
-				return true, nil
+				return true, nil, nil
 			}
 			if verifiedReopen {
 				id := intake.DispatchEventID(notice.Event)
 				spent, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
 				if err != nil || spent[id] {
-					return spent[id], err
+					return spent[id], nil, err
 				}
-				stopAwaitsReopen = true
+				afterReopen = append(afterReopen, *notice)
 			}
 			continue
 		}
 		life := event.Lifecycle
 		// The notice could not stop the closed generation. Let it stop the reopened
 		// generation before a subsequent label removal can name its own holder.
-		if life != nil && !life.Change.ParentParked && !(stopAwaitsReopen && life.Change.RemovedLabel) &&
+		if life != nil && !life.Change.ParentParked && !(len(afterReopen) != 0 && life.Change.RemovedLabel) &&
 			taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change) {
-			return true, nil
+			return true, nil, nil
 		}
 	}
-	return false, nil
+	return false, afterReopen, nil
+}
+
+func (q *taskIssueQueue) applyChildTodoAndStops(ctx context.Context, event string, todo intake.DispatchIssue,
+	handlers []intake.Handler, stops []intake.TaskStopNotice,
+) error {
+	ctx = intake.ReadFirst(ctx, q.work.pool, todo, handlers...)
+	var applied []intake.StopReached
+	if err := store.TransactKept(ctx, q.work.pool, "reopen the child and apply its later Stop notices", func(ctx context.Context, tx pgx.Tx) error {
+		applied = nil
+		result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, todo, handlers...)
+		if err != nil || result.Duplicate {
+			return err
+		}
+		child, err := q.work.records.Issue(ctx, tx, todo.Key)
+		if err != nil || child == nil || child.ReadmittedSeq != todo.Seq {
+			return err
+		}
+		for _, stop := range stops {
+			result, err := q.applyStopNoticeFact(ctx, stop.Event, stop.Fact)
+			if err != nil {
+				return err
+			}
+			if !result.Duplicate && !result.Unspent {
+				applied = append(applied, stop.Fact)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, stop := range applied {
+		if err := q.wakeUnheldBeneath(ctx, stop.Issue, stop.By); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type missedStopScan struct {
@@ -1675,12 +1714,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		return false, nil
 	}
 	todoSuperseded := false
+	var afterReopen []intake.TaskStopNotice
 	if !stop && (snapshot.Parent != nil || fact.Parent != "") && fact.Seq > 0 && fact.Seq < snapshot.Revision {
 		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision, intake.IssueHint{})
 		if err != nil {
 			return false, err
 		}
-		if todoSuperseded, err = q.laterChildStopSupersedesTodo(ctx, snapshot, fact, later); err != nil {
+		if todoSuperseded, afterReopen, err = q.childTodoStops(ctx, snapshot, fact, later); err != nil {
 			return false, err
 		}
 	}
@@ -1906,7 +1946,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...); err != nil {
+	if len(afterReopen) != 0 {
+		err = q.applyChildTodoAndStops(applyCtx, event, fact, handlers, afterReopen)
+	} else {
+		_, err = intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...)
+	}
+	if err != nil {
 		if errors.Is(err, errTaskStopOutdated) {
 			q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", hint.Issue,
 				"seq", fact.Seq, "event_id", event)
