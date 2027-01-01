@@ -94,7 +94,7 @@ func (startup *startupState) prepareServices() {
 	}
 
 	broker := newBroker(boot)
-	broker.Count(startup.met)
+	startup.stopCount = broker.Count(startup.met, database.Pool)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -116,8 +116,6 @@ func (startup *startupState) prepareServices() {
 		startup.exitBoot()
 	}
 	publishRoomFigures(documentService)
-	// kept for one release: decisions-step
-	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
 	startup.passkeys = passkeys
 	startup.people = people
