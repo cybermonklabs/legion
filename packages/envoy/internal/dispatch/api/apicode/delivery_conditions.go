@@ -13,6 +13,8 @@ var (
 	MergeBotDayBeforeRetention       = Condition{"merge bot day before retention"}
 	MergeBotReadinessQueryInvalid    = Condition{"merge bot readiness query invalid"}
 	MergeBotReadinessBeforeRetention = Condition{"merge bot readiness window starts before group history retention"}
+	// MergeBotCommitInvalid is a target report query that does not name a full staging commit.
+	MergeBotCommitInvalid = Condition{"merge bot commit invalid"}
 )
 
 var (

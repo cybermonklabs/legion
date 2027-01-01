@@ -46,6 +46,8 @@ func (e *SessionHeldError) HolderKind(claimant string) string {
 		return "another person's Dispatch sign-in"
 	case kind == KindMachine:
 		return "a machine's own Google identity"
+	case kind == KindPod && HeldByOIDCAccount(e.Holder):
+		return "the instances of an OIDC issuer's workload account"
 	case kind == KindPod:
 		return "a Kubernetes service account's pods"
 	case kind == KindWorkflow:
@@ -81,6 +83,20 @@ func KindOf(principal string) (PrincipalKind, string) {
 		return KindWorkflow, ""
 	}
 	return KindOther, ""
+}
+
+// HeldByOIDCAccount reports whether principal, a KindPod principal, is the account of a workload
+// an OIDC issuer BROKER_OIDC_ISSUERS lists vouches for (account:oidc:<issuer name>:<account>),
+// not a Kubernetes service account's: a refusal names the two kinds of holder apart.
+func HeldByOIDCAccount(principal string) bool {
+	return strings.HasPrefix(principal, "account:oidc:")
+}
+
+// OIDCWorkloadAccount reports whether account, the verified account of a registration
+// (PodEvidence.Account), is a workload's of an OIDC issuer BROKER_OIDC_ISSUERS lists
+// (oidc:<issuer name>:<account>), not a Kubernetes service account's.
+func OIDCWorkloadAccount(account string) bool {
+	return strings.HasPrefix(account, "oidc:")
 }
 
 func SignInOfPerson(holder, principal string) bool {

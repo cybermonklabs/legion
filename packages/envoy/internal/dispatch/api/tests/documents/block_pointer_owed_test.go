@@ -25,7 +25,7 @@ import (
 
 func requireNoRetry(t *testing.T, name string, response *httptest.ResponseRecorder, code string, words ...string) {
 	t.Helper()
-	apitest.ExpectRefusal(t, name, response, http.StatusBadRequest, code, words...)
+	apitest.RequireRefused(t, response, http.StatusBadRequest, code, words...)
 	if retry := response.Header().Get("Retry-After"); retry != "" {
 		t.Fatalf("%s: Retry-After %q, want none: the same write is refused again", name, retry)
 	}
