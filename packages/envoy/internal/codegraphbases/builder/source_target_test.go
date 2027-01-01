@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 	"github.com/sjawhar/envoy/internal/codegraphbases/sourcetarget"
+	"google.golang.org/api/googleapi"
 )
 
 const (
@@ -910,6 +911,87 @@ func TestDirectRouteRecordsASuppliedCommitBeforeItBuilds(t *testing.T) {
 			}
 			if got := f.fetches(t)[fetched:]; len(got) != 1 || !strings.HasSuffix(got[0], " origin "+supplied) {
 				t.Errorf("the later attempt fetched %q, want one fetch of %s by ID", got, supplied)
+			}
+		})
+	}
+}
+
+// Ruling 213 re-review: two attempts of a run both read no target record, and the other attempt
+// records its commit in both buckets before this attempt's first create. The create in the first
+// region's bucket is refused with HTTP 412 and its read-back finds the other attempt's commit,
+// which holds. Whether the other bucket then answers its read-back or refuses it, this attempt,
+// which the request gave another commit, refuses before any build: its fetch and terminal
+// receipts name the recorded commit, not the request's, its reason names both commits and no
+// store text (rulings 145 and 212), and a refused read-back stays in the returned error chain.
+//
+// Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process
+// environment, and the fixture replaces http.DefaultTransport to answer the GitHub lookup.
+func TestDirectRouteLostRecordNamesTheWinnerWhenTheReplicaReadBackFails(t *testing.T) {
+	const job = "cgb-full-target-lost-replica"
+	for _, row := range []struct {
+		name       string
+		refuseRead int
+	}{
+		{name: "replica read-back answers"},
+		{name: "replica read-back refused after the competing create", refuseRead: http.StatusForbidden},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newTargetFixture(t, job)
+			supplied, winner := f.commits[0], f.commits[1]
+			req := f.req
+			req.Commit = supplied
+			regions := req.Buckets.Regions()
+			primary, replica := req.Buckets[regions[0]], req.Buckets[regions[1]]
+			name := f.targetName(t, req.Run)
+			body := f.targetBody(t, sourcetarget.Target{
+				Commit: winner, DefaultBranch: "main", RepositoryID: publicationRepositoryID,
+				Run: req.Run, Job: job, PodUID: targetSecondPod, RecordedAt: f.fake.now(),
+			})
+			f.fake.beforeWrite(primary, name, func() {
+				f.fake.put(primary, name, body, f.fake.now())
+				f.fake.put(replica, name, body, f.fake.now())
+				if row.refuseRead != 0 {
+					f.refuseRead(replica, name, row.refuseRead, 1)
+				}
+			})
+			err := Execute(t.Context(), jobspec.Full, req, io.Discard)
+			for _, bucket := range []string{primary, replica} {
+				if record, ok := f.stored(t, bucket, req.Run); !ok || record.Commit != winner || record.PodUID != targetSecondPod {
+					t.Fatalf("control: %s holds %+v (present %t), want the competing record of %s", bucket, record, ok, winner)
+				}
+			}
+			if row.refuseRead != 0 {
+				f.mu.Lock()
+				refusal := f.refuseReads[replica+"/"+name]
+				consumed := refusal != nil && refusal.left == 0
+				f.mu.Unlock()
+				if !consumed {
+					t.Fatalf("control: %s did not refuse the read-back after the competing create", replica)
+				}
+			}
+			if got := f.fetches(t); len(got) != 1 || !strings.HasSuffix(got[0], " origin "+supplied) {
+				t.Fatalf("the attempt fetched %q, want one fetch of the request's commit %s", got, supplied)
+			}
+			receipt := f.receipt(t, job, targetFirstPod)
+			if err == nil || receipt.Outcome != "source" || len(f.builds(t)) != 0 {
+				t.Fatalf("the attempt returned %v with outcome %q and engine builds %q, want a source refusal before any build", err, receipt.Outcome, f.builds(t))
+			}
+			fetch := f.fetchReceipt(t, job, targetFirstPod)
+			if receipt.target() != winner || string(fetch["targetCommit"]) != strconv.Quote(winner) {
+				t.Errorf("terminal receipt target %s and fetch receipt target %s, want the recorded %s, not the request's %s",
+					receipt.target(), fetch["targetCommit"], winner, supplied)
+			}
+			if !strings.Contains(receipt.Reason, supplied) || !strings.Contains(receipt.Reason, winner) {
+				t.Errorf("reason %q, want it to name the request's %s and the recorded %s", receipt.Reason, supplied, winner)
+			}
+			for _, text := range []string{receipt.Reason, err.Error()} {
+				if strings.Contains(text, targetTestPlanted) || strings.Contains(text, "gs://") {
+					t.Errorf("reason or error %q carries store text", text)
+				}
+			}
+			var refused *googleapi.Error
+			if row.refuseRead != 0 && (!errors.As(err, &refused) || refused.Code != row.refuseRead) {
+				t.Errorf("the attempt returned %v, want the HTTP %d read-back refusal in its error chain", err, row.refuseRead)
 			}
 		})
 	}
