@@ -69,6 +69,8 @@ func newKeptServers(t *testing.T) *keptServers {
 
 func (k *keptServers) Settle() {
 	k.t.Helper()
+	startedAt := time.Now()
+	defer func() { k.t.Logf("kept-count lifecycle settle: %d ns", time.Since(startedAt)) }()
 	for range 500 {
 		worked := false
 		for _, worker := range k.workers {
@@ -131,13 +133,28 @@ func (k *keptServers) expand() {
 
 func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	k.t.Helper()
+	startedAt := time.Now()
 	third, err := store.Open(k.t.Context(), k.database.Pool.Config().ConnString())
 	if err != nil {
 		k.t.Fatalf("open the third process's store: %v", err)
 	}
-	defer third.Pool.Close()
+	open := time.Since(startedAt)
+	var startup, shutdown, probes, liveOracle time.Duration
+	defer func() {
+		closingAt := time.Now()
+		third.Pool.Close()
+		closedAt := time.Now()
+		k.t.Logf("kept-count lifecycle: total=%d open=%d startup=%d shutdown=%d close=%d probes=%d oracle=%d ns",
+			closedAt.Sub(startedAt), open, startup, shutdown, closedAt.Sub(closingAt), probes, liveOracle)
+	}()
+	startingAt := time.Now()
 	started, _, _, stop := testserver.NewStoppableTestServer(k.t, testserver.TestServerOptions{Store: third})
-	defer stop()
+	startup = time.Since(startingAt)
+	defer func() {
+		stoppingAt := time.Now()
+		stop()
+		shutdown = time.Since(stoppingAt)
+	}()
 	targets := make([]string, 0, len(asks)+len(lists))
 	for _, ask := range asks {
 		targets = append(targets, "/api/v2/asks/"+ask)
@@ -146,14 +163,18 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	servers := append(slices.Clone(k.handlers), started)
 	for _, login := range []string{"alice", "bob"} {
 		var probe int64
+		markingAt := time.Now()
 		if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
 			k.t.Fatal(err)
 		}
+		probes += time.Since(markingAt)
 		live := make([][]byte, len(targets))
 		for index, target := range targets {
 			live[index] = k.Read(started, target, login)
 		}
+		unmarkingAt := time.Now()
 		k.asWorker(`delete from backlink_pending where id = $1`, probe)
+		probes += time.Since(unmarkingAt)
 		var differs []string
 		for server, handler := range servers {
 			for index, target := range targets {
@@ -165,10 +186,12 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		if len(differs) > 0 {
 			k.t.Fatalf("%s, as %s (server 3 started after the write):\n%s", when, login, strings.Join(differs, "\n"))
 		}
+		oracleAt := time.Now()
 		counted, err := refs.BacklinkCounts(k.t.Context(), k.database.Pool, model.Actor{Kind: "user", ID: login}, "ask", asks, refs.AskBacklinkExclusions)
 		if err != nil {
 			k.t.Fatal(err)
 		}
+		liveOracle += time.Since(oracleAt)
 		for index, ask := range asks {
 			if count := askReadCount(k.t, live[index]); count == nil || *count != counted[ask] {
 				k.t.Fatalf("%s, GET /api/v2/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
