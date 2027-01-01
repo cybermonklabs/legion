@@ -1465,7 +1465,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
-  Its statement also resolves what the asker sees, so a start about a project or an issue costs none of its own while every project is public.
+  Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/going/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.
   Each snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
 
@@ -1545,13 +1545,23 @@ The four share one module, which pins their dependency versions, and one image; 
   The person's own sign-in reaches every token, so that they can revoke one that lists a project they have lost.
 
 - A run of the command bar reads with the rights of the credential that started it, and nothing holds it to the project that it was asked in.
-  So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names.
-  The reply can hold a private project's words whatever the run names, so the token also loses its runs while its own list names a project that its person does not see.
+  So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names or was given something of.
+  A limited member is held to this and to the rest of this rule while every project is public too.
+  `goingrun.NoteSources` notes the projects of each answer of Dispatch on the run, under the run's lease, before the worker gets the answer, and an answer whose projects cannot be noted stays with the server.
+  These are the projects whose keys the request and the answer name, as far as the run's caller sees them.
+  An answer that does not say which, as the roster's and the priorities' do not, notes each project that the caller sees.
+  So does an answer that shows where an agent works, since its session's title can hold another project's words, and a refused change, which can quote a document that the request names by its id alone (`goingSources`, `internal/dispatch/api/going/going_run_sources.go`).
+  The worker in the server decodes no agent's title, so its answers note the keys alone (`changeWork.answer`).
+  Public projects are noted as well, since one can turn private later.
+  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then, and what it names and has noted since holds it.
+  Its reply can hold a private project's words all the same, so the token also loses its runs while its own list names a project that its person does not see, and a limited member gets no such run and none that continues one.
   `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function of `goingrun` that reads, locks, stops or follows a run for a caller takes the caller, not a login.
+  A repeated approval or undo asks it before its kept answer goes out, a refusal as well, since a refusal can quote a document (`authorizeGoingPlanKey`).
   A start about a project or an issue that its asker does not see is refused then, as one about a name that nobody made is (`requireSeen`), and so is a question of the older bar about such a project.
   A run recorded about a hidden project would be missing for its own asker, and one about a made-up project would not, so the two would tell which of them exists.
   `goingplan.PlanOf` takes a login, so for a caller it is called only behind such a read.
-  The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `EarlierTurns`, `PlanOf`), because what the worker writes is held to whoever reads the run.
+  The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `PlanOf`), because what the worker writes is held to whoever reads the run.
+  The earlier turns of a conversation are the exception: `EarlierTurns` gives the worker none once the run's caller may not read the run.
   `asked_by` names the personal token that asked, since every personal token of a person writes as the same author; in `going_requests` it can also name a session.
 
 - The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
