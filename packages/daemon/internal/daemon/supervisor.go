@@ -71,8 +71,8 @@ func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProjec
 	}
 }
 
-// wantPodRound asks the orphan sweep to walk the pod updates now: a start waits for its pod's round, or a
-// worker answered one. One wake stands for any number of asks, and an ask never waits.
+// wantPodRound asks the orphan sweep to walk the pod updates now: a start waits for its pod's round, a round
+// opened, or a worker answered one. One wake stands for any number of asks, and an ask never waits.
 func (s *supervisor) wantPodRound(string) {
 	select {
 	case s.podRounds <- struct{}{}:
@@ -492,12 +492,12 @@ const keepFinalBound = 30 * time.Second
 
 func (s *supervision) keepFinal(final stream.FinalTotals) {
 	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}
-	read := record.LaunchRead{Totals: final.Totals, At: s.plan.totalsClock.Now()}
+	read := record.LaunchRead{Totals: final.Totals, At: final.ObservedAt, StableSince: final.StableSince}
 	profile := ""
 	if m, ok := s.supervisor.supervisedMachine(final.Claim); ok {
 		profile = m.LaunchProfileAt(final.Generation)
 	}
-	done := s.supervisor.finals.begin(key)
+	done := s.supervisor.finals.begin(key, read)
 	go func() {
 		if s.writeFinal(final, key, read, profile, done) {
 			s.countLateFinal(key)
@@ -543,6 +543,7 @@ type finalWrite struct {
 	done         chan struct{}
 	begun, ended bool
 	at           time.Time
+	observation  record.LaunchRead
 }
 
 const finalsKept = 10 * time.Minute
@@ -552,7 +553,7 @@ type keptWrite struct {
 	done <-chan struct{}
 }
 
-func (p *pendingFinals) begin(key record.LaunchKey) func() {
+func (p *pendingFinals) begin(key record.LaunchKey, read record.LaunchRead) func() {
 	p.mu.Lock()
 	write := p.entryLocked(key)
 	if write.begun {
@@ -560,6 +561,7 @@ func (p *pendingFinals) begin(key record.LaunchKey) func() {
 		p.writes[key] = write
 	}
 	write.begun, write.at = true, time.Now()
+	write.observation = record.LaunchRead{At: read.At, StableSince: read.StableSince}
 	p.mu.Unlock()
 	return func() {
 		p.mu.Lock()
@@ -569,11 +571,21 @@ func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	}
 }
 
-func (p *pendingFinals) started(key record.LaunchKey) bool {
+func (p *pendingFinals) covers(key record.LaunchKey, boundary time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	write := p.writes[key]
-	return write != nil && write.begun
+	return write != nil && write.begun && write.observation.FinalCovers(boundary)
+}
+
+func (p *pendingFinals) startedWrite(key record.LaunchKey) (keptWrite, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	write := p.writes[key]
+	if write == nil || !write.begun {
+		return keptWrite{}, false
+	}
+	return keptWrite{key: key, done: write.done}, true
 }
 
 func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {

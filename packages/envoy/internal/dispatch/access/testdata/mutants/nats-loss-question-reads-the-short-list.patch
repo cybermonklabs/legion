@@ -1,0 +1,16 @@
+# nats-loss-question-reads-the-short-list: the rule reads the list of the token alone, which no longer names what the token lost, so its session reads the private project's words again
+# package: ./internal/dispatch/api/tests/going/
+# must fail: TestAnAnswerGoesToTheCredentialThatAskedForIt
+# package: ./internal/dispatch/access/
+# must fail: TestAQuestionOutsideAnyProjectPassesItsPersonAtTheSignInAndTheSessionThatAsked
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -34,7 +34,7 @@
+ // cut judges the list by the projects of the present.
+ func MissesListedProjectClause(viewerParam string) string {
+ 	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
+-		where coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), `+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
++		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+ }
+ 
+ func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
