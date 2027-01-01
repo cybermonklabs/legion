@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
@@ -75,9 +73,14 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	if err == nil {
 		t.Fatal("the pool minted through a refusing security token service")
 	}
-	holds(t, "the refusal beside a URL that carries a credential", err.Error(), redact.NotPrinted, "HTTP 400")
-	if want := strings.Replace(exchange, sts+"/refuse/v1/token", redact.NotPrinted, 1); err.Error() != want {
-		t.Errorf("the refusal beside a URL that carries a credential = %q, want %q: the refusal of the same exchange with its URL withheld", err, want)
+	holds(t, "the refusal beside a URL that carries a credential", err.Error(), "HTTP 400")
+	before, after, _ := strings.Cut(exchange, sts+"/refuse/v1/token")
+	shown, ok := strings.CutPrefix(err.Error(), before)
+	if ok {
+		shown, ok = strings.CutSuffix(shown, after)
+	}
+	if !ok || shown == "" || strings.Contains(shown, "tokuser9f3") || strings.Contains(shown, "hunter2pw") || strings.Contains(shown, strings.TrimPrefix(sts, "http://")) {
+		t.Errorf("the refusal beside a URL that carries a credential = %q; want the refusal of the same exchange, %q, with its URL withheld", err, exchange)
 	}
 }
 

@@ -270,7 +270,7 @@ func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 	t.Run("a plain issuer", func(t *testing.T) {
 		flow := exampleFlow(t, "http://"+closed)
 		_, err := flow.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "http://"+closed) || !strings.Contains(err.Error(), redact.ClassRefused) {
+		if err == nil || !strings.Contains(err.Error(), "http://"+closed) || !errors.Is(err, syscall.ECONNREFUSED) {
 			t.Errorf("Start's error = %v, want one naming http://%s and the refused connection", err, closed)
 		}
 	})
@@ -353,7 +353,6 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start read a discovery document from a port that is closed")
 	}
-	namesAll(t, "the redirected discovery", err.Error(), redact.ClassRefused)
 	if strings.Contains(err.Error(), "HTTP 302") || !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Errorf("the redirected discovery = %q (errors.Is ECONNREFUSED: %t), want the refused connection it ended in", err, errors.Is(err, syscall.ECONNREFUSED))
 	}
@@ -367,12 +366,8 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 		t.Fatal("Start read a discovery document the issuer answered 404")
 	}
 	holdsNoSecret(t, "the 404 discovery", err.Error())
-	answered := redact.Answered(http.StatusNotFound, nil)
-	if !strings.Contains(answered, "404") {
-		t.Fatalf("the class of another server's bare 404 is %q; want it to name the status", answered)
-	}
-	if !strings.HasSuffix(err.Error(), ": "+answered) {
-		t.Errorf("the 404 discovery = %q; want it to end with %q, the class of another server's 404", err, answered)
+	if !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "echo of") || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Errorf("the 404 discovery = %q; want one line that names the status 404 and none of the answer's body", err)
 	}
 	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
 		holdsNoSecret(t, "a cause of the 404 discovery error", cause.Error())

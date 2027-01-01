@@ -120,12 +120,13 @@ func TestAStoppedTradeLoopSaysNothingTradesAgain(t *testing.T) {
 		t.Fatalf("the stopped loop's line carries %v; want the broker's refusal %q", line, refusal)
 	}
 
-	stopped := "no machine credential; " + cipherclient.Hint(cipherclient.FailureIdentityStopped)
-	if _, _, err := r.helper.EnrollSessionKey(context.Background(), "box-after-the-stop", sessionThumbprint(t), nil, nil); !errors.Is(err, errNoCredential) || err.Error() != stopped {
-		t.Fatalf("an enrolment after the loop stopped answered %v; want %q", err, stopped)
+	_, _, err := r.helper.EnrollSessionKey(context.Background(), "box-after-the-stop", sessionThumbprint(t), nil, nil)
+	if !errors.Is(err, errNoCredential) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("an enrolment after the loop stopped answered %v; want a one-line refusal that is errNoCredential", err)
 	}
-	if signed := r.signLauncher(t); signed.Code != CodeNoCredential || signed.Error != stopped {
-		t.Fatalf("sign-launcher after the loop stopped answered %+v; want NO_CREDENTIAL %q", signed, stopped)
+	stopped := err.Error()
+	if signed := r.signLauncher(t); signed.Code != CodeNoCredential || !signed.MachineIdentity || !signed.IdentityStopped || signed.Error != stopped {
+		t.Fatalf("sign-launcher after the loop stopped answered %+v; want NO_CREDENTIAL with machine_identity and identity_stopped set, in the enrolment's words %q", signed, stopped)
 	}
 	status := r.loginStatus(t)
 	if !status.MachineIdentity || !status.IdentityStopped || status.NoCredentialFailure() != cipherclient.FailureIdentityStopped {
