@@ -436,20 +436,6 @@ const isHiddenThread = (error: unknown): boolean =>
   (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
   (dispatchAnswered(error, 400) && error.code === "SESSION_REQUIRED");
 
-async function messageAttempt(
-  { client, hostSession }: CommandContext,
-  id: string
-): Promise<number> {
-  try {
-    const { message, replies } = await client.getMessageThread(id, hostSession || undefined);
-    const named = [message, ...(replies ?? [])].find((post) => post.id === id);
-    return newestAttemptThatReached(named?.deliveries, hostSession);
-  } catch (error) {
-    if (isHiddenThread(error) || dispatchNotFound(error, "message")) return 1;
-    throw error;
-  }
-}
-
 async function replyParent(context: CommandContext, id: string): Promise<ReplyParent> {
   const { client, hostSession } = context;
   let parent: Comment;
