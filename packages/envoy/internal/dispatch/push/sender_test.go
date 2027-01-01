@@ -1206,7 +1206,7 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 		}
 		// Each push takes two seconds, so the confirmation ends before the pass's second push.
 		base := cfg.Client.Transport
-		cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			response, err := base.RoundTrip(req)
 			f.clock.Advance(2 * time.Second)
 			return response, err
