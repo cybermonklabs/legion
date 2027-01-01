@@ -49,7 +49,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 			role claim.Role
 		}{
 			{"a child's own architect", claim.RoleArchitect},
-			{"a role outside its issue's phase", claim.RoleReviewer},
 			{"the phase's worker", claim.RoleTester},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {

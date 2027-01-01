@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
+func TestAFinishedRolesFailedClaimTellsNobodyAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
 	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
@@ -32,20 +34,21 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 		role      claim.Role
 		wantPhase phase.Phase
 		want      []record.OutboxPayload
+		logged    bool
 	}{
 		{
 			name:  "the planner while the implementer works",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
 			role:  claim.RolePlanner, wantPhase: phase.Implementing,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing}},
+			logged: true,
 		},
 		{
 			name:  "the tester while the issue is merging",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "V"},
 			role:  claim.RoleTester, wantPhase: phase.Merging,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Merging}},
+			logged: true,
 		},
 		{
 			name: "the tester while the owner's stop holds the implementer's phase",
@@ -53,7 +56,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
 				Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", Rank: "V"},
 			role: claim.RoleTester, wantPhase: phase.Held,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Held}},
+			logged: true,
 		},
 		{
 			name:  "the planner of a lingering tree",
@@ -81,13 +84,15 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			ctx := context.Background()
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
-			failed := intake.ClaimFailed{Issue: tc.child.Key, Role: tc.role}
+			failed := intake.ClaimFailed{Issue: tc.child.Key, Role: tc.role, Reason: "the budget ran out", PodEnd: "the pod was evicted"}
 			if tc.role == claim.RoleArchitect {
 				seedIssuesArchitect(t, pool, tc.child.Key, supervise.StateFailed)
 				failed.Launch = 1
 			}
 
-			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			var log bytes.Buffer
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&log, nil)))
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", failed, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
 			}
 			var gotPhase phase.Phase
@@ -101,14 +106,16 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			got := noticeRows(t, pool)
 			if tc.role == claim.RoleArchitect {
 				got = checkChildArchitectRetryNotice(t, tc.child.Key, got)
-			} else if len(got) == 1 {
-				if notice, ok := got[0].(record.Notice); ok {
-					notice.Reason = ""
-					got[0] = notice
-				}
 			}
 			if !sameNotices(got, tc.want) {
 				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
+			}
+			line := failedClaimHeldNothing + `" issue=LEGION-209 tree=LEGION-208 role=` + string(tc.role)
+			if got := strings.Contains(log.String(), line); got != tc.logged {
+				t.Fatalf("the log names the failure of a claim that held nothing: %t, want %t:\n%s", got, tc.logged, log.String())
+			}
+			if tc.logged && (!strings.Contains(log.String(), `reason="the budget ran out"`) || !strings.Contains(log.String(), `pod_end="the pod was evicted"`)) {
+				t.Fatalf("the log lacks why the claim failed:\n%s", log.String())
 			}
 		})
 	}

@@ -163,15 +163,7 @@ func (r *subArchitectLive) releaseStep() {
 	if got := fmt.Sprintf("generation=%v launch=%v issues=%v", line.Attrs["generation"], line.Attrs["launch"], line.Attrs["issues"]); got != want {
 		t.Fatalf("the daemon's line for %s's catch-up names %s, want %s", c, got, want)
 	}
-	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
-		return subArchitectAdmissionNotice(n, c, r.tree)
-	})
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
-}
-
-func subArchitectAdmissionNotice(n record.Notice, child, tree string) bool {
-	return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, child) &&
-		strings.Contains(n.Reason, tree)
+	r.wantStartUntold(c, r.tree)
 }
 
 func (r *subArchitectLive) grandchildStep() {
@@ -186,16 +178,7 @@ func (r *subArchitectLive) grandchildStep() {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
 	}
 	r.note("read back: the daemon records %s under %s in the tree of %s", g, c, r.tree)
-	startsG := func(n record.Notice) bool {
-		return subArchitectAdmissionNotice(n, g, r.tree)
-	}
-	told := r.waitTold(c, "the child-status notice that "+g+" started", startsG)
-	r.note("read back: a child-status notice on %s's architect topic — %s", c, told.Reason)
-	if root := slices.IndexFunc(r.told(r.tree), startsG); root >= 0 {
-		t.Fatalf("%s's architect topic was also told that %s started; want it told to %s's architect alone", r.tree, g, c)
-	}
-	r.loggedPublish("child-status", g, r.token(c, claim.RoleArchitect))
-	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
+	r.wantStartUntold(g, c, r.tree)
 }
 
 func (r *subArchitectLive) ownershipStep() {
@@ -279,10 +262,7 @@ func (r *subArchitectLive) blockerStep() {
 	if slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool { return row.Issue == e }) {
 		t.Fatalf("after %s closed, the daemon lists %s as holding a slot and still shows it blocked: %+v", b, e, admission.Blocked)
 	}
-	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
-		return subArchitectAdmissionNotice(n, e, r.tree)
-	})
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
+	r.wantStartUntold(e, r.tree)
 }
 
 func (r *subArchitectLive) failureStep() *subArchitectSession {
@@ -703,6 +683,19 @@ func (r *subArchitectLive) told(key string) []record.Notice {
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+// wantStartUntold wants no child-status about the start of child on the topic of any architect above it.
+func (r *subArchitectLive) wantStartUntold(child string, above ...string) {
+	r.t.Helper()
+	for _, key := range above {
+		for _, n := range r.told(key) {
+			if n.Kind == "child-status" && strings.HasPrefix(n.Reason, child+" ") {
+				r.t.Fatalf("%s's architect topic was told %q; want nothing of the start of %s, which asks nothing of it", key, n.Reason, child)
+			}
+		}
+		r.note("read back: %s's architect topic holds no child-status about the start of %s", key, child)
+	}
 }
 
 func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) bool) record.Notice {

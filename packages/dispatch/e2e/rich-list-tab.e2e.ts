@@ -21,6 +21,7 @@ import { expectNoHelpText } from "./help-text";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { viewPanel } from "./issue-views";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { pauseClock } from "./page-clock";
 import { spendPageClock } from "./round-trips";
@@ -263,7 +264,7 @@ test("document: no help text or help control on the editor, its box or under it"
   page,
 }) => {
   const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");
-  const panel = page.getByRole("tabpanel", { name: "Spec" });
+  const panel = viewPanel(page, "Spec");
   await expect(
     panel.getByRole("region", { exact: true, name: "Document editor" }).filter({ has: editor }),
     "the panel holds the editor's box, and the box the editor"

@@ -106,7 +106,7 @@ var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
-const MessageReplyChainsQueryForTest = messageReplyChainsQuery
+var MessageReplyChainsQueryForTest = messageReplyChainsQuery
 
 var MissingRowV1ForTest = MissingRowV1
 
@@ -194,8 +194,6 @@ var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
-var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
-
 var SearchFailedForTest = SearchFailed
 
 const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeout
@@ -224,7 +222,9 @@ type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
 
-const UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 var V2BodyArmForTest = V2BodyArm
 
