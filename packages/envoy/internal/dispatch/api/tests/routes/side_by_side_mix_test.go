@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -196,7 +198,7 @@ func unconditional(planned sidebyside.PlannedRequest) string {
 	return said
 }
 
-func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, route sidebyside.PlanRoute, answers map[string]sidebyside.Answer, count int) {
+func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, route sidebyside.PlanRoute, answers map[string]sidebyside.Answer, count int, checks ...func(*testing.T, string, sidebyside.Answer)) {
 	t.Helper()
 	rec.kind, rec.detail = sidebyside.KindMix, ""
 	build := w.builds(request(t, w, mount))
@@ -260,6 +262,9 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 				rec.detail = detail
 				rec.Setup(kind.id)
 				selected.Send(t, bound, kind.present(t, selected, built.send, built.target))
+				for _, check := range checks {
+					check(t, built.send.target, rec.answered)
+				}
 				given = mixedTagOf(rec.answered)
 				tags[read] = given
 			}
@@ -278,6 +283,9 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 		presented := kind.present(t, selected, built.send, built.target)
 		rec.sends(kind.id)
 		selected.Send(t, bound, presented)
+		for _, check := range checks {
+			check(t, built.send.target, rec.answered)
+		}
 		if !planned.Conditional && mount.method == http.MethodGet && !mount.socket {
 			tags[read] = mixedTagOf(rec.answered)
 		}
@@ -327,6 +335,62 @@ func mixedSearch(mount callerMount, target, project, cut, name string) (string, 
 	return path + "?" + query.Encode(), reason
 }
 
+func seedRecorderShareReads(t *testing.T, drive *testserver.DriveWorld) {
+	t.Helper()
+	project, session, person := apitest.DriveProject, apitest.DriveSession, apitest.DrivePerson
+	handler := drive.Rig.Handler
+	apitest.CreateReferenceAPIProject(t, handler, project)
+	issue := apitest.CreateIssue(t, handler, map[string]any{
+		"project": project, "title": "Release discussion", "spec": apitest.DriveSpec,
+	}, "alice")
+	child := apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": "Check the backup", "parent": issue.Key}, "alice")
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": "Plan the upgrade"}, "alice")
+	drive.Values["issue"], drive.Values["session"] = issue.Key, session
+	apitest.SeedSession(t, drive.Raw, session, project)
+	remark := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark on the drive."}, "alice")
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply to the remark.", "in_reply_to": remark.ID}, person)
+	apitest.CreateThreadComment(t, handler, child.Key, map[string]any{"body": "The backup is checked."}, "alice")
+	apitest.CreateThreadComment(t, handler, other.Key, map[string]any{"body": "The upgrade has a plan."}, "alice")
+	apitest.SeedExec(t, drive.Raw, "one comment from each ranked session", `
+		insert into comments (issue_key, author, body)
+		select $1, jsonb_build_object('kind', 'session', 'id', session), 'A session comment.'
+		from unnest($2::text[]) session`, issue.Key, []string{session, callerSentSession})
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	topic := contracts.LegacyDispatchIssueSubject(issue.Key, ">")
+	for _, target := range []string{session, callerSentSession} {
+		testserver.SeedUnsubscribeEvent(t, drive.Raw, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", actor,
+			model.SubscriptionRemovedEventPayload{SessionID: target, By: actor, Topics: []string{topic}, Pending: true}, time.Time{})
+	}
+	testserver.AwaitSettledDocuments(t, drive.Raw)
+}
+
+func requireRecorderShareRows(t *testing.T, target string, answer sidebyside.Answer) {
+	t.Helper()
+	switch {
+	case answer.Status == http.StatusCreated:
+		var row apitest.WrittenRecord
+		if err := json.Unmarshal(answer.Body, &row); err != nil || row.ID == "" {
+			t.Errorf("%s: the created comment has no id: %s (%v)", target, answer.Body, err)
+		}
+	case answer.Status == http.StatusOK && strings.HasSuffix(target, "/comments"):
+		var rows []struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(answer.Body, &rows); err != nil || len(rows) == 0 || rows[0].ID == "" {
+			t.Errorf("%s: want a seeded comment, got %s (%v)", target, answer.Body, err)
+		}
+	case answer.Status == http.StatusOK && strings.HasSuffix(target, "/unsubscribe-requests"):
+		var page struct {
+			Items []struct {
+				EventID string `json:"event_id"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(answer.Body, &page); err != nil || len(page.Items) != 1 || page.Items[0].EventID == "" {
+			t.Errorf("%s: want one seeded unsubscribe request, got %s (%v)", target, answer.Body, err)
+		}
+	}
+}
+
 // The recorder splits a route's planned requests by its shares: a read names the seed's items by
 // their rank, the item named most the most, as each caller of the mix. A conditional read keeps its
 // own item and caller, and names the tag that the same read gave that caller; where the read gives
@@ -351,18 +415,18 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 			if mount.Name() == own {
 				rec.drive(t, own, ranked, false)
 				rec.mix(t, w, mount, request, sidebyside.PlanRoute{Method: mount.method, Pattern: mount.pattern,
-					Holes: []sidebyside.PlanHole{{Name: "session_id", Weights: []float64{0.5, 0.5}}}, Callers: map[string]float64{"session": 1}}, nil, mixRequests)
+					Holes: []sidebyside.PlanHole{{Name: "session_id", Weights: []float64{0.5, 0.5}}}, Callers: map[string]float64{"session": 1}}, nil, mixRequests, requireRecorderShareRows)
 				return
 			}
 			answers := rec.Callers(t, w, mount, request)
-			rec.mix(t, w, mount, request, route, answers, mixRequests)
+			rec.mix(t, w, mount, request, route, answers, mixRequests, requireRecorderShareRows)
 			if mount.Writes() {
 				return
 			}
 			route.NotModified = 0.5
 			route.Holes, route.Callers = []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.5}}}, map[string]float64{"user": 1}
 			rec.drive(t, mount.Name(), halved, false)
-			rec.mix(t, w, mount, request, route, answers, mixRequests)
+			rec.mix(t, w, mount, request, route, answers, mixRequests, requireRecorderShareRows)
 			route.Holes, route.Callers = nil, map[string]float64{"anonymous": 1}
 			rec.drive(t, mount.Name(), refused, false)
 			rec.mix(t, w, mount, request, route, answers, 2)
@@ -381,7 +445,7 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 		}
 		return targets, callers, statuses, planned
 	}
-	reads, unmade := send(newCallerReads(t, callerServer{}, service, iap, callerQuiet), read, own)
+	reads, unmade := send(newCallerReadsWithSeed(t, callerServer{}, service, iap, callerQuiet, seedRecorderShareReads), read, own)
 	targets, callers, statuses, planned := count(reads)
 	most := 0
 	for _, times := range targets {

@@ -334,6 +334,11 @@ func callerReadsListener(t *testing.T) string {
 
 func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld {
 	t.Helper()
+	return newCallerReadsWithSeed(t, server, service, iap, logs, seedCallerReads)
+}
+
+func newCallerReadsWithSeed(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger, seed func(*testing.T, *testserver.DriveWorld)) *callerWorld {
+	t.Helper()
 	raw := storetest.Open(t)
 	drive := &testserver.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
 	githubBase := drive.Github.Serve(t)
@@ -359,6 +364,28 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	drive.Caller = testserver.NewBrokerCaller(t)
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	drive.MintTokens(t)
+	seed(t, drive)
+	var armed []string
+	if server.hooks {
+		armed = callerPauses(drive.Values["spec"])
+		armSideBySidePauses(t, drive.Rig.Handler, armed)
+	}
+	world := &callerWorld{
+		server: server, handler: drive.Rig.Handler, database: raw, deps: drive.Rig.Deps, served: drive.Rig.Served,
+		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, fakes: fakes, appKey: appKey, armed: armed,
+		registry: options.Metrics,
+	}
+	world.placeSession(t, callerSentSession, apitest.DriveProject)
+	world.equip(t, service, iap)
+	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
+	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
+	return world
+}
+
+func seedCallerReads(t *testing.T, drive *testserver.DriveWorld) {
+	t.Helper()
+	raw := drive.Raw
 	drive.Seed(t)
 	sent := apitest.PostBroadcast(t, drive.Rig.Handler, map[string]any{
 		"body": "Report your state.", "delivery": "btw", "session_ids": []string{callerSentSession},
@@ -382,22 +409,6 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	drive.Values["definition"] = definition
 	drive.Values["goingRun"] = testserver.StoppedGoingRun(t, drive.Rig.Handler, testserver.PersonalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	seedGoingPlan(t, raw, drive.Values["goingRun"], drive.Values["issue"])
-	var armed []string
-	if server.hooks {
-		armed = callerPauses(drive.Values["spec"])
-		armSideBySidePauses(t, drive.Rig.Handler, armed)
-	}
-	world := &callerWorld{
-		server: server, handler: drive.Rig.Handler, database: raw, deps: drive.Rig.Deps, served: drive.Rig.Served,
-		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, fakes: fakes, appKey: appKey, armed: armed,
-		registry: options.Metrics,
-	}
-	world.placeSession(t, callerSentSession, apitest.DriveProject)
-	world.equip(t, service, iap)
-	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
-	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
-		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
-	return world
 }
 
 func callerPauses(spec string) []string {

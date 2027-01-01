@@ -148,10 +148,11 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		t.Fatalf("seed %s (issues and children): %v", shape.name, err)
 	}
 
-	exec("pause scope scans for the new documents, flat comments, and unattached asks", `
+	// These fresh comments and asks have no dependent rows to restamp.
+	exec("pause fixture scope scans and propagation to unseeded rows", `
 		alter table artifacts disable trigger artifacts_scope_marks;
-		alter table comments disable trigger comments_scope_marks;
-		alter table asks disable trigger asks_scope_marks
+		alter table comments disable trigger comments_scope_marks, disable trigger zz_row_security_propagate;
+		alter table asks disable trigger asks_scope_marks, disable trigger zz_row_security_propagate
 	`)
 
 	exec("documents", `
@@ -172,7 +173,9 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 
 	exec("batch version-derived fixture rows", `
 		alter table artifact_versions disable trigger artifact_versions_question_revisions_written,
-			disable trigger artifact_versions_document_search
+			disable trigger artifact_versions_document_search,
+			disable trigger search_coverage_artifact_versions_rows,
+			disable trigger zz_row_security_propagate
 	`)
 	exec("versions", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
@@ -203,10 +206,15 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		where a.issue_key = $1
 		order by v.artifact_id, v.number desc
 	`, issueKey)
+	exec("refresh search coverage once for the new issue versions", `
+		select public.search_coverage_issue_refresh($1) where not public.search_upkeep_has_switched()
+	`, issueKey)
 	exec("restore version projections", `
 		set constraints task_progress_owe_versions immediate;
 		alter table artifact_versions enable trigger artifact_versions_question_revisions_written,
-			enable trigger artifact_versions_document_search;
+			enable trigger artifact_versions_document_search,
+			enable trigger search_coverage_artifact_versions_rows,
+			enable trigger zz_row_security_propagate;
 		set constraints task_progress_owe_versions deferred
 	`)
 
@@ -284,10 +292,10 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		select public.comment_list_mark_document($1::uuid, $2)
 	`, deepestID, issueKey)
 
-	exec("restore the scope scans", `
+	exec("restore scope and propagation triggers", `
 		set constraints all immediate;
-		alter table asks enable always trigger asks_scope_marks;
-		alter table comments enable always trigger comments_scope_marks;
+		alter table asks enable always trigger asks_scope_marks, enable trigger zz_row_security_propagate;
+		alter table comments enable always trigger comments_scope_marks, enable trigger zz_row_security_propagate;
 		alter table artifacts enable always trigger artifacts_scope_marks
 	`)
 
