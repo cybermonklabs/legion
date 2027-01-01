@@ -166,30 +166,52 @@ func TestHoldTimingScaleExpiresThePersonCache(t *testing.T) {
 }
 
 func TestHoldTimingScaleOnlyShortensThePersonTransportDeadline(t *testing.T) {
-	started := time.Now()
-	clk := clocktest.New(started)
-	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		var limit time.Duration
-		switch r.URL.Path {
-		case "/api/v1/access/person":
-			limit = time.Second
-		case "/api/v1/projects/OPS/membership":
-			limit = 10 * time.Second
-		default:
-			t.Errorf("unexpected Dispatch read: %s", r.URL.Path)
-		}
-		if armed := clk.Armed(); len(armed) != 1 || !armed[0].Equal(started.Add(limit)) {
-			t.Errorf("the read of %s armed %v, want one timer %s after start", r.URL.Path, armed, limit)
-		}
-		return nil, io.ErrUnexpectedEOF
-	})
-	client := projectaccess.NewWithHoldTiming(clk, "https://dispatch.test", projectaccesstest.StaticAccount("token"),
-		&http.Client{Transport: transport}, 10)
-	if _, err := client.Person(t.Context(), "ada@example.com"); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Errorf("Person = %v, want the error from the transport", err)
+	const person = "ada@example.com"
+	readPerson := func(ctx context.Context, client *projectaccess.Client) error {
+		_, err := client.Person(ctx, person)
+		return err
 	}
-	if _, err := client.Access(t.Context(), "OPS", "ada@example.com"); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Errorf("Access = %v, want the error from the transport", err)
+	readProject := func(ctx context.Context, client *projectaccess.Client) error {
+		_, err := client.Access(ctx, "OPS", person)
+		return err
+	}
+	for _, row := range []struct {
+		name  string
+		path  string
+		scale clock.DurationScale
+		limit time.Duration
+		read  func(context.Context, *projectaccess.Client) error
+	}{
+		{"unscaled person", "/api/v2/access/person", 0, 10 * time.Second, readPerson},
+		{"scaled person", "/api/v2/access/person", 10, time.Second, readPerson},
+		{"project with a hold scale", "/api/v2/projects/OPS/membership", 10, 10 * time.Second, readProject},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			started := time.Now()
+			clk := clocktest.New(started)
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != row.path {
+					t.Errorf("Dispatch read %s, want %s", r.URL.Path, row.path)
+				}
+				if armed := clk.Armed(); len(armed) != 1 || !armed[0].Equal(started.Add(row.limit)) {
+					t.Errorf("the read of %s armed %v, want one timer %s after start", r.URL.Path, armed, row.limit)
+				}
+				clk.Advance(row.limit - time.Nanosecond)
+				if err := r.Context().Err(); err != nil {
+					t.Errorf("the read of %s ended before %s: %v", r.URL.Path, row.limit, err)
+				}
+				clk.Advance(time.Nanosecond)
+				if err := r.Context().Err(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("the read of %s at %s = %v, want context.DeadlineExceeded", r.URL.Path, row.limit, err)
+				}
+				return nil, io.ErrUnexpectedEOF
+			})
+			client := projectaccess.NewWithHoldTiming(clk, "https://dispatch.test", projectaccesstest.StaticAccount("token"),
+				&http.Client{Transport: transport}, row.scale)
+			if err := row.read(t.Context(), client); !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("the read of %s = %v, want the error from the transport", row.path, err)
+			}
+		})
 	}
 }
 

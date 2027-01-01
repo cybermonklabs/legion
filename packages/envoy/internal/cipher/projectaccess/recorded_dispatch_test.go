@@ -41,8 +41,9 @@ func TestTheProjectReadsOfTheBrokerAnswerAsTheOldRoutesDid(t *testing.T) {
 		if kind, err := access.MemberKind(t.Context(), tc.person); err != nil || kind != tc.kind {
 			t.Errorf("the kind of %s = %q, %v; want %q", tc.person, kind, err, tc.kind)
 		}
-		if answer, err := access.Person(t.Context(), tc.person); err != nil || answer.Held || !answer.NotHeldUntil.IsZero() {
-			t.Errorf("the hold of %s = %+v, %v; want none, and no deadline", tc.person, answer, err)
+		if answer, err := access.Person(t.Context(), tc.person); !errors.Is(err, projectaccess.ErrNoHeldField) ||
+			!errors.Is(err, projectaccess.ErrNoMemberKindTime) || answer != (projectaccess.PersonAnswer{}) {
+			t.Errorf("the hold of %s from the legacy reply = %+v, %v; want no answer, ErrNoHeldField and ErrNoMemberKindTime", tc.person, answer, err)
 		}
 		requireAnswer(public, tc.person, tc.kind, tc.seesPublic)
 		requireAnswer(private, tc.person, tc.kind, tc.seesPrivate)

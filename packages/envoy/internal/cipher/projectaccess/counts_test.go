@@ -321,7 +321,7 @@ func TestWhatALossLeavesInMemory(t *testing.T) {
 		{"a person who is not held, after their loss", lost(keptAda, "PRIV"), func(ctx context.Context, client *projectaccess.Client) (string, error) {
 			answer, err := client.Person(ctx, keptAda)
 			return strconv.FormatBool(answer.Held), err
-		}, "false", false},
+		}, "false", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
