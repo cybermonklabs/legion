@@ -287,6 +287,17 @@ func TestBuildRunFromFile(t *testing.T) {
 		recordAppend(r, job, "push", "build", "jobs")
 		recordAppend(r, audit, "group", "audit")
 	}
+	// remoteExecution gives the planted pair the build service's command line (common.sh's
+	// mb_remote_execution): --config=remote turns local uploads off, and the executor writes the
+	// action cache of each action that it runs. ran says whether the first run executed the planted
+	// test on the executor.
+	remoteExecution := func(r map[string]any, executor string, ran bool) {
+		for _, run := range []string{"first", "second"} {
+			stackSet(r, "false", "cache", run, "options", "remote_upload_local_results")
+			stackSet(r, executor, "cache", run, "options", "remote_executor")
+		}
+		stackSet(r, map[string]any{"status": "PASSED", "ran": true, "cached": false, "remote": false, "ran_remotely": ran}, "cache", "first", "tests", "//planted:fresh_test")
+	}
 	unread := " was not read"
 	// listed adds rows to the independent query of //... and keeps its count.
 	listed := func(r map[string]any, rows ...map[string]any) {
@@ -425,6 +436,11 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"cache-second-run-executed", func(r map[string]any) {
 			stackSet(r, map[string]any{"status": "PASSED", "ran": true, "cached": false, "remote": false}, "cache", "second", "tests", "//planted:fresh_test")
 		}, 1, "the second run of the planted pair executed //planted:fresh_test"},
+		{"cache-first-run-executed-remotely", func(r map[string]any) { remoteExecution(r, "grpcs://cache.example", true) }, 0, "PASS: build-run"},
+		{"cache-first-run-executed-locally-with-uploads-off", func(r map[string]any) { remoteExecution(r, "grpcs://cache.example", false) }, 1,
+			"the first run of the planted pair executed //planted:fresh_test outside the remote executor with remote uploads off, so it wrote no result to the shared cache"},
+		{"cache-first-run-executor-is-not-the-cache", func(r map[string]any) { remoteExecution(r, "grpcs://other-executor.example", true) }, 1,
+			`the first run of the planted pair executed on "grpcs://other-executor.example", not on its remote cache "grpcs://cache.example", with remote uploads off`},
 		{"passed-while-job-failed", func(r map[string]any) { stackSet(r, "lost", "push", "build", "jobs", 0, "end") }, 1,
 			`the run: Dispatch read the run as passed while Job mbb-01a2a77e-1-k3x9q2-plan ended "lost"`},
 		{"passed-while-bazel-failed", func(r map[string]any) { stackSet(r, 3, "group", "parts", 0, "exit") }, 1,
@@ -578,6 +594,40 @@ func TestReadBEPTakesTheBaseInEitherForm(t *testing.T) {
 				t.Errorf("the recorded BEP %s says the base came as metadata alone: %t, want %t", b, got, tc.metadata)
 			}
 		})
+	}
+}
+
+// The build service runs its tests on the remote executor (common.sh's mb_remote_execution). The
+// reader keeps the executor's endpoint and, for each test, whether a result that was no cache hit
+// ran on the executor, so the planted pair can show that its first run wrote the key.
+func TestReadBEPKeepsTheRemoteExecution(t *testing.T) {
+	t.Parallel()
+	options := `{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[` +
+		`{"optionName":"remote_executor","optionValue":"grpcs://exec.example:443/instance"},` +
+		`{"optionName":"remote_cache","optionValue":"grpcs://exec.example:443/instance"},` +
+		`{"optionName":"remote_upload_local_results","optionValue":"false"}]}}]}}`
+	result := func(label, info string) string {
+		return `{"id":{"testResult":{"label":"` + label + `","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":"PASSED","executionInfo":` + info + `}}`
+	}
+	bep, err := readBEP(bytes.NewReader(bepStream(options,
+		result("//r:remote_test", `{"strategy":"remote"}`),
+		result("//l:local_test", `{"strategy":"linux-sandbox"}`),
+		result("//c:cached_test", `{"strategy":"remote","cachedRemotely":true}`))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bep.Options["remote_executor"]; got != "grpcs://exec.example:443" {
+		t.Errorf("read the remote executor as %q, want grpcs://exec.example:443", got)
+	}
+	b, err := json.Marshal(bep.Tests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"//c:cached_test":{"status":"","ran":false,"cached":true,"remote":true},` +
+		`"//l:local_test":{"status":"","ran":true,"cached":false,"remote":false},` +
+		`"//r:remote_test":{"status":"","ran":true,"cached":false,"remote":false,"ran_remotely":true}}`
+	if string(b) != want {
+		t.Errorf("read the tests as %s, want %s", b, want)
 	}
 }
 
