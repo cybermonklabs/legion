@@ -423,6 +423,17 @@ pub fn loads(project: &Project, graph: &Graph, node: usize) -> Arc<[Load]> {
     plan(project, graph, node).unwrap_or_else(|_| Arc::from([]))
 }
 
+/// Whether `unit` is a step that a build of other modules than this run's could still need: this run knows only what its own
+/// modules load. The module or the library that it is made from is there, and some library still has its code loaded.
+pub fn may_be_needed(project: &Project, unit: &str) -> bool {
+    let has = |(name, kind): (&str, &str)| match kind {
+        "shared" => project.libs.iter().any(|lib| lib.name == name),
+        _ => ["c.o", "dynlib"].contains(&kind) && project.has(name),
+    };
+    unit.rsplit_once(':').is_some_and(has)
+        && project.libs.iter().any(|lib| lib.native.should_precompile || lib.native.precompile_imports)
+}
+
 /// The files of a module's object: its `.c`, and the object.
 fn object_files(project: &Project, module: usize) -> (PathBuf, PathBuf) {
     let module = &project.modules[module];

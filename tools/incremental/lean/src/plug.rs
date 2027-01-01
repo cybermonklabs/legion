@@ -659,9 +659,10 @@ impl Lake {
         lines
     }
 
-    /// Whether the project has this unit: a module, or a step that makes native code for one.
+    /// Whether the project has this unit: a module, or a step that makes native code for one, in this run or in another.
     pub fn has(&self, unit: &str) -> bool {
-        self.shared.step_of.contains_key(unit) || self.shared.project.has(unit)
+        let project = &self.shared.project;
+        self.shared.step_of.contains_key(unit) || project.has(unit) || native::may_be_needed(project, unit)
     }
 
     /// See [`Project::wait_for_lakeside`].
