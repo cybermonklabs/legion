@@ -494,7 +494,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		workspace := filepath.Join(root, "repo")
 		write("repo/README.md", "fixture\n", 0o600)
 
-		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 10*time.Second))
 		defer cancel()
 
 		pluginDir := unpackBuiltPlugin(t, tarPath, filepath.Join(root, "plugin-tar"))

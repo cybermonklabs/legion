@@ -15,7 +15,7 @@ func repositorySettings(env settingValues) (reposettings.Settings, error) {
 }
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 86,
+	Order: 87,
 	Settings: []setting{
 		{Name: "DISPATCH_REPOSITORY_SETTINGS", Default: "no repository: every test report is refused", Required: "no",
 			Description: "The settings of each repository whose CI sends test reports to `POST /api/v2/projects/{key}/test-reports`, which a pull request cannot change: a JSON object keyed by GitHub `owner/name`, each value " +

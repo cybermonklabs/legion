@@ -16,8 +16,8 @@ import (
 var projectRowAuthors = map[string]string{"PUB": bob, "PRIV": alice, "OTHER": carol}
 
 // TestEachItemClausePassesAProjectRowByItsProjectAlone holds IssueProjectClause, ItemOwnerClause,
-// ItemClause, OwnedRowClause, DocumentClause and MessageClause to the project rule (ProjectClause)
-// over every row of a project, for every seeded viewer and the server. The search word counts are
+// ItemClause, OwnedRowClause, DocumentClause, MessageClause, ConversationClause and AttemptClause to the project
+// rule (ProjectClause) over every row of a project, for every seeded viewer and the server. The search word counts are
 // kept per project, one count for every reader of the project, so a row that only some of its
 // readers could read would be counted for the others.
 //
@@ -81,6 +81,12 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 		{"DocumentClause", `select 'document ' || a.ref_key, ` + DocumentClause("a", "$1") + `, a.project_key from artifacts a`, 6},
 		{"MessageClause", `
 			select 'message on ' || m.issue_key, ` + MessageClause("m", "$1") + `, owner.project_key
+			from messages m join issues owner on owner.key = m.issue_key`, 3},
+		{"ConversationClause", `
+			select 'message on ' || m.issue_key, ` + ConversationClause("m", "$1") + `, owner.project_key
+			from messages m join issues owner on owner.key = m.issue_key`, 3},
+		{"AttemptClause", `
+			select 'message on ' || m.issue_key, ` + AttemptClause("m", "$1") + `, owner.project_key
 			from messages m join issues owner on owner.key = m.issue_key`, 3},
 	}
 

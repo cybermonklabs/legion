@@ -129,7 +129,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
-		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection, ResultsScope: p.ResultsScope,
+		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
 		RequiresRequestKey: p.RequiresRequestKey, NoWriteRecipients: p.NoWriteRecipients,
@@ -138,7 +138,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
 		ApproveOnly: p.ApproveOnly, ApproveStates: p.ApproveStates, ApproveApprovalAsks: p.ApproveApprovalAsks,
 		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
-		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
+		Judge: p.Judge, PublisherReads: p.PublisherReads, ResultsScope: p.ResultsScope, DeploysScope: p.DeploysScope,
 		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {
@@ -149,7 +149,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
 		version = core.ApiV2
 	}
-	return core.ApiRoute{RouteRow: row, Version: version, ResultsScope: p.ResultsScope}
+	return core.ApiRoute{RouteRow: row, Version: version}
 }
 
 func routeFieldsOf(route reflect.Type) []string {
