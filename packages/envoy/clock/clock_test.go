@@ -56,6 +56,30 @@ func TestOutlastGoesOnForTheBoundAndEndsWithItsParentsCause(t *testing.T) {
 	}
 }
 
+func TestOutlastShowsItsParentsDeadlineLaterByTheBound(t *testing.T) {
+	t.Parallel()
+	const bound = time.Minute
+	ends := time.Now().Add(time.Hour)
+	bounded, cancel := context.WithDeadline(context.Background(), ends)
+	defer cancel()
+	for _, row := range []struct {
+		name   string
+		parent context.Context
+		want   time.Time
+	}{
+		{"a parent with a deadline", bounded, ends.Add(bound)},
+		{"a parent with none", context.Background(), time.Time{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			longer, _, release := clock.Outlast(clock.Real(), row.parent, bound)
+			defer release()
+			if got, has := longer.Deadline(); has == row.want.IsZero() || !got.Equal(row.want) {
+				t.Errorf("the longer context's deadline is %v (has one: %t), want %v", got, has, row.want)
+			}
+		})
+	}
+}
+
 func TestOutlastBeginsItsBoundOnceAndNeverAfterItsRelease(t *testing.T) {
 	t.Parallel()
 	const bound = time.Minute

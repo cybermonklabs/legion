@@ -109,12 +109,16 @@ type Schedules interface {
 }
 
 // Outlast is a context that goes on for bound on c after ctx ends, and then ends with ctx's cause.
+// Where ctx shows a deadline, the context shows one later by bound.
 // start begins that time before ctx ends, and it begins once. The caller ends the context with
 // release, which leaves a time that has begun armed: it has nothing more to end.
 func Outlast(c Schedules, ctx context.Context, bound time.Duration) (longer context.Context, start, release func()) {
 	longer, end := context.WithCancelCause(context.WithoutCancel(ctx))
 	start = sync.OnceFunc(func() { c.AfterFunc(bound, func() { end(context.Cause(ctx)) }) })
 	unhook := context.AfterFunc(ctx, start)
+	if deadline, has := ctx.Deadline(); has {
+		longer = shownContext{Context: longer, deadline: deadline.Add(bound)}
+	}
 	return longer, start, func() {
 		unhook()
 		end(nil)
