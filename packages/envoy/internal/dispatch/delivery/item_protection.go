@@ -190,6 +190,20 @@ const itemRepositoryNames = `repository_identities as materialized (` + github.R
 		where asked.name = $1
 	)`
 
+func repositoryNameNowSQLForNobody(id string) string {
+	return `select last.repository from (
+		select repository from public.github_repository_observations
+		where source = 'github_delivery' and repository_id = ` + id + `
+		order by observed_at desc, source_key desc limit 1
+	) last
+	where not exists (
+		select from public.github_repository_observations answered
+		where answered.source = 'repository_authority_rest' and answered.repository_id = ` + id + ` and not exists (
+			select from public.github_repository_observations known
+			where known.source = 'github_delivery' and known.repository_id = ` + id + `
+				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))`
+}
+
 const itemHeadRecords = `(
 			select repo, number, head_sha, head_ref, read_via from pull_request_item_heads
 			union all
@@ -257,7 +271,7 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+github.RepositoryIdentitiesSQLForNobody+`
 		), repository_names as materialized (
 			select asked.name as asked, other.name,
-				coalesce(other.name = (select lower(last.repository) from (`+github.RepositoryNameNowSQLForNobody("other.repository_id")+`) last), true) as present
+				coalesce(other.name = (select lower(last.repository) from (`+repositoryNameNowSQLForNobody("other.repository_id")+`) last), true) as present
 			from repository_identities asked
 			join repository_identities other on other.repository_id = asked.repository_id and other.name <> asked.name
 		), item_listed as materialized (
