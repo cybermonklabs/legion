@@ -18,6 +18,7 @@ import (
 type row struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id"`
+	CopyOf    string          `json:"copyOf"`
 	Timestamp time.Time       `json:"timestamp"`
 	FirstKept string          `json:"firstKeptEntryId"`
 	Custom    string          `json:"customType"`
@@ -69,7 +70,8 @@ type work struct {
 // since reads the model's work that it has not read before, and looks into the sessions database for no
 // longer than bound. It knows each row by its ID and not by its place, because Oh My Pi 18 writes the whole
 // conversation again, and shorter, when it takes pictures out of it. Of a row from before missed, which belongs to
-// an earlier turn, it counts only the cost.
+// an earlier turn, it counts only the cost. It counts the cost of each model call once: when Oh My Pi puts a turn
+// back after a recovery, it copies its rows under new IDs, and each copy names the row of the call (copyOf).
 func (o *OhMyPi) since(bound time.Duration) (work, error) {
 	var done work
 	last := ""
@@ -89,7 +91,11 @@ func (o *OhMyPi) since(bound time.Duration) (work, error) {
 			done.compacted = done.compacted || ours
 		case line.Message.Role == "assistant":
 			o.read[line.ID] = true
-			done.model, done.cost = line.Message.Model, done.cost+line.Message.Usage.Cost.Total
+			done.model = line.Message.Model
+			if call := line.call(); !o.paid[call] {
+				o.paid[call] = true
+				done.cost += line.Message.Usage.Cost.Total
+			}
 			if ours {
 				last, done.unanswered, done.replaced = line.ID, false, false
 				done.failed, done.status, done.message = line.Message.Reason == "error", line.Message.Status, line.Message.Error
@@ -191,6 +197,14 @@ func (o *OhMyPi) scan(id string, marks []string, bound time.Duration, visit func
 
 func (r row) isMessage() bool {
 	return r.Type == "message" && r.Message.Role == "user" && r.Message.Writer == "user"
+}
+
+// call is the ID of the row of the model call that this row records: its own, or that of the row it is a copy of.
+func (r row) call() string {
+	if r.CopyOf != "" {
+		return r.CopyOf
+	}
+	return r.ID
 }
 
 func (r row) answers() bool {
