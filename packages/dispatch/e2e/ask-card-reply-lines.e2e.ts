@@ -6,13 +6,16 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  deleteComment,
   getInbox,
   requestApproval,
   withOpenedAsk,
 } from "./api";
 import { nextFrames } from "./frames";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
+import { centerOf, touchDrag } from "./touch";
 
 const INBOX = "/?assignee=everyone";
 const agent = { actor: { id: "e2e-reply-lines", kind: "session" as const }, as: "agent" as const };
@@ -20,6 +23,12 @@ const alice = { login: "alice" };
 const SPEC_HEADING = "Ledger cluster move";
 const VERIFICATION_HEADING = "Verification";
 const QUOTED = "The mirror moves first and the ledger one day later.";
+const SPEC = `# ${SPEC_HEADING}\n\n${QUOTED}\n`;
+const STEPS = Array.from(
+  { length: 30 },
+  (_, at) =>
+    `Step ${at + 1}. The ledger reads each lease once, and a part of the mirror waits for it while the two of them still differ by a few minutes.`
+);
 const REPLIES = [
   { body: "Step 2 says about 25 minutes. Is that measured?", by: agent },
   { body: "Measured on staging last Thursday: 23 minutes.", by: alice },
@@ -49,12 +58,20 @@ interface Drawn {
 
 async function seedApproval(
   key: string,
-  { documents, replies }: { documents: 1 | 2; replies: readonly { body: string; by: object }[] }
+  {
+    documents,
+    replies,
+    spec = SPEC,
+  }: {
+    documents: 1 | 2;
+    replies: readonly { body: string; by: object }[];
+    spec?: string;
+  }
 ): Promise<{ id: string; key: string }> {
   await createProject({ key, name: `Ledger ${key}` });
   const issue = await createIssue({
     project: key,
-    spec: `# ${SPEC_HEADING}\n\n${QUOTED}\n`,
+    spec,
     title: "Ledger cluster move",
   });
   if (documents === 2) {
@@ -117,6 +134,18 @@ async function allReplies(card: Locator): Promise<void> {
   await expect(replies).toHaveCount(REPLIES.length);
 }
 
+async function readOn(page: Page, scroller: Locator, byTouch: boolean): Promise<void> {
+  const { x, y } = await centerOf(scroller);
+  if (byTouch) {
+    for (let drag = 0; drag < 3; drag += 1) {
+      await touchDrag(page, { x, y: y + 120 }, { x, y: y - 120 }, 0);
+    }
+    return;
+  }
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, 1200);
+}
+
 async function drawnLines(page: Page, card: Locator): Promise<Drawn> {
   await nextFrames(page);
   return card.evaluate((frame) => {
@@ -145,10 +174,12 @@ async function drawnLines(page: Page, card: Locator): Promise<Drawn> {
       if (outside(element) || element.parentElement?.closest("[data-ask-documents]") != null) {
         continue;
       }
-      const style = getComputedStyle(element);
+      const own = getComputedStyle(element);
+      const lead = getComputedStyle(element, "::before");
       const box = element.getBoundingClientRect();
       if (box.width < column.width * 0.9 || box.height === 0) continue;
       for (const side of ["top", "bottom"] as const) {
+        const style = side === "top" && lead.display === "block" ? lead : own;
         const thickness = Number.parseFloat(style.getPropertyValue(`border-${side}-width`));
         const kind = style.getPropertyValue(`border-${side}-style`);
         const colour = style.getPropertyValue(`border-${side}-color`);
@@ -512,4 +543,71 @@ test("at 1440 px a line stands between the replies and the documents only where 
   expectRepliesThenLineThenDocuments(oneDrawn, "one reply that ends in a quote");
   const foldLine = expectRepliesThenLineThenDocuments(foldDrawn, "folded replies");
   expect(earlierTop, "the fold stands above the line").toBeLessThan(foldLine.top);
+});
+
+// SLOW(>=2s): one approval of a long document, read at its middle while its only reply arrives and is deleted, with the mouse at 1440 px and by touch on the phone.
+test("a person who reads in the middle of an approval's document keeps the place when its first reply arrives and when that reply is deleted, and the line before the documents comes and goes with the reply @phone", async ({
+  isMobile,
+  page,
+}) => {
+  const { id, key } = await seedApproval("MID", {
+    documents: 1,
+    replies: [],
+    spec: `${SPEC}\n${STEPS.join("\n\n")}\n`,
+  });
+  const card = await openInInbox(page, isMobile ? null : 1440, id);
+  await documentDrawn(card, false);
+  const scroller = card.locator("[data-inbox-pane-scroller]");
+  await readOn(page, scroller, isMobile);
+  const reading = () =>
+    settledValue("the paragraph in the middle of the card", () =>
+      scroller.evaluate((column) => {
+        const box = column.getBoundingClientRect();
+        const middle = box.top + box.height / 2;
+        const paragraph = [...column.querySelectorAll("[data-ask-documents] p")].find(
+          (words) => words.getBoundingClientRect().bottom > middle
+        );
+        if (paragraph === undefined) throw new Error("no paragraph in the middle of the card");
+        return {
+          length: column.scrollHeight,
+          text: paragraph.textContent,
+          top: paragraph.getBoundingClientRect().top,
+        };
+      })
+    );
+  const replies = card.locator("[data-ask-thread] [data-reply]");
+  const unanswered = await reading();
+  expect(unanswered.text, "the person reads a step in the document").toMatch(/^Step \d+\. /);
+
+  const reply = await createComment(key, { ask_id: id, body: REPLIES[0].body }, agent);
+  await expect(replies).toHaveCount(1);
+  const replied = await reading();
+  console.log(`READING ${JSON.stringify({ replied, unanswered })}`);
+  expectRepliesThenLineThenDocuments(await drawnLines(page, card), "one reply");
+  expect(replied.length, "the reply makes the card longer").toBeGreaterThan(unanswered.length);
+  expect(replied.text, "the paragraph the person reads once the reply is there").toBe(
+    unanswered.text
+  );
+  expect(
+    Math.abs(replied.top - unanswered.top),
+    "how far the reply moves that paragraph"
+  ).toBeLessThanOrEqual(1);
+
+  await deleteComment(reply.id, agent);
+  await expect(replies).toHaveCount(0);
+  const deleted = await reading();
+  console.log(`READING ${JSON.stringify({ deleted })}`);
+  const bare = await drawnLines(page, card);
+  expect(
+    [lineOf(bare, "thread"), lineOf(bare, "documents")],
+    "no reply: no line of the thread or of the documents"
+  ).toEqual([undefined, undefined]);
+  expect(deleted.length, "the card is as long as before the reply").toBe(unanswered.length);
+  expect(deleted.text, "the paragraph the person reads once the reply is deleted").toBe(
+    unanswered.text
+  );
+  expect(
+    Math.abs(deleted.top - unanswered.top),
+    "how far the deleted reply moves that paragraph"
+  ).toBeLessThanOrEqual(1);
 });
