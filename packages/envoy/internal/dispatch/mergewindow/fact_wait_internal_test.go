@@ -34,8 +34,8 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 		{name: "a pass beside a missing fact", head: head("action_required", PullRequestVerdict{Kind: Free}, lacks(young)), waitsFor: []string{young}, wake: 15 * time.Minute},
 		{name: "a queued pull request at the head", head: head("success", PullRequestVerdict{Kind: Queued}, lacks(young))},
 		{name: "no fact named", head: head("action_required", lacks())},
-		{name: "the window's check required", head: head("action_required", lacks(young)), required: []string{"ci-ok", checknames.MergeWindowCheck}},
-		{name: "the old name of the window's check required", head: head("action_required", lacks(young)), required: []string{checknames.MergeOrderCheck}},
+		{name: "the window's check required", head: head("action_required", lacks(young)), required: []string{"ci-ok", checknames.MergeWindowCheck}, waitsFor: []string{young}, wake: 15 * time.Minute},
+		{name: "the old name of the window's check required", head: head("action_required", lacks(young)), required: []string{checknames.MergeOrderCheck}, waitsFor: []string{young}, wake: 15 * time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

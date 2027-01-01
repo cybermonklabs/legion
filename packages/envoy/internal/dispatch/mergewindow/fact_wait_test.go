@@ -946,19 +946,35 @@ func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected st
 	return conflicts.NewClient(server.URL, server.Client())
 }
 
-// Where a ruleset requires the window's check, a missing fact is posted at once: a success left
-// standing there would let GitHub merge.
-func TestARequiredCheckDoesNotWaitForAFact(t *testing.T) {
+// Where a ruleset requires the window's check, a missing fact waits for GitHubReadBound as it does
+// where no rule requires the check: #1 is free and its check passed, then the merge bot's facts are
+// not read, and the posted check stays as it is until that fact has been missing for the bound;
+// then the check says Not judged and names the fact. The merge bot takes nothing on a check kept so
+// (TestMergeWindowMissingFact's bot_takes_nothing_on_kept_check).
+//
+// Fails where a required check posts Not judged before the bound.
+func TestARequiredCheckWaitsForAFact(t *testing.T) {
 	t.Parallel()
 	r := factWaitRig(t)
 	r.h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	r.issue("ACME-1", "ACME", 1, "0010")
 	head := r.open(1, "ACME-1", true, "s.txt")
 	r.pass(true)
-	r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+	before := r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+	keeps := func(step string) {
+		t.Helper()
+		if after := r.requireRun(t, step, head, before.Conclusion, before.Title); after != before {
+			t.Fatalf("%s: the check run changed from %+v to %+v", step, before, after)
+		}
+	}
 	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
 	r.later(time.Second)
-	r.requireRun(t, "with the bot's facts unread", head, "action_required", "Not judged: #1 waits for the merge bot's groups")
+	r.requireNotJudged(t, "with the bot's facts unread", 1, "the merge bot's groups")
+	keeps("with the bot's facts unread")
+	r.later(mergewindow.GitHubReadBound - time.Second)
+	keeps("a second before the bound")
+	r.later(time.Second)
+	r.requireRun(t, "at the bound", head, "action_required", "Not judged: #1 waits for the merge bot's groups")
 }
 
 type botWithNoFacts struct{ mergewindow.BotView }
