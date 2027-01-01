@@ -269,10 +269,8 @@ func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("seed %d: %v is refused with a kept read-back as %v, want, with none, %v", seed, edit, got, want)
 		}
-		known := ReadBacksOf(edit.before, func() *RenderedDocument {
-			rendered, _ := readWhole(t, "the document before the edit", edit.before)
-			return rendered
-		})
+		rendered, _ := readWhole(t, "the document before the edit", edit.before)
+		known := readsBlocksOfAnyLengthOf(edit.before, rendered)
 		if fromBlocks := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, known); !fromBlocks.EqualWithBlockIDs(settled) {
 			gotJSON, _ := fromBlocks.JSON()
 			wantJSON, _ := settled.JSON()

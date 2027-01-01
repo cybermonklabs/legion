@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -9,6 +10,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+// readsBlocksOfAnyLengthOf is ReadBacksOf without its bound of half a document, which a short
+// document meets with its first change.
+func readsBlocksOfAnyLengthOf(start *Node, rendered *RenderedDocument) *WrittenReadBack {
+	kept := ReadBacksOf(start, func() *RenderedDocument { return rendered })
+	kept.proven.begin()
+	kept.proven.most = math.MaxInt
+	return kept
+}
 
 func sharingUnchangedBlocks(before, after *Node) *Node {
 	held := map[string]*Node{}
@@ -34,7 +44,7 @@ func TestTheChangedBlocksAnswerForTheOperationsOfAnEdit(t *testing.T) {
 		if !rendered || !start.Layout.reading.Known() {
 			continue
 		}
-		kept := ReadBacksOf(before, func() *RenderedDocument { return start })
+		kept := readsBlocksOfAnyLengthOf(before, start)
 		for step := range 5 {
 			edited, kinds := editor.edit(before, 1+editor.random.IntN(2))
 			after := sharingUnchangedBlocks(before, edited)
@@ -116,7 +126,7 @@ func TestWhichBlocksAnOperationReadsBack(t *testing.T) {
 			if got := readingWindows(doc.Children, after.Children); !slices.Equal(got, test.want) {
 				t.Errorf("the operation reads the blocks %v, want %v", got, test.want)
 			}
-			if kept := ReadBacksOf(doc, func() *RenderedDocument { return start }); !kept.proven.prove(after) {
+			if !readsBlocksOfAnyLengthOf(doc, start).proven.prove(after) {
 				t.Error("the changed blocks do not decide")
 			}
 		})
@@ -152,7 +162,7 @@ func TestAnEditOfHalfADocumentKeepsItsReadingOfTheWhole(t *testing.T) {
 			doc.Children = append(doc.Children[:2:2], parsedDoc(t, "Added.\n").Children[0], doc.Children[2])
 		}, true},
 		{"a row added to a small table of a long document", paragraphs + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, len(doc.Children)-1) }, false},
-		{"a row added to the table of a short document", "Before.\n\n" + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, false},
+		{"a row added to the table of a short document", "Before.\n\n" + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

@@ -24,8 +24,6 @@ type provenBlocks struct {
 	known    bool
 }
 
-const readTwiceBytes = 16 << 10
-
 func (p *provenBlocks) begin() bool {
 	if p == nil {
 		return false
@@ -36,7 +34,7 @@ func (p *provenBlocks) begin() bool {
 		if rendered.readsBlockByBlock() && (rendered.Tree == p.start || rendered.Tree.EqualWithBlockIDs(p.start)) {
 			reading := rendered.Layout.reading
 			p.known, p.schema, p.blocks, p.cells = true, reading.schema, p.start.Children, reading.counts.cells
-			p.most = max(len(rendered.Markdown)/2, readTwiceBytes)
+			p.most = len(rendered.Markdown) / 2
 		}
 	}
 	return p.known && p.schema == ServedSchema()
