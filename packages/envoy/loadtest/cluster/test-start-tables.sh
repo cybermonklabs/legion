@@ -150,13 +150,16 @@ pass "a line from before the database's start does not count: at the limit repla
 }
 
 part_start_tables_search_read_kept() {
+local gave_up="dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   CMD=shape RUN_DIR=$tmp/search-read-kept RUNNER_POD=runner db_start=2026-12-22T09:00:00.25Z OPT[expect-search-read]=$search_read_line
   # shellcheck disable=SC2034
   PREWARM_REQUESTED_AT=2026-12-22T11:59:30Z PREWARM_ACCEPTING_AT=2026-12-22T12:00:05Z PREWARM_READY_AT=2026-12-22T12:00:06Z
-  mkdir -p "$RUN_DIR/tmp" "$RUN_DIR"/steps/{shape,headroom-1.2,prewarm-stop,prewarm-restart}
+  mkdir -p "$RUN_DIR/tmp" "$RUN_DIR"/steps/{shape,headroom-1.2,prewarm-stop,prewarm-restart,one-gave-up,both-gave-up}
+  STATE=$RUN_DIR/state.json
+  echo '{"deployments": [{"name": "dispatch", "roles": ["api", "rooms"]}, {"name": "dispatch-worker", "roles": ["worker"]}]}' >"$STATE"
   keyword_list_one() { [ -z "${no_list:-}" ]; }
   runner_exec() {
     case $* in
@@ -167,10 +170,22 @@ part_start_tables_search_read_kept() {
   }
   runner_put() { :; }
   step_job_files() { :; }
-  dispatch_pods_started() { echo 'dispatch-1|dispatch|2026-12-22T09:01:00Z'; }
+  servers='dispatch-1|dispatch|2026-12-22T09:01:00Z'
+  dispatch_pods_started() { echo "$servers"; }
   kube_read() {
     case $* in
       *"cat /work/steps/prewarm-stop/prewarm-stop.json") jq -n --arg d "$db_start" '{search_read: ({expected: true, database_started_at: $d, read_at: "2026-12-22T12:04:00Z", pod: "dispatch-2"} + if env.short then {refused: "it read 1 byte of 2"} else {} end)}' ;;
+      *" dispatch-a1 "*) ;;
+      *" dispatch-worker-w1 "* | *" dispatch-worker-w2 "*)
+        said="level=WARN msg=\"$gave_up\" tries=3"
+        if [[ $* == *" dispatch-worker-w1 "* ]]; then
+          echo read >>"$RUN_DIR/worker-reads"
+        elif [ -z "${both:-}" ]; then
+          (($(wc -l <"$RUN_DIR/worker-reads") > 1)) || return 0
+          said="level=INFO msg=\"$search_read_line\" bytes=8192 complete=true left_out=\"\""
+        fi
+        printf '2026-12-22T13:05:00Z time=2026-12-22T13:05:00Z %s\n' "$said"
+        ;;
       *) echo read >>"$RUN_DIR/log-reads" && printf '2026-12-22T09:05:00Z time=2026-12-22T09:05:00Z level=INFO msg="%s"\n' "$search_read_line" ;;
     esac
   }
@@ -180,15 +195,24 @@ part_start_tables_search_read_kept() {
   shape_prewarm_report stop
   replay_search_read prewarm-restart
   if (export short=1 && shape_prewarm_report stop && replay_search_read prewarm-restart); then fail "a step started on a restart whose read of search_items does not count"; fi
+  # shellcheck disable=SC2034
+  SEARCH_READ_POLL_SECONDS=0 db_start=2026-12-22T13:00:00.5Z
+  servers=$'dispatch-a1|dispatch|\ndispatch-worker-w1|dispatch-worker|\ndispatch-worker-w2|dispatch-worker|'
+  replay_search_read one-gave-up
+  db_start=2026-12-22T14:00:00.5Z
+  if (both=1 && replay_search_read both-gave-up); then fail "a load started after each worker gave up the read of search_items"; fi
   if (no_list=1 && replay_search_read shape); then fail "a run whose servers read nothing ahead took --expect-search-read"; fi
 ) >"$tmp/out" 2>&1 || fail "the steps after the first one's wait ended the run: $(cat "$tmp/out")"
+jq -e '.pod == "dispatch-worker-w2" and (.said | contains("complete=true"))' "$tmp/search-read-kept/steps/one-gave-up/search-read.json" >/dev/null ||
+  fail "the load did not begin on the read of the worker that went on after the other gave up: $(cat "$tmp/search-read-kept/steps/one-gave-up/search-read.json")"
+grep -qF "replay-mix both-gave-up: dispatch-worker-w1 dispatch-worker-w2 logged '$gave_up' since" "$tmp/out" || fail "the end of the wait does not name each worker that gave up: $(cat "$tmp/out")"
 grep -qF "but it read 1 byte of 2" "$tmp/out" || fail "the step after a restart whose read does not count ended without that read named: $(cat "$tmp/out")"
 grep -qF "servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one" "$tmp/out" || fail "--expect-search-read was refused without the missing setting named: $(cat "$tmp/out")"
 [ "$(wc -l <"$tmp/search-read-kept/log-reads")" = 1 ] || fail "a later step read the servers' logs again for a line that comes once after each start of the database: $(cat "$tmp/out")"
 jq -es '[.[] | [.database_started_at, .read_at, .waited_s]] == [["2026-12-22T09:00:00.25Z", "2026-12-22T09:05:00Z", 0], ["2026-12-22T12:00:00.5Z", "2026-12-22T12:04:00Z", 0]]' \
   "$tmp/search-read-kept/steps/headroom-1.2/search-read.json" "$tmp/search-read-kept/steps/prewarm-restart/search-read.json" >/dev/null ||
   fail "a later step's record is not of the read since the database's last start: $(cat "$tmp"/search-read-kept/steps/*/search-read.json)"
-pass "the read of search_items is waited for once after each start of the database: a later step takes it from the step that saw it, and the step after a restart from the restart's report"
+pass "the read of search_items is waited for once after each start of the database: a later step takes it from the step that saw it, and the step after a restart from the restart's report; one worker that gives up does not end the wait while another can still read"
 }
 
 part_start_tables_replay_held() {
