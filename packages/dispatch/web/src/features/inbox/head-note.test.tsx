@@ -112,12 +112,12 @@ test("a refusal over the card head hears its head resize and goes quiet while no
 
 function boxOf(element: Element): DOMRect {
   if (element instanceof HTMLElement && element.matches("[data-ask-head-refusal]")) {
-    const { left, top, width } = element.style;
+    const width = Number.parseFloat(element.style.width) || 0;
     return new DOMRect(
-      Number.parseFloat(left) || 0,
-      Number.parseFloat(top) || 0,
-      Number.parseFloat(width) || 0,
-      40
+      Number.parseFloat(element.style.left) || 0,
+      Number.parseFloat(element.style.top) || 0,
+      width,
+      width >= 600 ? 40 : 80
     );
   }
   const [x = 0, y = 0, width = 0, height = 0] = (element.getAttribute("data-box") ?? "")
@@ -126,7 +126,7 @@ function boxOf(element: Element): DOMRect {
   return new DOMRect(x, y, width, height);
 }
 
-function CardUnderNote({ link }: { link: boolean }): ReactNode {
+function CardUnderNote({ link, option }: { link: boolean; option: boolean }): ReactNode {
   const band = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState<HTMLSpanElement | null>(null);
   useHeadNote(band, note);
@@ -155,23 +155,43 @@ function CardUnderNote({ link }: { link: boolean }): ReactNode {
           Resolve
         </button>
       </div>
+      {option ? (
+        <button data-ask-option="" data-box="0,70,600,20" type="button">
+          Ship it
+        </button>
+      ) : null}
     </article>
   );
 }
 
-for (const { link, name, width, words } of [
-  { link: false, name: "ends before the thread's Pin and Resolve", width: 490, words: 150 },
+for (const { link, name, option, width, words } of [
+  {
+    link: false,
+    name: "ends before the thread's Pin and Resolve",
+    option: false,
+    width: 490,
+    words: 150,
+  },
   {
     link: true,
     name: "ends before Pin and Resolve and stands over a link at the card's start, which no narrower note clears",
+    option: false,
     width: 490,
     words: 150,
   },
   {
     link: false,
     name: "keeps the card's width over Pin and Resolve while its words need that room",
+    option: false,
     width: 600,
     words: 550,
+  },
+  {
+    link: false,
+    name: "keeps the card's width over Pin and Resolve where a narrower, taller note would stand over the first answer",
+    option: true,
+    width: 600,
+    words: 150,
   },
 ]) {
   test(`a refusal that hangs over the card ${name}`, () => {
@@ -197,7 +217,7 @@ for (const { link, name, width, words } of [
         return this.matches("[data-ask-head-refusal]") ? words : 0;
       },
     });
-    const view = render(<CardUnderNote link={link} />);
+    const view = render(<CardUnderNote link={link} option={option} />);
     try {
       const note = view.container.querySelector<HTMLElement>("[data-ask-head-refusal]");
       expect({ top: note?.style.top, width: note?.style.width }).toEqual({

@@ -4,39 +4,41 @@ const HEAD_PARTS = ["[data-ask-head-issue]", "[data-ask-head-controls]", "[data-
 const CARD = "[data-ask-card], [data-inbox-thread-card], [data-inbox-row]";
 const CONTROLS = "a[href], button, input, select, textarea, [role='button']";
 
-function controlsUnder(card: Element, note: HTMLElement): number[] {
+function controlsUnder(card: Element, note: HTMLElement): Element[] {
   const box = note.getBoundingClientRect();
-  return [...card.querySelectorAll(CONTROLS)].flatMap((control) => {
-    if (control.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) return [];
+  return [...card.querySelectorAll(CONTROLS)].filter((control) => {
+    if (control.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) return false;
     const rect = control.getBoundingClientRect();
-    const under =
+    return (
       rect.width > 0 &&
       rect.height > 0 &&
       rect.left < box.right &&
       box.left < rect.right &&
       rect.top < box.bottom &&
-      box.top < rect.bottom;
-    return under ? [rect.left] : [];
+      box.top < rect.bottom
+    );
   });
 }
 
 function clearControls(card: Element, note: HTMLElement, gap: number): void {
-  for (let pass = 0; pass < 3; pass += 1) {
-    const kept = note.style.width;
-    const { left, right } = note.getBoundingClientRect();
-    const ends = [...new Set(controlsUnder(card, note).map((start) => start - gap - left))]
+  const covered = controlsUnder(card, note);
+  if (covered.length === 0) return;
+  const kept = note.style.width;
+  const { left, right } = note.getBoundingClientRect();
+  const widths = new Set(
+    covered
+      .map((control) => control.getBoundingClientRect().left - gap - left)
       .filter((width) => width > 0 && width < right - left)
-      .sort((a, b) => a - b);
-    if (ends.length === 0) return;
-    const fits = ends.some((width) => {
-      note.style.width = `${width}px`;
-      return note.scrollWidth <= note.clientWidth;
-    });
-    if (!fits) {
-      note.style.width = kept;
-      return;
-    }
+  );
+  let best = { covers: covered.length, width: kept };
+  for (const width of [...widths].sort((a, b) => b - a)) {
+    note.style.width = `${width}px`;
+    if (note.scrollWidth > note.clientWidth) continue;
+    const under = controlsUnder(card, note);
+    if (under.some((control) => !covered.includes(control))) continue;
+    if (under.length < best.covers) best = { covers: under.length, width: note.style.width };
   }
+  note.style.width = best.width;
 }
 
 function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
