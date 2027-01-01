@@ -3092,3 +3092,357 @@ tests:
       - {eval_time: 5m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+
+  # Slice 3 stands still from 30s on, beside one that is 1.5 seconds behind. The alert fires 2 minutes
+  # after the first evaluation above 2 seconds.
+  - name: 'envoy_fanout_late: a slice stands still'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 0 20+30x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="0",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '1.5x12'
+    promql_expr_test:
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{partition="0"}'
+            value: 1.5
+          - labels: '{partition="3"}'
+            value: 140
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_fanout_late
+        exp_alerts:
+          - exp_labels: {partition: "3"}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes a slice of fan-out has missed a copy by more than 2 seconds, so mail of its sessions waits.
+      - eval_time: 6m
+        alertname: envoy_fanout_late
+        exp_alerts:
+          - exp_labels: {partition: "3"}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes a slice of fan-out has missed a copy by more than 2 seconds, so mail of its sessions waits.
+
+  - name: 'envoy_fanout_late: a slice is 2 seconds behind'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '2x20'
+    promql_expr_test:
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 2
+    alert_rule_test:
+      - {eval_time: 2m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_late, exp_alerts: []}
+
+  # The process that owned slice 3 ends at 1m30s without a staleness marker, with a value of 44 seconds.
+  # The next owner is not behind, and the old value counts for less than 2 minutes.
+  - name: 'envoy_fanout_late: another process takes the slice'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 0 14 44 _x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '_ _ _ _ 0x10'
+    promql_expr_test:
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 44
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_fanout_late, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_fanout_late, exp_alerts: []}
+
+  # The process of slice 7 reports it for the last time at 1m, and the alert fires 2 minutes later.
+  - name: 'envoy_fanout_unreported: one slice reports no more'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_late_seconds{partition="0",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x12'
+      - series: 'envoy_fanout_partition_late_seconds{partition="1",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x12'
+      - series: 'envoy_fanout_partition_late_seconds{partition="2",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x12'
+      - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x12'
+      - series: 'envoy_fanout_partition_late_seconds{partition="4",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x12'
+      - series: 'envoy_fanout_partition_late_seconds{partition="5",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x12'
+      - series: 'envoy_fanout_partition_late_seconds{partition="6",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x12'
+      - series: 'envoy_fanout_partition_late_seconds{partition="7",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 0 0 _x10'
+    promql_expr_test:
+      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])))'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_fanout_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
+      - eval_time: 6m
+        alertname: envoy_fanout_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
+
+  # A scrape of both processes fails at 1m30s, and slice 7 goes to the other process after 2m.
+  - name: 'envoy_fanout_unreported: a failed scrape and a takeover'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_late_seconds{partition="0",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 0 0 _ 0x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="1",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 0 0 _ 0x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="2",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 0 0 _ 0x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 0 0 _ 0x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="4",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 0 0 _ 0x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="5",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 0 0 _ 0x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="6",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 0 0 _ 0x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="7",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 0 0 _ 0 _x10'
+      - series: 'envoy_fanout_partition_late_seconds{partition="7",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '_ _ _ _ _ 0x9'
+    promql_expr_test:
+      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])))'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 8
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_fanout_unreported, exp_alerts: []}
+
+  # Fan-out runs and no slice has ever reported, which the absent clause alone fires for.
+  - name: 'envoy_fanout_unreported: no slice reports'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_refused{login="fanout",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_unreported, exp_alerts: []}
+      - eval_time: 1m
+        alertname: envoy_fanout_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
+      - eval_time: 10m
+        alertname: envoy_fanout_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
+
+  # The oldest owed mail of slice 5 gets 48 hours old at 1m, and the alert fires at the next evaluation.
+  - name: 'envoy_fanout_lag: mail has been owed for 48 hours'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_lag_seconds{partition="5",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '172740+30x10'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m]))'
+        eval_time: 1m
+        exp_samples:
+          - labels: '{partition="0"}'
+            value: 0
+          - labels: '{partition="5"}'
+            value: 172800
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m]))'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{partition="0"}'
+            value: 0
+          - labels: '{partition="5"}'
+            value: 172830
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_lag, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_lag, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_lag, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_lag
+        exp_alerts:
+          - exp_labels: {partition: "5"}
+            exp_annotations:
+              owner: fanout
+              summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
+      - eval_time: 5m
+        alertname: envoy_fanout_lag
+        exp_alerts:
+          - exp_labels: {partition: "5"}
+            exp_annotations:
+              owner: fanout
+              summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
+
+  # Slice 6 has never reported.
+  - name: 'envoy_fanout_lag_unreported: one slice does not report'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="1",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="2",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="3",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="4",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="5",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="7",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d])))'
+        eval_time: 0s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_fanout_lag_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
+      - eval_time: 10m
+        alertname: envoy_fanout_lag_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
+
+  # Slice 6 reports at 0s for the last time. A sample counts for 24 hours, so its slice is missing from then on.
+  - name: 'envoy_fanout_lag_unreported: the last report is not yet 24 hours old'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x2882'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="1",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x2882'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="2",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x2882'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="3",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x2882'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="4",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x2882'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="5",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x2882'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="7",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0x2882'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="6",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 _x2882'
+    promql_expr_test:
+      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d])))'
+        eval_time: 23h59m30s
+        exp_samples:
+          - labels: '{}'
+            value: 8
+      - expr: 'count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d])))'
+        eval_time: 24h
+        exp_samples:
+          - labels: '{}'
+            value: 7
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
+      - {eval_time: 12h, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
+      - {eval_time: 23h59m30s, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
+
+  # Fan-out runs and no slice has ever reported, which the absent clause alone fires for.
+  - name: 'envoy_fanout_lag_unreported: no slice reports'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_refused{login="fanout",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_fanout_lag_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
+      - eval_time: 10m
+        alertname: envoy_fanout_lag_unreported
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.

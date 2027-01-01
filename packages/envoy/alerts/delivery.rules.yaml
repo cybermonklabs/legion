@@ -275,3 +275,43 @@ rules:
       claims:
         value: 3
         reason: A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none.
+
+  - name: envoy_fanout_late
+    owner: fanout
+    summary: For 2 minutes a slice of fan-out has missed a copy by more than 2 seconds, so mail of its sessions waits.
+    expr: max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > ${seconds}
+    for: 2m
+    params:
+      seconds:
+        value: 2
+        reason: A copy is due within 2 seconds of its message. The value is the age of the oldest message of which a copy is missing. A message that the slice has not read counts too, so a slice that stands still raises it. The 2 minutes leave out a takeover, which is done within 15 seconds. The range of a minute outlasts a failed scrape, and ends the value of a process that no longer owns the slice.
+
+  - name: envoy_fanout_unreported
+    owner: fanout
+    summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
+    expr: count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])
+    for: 1m
+    params:
+      slices:
+        value: 8
+        reason: Each of the 8 slices reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes. The range of a minute and the minute of the rule make the 2 minutes. The absent clause fires where no slice reports, also where none ever has.
+
+  - name: envoy_fanout_lag
+    owner: fanout
+    summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
+    expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}
+    for: 0s
+    params:
+      seconds:
+        value: 172800
+        reason: Mail ends after 72 hours, so at 48 hours a day is left to put right what holds it. The value counts the sessions whose copies wait, which the value of late copies leaves out.
+
+  - name: envoy_fanout_lag_unreported
+    owner: fanout
+    summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
+    expr: count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < ${slices} or absent_over_time(envoy_fanout_partition_lag_seconds[1d])
+    for: 0s
+    params:
+      slices:
+        value: 8
+        reason: Mail that was not yet 48 hours old at a slice's last report ends 24 hours later, so after a day without a report some of it can be lost unseen. The absent clause fires where no slice has reported in that time, also where none ever has.

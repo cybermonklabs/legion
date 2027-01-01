@@ -67,6 +67,10 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_fanout_hub_refused` | `max by (login) (envoy_fanout_hub_refused) > ${refused}` | `1m` | `refused`: 0 | The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect |
 | `envoy_fanout_slice_untaken` | `max by (partition) (envoy_fanout_slice_untaken) > ${refused}` | `1m` | `refused`: 0 | A process raises the gauge only after 15 seconds of refused tries, and lowers it once the slice has an owner, so what then lasts for a minute does not end by itself |
 | `envoy_fanout_ownership_lost` | `sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none |
+| `envoy_fanout_late` | `max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > ${seconds}` | `2m` | `seconds`: 2 | A copy is due within 2 seconds of its message; a message that the slice has not read counts too, so a slice that stands still raises the value; the 2 minutes leave out a takeover, which is done within 15 seconds; the range of a minute outlasts a failed scrape, and ends the value of a process that no longer owns the slice |
+| `envoy_fanout_unreported` | `count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])` | `1m` | `slices`: 8 | Each slice reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes; the range and the minute of the rule make 2 minutes; the absent clause fires where no slice reports, also where none ever has |
+| `envoy_fanout_lag` | `max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}` | `0s` | `seconds`: 172800 | Mail ends after 72 hours, so a day is left to put right what holds it; the value counts the sessions whose copies wait, which the value of late copies leaves out |
+| `envoy_fanout_lag_unreported` | `count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < ${slices} or absent_over_time(envoy_fanout_partition_lag_seconds[1d])` | `0s` | `slices`: 8 | Mail that was not yet 48 hours old at a slice's last report ends 24 hours later, so after a day without a report some of it can be lost unseen |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -375,6 +379,44 @@ Look at `envoy_fanout_ownership_lost_total` of the alert's `partition` by `reaso
 | `number_lowered` | The store refuses the process a lower number than it has seen | What was done to `envoy_fanout` just before: it came back with older data |
 
 Claims on all slices that end at once point at the hub or at one process, and a single slice that goes on losing its claim points at its key.
+
+### envoy_fanout_late
+
+The alert's `partition` is the slice, from 0 to 7, and about one session in eight belongs to it.
+Mail of these sessions waits, and none is lost.
+
+Look first at why the slice may stand still.
+TODO-CAUSE
+
+Where it does not stand still, it is slow:
+
+- All slices at once point at the NATS servers: a full or slow disk, or a stream without a leader.
+- The slices of one process alone point at that process: whether it gets its CPU.
+
+### envoy_fanout_unreported
+
+Fewer than 8 slices report how late their copies are, and nobody can say whether the sessions of the missing ones get their mail.
+`max by (partition) (envoy_fanout_partition_late_seconds)` shows the slices that report.
+
+- Where a slice has no owner, [`envoy_fanout_slice_untaken`](#envoy_fanout_slice_untaken) or [`envoy_fanout_away`](#envoy_fanout_away) fires too. Follow those.
+- Where it has one, that process cannot learn from the log's servers whether it has read everything. Look at whether the stream `ENVOY_NOTIFICATIONS` has a leader, and at the connections to its servers.
+- Where no slice reports and the pods are ready, look at whether the scrape reaches them.
+
+The rule also fires where somebody has scaled fan-out to no replica: nobody gets mail then.
+
+### envoy_fanout_lag
+
+Some session of the slice in `partition` has waited for its mail for 48 hours.
+Mail that is 72 hours old ends, and the session gets a notice of the gap in its place, so there is a day left.
+
+- Where [`envoy_fanout_late`](#envoy_fanout_late) fires too, the whole slice stands still. Follow that.
+- Otherwise single sessions wait. Their keys `behind.<slice>.<session>` in the bucket `envoy_fanout` say since when and why.
+
+### envoy_fanout_lag_unreported
+
+For a day, a slice has not reported how old its owed mail is.
+Follow [`envoy_fanout_unreported`](#envoy_fanout_unreported), which has fired for almost as long.
+Mail of that slice can end before anybody sees it, so look also at [`envoy_fanout_lag`](#envoy_fanout_lag) as soon as the slice reports again.
 
 ## The rule tests
 
