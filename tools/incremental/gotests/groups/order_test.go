@@ -141,7 +141,8 @@ type startFile struct {
 	decls []startDecl
 }
 
-// startPkg can import those that stand before it in the program, and outside says that it imports a package that is none of them.
+// startPkg can import those that stand before it in the program, and outside says that it imports the package testing, which
+// is none of them and starts late.
 type startPkg struct {
 	outside bool
 	name    string
@@ -233,6 +234,9 @@ func (p *startProgram) body(random *rand.Rand, at, below int, by string) string 
 }
 
 const inTests, everyNumber = 1000, 1 << 30
+
+// meets is the variable through which two packages meet that need not import each other.
+const meetsAt, meets = everyNumber + 1, "V1073741825"
 
 // beyond is the number below which a declaration can get to everything that is there for it.
 func beyond(number int) int {
@@ -357,7 +361,19 @@ func newStartProgram(random *rand.Rand) startProgram {
 		}
 	}
 	last := len(p.pkgs) - 1
-	for range 8 {
+	if last > 2 {
+		// The one package sets a variable of the first when it starts, and the other copies it. Neither has to import the other.
+		for i, d := range []startDecl{
+			{'V', meetsAt, "var " + meets + " error"},
+			{'I', meetsAt, "func init() { " + p.pkgs[0].name + "." + meets + " = errors.New(\"set\") }"},
+			{'V', meetsAt, "var " + meets + " = " + p.pkgs[0].name + "." + meets},
+		} {
+			p.pkgs[i].files[0].decls = append(p.pkgs[i].files[0].decls, d)
+		}
+		p.pkgs[last].blank = append(p.pkgs[last].blank, p.pkgs[1].name)
+		p.tests = append(p.tests, p.pkgs[2].name+"."+meets)
+	}
+	for len(p.tests) < 8 {
 		name, _ := p.cell(random, last, everyNumber, "VVNLRPFGA")
 		switch {
 		case random.IntN(10) == 0:
@@ -382,6 +398,9 @@ func (p *startProgram) put(random *rand.Rand, at int, kind byte) *startDecl {
 	f.decls = slices.Insert(f.decls, i, d)
 	return &f.decls[i]
 }
+
+// ownNames finds the names of the variables of the same package.
+var ownNames = regexp.MustCompile(`(?:^|[^.\w])([VNLRPA]\d+)\b`)
 
 var startNames = regexp.MustCompile(`\b([a-z]+)\.[A-Z]`)
 
@@ -415,7 +434,7 @@ func (p startProgram) sources() map[string]string {
 	}
 	for _, k := range p.pkgs {
 		if k.outside {
-			out[filepath.Join(map[bool]string{true: ".", false: k.name}[k.name == "m"], "outside.go")] = "package " + k.name + "\n\nimport _ \"os\"\n"
+			out[filepath.Join(map[bool]string{true: ".", false: k.name}[k.name == "m"], "outside.go")] = "package " + k.name + "\n\nimport _ \"testing\"\n"
 		}
 		for i, f := range k.files {
 			var body strings.Builder
@@ -460,6 +479,32 @@ var startEdits = []struct {
 		i, j := random.IntN(len(f.decls)), random.IntN(len(f.decls))
 		f.decls[i], f.decls[j] = f.decls[j], f.decls[i]
 		return i != j
+	}},
+	{"a variable and one that it gets to through an interface swapped", true, func(p *startProgram, random *rand.Rand) bool {
+		k := &p.pkgs[random.IntN(len(p.pkgs))]
+		at := map[string]*startDecl{}
+		for i := range k.files {
+			for j := range k.files[i].decls {
+				d := &k.files[i].decls[j]
+				at[d.name()] = d
+			}
+		}
+		var pairs [][2]*startDecl
+		for _, name := range slices.Sorted(maps.Keys(at)) {
+			if one := at[name]; strings.Contains(one.text, "base.Getter(") {
+				for _, other := range ownNames.FindAllStringSubmatch(one.text, -1) {
+					if other[1] != name && at[other[1]] != nil && at[other[1]].number < inTests && one.number < inTests {
+						pairs = append(pairs, [2]*startDecl{one, at[other[1]]})
+					}
+				}
+			}
+		}
+		if len(pairs) == 0 {
+			return false
+		}
+		pair := oneOf(random, pairs...)
+		*pair[0], *pair[1] = *pair[1], *pair[0]
+		return true
 	}},
 	{"a declaration in another file", true, func(p *startProgram, random *rand.Rand) bool {
 		k := &p.pkgs[random.IntN(len(p.pkgs))]

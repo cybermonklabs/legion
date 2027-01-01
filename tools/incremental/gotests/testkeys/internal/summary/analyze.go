@@ -198,7 +198,7 @@ func (a *analysis) source(fs *fileScan, h hash.Hash, node ast.Node, m *mentions)
 func (a *analysis) place(fs *fileScan, node ast.Node, number int) *Place {
 	from, to := fs.tf.Offset(node.Pos()), fs.tf.Offset(node.End())
 	first, last := fs.tf.Position(node.Pos()), fs.tf.Position(node.End())
-	p := &Place{File: first.Filename, From: first.Line, To: last.Line}
+	p := &Place{File: first.Filename, From: first.Line, To: last.Line, Number: number}
 	h := sha256.New()
 	store.WriteParts(h, strconv.Itoa(number))
 	eachToken(fs.Src[from:to], func(offset int, tok token.Token, _ string) {
@@ -371,8 +371,13 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 			reads = reads || readsVariable(a.p.Info, v)
 		}
 	}
-	place := a.place(fs, s, a.literals)
-	a.literals += literals(s.Values)
+	// A variable without a literal has no name that depends on how many stand before it.
+	number, held := 0, literals(s.Values)
+	if held > 0 {
+		number = a.literals
+	}
+	place := a.place(fs, s, number)
+	a.literals += held
 	for i, name := range s.Names {
 		obj := a.p.Info.Defs[name]
 		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Place: place, Runs: runs, Blocks: sorted(blocks), Reads: reads}

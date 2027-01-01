@@ -32,8 +32,8 @@ import "github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/st
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one. Format 6 adds Decl's Sig and SigRefs, and format 9 its Place and Entry. Format 10 adds
 // its Blocks, format 11 takes out the subtests and the variables that a declaration writes, and format 12 adds its Reads. Format 13 holds
-// also a variable without a name whose first value runs nothing and has a Task.
-const Format = 13
+// also a variable without a name whose first value runs nothing and has a Task, and format 14 the Number of a Place.
+const Format = 14
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
@@ -113,14 +113,15 @@ type Decl struct {
 
 // Place is what the program itself is told of where a declaration stands (runtime.Caller), so a //line directive moves it.
 // File is a name in the package's directory, or an absolute path, and From and To are the declaration's first and last line
-// there. They are 0 where a directive takes a part of it into another file. Lines hashes the line of each of its tokens, and
-// what numbers the names of functions that have none of their own: how many init functions the package has before this one,
-// or how many function literals the variables before this one hold.
+// there. They are 0 where a directive takes a part of it into another file. Number is what the compiler makes the names of functions
+// of that have none of their own: how many init functions the package has before this one, or how many function literals the
+// variables before this one hold. Lines hashes the line of each of its tokens, and Number.
 type Place struct {
-	File  string `json:"file"`
-	From  int    `json:"from"`
-	To    int    `json:"to"`
-	Lines string `json:"lines"`
+	File   string `json:"file"`
+	From   int    `json:"from"`
+	To     int    `json:"to"`
+	Number int    `json:"number,omitempty"`
+	Lines  string `json:"lines"`
 }
 
 // Key hashes what code that is given the place sees of it.

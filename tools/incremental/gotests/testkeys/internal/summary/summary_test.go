@@ -217,7 +217,7 @@ func TestAPlaceHoldsTheNumberOfAFunctionWithoutAName(t *testing.T) {
 		moved []string
 	}{
 		"an init function":        {"package p\n\nfunc init() {}\n", []string{"p.init#b.go#0"}},
-		"a variable's literal":    {"package p\n\nvar U = func() {}\n", []string{"p.V", "p.W"}},
+		"a variable's literal":    {"package p\n\nvar U = func() {}\n", []string{"p.V"}},
 		"a function of some name": {"package p\n\nfunc G() { _ = func() {} }\n", nil},
 	} {
 		after, _ := check(t, nil, "p", map[string]string{"a.go": c.first, "b.go": last})

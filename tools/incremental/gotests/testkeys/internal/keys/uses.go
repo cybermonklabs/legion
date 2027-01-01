@@ -46,7 +46,7 @@ type Use struct {
 // Place is where a declaration stands.
 type Place = summary.Place
 
-const codeFormat = "go-code/v1"
+const codeFormat = "go-code/v2"
 
 // Uses lists every declaration of the binary's own packages, in the order of their IDs.
 func (g *Graph) Uses() []Use {
@@ -80,7 +80,8 @@ func (g *Graph) Uses() []Use {
 			}
 			u.Place = &at
 		}
-		parts := []string{codeFormat, d.ID, d.Local}
+		// Code can ask for the file in which it stands (runtime.Caller), and some does when it starts.
+		parts := []string{codeFormat, d.ID, path.Base(d.File), d.Local}
 		for _, j := range g.refs[i] {
 			parts = append(parts, g.decls[j].ID, shown[j])
 			if g.decls[j].Kind == "var" {
