@@ -30,11 +30,14 @@ func TestEachRouteThatReadsItsCallerInItsSnapshotAnswersByItsTag(t *testing.T) {
 				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, "SEALED")
 			}
 			issue := rig.Issue(t, apitest.BrokerTestProject, "Read by its tag", nil)
+			document := twoVersions(t, rig.Handler, issue)
 			rows := map[core.ProjectPath]string{
 				core.ProjectPathIssueForAPI:    issue,
 				core.ProjectPathAskForAPI:      rig.OpenAsk(t, issue),
-				core.ProjectPathArtifactForAPI: testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "read.md", "# Plan\n\nA passage.").ID,
+				core.ProjectPathArtifactForAPI: document,
 			}
+			below := map[string]string{"{number}": "1", "{block_id}": testserver.BlockIDsByText(t, rig.Handler, document)[secondPassage]}
+			queries := map[string]string{"/api/v2/artifacts/{id}/changes": "?version_from=1&version_to=2"}
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			read := 0
 			for _, route := range api.ServerRoutesForTest(rig.Served) {
@@ -42,12 +45,19 @@ func TestEachRouteThatReadsItsCallerInItsSnapshotAnswersByItsTag(t *testing.T) {
 					continue
 				}
 				read++
-				row := rows[route.ProjectOf]
-				if row == "" || len(pathValue.FindAllString(route.Pattern, -1)) != 1 {
+				named, whole := false, true
+				path := pathValue.ReplaceAllStringFunc(route.Pattern, func(part string) string {
+					value := below[part]
+					if !named {
+						named, value = true, rows[route.ProjectOf]
+					}
+					whole = whole && value != ""
+					return value
+				}) + queries[route.Pattern]
+				if !whole {
 					t.Errorf("GET %s: this test has no value for each part of its path", route.Pattern)
 					continue
 				}
-				path := pathValue.ReplaceAllLiteralString(route.Pattern, row)
 				send := func(tag string) *httptest.ResponseRecorder {
 					request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader)
 					if tag != "" {

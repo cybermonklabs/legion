@@ -12,8 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
+		Sight: routing.SightPath, SightInSnapshot: true,
+		Read: s.DeclaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +

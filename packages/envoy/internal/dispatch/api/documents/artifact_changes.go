@@ -35,7 +35,12 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, from, to)
+	before, after, err := s.twoVersions(r.Context(), s.Deps.Store.Pool, artifact.ID, from, to, apicode.NotFound, apicode.NotDocument)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.writeArtifactChanges(w, r, artifact.ID, before, after)
 }
 
 func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
@@ -51,41 +56,38 @@ func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 	return artifact, true
 }
 
-func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
-	before, after, err := s.twoVersions(r.Context(), artifactID, from, to)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, before, after versions.Stored) {
 	changes, err := compareVersions(r.Context(), before, after, comparisonHooks{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
+	changes.ArtifactID, changes.From, changes.To = artifactID, before.Number, after.Number
 	routing.WriteJSON(w, http.StatusOK, changes)
 }
 
-func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
-	stored, err := versions.Texts(ctx, s.Deps.Store.Pool, artifactID, []int{from, to})
+// twoVersions reads the two versions that a change set compares. missing and file are the codes of a version that the
+// document does not have and of one that stores a file.
+func (s *Server) twoVersions(ctx context.Context, q core.Queryer, artifactID string, from, to int, missing, file apicode.Code) (versions.Stored, versions.Stored, error) {
+	stored, err := versions.Texts(ctx, q, artifactID, []int{from, to})
 	if err != nil {
 		return versions.Stored{}, versions.Stored{}, err
 	}
 	for _, number := range []int{from, to} {
 		if _, held := stored[number]; !held {
-			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotFound, "the document has no version %d", number)
+			return versions.Stored{}, versions.Stored{}, core.Errorf(missing, "the document has no version %d", number)
 		}
 	}
 	for _, number := range []int{from, to} {
 		if !stored[number].File {
 			continue
 		}
-		holdsBytes, err := versionHoldsBytes(ctx, s.Deps.Store.Pool, artifactID, number)
+		holdsBytes, err := versionHoldsBytes(ctx, q, artifactID, number)
 		if err != nil {
 			return versions.Stored{}, versions.Stored{}, err
 		}
 		if holdsBytes {
-			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+			return versions.Stored{}, versions.Stored{}, core.Errorf(file, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
 		return versions.Stored{}, versions.Stored{}, documentkit.Of(s.Server).BytelessVersionRefusal(artifactID, number, nil)
 	}

@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}/rewrite", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, SightInSnapshot: true,
+		Read: core.ReadNoHistory,
 		Description: "The newest rewrite of an ask (PUT /asks/{id}/rewrite), {state, by, at, original, reason?, instructions?, block_receipt?} as " +
 			"GET /asks/{id} carries it, or null where the ask was never rewritten. It reads as the ask reads: an id no ask has, and " +
 			"an ask the caller may not read, are 404 ASK_NOT_FOUND.\n\n" +

@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:        routing.SightPath,
+		Sight: routing.SightPath, SightInSnapshot: true,
 		Read:         core.AnswersAtACut(ArtifactIncludeRead, documentAtACut+" version= reads that version as it stood then, and one made after the cut is 404 VERSION_NOT_FOUND."),
 		VariesOnAsks: true,
 		Description: "Read one artifact, of any owner and any kind. " +

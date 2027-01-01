@@ -135,6 +135,15 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 	httpanswer.DeclareReadBound(w, core.FileOpenReadBound)
 	object, err := s.Deps.Files.Get(r.Context(), *sha)
+	if err == nil {
+		defer object.Body.Close()
+	}
+	if core.RequestAPIVersion(r) == core.ApiV2 {
+		if unseen := s.artifactStillSeen(r); unseen != nil {
+			s.WriteHandlerError(w, r, unseen)
+			return
+		}
+	}
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
 			slog.Error("dispatch: a file version's object is missing from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
@@ -147,7 +156,6 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		core.WriteError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
 		return
 	}
-	defer object.Body.Close()
 	if size != nil && object.Size != *size {
 		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
 		core.WriteError(w, r, apicode.FileMissing, "this file's bytes cannot be found")

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -74,14 +73,21 @@ func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
-var errUnseenArtifact = errors.New("the caller does not see the artifact")
-
+// writeArtifactReadError refuses a document at a past time in the words of the gate, which has read there what its caller
+// sees. Where the gate, or the look-up of a short id, refuses a missing document, the route has not yet named its header
+// in Vary, so the handler's refusal does not name it either.
 func (s *Server) writeArtifactReadError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, errUnseenArtifact) {
-		err = core.ArtifactNotFound()
-		if core.ViewerHidesRows(r.Context()) {
-			code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
-			err = core.Errorf(code, "%s", message)
+	if documentkit.IsArtifactNotFound(err) {
+		_, past := asof.CutFrom(r.Context())
+		early := core.UnknownPrefixOf(r.Context()) != nil
+		if past {
+			err, early = core.ArtifactNotFound(), core.ViewerHidesRows(r.Context())
+			if early {
+				code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
+				err = core.Errorf(code, "%s", message)
+			}
+		}
+		if early {
 			w.Header()["Vary"] = slices.DeleteFunc(w.Header()["Vary"], func(name string) bool { return name == contracts.DispatchAsksHeader })
 		}
 	}
@@ -99,7 +105,7 @@ func (s *Server) liveArtifact(r *http.Request, query artifactReadV2Query) (Artif
 		outside.DeleteCount = &rows.deletes
 	}
 	if rows.artifact.Kind == "doc" && (live.Text || live.Blocks) {
-		err = cmp.Or(s.artifactStillSeen(ctx, rows.artifact.ID), err)
+		err = cmp.Or(s.artifactStillSeen(r), err)
 	}
 	return ArtifactReadV2{ArtifactV2: row}, err
 }
@@ -155,25 +161,35 @@ func (s *Server) readArtifactRows(r *http.Request, beside func(ctx context.Conte
 	return ctx, rows, nil
 }
 
+// readSeenArtifact reads the artifact that the path names in one snapshot, which first asks whether the caller sees it.
+// queue adds what goes by its id alone, and read what goes by its row. seen is the request's context, by what its caller sees
+// in that snapshot. With a nil read, which a read at a past time may not give, all of it is one round trip.
 func (s *Server) readSeenArtifact(r *http.Request, seen *context.Context, queue func(b *pgx.Batch, id string), read func(q core.Queryer, last *pgx.Batch) error) error {
 	ctx := r.Context()
-	id, err := core.SeenArtifactID(ctx, r.PathValue("id"))
+	id, err := core.ParseArtifactID(r.PathValue("id"))
 	if err != nil {
 		return err
 	}
 	first, last := &pgx.Batch{}, &pgx.Batch{}
-	if err := queueArtifactSight(ctx, first, id, seen); err != nil {
+	var viewer model.Viewer
+	if err := queueArtifactSight(r, first, func(now model.Viewer) { viewer = now }); err != nil {
 		return err
 	}
 	cut, past := asof.CutFrom(ctx)
 	if !past {
 		queue(first, id)
 	}
+	if read == nil {
+		return s.Deps.Store.Pool.ReadSnapshotInOneTrip(ctx, first)
+	}
 	snapshot, err := s.Deps.Store.Pool.ReadSnapshot(asof.WithoutCut(ctx), first)
 	if err != nil {
 		return err
 	}
 	defer snapshot.Rollback(ctx)
+	if *seen, _, err = core.WithSnapshotViewer(ctx, viewer); err != nil {
+		return err
+	}
 	tx := snapshot.Tx()
 	if past {
 		rows := &pgx.Batch{}
@@ -195,20 +211,17 @@ func (s *Server) readSeenArtifact(r *http.Request, seen *context.Context, queue 
 	return snapshot.Commit(ctx, last)
 }
 
-func queueArtifactSight(ctx context.Context, b *pgx.Batch, id string, seen *context.Context) error {
-	return core.QueueSightNow(ctx, b, core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, func(viewer model.Viewer, _, sees bool) (err error) {
-		access.KeepReader(ctx, viewer)
-		if *seen, _, err = core.WithSnapshotViewer(ctx, viewer); err == nil && !sees {
-			err = errUnseenArtifact
-		}
-		return err
-	})
+// queueArtifactSight asks about the present also for a read at a past time.
+func queueArtifactSight(r *http.Request, b *pgx.Batch, seen func(model.Viewer)) error {
+	return apiaccess.QueueSeen(asof.WithoutCut(r.Context()), b, core.ProjectPathArtifactForAPI, r, core.ArtifactNotFound(), seen)
 }
 
-func (s *Server) artifactStillSeen(ctx context.Context, id string) error {
+// artifactStillSeen asks again, for an answer that holds what was read after the snapshot and not from the database.
+func (s *Server) artifactStillSeen(r *http.Request) error {
+	ctx := r.Context()
 	defer core.AuthTimeOf(ctx).Span()()
 	question := &pgx.Batch{}
-	if err := queueArtifactSight(ctx, question, id, &ctx); err != nil {
+	if err := queueArtifactSight(r, question, func(model.Viewer) {}); err != nil {
 		return err
 	}
 	return s.Deps.Store.Pool.SendBatch(asof.WithoutCut(ctx), question).Close()
@@ -225,13 +238,9 @@ func artifactRowWith(column string) string {
 		from artifacts` + docs.ArtifactDeletionJoin + ` where id = $1`
 }
 
-func queueArtifactRow(b *pgx.Batch, statement, id string, artifact *model.Artifact, target any) {
-	b.Queue(statement, id).QueryRow(func(row pgx.Row) error {
-		read, err := docs.ScanArtifact(row, target)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errUnseenArtifact
-		}
-		*artifact, err = core.LiveArtifact(read, err)
+func queueArtifactRow(b *pgx.Batch, statement, id string, artifact *model.Artifact, more ...any) {
+	b.Queue(statement, id).QueryRow(func(row pgx.Row) (err error) {
+		*artifact, err = core.LiveArtifact(core.ScanArtifactOrNotFound(row, more...))
 		return err
 	})
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,7 +73,7 @@ func (s *Server) GetArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.SuccessorValue(r, "id", artifact.ID)
-	s.ServeArtifactVersion(w, r, artifact, number, options, nil)
+	s.ServeArtifactVersion(w, r, artifact, number, options)
 }
 
 type ArtifactVersionOptions struct {
@@ -83,82 +82,109 @@ type ArtifactVersionOptions struct {
 	TaskIdentities bool `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options ArtifactVersionOptions, missing error) {
+func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options ArtifactVersionOptions) {
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	refuse := func(err error) {
-		if missing != nil && errors.Is(err, pgx.ErrNoRows) {
-			err = missing
+	var stored *storedVersion
+	read := func(q core.Queryer) (err error) {
+		last := &pgx.Batch{}
+		if stored, err = s.readVersion(ctx, q, last, artifact, number, options); err == nil && last.Len() > 0 {
+			err = q.SendBatch(ctx, last).Close()
 		}
+		return err
+	}
+	var err error
+	if artifact.Kind == "doc" && !options.Download && options.Blocks && options.TaskIdentities && number > 1 {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error { return read(tx) })
+	} else {
+		err = read(pool)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
-	}
-	if artifact.Kind == "doc" && options.Download {
-		_, stored, err := documentkit.Of(s.Server).LoadVersion(ctx, pool, artifact.ID, number)
-		if err != nil {
-			refuse(err)
-			return
-		}
-		if stored != nil {
-			markdown := stored.Text
-			filename, err := s.versionName(ctx, artifact, number)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			const answerType = "text/markdown; charset=utf-8"
-			if core.RequestAPIVersion(r) == core.ApiV2 {
-				tag := versionETag(markdown, filename, answerType)
-				if versionNotModified(w, r, tag) {
-					return
-				}
-				w.Header().Set("ETag", tag)
-			}
-			httpanswer.Declare(w, httpanswer.Download)
-			w.Header().Set("Content-Type", answerType)
-			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-			w.Header().Set("Cache-Control", documentkit.TaggedAnswerCacheControl)
-			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, markdown)
-			return
-		}
-	} else if artifact.Kind == "doc" {
-		var answer ArtifactVersionText
-		var held bool
-		read := func(q core.Queryer) (err error) {
-			answer, held, err = s.readDocumentVersion(ctx, q, artifact, number, options)
-			return err
-		}
-		var err error
-		if options.Blocks && options.TaskIdentities && number > 1 {
-			err = pool.InSnapshot(ctx, func(tx pgx.Tx) error { return read(tx) })
-		} else {
-			err = read(pool)
-		}
-		if err == nil && held {
-			err = s.drawVersion(ctx, r, artifact.ID, &answer)
-		}
-		if err != nil {
-			refuse(err)
-			return
-		}
-		if held {
-			routing.WriteJSON(w, http.StatusOK, answer)
-			return
-		}
-	}
-	var content []byte
-	var contentType, sha *string
-	var size *int64
-	var newer bool
-	if err := pool.QueryRow(ctx, `
-		select content, mime, sha256, size, `+newerVersionProbe+`
-		from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
-		refuse(err)
 		return
 	}
-	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
+	s.writeVersion(w, r, artifact, number, stored)
+}
+
+// storedVersion is one version as it is served: a document's text, its Markdown for a download, or a file.
+type storedVersion struct {
+	text             *ArtifactVersionText
+	markdown         *string
+	content          []byte
+	contentType, sha *string
+	size             *int64
+	newer            bool
+}
+
+// readVersion reads one version by q, and leaves its last read to the batch last. The version is whole once last has closed.
+func (s *Server) readVersion(ctx context.Context, q core.Queryer, last *pgx.Batch, artifact model.Artifact, number int, options ArtifactVersionOptions) (*storedVersion, error) {
+	stored := &storedVersion{}
+	switch {
+	case artifact.Kind == "doc" && options.Download:
+		_, text, err := documentkit.Of(s.Server).LoadVersion(ctx, q, artifact.ID, number)
+		if err != nil {
+			return nil, err
+		}
+		if text != nil {
+			stored.markdown = &text.Text
+			last.Queue(newerVersionStatement, artifact.ID, number).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&stored.newer); err != nil {
+					return fmt.Errorf("read whether a newer version follows: %w", err)
+				}
+				return nil
+			})
+			return stored, nil
+		}
+	case artifact.Kind == "doc":
+		text, held, err := s.readDocumentVersion(ctx, q, artifact, number, options)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			stored.text = &text
+			return stored, nil
+		}
+	}
+	last.Queue(`
+		select content, mime, sha256, size, `+newerVersionProbe+`
+		from artifact_versions where artifact_id = $1 and number = $2
+	`, artifact.ID, number).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&stored.content, &stored.contentType, &stored.sha, &stored.size, &stored.newer)
+	})
+	return stored, nil
+}
+
+func (s *Server) writeVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, stored *storedVersion) {
+	switch {
+	case stored.text != nil:
+		if err := s.drawVersion(r.Context(), r, artifact.ID, stored.text); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		routing.WriteJSON(w, http.StatusOK, *stored.text)
+	case stored.markdown != nil:
+		writeMarkdown(w, r, versionFilename(artifact.Name, true, number, stored.newer), *stored.markdown)
+	default:
+		filename := versionFilename(artifact.Name, false, number, stored.newer)
+		s.serveFileVersion(w, r, artifact.ID, filename, number, stored.content, stored.contentType, stored.sha, stored.size)
+	}
+}
+
+func writeMarkdown(w http.ResponseWriter, r *http.Request, filename, markdown string) {
+	const answerType = "text/markdown; charset=utf-8"
+	if core.RequestAPIVersion(r) == core.ApiV2 {
+		tag := versionETag(markdown, filename, answerType)
+		if versionNotModified(w, r, tag) {
+			return
+		}
+		w.Header().Set("ETag", tag)
+	}
+	httpanswer.Declare(w, httpanswer.Download)
+	w.Header().Set("Content-Type", answerType)
+	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
+	w.Header().Set("Cache-Control", documentkit.TaggedAnswerCacheControl)
+	w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, markdown)
 }
 
 func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifact model.Artifact, number int, options ArtifactVersionOptions) (ArtifactVersionText, bool, error) {
@@ -203,14 +229,6 @@ func (s *Server) drawVersion(ctx context.Context, r *http.Request, artifactID st
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
 
 const newerVersionStatement = `select ` + newerVersionProbe
-
-func (s *Server) versionName(ctx context.Context, artifact model.Artifact, number int) (string, error) {
-	var newer bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, newerVersionStatement, artifact.ID, number).Scan(&newer); err != nil {
-		return "", fmt.Errorf("read whether a newer version follows: %w", err)
-	}
-	return versionFilename(artifact.Name, true, number, newer), nil
-}
 
 type CreateVersionInput struct {
 	Summary string       `json:"summary" required:"true"`

@@ -3,6 +3,7 @@
 package sight_test
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"net/http"
@@ -29,6 +30,8 @@ const (
 	firstProject, secondProject, thirdProject = "FIRST", "SECOND", "THIRD"
 	accessRead                                = access.Marker + "VisibleProjectsSQL"
 	sightNow                                  = "with sight_visibility as"
+	documentLookUp                            = "where a.id >= "
+	noDocument                                = "00000000-0000-4000-8000-000000000000"
 )
 
 type artifactAccess struct {
@@ -67,7 +70,7 @@ func newArtifactAccess(t *testing.T, after ...string) *artifactAccess {
 }
 
 func atPresentCut(query string) string {
-	if strings.HasSuffix(query, "as_of=") {
+	if atPastTime(query) {
 		query += url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	return query
@@ -85,10 +88,17 @@ func (c *artifactAccess) during(target, login string, commit func()) *httptest.R
 
 func (c *artifactAccess) missing(asked string) *httptest.ResponseRecorder {
 	c.t.Helper()
-	answer := apitest.DispatchRequest(c.t, c.reader, http.MethodGet, "/api/v2/artifacts/00000000-0000-4000-8000-000000000000"+asked, nil, "bob")
+	return c.missingAs(noDocument, asked)
+}
+
+func (c *artifactAccess) missingAs(id, asked string) *httptest.ResponseRecorder {
+	c.t.Helper()
+	answer := apitest.DispatchRequest(c.t, c.reader, http.MethodGet, "/api/v2/artifacts/"+id+asked, nil, "bob")
 	apitest.RequireRefused(c.t, answer, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 	return answer
 }
+
+func atPastTime(query string) bool { return strings.HasSuffix(query, "as_of=") }
 
 func (c *artifactAccess) requireSame(asked string, answer, missing *httptest.ResponseRecorder) {
 	c.t.Helper()
@@ -114,11 +124,16 @@ func TestAnArtifactReadByWhoMaySeeIt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			c := newArtifactAccess(t, accessRead)
+			after, sent := documentLookUp, func(id string) string { return id[:8] }
+			if atPastTime(query) {
+				after, sent = accessRead, func(id string) string { return id }
+			}
+			c := newArtifactAccess(t, after)
 			owner := "/api/v1/projects/" + firstProject
-			document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe first text.\n").Artifact.ID
+			id := sent(apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe first text.\n").Artifact.ID)
 			asked := atPresentCut(query)
-			target, missing := document+asked, c.missing(asked)
+			target, missing := "/api/v2/artifacts/"+id+asked, c.missingAs(sent(noDocument), asked)
+			missing.Body = bytes.NewBufferString(strings.ReplaceAll(missing.Body.String(), sent(noDocument), id))
 			answer := c.during(target, "bob", func() {
 				apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe private text.\n")
 				c.makePrivate(firstProject)
@@ -127,6 +142,11 @@ func TestAnArtifactReadByWhoMaySeeIt(t *testing.T) {
 			apitest.RequireTaken(t, "the owner reads "+target, apitest.DispatchRequest(t, c.reader, http.MethodGet, target, nil, "alice"), http.StatusOK)
 		})
 	}
+}
+
+func requireNoSuchVersion(t *testing.T, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.RequireRefused(t, answer, http.StatusNotFound, "VERSION_NOT_FOUND")
 }
 
 func TestAnArtifactAndItsVersionsAgree(t *testing.T) {
@@ -142,9 +162,11 @@ func TestAnArtifactAndItsVersionsAgree(t *testing.T) {
 				t.Errorf("the list holds %d versions and a total of %d, want one: %s", len(page.Items), page.Total, answer.Body)
 			}
 		},
-		"?version=2": func(t *testing.T, answer *httptest.ResponseRecorder) {
-			apitest.RequireRefused(t, answer, http.StatusNotFound, "VERSION_NOT_FOUND")
-		},
+		"?version=2":                           requireNoSuchVersion,
+		"/versions/2":                          requireNoSuchVersion,
+		"/versions/2?download=true":            requireNoSuchVersion,
+		"/changes?version_from=1&version_to=2": requireNoSuchVersion,
+		"/spec-form?version=2":                 requireNoSuchVersion,
 	} {
 		t.Run(query, func(t *testing.T) {
 			t.Parallel()
@@ -179,6 +201,9 @@ func TestAnArtifactsContentsByWhoMaySeeIt(t *testing.T) {
 					apitest.UploadDocument(t, c.writer, owner, "notes.md", "# Notes\n\nThe private text.\n")
 					c.makePrivate(firstProject)
 				})
+				if !atPastTime(query) {
+					missing = c.missing(asked)
+				}
 				c.requireSame(asked, answer, missing)
 				apitest.RequireTaken(t, "the owner reads "+asked, apitest.DispatchRequest(t, c.reader, http.MethodGet, document+asked, nil, "alice"), http.StatusOK)
 			})
@@ -281,7 +306,7 @@ func TestADocumentOutsideTheSchemaNamesTheDeletesOfItsRow(t *testing.T) {
 			apitest.WaitUntil(t, "the write that put the document outside the schema stored", func() bool {
 				return apitest.ReadPageWriteState(t, c.database, id).Updates > seeded.Updates
 			})
-			target, missing := "/api/v2/artifacts/"+id+asked, c.missing(asked)
+			target := "/api/v2/artifacts/" + id + asked
 			before := apitest.DispatchRequest(t, c.reader, http.MethodGet, target, nil, "bob")
 			apitest.RequireRefused(t, before, http.StatusConflict, "DOC_SCHEMA")
 			answer := c.during(target, "bob", func() {
@@ -294,7 +319,8 @@ func TestADocumentOutsideTheSchemaNamesTheDeletesOfItsRow(t *testing.T) {
 			if latest := apitest.DispatchRequest(t, c.reader, http.MethodGet, target, nil, "bob"); !strings.Contains(latest.Body.String(), `"delete_count":1`) {
 				t.Errorf("GET %s does not hold the count after the delete: %d %s", asked, latest.Code, latest.Body)
 			}
-			c.requireSame(asked, c.during(target, "bob", func() { c.makePrivate(firstProject) }), missing)
+			hidden := c.during(target, "bob", func() { c.makePrivate(firstProject) })
+			c.requireSame(asked, hidden, c.missing(asked))
 		})
 	}
 }
@@ -340,6 +366,9 @@ func TestAnArtifactReadNamesTheAuthorsThatItsReaderMaySee(t *testing.T) {
 						c.seed("the agents' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 						c.seed("the projects that it worked in", `insert into session_projects (session_id, project_key) select $1, unnest($2::text[]) on conflict do nothing`,
 							author, []string{firstProject, secondProject})
+					}
+					if read.after == accessRead && !atPastTime(read.query) {
+						id = id[:8]
 					}
 					target := "/api/v2/artifacts/" + id + atPresentCut(read.query)
 					if open := apitest.DispatchRequest(t, c.reader, http.MethodGet, target, nil, "bob"); !strings.Contains(open.Body.String(), told) {

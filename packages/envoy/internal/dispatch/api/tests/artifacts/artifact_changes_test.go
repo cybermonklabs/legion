@@ -595,8 +595,8 @@ func TestTheChangeSetAnswersAMissingVersionNotFound(t *testing.T) {
 // /api/v1 keeps its own keys, and from
 // and to are no keys of the /api/v2 row, so a /api/v2 query naming them is refused 400
 // QUERY_KEY_UNKNOWN as any undeclared key is. A pair the /api/v2 row does not take is 400
-// INVALID_QUERY, a version the document does not have the 404 NOT_FOUND /api/v1 answers, and an id
-// that names no artifact 404 ARTIFACT_NOT_FOUND.
+// INVALID_INPUT, a version the document does not have 404 VERSION_NOT_FOUND, and an id that names no
+// artifact 404 ARTIFACT_NOT_FOUND.
 func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -629,12 +629,12 @@ func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
 	}{
 		{v2Path("from=1&to=2"), http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 		{v2Path("version_from=1&version_to=2&from=1"), http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
-		{v2Path("version_from=2&version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
-		{v2Path("version_from=2&version_to=1"), http.StatusBadRequest, "INVALID_QUERY"},
+		{v2Path("version_from=2&version_to=2"), http.StatusBadRequest, "INVALID_INPUT"},
+		{v2Path("version_from=2&version_to=1"), http.StatusBadRequest, "INVALID_INPUT"},
 		{v2Path("version_from=0&version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
 		{v2Path("version_from=one&version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
-		{v2Path("version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
-		{v2Path("version_from=1&version_to=3"), http.StatusNotFound, "NOT_FOUND"},
+		{v2Path("version_to=2"), http.StatusBadRequest, "INVALID_INPUT"},
+		{v2Path("version_from=1&version_to=3"), http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{"/api/v2/artifacts/00000000-0000-0000-0000-00000000c0de/changes?version_from=1&version_to=2", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, refused.path, nil, "alice")

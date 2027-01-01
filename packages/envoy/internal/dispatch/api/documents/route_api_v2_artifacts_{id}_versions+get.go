@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.AnswersAtACut(core.ReadNoHistory, "At a cut the route lists the versions made by then, and total counts them. "+core.AsOfRemovedDocumentAtACut),
+		Sight: routing.SightPath, SightInSnapshot: true,
+		Read: core.AnswersAtACut(core.ReadNoHistory, "At a cut the route lists the versions made by then, and total counts them. "+core.AsOfRemovedDocumentAtACut),
 		Description: "List an artifact's versions: " +
 			"no markdown; token is a file's or a picture's version token, which an upload replacing " +
 			"that version names as its precondition, and a document's version carries none. sort=number (the default, " +

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -303,7 +304,8 @@ func runScopedReadCostsPart(t *testing.T) {
 		t.Fatalf("part %d of route group %q selects no reads", part, group)
 	}
 	database := storetest.Open(t)
-	seedHandler, _, seedDeps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	stored := filestest.NewMemory()
+	seedHandler, _, seedDeps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Files: stored})
 	f := seedScopedReads(t, seedHandler, database)
 	documents, ok := seedDeps.Docs.(*docs.Service)
 	if !ok {
@@ -313,7 +315,7 @@ func runScopedReadCostsPart(t *testing.T) {
 		t.Fatalf("close the seed's document rooms: %v", err)
 	}
 	apitest.DrainSearchItems(t, context.Background(), database)
-	rig := newScopedCostRig(t, database)
+	rig := newScopedCostRig(t, database, stored)
 	costs := map[string]map[string]scopedReadCount{}
 	var report strings.Builder
 	report.WriteString("| read | pass | statements | round trips |\n| --- | --- | ---: | ---: |\n")
@@ -357,7 +359,29 @@ func scopedCostOnlyReads() []scopedRead {
 				return "/api/v2/artifacts/" + f.project + "?include=text,blocks&" + core.AsOfParameterForTest + "=" + f.cut.String()
 			}},
 		scopedRead{route: "/api/v2/artifacts/{id}/versions", etag: true,
-			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.project + "/versions" }})
+			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.project + "/versions" }},
+		scopedRead{route: "/api/v2/artifacts/{id}/versions/{number}", etag: true,
+			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.compared + "/versions/1" }},
+		scopedRead{route: "/api/v2/artifacts/{id}/versions/{number}", form: "its blocks and tasks", etag: true,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/artifacts/" + f.compared + "/versions/1?include=blocks&task-identities=true"
+			}},
+		scopedRead{route: "/api/v2/artifacts/{id}/versions/{number}", form: "its Markdown, downloaded", etag: true,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/artifacts/" + f.compared + "/versions/1?download=true"
+			}},
+		scopedRead{route: "/api/v2/artifacts/{id}/versions/{number}", form: "a file of the file store", etag: true,
+			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.picture + "/versions/1" }},
+		scopedRead{route: "/api/v2/artifacts/{id}/changes", etag: true,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/artifacts/" + f.compared + "/changes?version_from=1&version_to=2"
+			}},
+		scopedRead{route: "/api/v2/artifacts/{id}/spec-form", etag: true,
+			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.compared + "/spec-form" }},
+		scopedRead{route: "/api/v2/artifacts/{id}/blocks/{block_id}", etag: true,
+			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.compared + "/blocks/" + f.block }},
+		scopedRead{route: "/api/v2/asks/{id}/rewrite", etag: true,
+			target: func(f *scopedReadFixture) string { return "/api/v2/asks/" + f.id("aS") + "/rewrite" }})
 }
 
 var scopedCostPasses = []string{"cold", "warm", "kept", "not modified"}
@@ -373,7 +397,7 @@ type scopedCostRig struct {
 	exchanges map[string]map[string][2]int
 }
 
-func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
+func newScopedCostRig(t *testing.T, database *store.Store, stored *filestest.Memory) *scopedCostRig {
 	t.Helper()
 	sent := new(storetest.SentStatements)
 	guard := new(apitest.ScopedCostGuard)
@@ -388,6 +412,7 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 	})
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:             recorded,
+		Files:             stored,
 		Identity:          identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(recorded.Pool)},
 		Settle:            time.Hour,
 		DocsTestOptions:   apitest.DocsTestOptions{NoCompactionQueue: true},

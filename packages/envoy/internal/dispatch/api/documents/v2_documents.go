@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"mime"
 	"strconv"
 	"strings"
@@ -279,22 +281,22 @@ type ApprovalRequestV2 struct {
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	ctx := r.Context()
+	var artifact model.Artifact
+	err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) { queueArtifactRow(b, core.ArtifactByIDStatement, id, &artifact) }, nil)
+	if err == nil {
+		err = requireDocument(artifact, "artifact is not a document")
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
 	blockID := r.PathValue("block_id")
-	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, blockID)
+	path, err := s.Deps.Docs.BlockPath(ctx, artifact.ID, blockID)
 	if errors.Is(err, pmdoc.ErrTargetNotFound) {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.BlockNotFound, "the document holds no block %q", blockID))
-		return
+		err = core.Errorf(apicode.BlockNotFound, "the document holds no block %q", blockID)
 	}
-	if err != nil {
+	if err := cmp.Or(s.artifactStillSeen(r), err); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -594,22 +596,39 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	shape.List("include", query.Include)
 	shape.Flag("task-identities", query.TaskIdentities)
 	core.NoteReadShape(r.Context(), shape)
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	number, valid := ParseVersionNumber(r.PathValue("number"))
+	ctx := r.Context()
+	var artifact model.Artifact
+	var stored *storedVersion
+	err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+		queueArtifactRow(b, core.ArtifactByIDStatement, id, &artifact)
+	}, func(q core.Queryer, last *pgx.Batch) (err error) {
+		if !valid {
+			return pgx.ErrNoRows
+		}
+		stored, err = s.readVersion(ctx, q, last, artifact, number, ArtifactVersionOptions{
+			Download:       query.Download,
+			Blocks:         slices.Contains(query.Include, "blocks"),
+			TaskIdentities: query.TaskIdentities,
+		})
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = core.Errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	missing := core.Errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
-	number, valid := ParseVersionNumber(r.PathValue("number"))
-	if !valid {
-		s.WriteHandlerError(w, r, missing)
-		return
+	s.writeVersion(w, r, artifact, number, stored)
+}
+
+// requireDocument refuses a picture or a file where a route of /api/v2 reads a document's text.
+func requireDocument(artifact model.Artifact, refusal string) error {
+	if artifact.Kind != "doc" {
+		return core.Errorf(apicode.InvalidInput, "%s", refusal)
 	}
-	s.ServeArtifactVersion(w, r, artifact, number, ArtifactVersionOptions{
-		Download:       query.Download,
-		Blocks:         slices.Contains(query.Include, "blocks"),
-		TaskIdentities: query.TaskIdentities,
-	}, missing)
+	return nil
 }
 
 type artifactChangesV2Query struct {
@@ -618,20 +637,33 @@ type artifactChangesV2Query struct {
 }
 
 func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.changedDocument(w, r)
-	if !ok {
+	query := core.V2Query[artifactChangesV2Query](r)
+	ctx := r.Context()
+	var artifact model.Artifact
+	var before, after versions.Stored
+	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+		queueArtifactRow(b, core.ArtifactByIDStatement, id, &artifact)
+	}, func(q core.Queryer, _ *pgx.Batch) (err error) {
+		if err := cmp.Or(requireDocument(artifact, "artifact is not a document"), query.refusal()); err != nil {
+			return err
+		}
+		before, after, err = s.twoVersions(ctx, q, artifact.ID, *query.VersionFrom, *query.VersionTo, apicode.VersionNotFound, apicode.InvalidInput)
+		return err
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	query := core.V2Query[artifactChangesV2Query](r)
+	s.writeArtifactChanges(w, r, artifact.ID, before, after)
+}
+
+func (query artifactChangesV2Query) refusal() error {
 	switch {
 	case query.VersionFrom == nil || query.VersionTo == nil:
-		core.WriteError(w, r, apicode.InvalidQuery, "version_from and version_to name the two versions compared; both are required")
-		return
+		return core.Errorf(apicode.InvalidInput, "version_from and version_to name the two versions compared; both are required")
 	case *query.VersionFrom >= *query.VersionTo:
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
-		return
+		return core.Errorf(apicode.InvalidInput, "version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo)
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
+	return nil
 }
 
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {

@@ -144,10 +144,11 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"references", "issues/{key}/references", "issues/{key}/reference-summary", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
 	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
-		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
+		"asks/{id}/rewrite", "messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
 	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
-		"issues/{key}/events", "artifacts/{id}/events", "artifacts/{id}", "artifacts/{id}/versions":
+		"issues/{key}/events", "artifacts/{id}/events", "artifacts/{id}", "artifacts/{id}/versions",
+		"artifacts/{id}/versions/{number}", "artifacts/{id}/changes", "artifacts/{id}/spec-form", "artifacts/{id}/blocks/{block_id}":
 		return scopedReadGroupCommentsAndEvents, true
 	default:
 		return "", false
@@ -750,6 +751,7 @@ type scopedReadFixture struct {
 	spec, notes, private, reservedSpec, project string
 	notesSlug, privateSlug, privateKey          string
 	reservedSpecKey, projectSlug                string
+	compared, picture, block                    string
 	broadcast                                   string
 	cut                                         asof.Cut
 	ids                                         map[string]string
@@ -796,6 +798,13 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	projectOwner := "dispatch://" + scopedReadProject + "/artifact/" + f.projectSlug
 	f.reservedIssue = testserver.CreateProjectIssue(t, handler, scopedReadProject, "A spec its author keeps", "# Spec\n\nThe kept passage.\n")
 	f.reservedSpec, f.reservedSpecKey = scopedIssueSpec(t, database, f.reservedIssue)
+
+	const passage = "The second passage."
+	for _, text := range []string{"The first passage.", passage} {
+		f.compared = apitest.UploadDocument(t, handler, "/api/v1/issues/"+f.target, "compared.md", "# Compared\n\n"+text+"\n").Artifact.ID
+	}
+	f.block = testserver.BlockIDsByText(t, handler, f.compared)[passage]
+	f.picture = apitest.UploadImage(t, handler, f.target, "map.png", "pixels").Artifact.ID
 
 	f.Add("bq1", "ask", scopedBlockAsk(t, handler, f.spec, "q1"))
 	f.Add("bq2", "ask", scopedBlockAsk(t, handler, f.spec, "q2"))

@@ -1,7 +1,10 @@
 package documents
 
 import (
+	"context"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -53,24 +56,38 @@ func (s *Server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "version must be a whole number of 1 or more")
 		return
 	}
-	if !present {
-		s.writeSettledSpecForm(w, r, artifact)
+	var chosen *int
+	if present {
+		chosen = &version
+	}
+	read, err := s.readSpecForm(r.Context(), s.Deps.Store.Pool, artifact, chosen)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeSpecForm(w, r, artifact, version)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
+const specFormOfAFile = "only a document holds texts of The Spec"
+
 func (s *Server) getArtifactSpecFormV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.specFormDocument(w, r)
-	if !ok {
-		return
-	}
 	version := core.V2Query[specFormV2Query](r).Version
-	if version == nil {
-		s.writeSettledSpecForm(w, r, artifact)
+	ctx := r.Context()
+	var artifact model.Artifact
+	var read specFormRead
+	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+		queueArtifactRow(b, core.ArtifactByIDStatement, id, &artifact)
+	}, func(q core.Queryer, _ *pgx.Batch) (err error) {
+		if err := requireDocument(artifact, specFormOfAFile); err != nil {
+			return err
+		}
+		read, err = s.readSpecForm(ctx, q, artifact, version)
+		return err
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeSpecForm(w, r, artifact, *version)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) specFormDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
@@ -80,31 +97,26 @@ func (s *Server) specFormDocument(w http.ResponseWriter, r *http.Request) (model
 		return model.Artifact{}, false
 	}
 	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "only a document holds texts of The Spec")
+		core.WriteError(w, r, apicode.NotDocument, specFormOfAFile)
 		return model.Artifact{}, false
 	}
 	return artifact, true
 }
 
-func (s *Server) writeSettledSpecForm(w http.ResponseWriter, r *http.Request, artifact model.Artifact) {
-	version, err := documentkit.SettledVersionNumber(r.Context(), s.Deps.Store.Pool, artifact.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+// readSpecForm reads the form of one version of a document, or of its latest settled version for nil.
+func (s *Server) readSpecForm(ctx context.Context, q core.Queryer, artifact model.Artifact, chosen *int) (specFormRead, error) {
+	var version int
+	var err error
+	if chosen != nil {
+		version = *chosen
+	} else if version, err = documentkit.SettledVersionNumber(ctx, q, artifact.ID); err != nil {
+		return specFormRead{}, err
+	} else if version == 0 {
+		return specFormRead{}, core.Errorf(apicode.NoVersion, "the document has no settled version to read yet")
 	}
-	if version == 0 {
-		core.WriteError(w, r, apicode.NoVersion, "the document has no settled version to read yet")
-		return
-	}
-	s.writeSpecForm(w, r, artifact, version)
-}
-
-func (s *Server) writeSpecForm(w http.ResponseWriter, r *http.Request, artifact model.Artifact, version int) {
-	pool := s.Deps.Store.Pool
-	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, conversationkit.TermsUnheld(), []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
+	result, err := s.Deps.SpecForm.SpecFormOf(ctx, q, conversationkit.TermsUnheld(), []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return specFormRead{}, err
 	}
 	document := result.Documents[0]
 	plays := ""
@@ -114,14 +126,13 @@ func (s *Server) writeSpecForm(w http.ResponseWriter, r *http.Request, artifact 
 	case core.DocumentPlays(artifact, model.ArtifactRoleVerification):
 		plays = model.ArtifactRoleVerification
 	}
-	root, held, list, err := core.SpecFormAnswerFor(r.Context(), pool, artifact.ID, document.Root, document.Findings, document.List)
+	root, held, list, err := core.SpecFormAnswerFor(ctx, q, artifact.ID, document.Root, document.Findings, document.List)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return specFormRead{}, err
 	}
 	findings := held[:min(len(held), core.SpecFormFindingsHeld)]
 	refuses := document.InScope() && len(held) > 0
-	routing.WriteJSON(w, http.StatusOK, specFormRead{
+	return specFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,
 		Version:         version,
@@ -135,5 +146,5 @@ func (s *Server) writeSpecForm(w http.ResponseWriter, r *http.Request, artifact 
 		FindingLines:    specform.Listing(artifact.Name, version, refuses, core.PlainFindings(findings), len(held)),
 		SpecFormList:    list,
 		RefusesApproval: refuses,
-	})
+	}, nil
 }

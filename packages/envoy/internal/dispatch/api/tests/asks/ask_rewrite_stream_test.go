@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -102,6 +104,45 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 		if frames := apitest.StreamFrames(response.Body.String()); response.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
 			t.Errorf("%s's stream of alice's run answered %d with frames %q, want the end frame alone", name, response.Code, frames)
 		}
+	}
+}
+
+func TestARewriteStreamSendsNoDraftToAReaderWhoLosesTheProjectBeforeTheFirst(t *testing.T) {
+	t.Parallel()
+	commits := storetest.NewCommitBetweenReads("with sight_visibility as")
+	rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Tracer: commits})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.PressStopped(id)
+	apitest.SeedExec(t, rig.Database, "the run's draft", `update ask_rewrites set draft = 'a visible draft', heartbeat_at = now() where ask_id = $1::uuid`, id)
+	read := func() (*httptest.ResponseRecorder, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		first := errors.New("the first draft came")
+		stopped, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
+		stream := &apitest.DefinitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), OnFirstFrame: func() { stop(first) }}
+		rig.Handler.ServeHTTP(stream, apitest.Accepting(apitest.EventStream, apitest.NewDispatchRequest(t, http.MethodGet, rewriteOfAsk(id), nil, "alice")).WithContext(stopped))
+		if errors.Is(context.Cause(stopped), first) {
+			return stream.ResponseRecorder, nil
+		}
+		return stream.ResponseRecorder, stopped.Err()
+	}
+	if control, err := read(); err != nil || !strings.Contains(control.Body.String(), "a visible draft") {
+		t.Fatalf("control: the stream sent %d %q (%v), want the draft", control.Code, control.Body, err)
+	}
+	commits.Arm(func() {
+		apitest.SeedExec(t, rig.Database, "the reader's loss of the project", `
+			update projects set owner = 'carol', visibility = 'private' where key = (select project_key from issues where key = $1)`, rig.Issue)
+	})
+	lost, err := read()
+	if !commits.Fired() {
+		t.Fatal("the stream asked nothing that the change waits for")
+	}
+	if err != nil {
+		t.Errorf("the stream went on after its reader lost the project: %v", err)
+	}
+	if strings.Contains(lost.Body.String(), "a visible draft") {
+		t.Errorf("the stream sent %q to a reader who had lost the project", lost.Body)
 	}
 }
 
