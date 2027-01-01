@@ -103,10 +103,10 @@ func searchResultIDs(response displaymodel.SearchResponse) []string {
 
 // A search of the present reads its capped count and its page statement in one snapshot: its
 // transaction is REPEATABLE READ (beginSearchScan), so a write committed in another connection
-// between the count statement and the page statement changes neither the total nor the page, which
-// both answer the snapshot's search, the one answered before the write. The write hides one of
+// as the page statement starts, before the count that follows it, changes neither the page nor the
+// total, which both answer the snapshot's search, the one answered before the write. The write hides one of
 // SCOPE's comments, a hit of the search, as the page statement starts (pageStatementWrite). The
-// same steps the runner takes (readBM25, countBM25, the page statement) run once more in a
+// steps readBM25, countBM25 and the page statement, in this order, run once more in a
 // transaction of the test's own under REPEATABLE READ, which must agree, and under READ COMMITTED,
 // the control, where the page statement sees the write and the count did not: the total counts the
 // hidden comment and the page and its reach do not hold it. Each run hides another comment, and a
@@ -198,7 +198,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			same := got.Total == snapshot.Total && got.Reachable == snapshot.Reachable &&
 				slices.Equal(searchResultIDs(got), searchResultIDs(snapshot))
 			if run.agrees && !same {
-				t.Errorf("with %s hidden between the count and the page the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
+				t.Errorf("with %s hidden as the page statement starts the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
 					hidden, got.Total, got.Reachable, searchResultIDs(got), snapshot.Total, snapshot.Reachable, searchResultIDs(snapshot))
 			}
 			if !run.agrees && (got.Total != snapshot.Total || got.Reachable != snapshot.Reachable-1 || slices.Contains(searchResultIDs(got), hidden)) {
