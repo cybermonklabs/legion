@@ -19,6 +19,7 @@ export type ReceiptObserver = {
 };
 interface RecordFile {
   readonly session: () => string;
+  /** Undefined where the records are in the session database. */
   readonly path: () => string | undefined;
 }
 
@@ -28,6 +29,7 @@ export class Relay {
   readonly turns: Json[] = [];
   readonly gaps: Json[] = [];
   readonly replySubjects = new Set<string>();
+  /** Each session's local file of records, whose size is noted when the session says `done`. A session can get its id after its start. */
   readonly recordFiles: RecordFile[] = [];
   failure?: Error;
   private directSeq = 900_000;
@@ -114,6 +116,7 @@ export class Relay {
     const file = this.recordFiles.findLast((each) => each.session() === session)?.path();
     return file !== undefined && existsSync(file) ? statSync(file).size : undefined;
   }
+  /** Fails unless the record was in the session's file when its `done` came. */
   assertRecordedFirst(delivery: Json, recordId: string): void {
     const records = this.recordFiles.findLast((each) => each.session() === delivery.session);
     assert(records, `The driver does not know where session ${delivery.session} keeps its records`);
@@ -191,6 +194,7 @@ export class Relay {
       message: marker,
     });
   }
+  /** Waits until the listener lists the session as one that takes a person's messages in `mode`. A session that it does not list at all is not waited for. */
   async offers(session: string, mode: string): Promise<void> {
     await until(`the session to offer ${mode}`, async () => {
       const response = await fetch(`${this.rig.listener}/v1/registry/${session}`, {
@@ -273,16 +277,16 @@ export class Relay {
     );
   }
   async ensureIssue(projectKey: string, title: string): Promise<string> {
-    const created = await fetch(`${this.rig.dispatch}/api/v2/projects`, {
+    const created = await fetch(`${this.rig.dispatch}/api/v1/projects`, {
       method: "POST",
       headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" },
       body: JSON.stringify({ key: projectKey, name: `Host records ${projectKey}` }),
       signal: AbortSignal.timeout(30_000),
     });
-    assert(created.ok || created.status === 409, `POST /api/v2/projects: HTTP ${created.status}`);
+    assert(created.ok || created.status === 409, `POST /api/v1/projects: HTTP ${created.status}`);
     const issue = await this.post(
       this.rig.dispatch,
-      "/api/v2/issues",
+      "/api/v1/issues",
       { project: projectKey, title, force: true },
       true
     );
@@ -355,6 +359,7 @@ export class Relay {
       this.deliveries.slice(floor).find((row) => row.reply === reply)
     );
   }
+  /** Sends a delivery to its session once more, at its own place in the stream, as the listener does without an answer. */
   redeliver(delivery: Json): Promise<Json> {
     const header = (name: string): string => [delivery.headers[name]].flat()[0];
     return this.deliverDirectly(delivery.session, delivery.data, {
@@ -364,6 +369,7 @@ export class Relay {
       storedAt: header("Envoy-Stored-At"),
     });
   }
+  /** Publishes the message once more, at a new place in the stream, and waits until the session has settled the copy from that place. */
   async replay(delivery: Json, target = delivery.session): Promise<void> {
     const floor = this.deliveries.length;
     const ack = await jetstream(this.connection).publish(
@@ -378,6 +384,7 @@ export class Relay {
     });
     await this.done(await this.copyAt(target, ack.seq, floor));
   }
+  /** The copy that came to a session since `floor` from one place in the stream. */
   copyAt(session: string, sequence: number, floor: number): Promise<Json> {
     return until(`the copy at sequence ${sequence} to reach the session`, () => {
       if (this.failure) throw this.failure;
@@ -390,6 +397,7 @@ export class Relay {
         );
     });
   }
+  /** Waits until a session has settled a copy of the message that came since `floor`. */
   settled(session: string, words: string, floor = 0, ms = 120_000): Promise<Json> {
     return until(`a done answer for ${words}`, () => this.answered(session, words, floor), ms);
   }
@@ -429,6 +437,28 @@ export class Relay {
   }
   async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, true);
+  }
+  /** Gives other names to topics in what the listener stores of a session, as another program of the session could have left it. */
+  async renameTopics(session: string, names: ReadonlyMap<string, string>): Promise<string[]> {
+    const { streams } = await jetstreamManager(this.connection);
+    const store = jetstream(this.connection);
+    const wrote: string[] = [];
+    for (const bucket of ["envoy_interests", "envoy_known_sessions"]) {
+      const subject = `$KV.${bucket}.${session}`;
+      const stored = await streams
+        .getMessage(`KV_${bucket}`, { last_by_subj: subject })
+        .catch((error: unknown) => {
+          if (String(error).includes("no message found")) return null;
+          throw error;
+        });
+      const row = stored?.data.length ? stored.json<Json>() : undefined;
+      if (!Array.isArray(row?.topics) || !row.topics.some((topic: string) => names.has(topic)))
+        continue;
+      const topics = row.topics.map((topic: string) => names.get(topic) ?? topic);
+      await store.publish(subject, JSON.stringify({ ...row, topics }));
+      wrote.push(bucket);
+    }
+    return wrote;
   }
   async expireUnread(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, false);
@@ -501,17 +531,22 @@ export class Relay {
       });
     }
   }
-  delivery(session: string, marker: string, since = 0): Promise<Json> {
-    return until(`the actual relay frame for ${marker}`, () => {
-      if (this.failure) throw this.failure;
-      return this.deliveries
-        .slice(since)
-        .find((row) => row.session === session && row.data.includes(marker));
-    });
+  delivery(session: string, marker: string, since = 0, ms?: number): Promise<Json> {
+    return until(
+      `the actual relay frame for ${marker}`,
+      () => {
+        if (this.failure) throw this.failure;
+        return this.deliveries
+          .slice(since)
+          .find((row) => row.session === session && row.data.includes(marker));
+      },
+      ms
+    );
   }
   answers(delivery: Json): Json[] {
     return this.replies.filter((row) => row.subject === delivery.reply);
   }
+  /** A copy of the message since `floor` that its session answered with `done`, if there is one. */
   answered(session: string, words: string, floor = 0): Json | undefined {
     if (this.failure) throw this.failure;
     return this.deliveries
