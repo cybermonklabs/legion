@@ -483,7 +483,7 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp, serverTag)
 	logPath, logFrom := droppedSchemaPostgresLog(t, dropped.database)
 	sides := []*droppedSchemaSide{full, dropped}
-	listener := startReleaseOneListener(t, nil, "full", "dropped")
+	listener := startReleaseOneListener(t, "full", "dropped")
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	for _, side := range sides {
@@ -506,10 +506,10 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		awaitDroppedSchemaNone(t, side, "index the edited post",
 			`select count(*) from comment_block_state where owed_at is not null and comment_id = '`+side.shapes[storetest.ShapeEdited][0]+`'::uuid`)
 		awaitDroppedSchemaNone(t, side, "bring its search up to date", `select count(*) from search_items_queue where kind <> 'message'`)
-		direct := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post.", "steer", nil)
-		take := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post the session takes.", "steer", nil)
+		direct := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post.")
+		take := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post the session takes.")
 		for _, post := range []string{direct, take} {
-			listener.awaitSends(t, post, 1, releaseOneRelayWait, side.name+": the direct post's send")
+			listener.awaitSend(t, post, side.name+": the direct post's send")
 		}
 		ask := func(requests []droppedSchemaRequest) {
 			awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
