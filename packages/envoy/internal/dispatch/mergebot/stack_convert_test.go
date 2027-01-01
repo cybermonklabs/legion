@@ -42,7 +42,7 @@ func newEarlyConversionRig(t *testing.T, mode string) (*stagingRig, *landingGitH
 			setStagingGitHubInputs(&s.PullRequests[i], s.BaseSHA)
 		}
 	}
-	r.b.Modes[stagingRepo] = mode
+	r.b.Modes[stagingRepo], r.b.GroupSizes = mode, mergebot.GroupSizes{stagingRepo: 3}
 	r.b.Intervals.Staging = time.Microsecond
 	r.finish = useBuildTesterForLanding(t, r)
 	return r, wireLandingGitHub(r)
@@ -108,8 +108,8 @@ func requireBotGroup(t *testing.T, r *stagingRig, members []int, awaiting ...int
 
 func restartedBot(r *stagingRig) *mergebot.Bot {
 	b := r.b
-	return &mergebot.Bot{Modes: b.Modes, Store: b.Store, Stagings: b.Stagings, StagingGitHub: b.StagingGitHub, Builder: b.Builder,
-		Tokens: b.Tokens, Teller: b.Teller, Rules: b.Rules, Log: b.Log, Writes: b.Writes, WindowLease: b.WindowLease,
+	return &mergebot.Bot{Modes: b.Modes, GroupSizes: b.GroupSizes, Store: b.Store, Stagings: b.Stagings, StagingGitHub: b.StagingGitHub,
+		Builder: b.Builder, Tokens: b.Tokens, Teller: b.Teller, Rules: b.Rules, Log: b.Log, Writes: b.Writes, WindowLease: b.WindowLease,
 		Intervals: b.Intervals, BuildTester: b.BuildTester, NewStagingTester: b.NewStagingTester}
 }
 
@@ -150,7 +150,7 @@ func TestMergeBotBuildNamesAChainToMakeAGitHubStackOfEarly(t *testing.T) {
 				row.change(row.prs)
 			}
 			in := windowRead(row.prs)
-			in.Mode = row.mode
+			in.Mode, in.Snapshot.Rules = row.mode, cutOverRules()
 			g := mergebot.Build(in)
 			if got := mergebot.GroupConversionsForTest(g); !slices.Equal(botMembers(g), row.members) || fmt.Sprint(got) != fmt.Sprint(row.want) {
 				t.Fatalf("the group holds %v and names the chains %v to make GitHub stacks of; want %v and %v\nleft out:\n%s",
