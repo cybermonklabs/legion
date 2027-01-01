@@ -110,6 +110,7 @@ type ComparisonReader struct {
 	eventsArrive      *bool
 	storedPulls       delivery.StoredCommitPulls
 	recordedAnswer    bool
+	mergesCompared    bool
 }
 
 type applyKey struct {
@@ -231,14 +232,14 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 // default branch carries the commits that their answers (Answer) still ask it about, and then reads
 // what CI says of the checks that CI proves. CI goes last, because choosing a comparison can learn
 // that a merged pull request is another issue's, which moves the heads that CI is read at. That
-// holds for a check without a result too, so it is chosen for like the others. The choices are
-// forgotten before CI is read, and each check is chosen for again where its CI is read or where it is
-// answered: an answer can learn that one merge of the issue holds another, and the choice for the
-// next check depends on that.
+// holds for a check without a result too, so it is chosen for like the others. Where two
+// merges or more were compared, the choices of the checks after the merge are then forgotten, and each
+// of those checks is chosen for again when it is answered: an answer can learn that one merge of the
+// issue holds another, and the choice for the next check depends on that.
 func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
 	c.settleComparisons(ctx, checks)
 	c.prefetchBranchComparisons(ctx, checks)
-	c.clearHeadComparisons()
+	c.forgetMergeChoices()
 	headCI, err := Of(c.server).DeriveCIResults(ctx, c, issueKey, checks, gate)
 	if err != nil {
 		return err
@@ -375,6 +376,17 @@ func (c *ComparisonReader) clearHeadComparisons() {
 	clear(c.afterMerges)
 	clear(c.landingSets)
 	c.headGeneration = c.Fills.Generation
+}
+
+func (c *ComparisonReader) forgetMergeChoices() {
+	if !c.mergesCompared {
+		return
+	}
+	clear(c.linkedBases)
+	clear(c.afterMerges)
+	maps.DeleteFunc(c.bases, func(key comparisonKey, _ comparison) bool {
+		return key.when != docs.CheckWhenBeforeMerge
+	})
 }
 
 func (c *ComparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
