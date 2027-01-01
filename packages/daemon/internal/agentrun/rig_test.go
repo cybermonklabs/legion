@@ -636,7 +636,6 @@ type daemon struct {
 	answer       agentrun.StartAnswer
 	unsent       string
 	onEnd        func()
-	onOpen       func()
 	onReport     func()
 	onChange     func(agentrun.State)
 	answerReport func(json.RawMessage) (int, string, error)
@@ -683,11 +682,7 @@ func (d *daemon) orders() agentrun.Orders {
 }
 
 func (d *daemon) Opened(orders agentrun.Orders) {
-	var then func()
-	d.set(func(d *daemon) { d.takes, then, d.onOpen = orders, d.onOpen, nil })
-	if then != nil {
-		then()
-	}
+	d.set(func(d *daemon) { d.takes = orders })
 }
 
 func (d *daemon) ends() []journal.End {
