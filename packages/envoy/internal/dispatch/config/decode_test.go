@@ -17,6 +17,7 @@ func TestTheFileDecodesIntoOneTypedStruct(t *testing.T) {
 			"enabled": false,
 			"url": "http://127.0.0.1:9020",
 			"natsUrls": ["nats://one.internal.example:4222", " nats://two.internal.example:4222 "],
+			"nativeNatsUrls": ["wss://native.internal.example"],
 			"token": "envoy-token",
 			"natsSeed": "!secrets get NATS_NKEY_SEED",
 			"natsAuth": "broker",
@@ -41,10 +42,11 @@ func TestTheFileDecodesIntoOneTypedStruct(t *testing.T) {
 				"nats://one.internal.example:4222",
 				" nats://two.internal.example:4222 ",
 			}},
-			Token:    member[string]{Set: true, Value: "envoy-token"},
-			NatsSeed: member[string]{Set: true, Value: "!secrets get NATS_NKEY_SEED"},
-			NatsAuth: member[string]{Set: true, Value: "broker"},
-			Inbound:  member[string]{Set: true, Value: "listener"},
+			NativeNatsURLs: member[[]string]{Set: true, Value: []string{"wss://native.internal.example"}},
+			Token:          member[string]{Set: true, Value: "envoy-token"},
+			NatsSeed:       member[string]{Set: true, Value: "!secrets get NATS_NKEY_SEED"},
+			NatsAuth:       member[string]{Set: true, Value: "broker"},
+			Inbound:        member[string]{Set: true, Value: "listener"},
 		}},
 	}}
 	if !reflect.DeepEqual(got, want) {
