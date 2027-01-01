@@ -196,7 +196,8 @@ func (w CommentStoreWrite) RowNode() (nodeKind, nodeAddress *string) {
 		return nil, nil
 	}
 	node := w.Written.Nodes[0]
-	return &node.Kind, &node.ID
+	kind := node.Type.Kind()
+	return &kind, &node.ID
 }
 
 func artifactAddresses(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {

@@ -192,7 +192,7 @@ func TestAKeptRepeatIsNotHeldUpByARecordOfACopyThatCannotBeItsOwn(t *testing.T) 
 			again := first
 			rig.sendsItsOwn(t, &again, http.StatusAccepted)
 			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
-			rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, first.SourceSession, first.DedupeKey, first), passHolder, planted)
+			recordTestForward(t, rig.deps.delivery.ledger, first, first, passHolder, planted)
 			rig.comesBack(t)
 			rig.requireDrained(t, *rig.deps.delivery)
 			if after := rig.stored(t, agent); len(after) != before {
@@ -544,8 +544,7 @@ func eachMessageArrivesOncePastEachChain(t *testing.T, sends keyedSends, chains 
 					}
 					hand := func(role string, item contracts.Envelope) contracts.Envelope {
 						if forgets {
-							cfg.dedupeCache = dedupe.New[bus.MsgKey](time.Minute)
-							t.Cleanup(cfg.dedupeCache.Stop)
+							cfg.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 						}
 						keepUnderCallersKey(t, rig.writer, role, item, sends.keep)
 						if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
@@ -633,8 +632,14 @@ func TestARecordOfAnotherSessionsCopyIsNoDelivery(t *testing.T) {
 	elsewhere := roleForward{item: item, sessionID: passHolder}.forwarded()
 	elsewhere.DedupeKey = callersForwardKey(item)
 	planted := rig.plants(t, contracts.LegacyAgentSubject(passOther), marshalListenerEnvelope(t, elsewhere), "planted-"+id.New())
-	rig.deps.delivery.dedupeCache.Record(bus.MsgIDKey(item), passHolder)
-	rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, item.SourceSession, item.DedupeKey, item), passHolder, planted)
+	attempt, err := rig.deps.delivery.ledger.Attempt(bus.MsgIDKey(item).String(), passHolder)
+	if err == nil {
+		err = rig.deps.delivery.ledger.Record(attempt)
+	}
+	if err != nil {
+		t.Fatalf("UNKNOWN: record an earlier forward of the message to %s in the delivery ledger: %v", passHolder, err)
+	}
+	recordTestForward(t, rig.deps.delivery.ledger, item, item, passHolder, planted)
 	rig.comesBack(t)
 	rig.requireDrained(t, *rig.deps.delivery)
 	if got := rig.forwards(t, passHolder); len(got) != 1 || got[0].EventID != item.EventID {

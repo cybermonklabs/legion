@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The rewrite of an ask answers a value that it does not take with `400 INVALID_INPUT`, the one code that `/api/v2` has for a wrong value:
+
+  - `PUT /api/v2/asks/{id}/rewrite` with a member other than `instructions`, or with a body or instructions of `null`. It was `INVALID_JSON`.
+  - `GET /api/v2/asks/{id}/rewrite` with `at` and without `Accept: text/event-stream`. It was `INVALID_QUERY`.
+time: 2027-01-01T12:45:00Z
+custom:
+  Issue: INFRA-10464
