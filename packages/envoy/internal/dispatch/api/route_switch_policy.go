@@ -64,7 +64,7 @@ func caseExtensions(route core.ApiRoute, extensions map[string]any) map[string]a
 	cases, callers := map[string]map[string]any{}, map[string]string{}
 	for _, entry := range route.Entries {
 		stated := Extensions(mountedPolicy(entry.Route), routeFactsOf(entry.Route))
-		maps.DeleteFunc(stated, func(name string, _ any) bool { return name != "x-list" && !slices.Contains(perCase, name) })
+		maps.DeleteFunc(stated, func(name string, _ any) bool { return !slices.Contains(perCase, name) })
 		caller := fmt.Sprintf("%+v %v %v", entry.Route.Caller, entry.Route.ResultsScope, entry.Route.DeploysScope)
 		switch held, both := cases[entry.Name]; {
 		case !entry.DryRun:
