@@ -788,7 +788,7 @@ otherwise it opens on the last 2 weeks by the same rule, or else on all of the i
 **Time shown** changes how much time it shows.
 When the finish or the due date falls outside that time, its day stands at the edge, and pressing it shows all of the time.
 **Only what changed in the last** dims each task that did not change in the time it names, and **Show all** dims none.
-On a narrow screen it reads **Changed in the last**, and **Show all** reads **All**.
+On a narrow screen it reads **Changed in the last**, or **Changed** on the narrowest phones, and **Show all** reads **All**.
 On a closed issue, the timeline ends where the issue closed and expects nothing more.
 
 For an issue that Legion does not run, the rows are the plan document's tasks, none of them with steps.

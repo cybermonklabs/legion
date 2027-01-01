@@ -385,6 +385,7 @@ function foldedTasks(read: IssueTimeline): readonly TimelineTask[] {
 }
 
 const NARROW_CONTROLS_QUERY = "(width < 40rem)";
+const NARROWEST_CONTROLS_QUERY = "(width < 24rem)";
 const CHILD_RUN_LIMIT = 200;
 const MOST_TICKS = 12;
 
@@ -418,6 +419,7 @@ function TimelineChart({
   );
   const [since, setSince] = useState<Since>(kept?.since ?? "off");
   const narrow = useMediaQuery(NARROW_CONTROLS_QUERY);
+  const narrowest = useMediaQuery(NARROWEST_CONTROLS_QUERY);
   const [keyOpen, setKeyOpen] = useState(kept?.keyOpen ?? false);
   const keyId = `timeline-key-${read.issue_key}`;
   const [room, setRoom] = useState(600);
@@ -940,7 +942,11 @@ function TimelineChart({
           />
         </span>
         <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
-          {narrow ? TIMELINE_WORDS.changed_short : TIMELINE_WORDS.changed}
+          {narrowest
+            ? TIMELINE_WORDS.changed_shortest
+            : narrow
+              ? TIMELINE_WORDS.changed_short
+              : TIMELINE_WORDS.changed}
           <SegmentedControl
             label={TIMELINE_WORDS.changed}
             narrow={narrow}

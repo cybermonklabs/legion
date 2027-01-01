@@ -1073,24 +1073,30 @@ test("on a phone each row of time choices stands on one line after its label, an
     await openTimeline(page, key);
     const choices = timeline(page).locator("fieldset");
     await expect(choices).toHaveCount(2);
-    const rows = await choices.evaluateAll((all) =>
-      all.map((set) => {
-        const label = set.parentElement;
-        const words = label?.firstChild;
-        const range = document.createRange();
-        if (words !== null && words !== undefined) range.selectNodeContents(words);
-        const [text, box] = [range.getBoundingClientRect(), set.getBoundingClientRect()];
-        return {
-          label: words?.textContent ?? null,
-          oneLine: text.right <= box.left && text.top >= box.top && text.bottom <= box.bottom,
-          parts: [...set.querySelectorAll("button")].map((part) => part.textContent),
-        };
-      })
-    );
-    expect(rows, "the time choices at 390 px").toEqual([
+    const choiceRows = () =>
+      choices.evaluateAll((all) =>
+        all.map((set) => {
+          const label = set.parentElement;
+          const words = label?.firstChild;
+          const range = document.createRange();
+          if (words !== null && words !== undefined) range.selectNodeContents(words);
+          const [text, box] = [range.getBoundingClientRect(), set.getBoundingClientRect()];
+          return {
+            label: words?.textContent ?? null,
+            oneLine: text.right <= box.left && text.top >= box.top && text.bottom <= box.bottom,
+            parts: [...set.querySelectorAll("button")].map((part) => part.textContent),
+          };
+        })
+      );
+    expect(await choiceRows(), "the time choices at 390 px").toEqual([
       { label: "Time shown", oneLine: true, parts: ["All", "2 weeks", "4 days"] },
       { label: "Changed in the last", oneLine: true, parts: ["All", "day", "3 days", "week"] },
     ]);
+    await page.setViewportSize({ height: PHONE.height, width: 320 });
+    await expect
+      .poll(async () => (await choiceRows()).map((row) => row.label), { message: "at 320 px" })
+      .toEqual(["Time shown", "Changed"]);
+    const broken: { label: string | null; width: number }[] = [];
     const found: { ticks: number; touching: string[]; width: number }[] = [];
     for (let width = 320; width <= 430; width += 2) {
       await page.setViewportSize({ height: PHONE.height, width });
@@ -1102,6 +1108,9 @@ test("on a phone each row of time choices stands on one line after its label, an
         )
         .toBeLessThan(width);
       await nextFrames(page);
+      for (const row of await choiceRows()) {
+        if (!row.oneLine) broken.push({ label: row.label, width });
+      }
       found.push(
         await timeline(page)
           .locator("[data-plan-head]")
@@ -1135,6 +1144,7 @@ test("on a phone each row of time choices stands on one line after its label, an
           }, width)
       );
     }
+    expect(broken, "a row of time choices leaves its label's line").toEqual([]);
     expect(
       found.filter(({ touching }) => touching.length > 0),
       "a date on the axis touches another date or Now"

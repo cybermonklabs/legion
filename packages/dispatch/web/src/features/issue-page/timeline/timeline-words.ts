@@ -31,6 +31,7 @@ export const TIMELINE_WORDS = {
   by: (day: string) => `by ${day}`,
   changed: "Only what changed in the last",
   changed_short: "Changed in the last",
+  changed_shortest: "Changed",
   chart: "Timeline",
   closed: "Closed",
   document: (name: string, day: string | undefined) =>

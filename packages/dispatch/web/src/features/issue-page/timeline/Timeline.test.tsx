@@ -453,7 +453,7 @@ test("the first zoom is 4 days for work that began earlier, All draws the rest, 
   }
 });
 
-test("each row of time choices has its label before it, and below 40rem the second reads Changed in the last with its Show all drawn as All", () => {
+test("each row of time choices has its label before it, below 40rem the second reads Changed in the last with its Show all drawn as All, and below 24rem it reads Changed", () => {
   const read = timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -2, null)] })]);
   const rowsOf = (view: RenderResult) =>
     [...view.container.querySelectorAll("section[data-timeline] fieldset")].map((set) => ({
@@ -490,34 +490,39 @@ test("each row of time choices has its label before it, and below 40rem the seco
   } finally {
     wide.unmount();
   }
-  const media = spyOn(window, "matchMedia").mockImplementation(
-    (query: string) =>
-      ({
-        addEventListener: () => {},
-        addListener: () => {},
-        dispatchEvent: () => true,
-        matches: query === "(width < 40rem)",
-        media: query,
-        onchange: null,
-        removeEventListener: () => {},
-        removeListener: () => {},
-      }) as MediaQueryList
-  );
-  const narrow = renderTimeline(read);
-  try {
-    expect(rowsOf(narrow).map(({ label }) => label)).toEqual(["Time shown", "Changed in the last"]);
-    expect(rowsOf(narrow)[1]).toMatchObject({
-      name: "Only what changed in the last",
-      parts: [
-        ["All", "Show all"],
-        ["day", "day"],
-        ["3 days", "3 days"],
-        ["week", "week"],
-      ],
-    });
-  } finally {
-    narrow.unmount();
-    media.mockRestore();
+  for (const [widths, label] of [
+    [["(width < 40rem)"], "Changed in the last"],
+    [["(width < 40rem)", "(width < 24rem)"], "Changed"],
+  ] as const) {
+    const media = spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          addEventListener: () => {},
+          addListener: () => {},
+          dispatchEvent: () => true,
+          matches: (widths as readonly string[]).includes(query),
+          media: query,
+          onchange: null,
+          removeEventListener: () => {},
+          removeListener: () => {},
+        }) as MediaQueryList
+    );
+    const narrow = renderTimeline(read);
+    try {
+      expect(rowsOf(narrow).map((row) => row.label)).toEqual(["Time shown", label]);
+      expect(rowsOf(narrow)[1]).toMatchObject({
+        name: "Only what changed in the last",
+        parts: [
+          ["All", "Show all"],
+          ["day", "day"],
+          ["3 days", "3 days"],
+          ["week", "week"],
+        ],
+      });
+    } finally {
+      narrow.unmount();
+      media.mockRestore();
+    }
   }
 });
 
