@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/followers"
+	"github.com/sjawhar/envoy/internal/fanout/quietlimit"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -53,12 +54,14 @@ type Servers struct{ Write, Read jetstream.JetStream }
 
 // Stores are fan-out's stores on connections that have passed every check. Log and Mailboxes can stand
 // on the same servers, which nothing but this package knows. State remembers its unanswered writes, which
-// the State of other Stores does not know of. MailboxesBuild is the server's of Mailboxes.Write.
+// the State of other Stores does not know of. Records reads the session records. QuietCopies is how many copies
+// the process may have open for quiet sessions on the server of Mailboxes.Write.
 type Stores struct {
 	*Life
 	Log, Mailboxes Servers
+	Records        jetstream.JetStream
 	State          *state.State
-	MailboxesBuild natsversion.HubBuild
+	QuietCopies    int
 
 	liveness bus.KeyValue
 	private  *privateList
@@ -273,7 +276,18 @@ func (s *Service) openStores(life *Life, pairs map[*servers]*pair) (_ *Stores, e
 	if on.Mailboxes, err = mailboxes.servers(); err != nil {
 		return nil, err
 	}
-	on.MailboxesBuild = mailboxes.build
+	var held bool
+	if on.QuietCopies, held = quietlimit.InForce(s.quiet, s.rule, mailboxes.build); held {
+		s.logger.Warn("the server of the mailboxes does not keep each subject's newest number in memory, so fewer copies for quiet sessions are open at once than the setting allows",
+			"setting", quietlimit.Setting, "allowed", s.quiet, "in_force", on.QuietCopies, "version", mailboxes.build.Version)
+	}
+	records, err := pairOf("KV_" + topology.SessionRecordsBucket)
+	if err != nil {
+		return nil, err
+	}
+	if on.Records, err = jetstream.New(records.read.Conn); err != nil {
+		return nil, err
+	}
 	keys, err := bucket(native.FanoutBucket)
 	if err != nil {
 		return nil, fmt.Errorf("open the bucket %s: %w", native.FanoutBucket, err)

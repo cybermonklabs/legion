@@ -68,7 +68,9 @@ var started = time.Now()
 
 const privateListLife = time.Minute
 
-func (p PrivateList) doubt(now Instant) string {
+// Doubt says why the read does not count as whole at now: one of the FanoutIncompletePrivateList causes, or
+// nothing where it does.
+func (p PrivateList) Doubt(now Instant) string {
 	age := max(now.Monotonic-p.ReadStart.Monotonic, now.Wall.Round(0).Sub(p.ReadStart.Wall))
 	switch {
 	case !p.Readable:

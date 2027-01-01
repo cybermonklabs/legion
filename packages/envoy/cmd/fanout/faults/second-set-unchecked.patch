@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/service/connections.go
 +++ b/packages/envoy/internal/fanout/service/connections.go
-@@ -235,6 +235,9 @@
+@@ -238,6 +238,9 @@
  	if err != nil {
  		return nil, natsversion.HubBuild{}, err
  	}
