@@ -1188,7 +1188,12 @@ function PaletteDialog({
       if (event.repeat) return;
       if (activeRow !== undefined) {
         selectRow(activeRow, press);
-      } else if (press === "plain" && nothingYet && searchText.length >= 2) {
+      } else if (
+        press === "plain" &&
+        nothingYet &&
+        (capabilityWaits || deciding) &&
+        searchText.length >= 2
+      ) {
         keptEnter.current = true;
       }
     }

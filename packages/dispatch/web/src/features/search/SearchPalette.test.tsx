@@ -1040,7 +1040,7 @@ test("a query found inside an action's label lists the action below the hits, an
   }
 });
 
-test("while the search is in flight no action found inside its label is highlighted: Enter is kept and opens the hit that comes", async () => {
+test("while the search is in flight no action found inside its label is highlighted, so Enter runs nothing", async () => {
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = registerClose(ran);
@@ -1063,9 +1063,10 @@ test("while the search is in flight no action found inside its label is highligh
     expect(ran).toEqual([]);
 
     await act(async () => answer.resolve(searchAnswer([hit])));
-    await waitFor(() =>
-      expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3")
-    );
+    await waitFor(() => expect(input).toHaveAttribute("aria-activedescendant", optionId(hit)));
+    expect(screen.getByTestId("current-route").textContent).not.toBe("/issues/LEGION-3");
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
@@ -1102,7 +1103,7 @@ test("a search that finds nothing still leaves an action found inside its label 
   }
 });
 
-test("an arrow pressed before the search answers reaches no action found inside its label, and a kept Enter opens the hit that comes", async () => {
+test("an arrow pressed before the search answers reaches no action found inside its label", async () => {
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = registerClose(ran);
@@ -1128,9 +1129,10 @@ test("an arrow pressed before the search answers reaches no action found inside 
     expect(ran).toEqual([]);
 
     await act(async () => answer.resolve(searchAnswer([hit])));
-    await waitFor(() =>
-      expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3")
-    );
+    await waitFor(() => expect(input).toHaveAttribute("aria-activedescendant", optionId(hit)));
+    expect(screen.getByTestId("current-route").textContent).not.toBe("/issues/LEGION-3");
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();

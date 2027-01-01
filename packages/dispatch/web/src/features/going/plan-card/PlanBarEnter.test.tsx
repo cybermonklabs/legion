@@ -303,3 +303,23 @@ test("a kept Enter with no row when Dispatch answers waits for the search, and o
     bar.restore();
   }
 });
+
+test("Enter pressed while only the search is out opens nothing, also once the hit comes", async () => {
+  const searched = Promise.withResolvers<void>();
+  const bar = openBar({ canChange: false });
+  (api.search as unknown as Mock<typeof api.search>).mockImplementation(async () => {
+    await searched.promise;
+    return searchAnswer([astrolabe]);
+  });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await settle(() => searched.resolve());
+    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-issue-DEMO-3");
+    expect(bar.onClose).not.toHaveBeenCalled();
+  } finally {
+    searched.resolve();
+    bar.restore();
+  }
+});
