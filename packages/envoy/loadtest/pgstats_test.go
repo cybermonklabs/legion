@@ -207,6 +207,10 @@ func (f *fakePGStats) databaseSize(context.Context) (int64, error) {
 	return f.sizes[i], nil
 }
 
+func (f *fakePGStats) lateJobs(context.Context) (lateJobsCount, error) {
+	return lateJobsCount{At: time.Now().UTC(), Jobs: []lateJob{}}, nil
+}
+
 func (f *fakePGStats) close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -411,9 +415,12 @@ func TestPGStatementsReadsItsStartEdgeAtTheWindowsStart(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { pgStatementsWindowStart = was })
-	_, f, _, err := runPGStatementsAgainst(t, db, "-meta", meta)
+	out, f, _, err := runPGStatementsAgainst(t, db, "-meta", meta)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
+	}
+	if h := readStepLateJobs(filepath.Dir(out)); h == nil || h.Start == nil || h.End == nil || !h.Start.At.Before(windowStart) || h.End.At.Before(f.EndedAt) {
+		t.Errorf("the overdue background work was counted as %+v, want once before the window's start at %s and once after its end at %s", h, windowStart, f.EndedAt)
 	}
 	if windowStart.IsZero() {
 		t.Fatal("the watcher read its start edge without finding the run's meta.json missing first")
@@ -812,8 +819,8 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 		q.Seconds[0].At.Before(f.StartedAt) || q.Seconds[0].At.After(f.EndedAt) {
 		t.Fatalf("queue_count is %+v, want one count of 4 at the 60 ms window's start", q)
 	}
-	if db.closes != 3 {
-		t.Errorf("pg-statements closed %d connections, want 3: the watcher's, the count's own and the active backends' own", db.closes)
+	if db.closes != 5 {
+		t.Errorf("pg-statements closed %d connections, want 5: the watcher's, the count's own, the active backends' own and the overdue work's at each edge", db.closes)
 	}
 	if s := f.QueueCountStatements; len(s) != 1 || s[0].QueryID != 3 || s[0].CallsIncrease != 60 || s[0].TotalExecTimeIncrease != 35 {
 		t.Errorf("queue_count_statements are %+v, want the count's 60 calls in 35 ms of the window", s)
@@ -830,6 +837,22 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 	}
 	if q := f.QueueCount; q == nil || !q.TableMissing || len(q.Seconds) != 0 || q.Failures != 0 || db.queueReads != 0 {
 		t.Errorf("on a database without the queue, queue_count is %+v after %d counts, want the table missing and no count", q, db.queueReads)
+	}
+}
+
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+func TestPGStatementsSetsTheJoinsOfAKeywordIndexApartWithTheirLog(t *testing.T) {
+	const step = "select s.ran, bm25_level_counts($1::text::regclass)\n\t  from (select case when exists (select from pg_locks) then null else bm25_compact_step($1::text::regclass) end) as s(ran)"
+	db := newFakePGStats()
+	db.startStatements = append(db.startStatements, pgStatementReading{QueryID: 6, Calls: 10, TotalExecTime: 500, WALBytes: 1000, Query: step})
+	db.endStatements = append(db.endStatements, pgStatementReading{QueryID: 6, Calls: 12, TotalExecTime: 2500, WALBytes: 81000, Query: step},
+		pgStatementReading{QueryID: 7, Calls: 60, TotalExecTime: 90, WALBytes: 5, Query: "select bm25_level_counts($1::text::regclass)"})
+	_, f, _, err := runPGStatementsAgainst(t, db, "-top", "1")
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if want := []rankedStatement{{QueryID: 6, Query: step, CallsIncrease: 2, TotalExecTimeIncrease: 2000, WALBytesIncrease: 80000}}; !slices.Equal(f.JoinStatements, want) {
+		t.Errorf("join_statements are %+v, want %+v", f.JoinStatements, want)
 	}
 }
 

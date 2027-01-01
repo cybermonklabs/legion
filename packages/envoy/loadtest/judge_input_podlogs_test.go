@@ -125,6 +125,59 @@ func TestJudgeInputReadsTheUpkeepsRecountsThatRanInTheWindow(t *testing.T) {
 	}
 }
 
+// The edited text commits while a batch that took its item runs, and its next batch comes with a later edit.
+func TestTheReportSaysHowLongNewTextWaitedForTheKeywordIndex(t *testing.T) {
+	t.Parallel()
+	at := func(after time.Duration) string { return winStart.Add(after).Format(time.RFC3339Nano) }
+	write := func(id string, after time.Duration) string {
+		return `time=` + at(after) + ` level=INFO msg="dispatch: committed a searchable write" kind=comment id=` + id + ` committed_at=` + at(after)
+	}
+	take := func(id string, read, committed time.Duration) string {
+		return `time=` + at(committed) + ` level=INFO msg="dispatch: the keyword index took a write" kind=comment id=` + id + ` committed_at=` + at(committed) + ` read_at=` + at(read)
+	}
+	api := []string{write("slow", 2*time.Minute), write("edited", 4*time.Minute), write("lost", 3*time.Minute), write("late", 30*time.Minute-time.Second)}
+	worker := []string{take("slow", 2*time.Minute+time.Second, 2*time.Minute+3*time.Second),
+		take("edited", 4*time.Minute-time.Millisecond, 4*time.Minute+time.Second), take("edited", 14*time.Minute, 14*time.Minute+time.Second)}
+	for i := range 37 {
+		id := strconv.Itoa(i)
+		api, worker = append(api, write(id, time.Minute)), append(worker, take(id, time.Minute+100*time.Millisecond, time.Minute+500*time.Millisecond))
+	}
+	dir := stepWithPodLines(t, map[string][]string{"final-metrics-pod.log": api, "final-metrics-pod-worker.log": worker})
+	readAssembledInput(t, dir)
+	want := "- New text misses INFRA-7302 R4, at most 2s at p95 from its commit until the keyword index took it: p50 0.500 s, p95 3.000 s, highest 3.000 s, over 40 texts. " +
+		"Never taken, and so above the limit: 1. Written while a batch took the same item, and so with an upper bound alone, which the highest leaves out: 1. " +
+		"Not among them, written in the window's last 2s: 1."
+	if md := reportOfStep(t, dir); !strings.Contains(md, want) {
+		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
+	}
+}
+
+// The first large join ends before the window, after a join that made no large part.
+func TestTheReportGivesTheSpeedOfTheJoinsOfTheKeywordIndex(t *testing.T) {
+	t.Parallel()
+	join := func(after time.Duration, took, before, levels string) string {
+		return `time=` + winStart.Add(after).Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: joined segments of a search index" index=search_items_bm25 took=` + took +
+			` levels_before="` + before + `" levels="` + levels + `" cut=false`
+	}
+	dir := stepWithPodLines(t, map[string][]string{"final-metrics-pod-worker.log": {
+		join(-30*time.Minute, "6s", "[9 0 0 1 0]", "[1 1 0 1 0]"),
+		join(-20*time.Minute, "40s", "[8 1 0 1 0]", "[0 1 0 2 0]"),
+		join(time.Minute, "10s", "[1 1 8 2 0]", "[1 1 0 3 0]"),
+	}})
+	writeJudgeStepJSON(t, dir, pgStatementsFileName, pgStatementsOut{Statements: []rankedStatement{}, LockWaits: []pgLockWaitGroup{},
+		JoinStatements: []rankedStatement{{QueryID: 7, CallsIncrease: 900, TotalExecTimeIncrease: 300_000, WALBytesIncrease: 12_000 * megabyte}}})
+	readAssembledInput(t, dir)
+	md := reportOfStep(t, dir)
+	for _, want := range []string{
+		"- First large join: search_items_bm25, from " + clockTime(winStart.Add(-20*time.Minute-40*time.Second)) + ", 40.0 s, between 12.8 and 102.4 MB a second: ",
+		"- All steps that join parts, in the window: 900 in 300.0 s wrote 12000 MB of log, 40.0 MB for each second of joining. ",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("REPORT.md lacks %q:\n%s", want, md)
+		}
+	}
+}
+
 func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 	t.Parallel()
 	const sweep = `level=INFO msg="dispatch: document compaction sweep" candidates=%d compacted=%d rows_deleted=%d left_to_queue=%d left_to_owner=%d forgotten=%d`

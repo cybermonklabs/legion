@@ -266,7 +266,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		Copy:                  copyFacts,
 		Load:                  load,
 		Layout:                layout,
-		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: logs.sweep, UpkeepRecount: logs.recounts, OneSourceSeed: oneSourceSeed},
+		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: logs.sweep, UpkeepRecount: logs.recounts, OneSourceSeed: oneSourceSeed, LateJobs: readStepLateJobs(step), KeywordIndex: logs.requests.keywordIndexIn(reportWindow{From: ws, To: we})},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
@@ -290,6 +290,9 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
 		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity.oneAMinute(), stmts.SearchStatements, stmts.QueueCountStatements
 		j.RecountStatements = stmts.RecountStatements
+		if k := j.Background.KeywordIndex; k != nil {
+			k.JoinStatements = stmts.JoinStatements
+		}
 		j.Writes, j.StatementsWindowS = stmts.Writes, stmts.WindowS
 	}
 	j.SearchSlots = searchSlotsOf(step, stmts, layout, ws, we)

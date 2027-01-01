@@ -191,6 +191,8 @@ type reportBackground struct {
 	UpkeepRecount    *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
 	OneSourceSeed    *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
 	Work             *backgroundWork         `json:"work,omitempty"`
+	LateJobs         *lateJobsHour           `json:"late_jobs,omitempty"`
+	KeywordIndex     *keywordIndexReading    `json:"keyword_index,omitempty"`
 }
 
 func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {

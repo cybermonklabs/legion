@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const searchIndexCompactionLoop = "search index compaction"
+
 type segmentCount struct {
 	parts      []backgroundCount
 	unread     string

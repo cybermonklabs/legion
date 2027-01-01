@@ -271,7 +271,7 @@ func TestTheStatementsQueryReadsTheIOTimeOfItsServer(t *testing.T) {
 		want    []string
 	}{
 		{"PostgreSQL 16", []string{"calls", "blk_read_time", "blk_write_time", "temp_blk_read_time"}, []string{"sum(blk_read_time + blk_write_time + temp_blk_read_time) as io_time", "0::bigint as parallel_workers"}},
-		{"PostgreSQL 18", []string{"shared_blk_read_time", "local_blk_write_time", "parallel_workers_launched"}, []string{"sum(shared_blk_read_time + local_blk_write_time) as io_time", "sum(parallel_workers_launched) as parallel_workers"}},
+		{"PostgreSQL 18", []string{"shared_blk_read_time", "local_blk_write_time", "parallel_workers_launched", "wal_bytes"}, []string{"sum(shared_blk_read_time + local_blk_write_time) as io_time", "sum(parallel_workers_launched) as parallel_workers", "sum(wal_bytes)::bigint as wal_bytes"}},
 	} {
 		query := pgStatementsWindowQuery(c.columns)
 		for _, want := range c.want {

@@ -29,6 +29,7 @@ const (
 	swapLogPrefix       = "swap-"
 	keptEdgeSlack       = 2 * time.Minute
 	keywordTookMessage  = "dispatch: the keyword index took a write"
+	textWrittenMessage  = "dispatch: committed a searchable write"
 	requestsLeftMessage = "loadtest: request lines left out"
 )
 
@@ -37,14 +38,16 @@ type keptRule struct {
 	prefix bool
 	fields []string
 	needs  string
+	leases []string
 }
 
 var keptLineRules = []keptRule{
 	{msg: "dispatch: request", needs: "near_copy_step", fields: []string{"route", "status", "elapsed_ms", "near_copy_step", "near_copy_ms",
 		"related_check_step", "related_check_ms", "related_answer_ms", "related_embed_ms"}},
-	{msg: "dispatch: committed a searchable write", fields: []string{"kind", "id", "committed_at"}},
+	{msg: textWrittenMessage, fields: []string{"kind", "id", "committed_at"}},
 	{msg: keywordTookMessage, fields: []string{"kind", "id", "committed_at"}},
 	{msg: termStatsRefreshedMessage, fields: []string{"duration", "projects", "failed", "items", "changes", "swept"}},
+	{msg: leasedPassMessage, leases: lateJobLeases, fields: []string{"lease", "due"}},
 	{msg: "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"},
 	{msg: "dispatch: dropping a search index a swap of definitions replaced or left", fields: []string{"index", "took"}},
 	{msg: "dispatch: dropped a search index a swap of definitions replaced or left", fields: []string{"index", "took"}},
@@ -233,7 +236,8 @@ func (l *keptLog) scan(periods []keptPeriod, keep func(period int, at time.Time,
 
 func keptFieldsOf(f map[string]string) (map[string]string, bool) {
 	for _, r := range keptLineRules {
-		if (r.prefix && !strings.HasPrefix(f["msg"], r.msg)) || (!r.prefix && f["msg"] != r.msg) || (r.needs != "" && f[r.needs] == "") {
+		if (r.prefix && !strings.HasPrefix(f["msg"], r.msg)) || (!r.prefix && f["msg"] != r.msg) || (r.needs != "" && f[r.needs] == "") ||
+			(r.leases != nil && !slices.Contains(r.leases, f["lease"])) {
 			continue
 		}
 		out := map[string]string{"time": f["time"], "msg": f["msg"]}
@@ -406,7 +410,9 @@ line (period, pod, time, msg and the fields), and writes `+keptLinesFile+` besid
 request" lines that carry near_copy_step (route, status, elapsed_ms, near_copy_step, near_copy_ms,
 related_check_step, related_check_ms, related_answer_ms, related_embed_ms); "dispatch: committed a searchable
 write" and "`+keywordTookMessage+`" (kind, id, committed_at); and "`+termStatsRefreshedMessage+`"
-(duration, projects, failed, items, changes, swept); and the index swap's lines: "dispatch: the search indexes
+(duration, projects, failed, items, changes, swept); "`+leasedPassMessage+`" of the leases
+`+strings.Join(lateJobLeases, ", ")+`
+(lease, and due, when the pass began, where time is its end); and the index swap's lines: "dispatch: the search indexes
 are missing; this process builds them in the background now that it is ready", "dispatch: dropping a search
 index a swap of definitions replaced or left" and "dispatch: dropped a search index a swap of definitions
 replaced or left" (index, took), "dispatch: the background build of the search indexes failed; trying again

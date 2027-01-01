@@ -126,6 +126,29 @@ func TestKeptLinesKeepsTheNamedLinesWithTheirFieldsAlone(t *testing.T) {
 	}
 }
 
+// Where a job with old work ran in the measured hour, these lines are all that gives its minutes.
+func TestKeptLinesKeepsThePassesOfTheJobsThatFindOldWorkOnACopy(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pass := func(at time.Duration, lease string) string {
+		return `time=` + keptAt(at) + ` level=INFO msg="dispatch duty: leased pass ran" lease=` + lease + ` due=` + keptAt(at-20*time.Second) + ` period=` + keptAt(at-time.Minute)
+	}
+	writeKeptLog(t, dir, "final-metrics-worker-a1.log", pass(time.Minute, "delivery-reconcile"), pass(2*time.Minute, "legion-facts"),
+		pass(3*time.Minute, "suggestion-outcomes"), pass(4*time.Minute, "document-compaction"))
+	_, kept := runKeptLines(t, dir, keptPeriodsOf([]keptPod{{Pod: "worker-a1"}}, nil))
+	var want []map[string]string
+	for _, p := range []struct {
+		at    time.Duration
+		lease string
+	}{{time.Minute, "delivery-reconcile"}, {3 * time.Minute, "suggestion-outcomes"}, {4 * time.Minute, "document-compaction"}} {
+		want = append(want, map[string]string{"period": "hour", "pod": "worker-a1", "time": keptAt(p.at), "msg": "dispatch duty: leased pass ran",
+			"lease": p.lease, "due": keptAt(p.at - 20*time.Second)})
+	}
+	if !reflect.DeepEqual(kept, want) {
+		t.Errorf("the kept lines are\n%v\nwant\n%v", kept, want)
+	}
+}
+
 // TestKeptLinesNamesAGapAndNotThePlannedStopOrRestart: each pod's coverage of each period is posted.
 // In the counted hour, whose request lines come by the thousand a second, a silence of more than its
 // ten minutes in a serving pod's log is a gap: here from the hour's start to the pod's first line in

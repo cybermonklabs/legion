@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -84,6 +85,7 @@ type pgStatementsOut struct {
 	QueueCount           *pgQueueCount          `json:"queue_count"`
 	QueueCountStatements []rankedStatement      `json:"queue_count_statements"`
 	RecountStatements    *recountStatements     `json:"recount_statements"`
+	JoinStatements       []rankedStatement      `json:"join_statements"`
 	Writes               *pgWritesWindow        `json:"writes"`
 
 	IOTimed                bool              `json:"io_timed"`
@@ -213,6 +215,7 @@ type pgStatsDB interface {
 	queueCount(ctx context.Context) (int64, error)
 	writes(ctx context.Context) (pgWritesReading, error)
 	searchRecords(ctx context.Context, from, to time.Time, row func([]string) error) error
+	lateJobs(ctx context.Context) (lateJobsCount, error)
 	close()
 }
 
@@ -229,6 +232,10 @@ var pgStatementsWindowStart = metaWindowStart
 type pgxStatsDB struct{ conn *pgx.Conn }
 
 func (d *pgxStatsDB) close() { d.conn.Close(context.Background()) }
+
+func (d *pgxStatsDB) lateJobs(ctx context.Context) (lateJobsCount, error) {
+	return countLateJobs(ctx, d.conn)
+}
 
 func (d *pgxStatsDB) database(ctx context.Context) (string, error) {
 	var name string
@@ -295,7 +302,7 @@ func (d *pgxStatsDB) windowStatements(ctx context.Context) ([]pgStatementReading
 	var out []pgStatementReading
 	for rows.Next() {
 		var r pgStatementReading
-		if err := rows.Scan(&r.QueryID, &r.Calls, &r.TotalExecTime, &r.Rows, &r.SharedBlksRead, &r.SharedBlksHit, &r.SharedBlkReadTime, &r.IOTime, &r.ParallelWorkers, &r.Query); err != nil {
+		if err := rows.Scan(&r.QueryID, &r.Calls, &r.TotalExecTime, &r.Rows, &r.SharedBlksRead, &r.SharedBlksHit, &r.SharedBlkReadTime, &r.IOTime, &r.ParallelWorkers, &r.WALBytes, &r.Query); err != nil {
 			return nil, err
 		}
 		out = append(out, r.classified())
@@ -816,6 +823,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	out.QueueCountStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{queueCountStatement})
 	out.RecountStatements = recountStatementsIn(startStatements, endStatements)
+	out.JoinStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{indexJoinStatement})
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	if opt.counting != nil {
@@ -891,14 +899,14 @@ pg-statements.json fields:
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
   lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
   extensions, activity, queue_count, queue_count_statements,
-  recount_statements, writes, io_timed (track_io_timing), parallel_workers_counted
+  recount_statements, join_statements, writes, io_timed (track_io_timing), parallel_workers_counted
   (PostgreSQL 18), lock_ms_by_queryid (the samples in which a statement waited for a
   lock, each counted as one interval), statements_start and statements_end (the
   statements that search, at each edge of the window), with -hot-set-relations,
   hot_set, with -search-statements, search_statements and, with -meaning-graphs,
   meaning_graphs.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
-  rows_increase, shared_blks_read_increase, shared_blks_hit_increase and
+  rows_increase, shared_blks_read_increase, shared_blks_hit_increase, wal_bytes_increase and
   shared_blk_read_time_increase (ms; pg_stat_statements' shared_blk_read_time, Postgres 17
   and later, counted only with track_io_timing on).
   Each lock_waits entry has lock_type, target, mode, waiter_query, blocker_query,
@@ -931,7 +939,8 @@ pg-statements.json fields:
   window whose text is that count's, in the form of statements. recount_statements is, in the
   same form, coverage, the statements of the server's recount of the coverage counts, and
   upkeep, those of the search upkeep's daily recount; pg_stat_statements adds a statement
-  when it ends, so one that still runs at the window's end is not in it.
+  when it ends, so one that still runs at the window's end is not in it. join_statements is, in
+  the same form, the statement in which the server joins parts of a keyword index.
   writes is the window's rows_inserted, rows_updated and rows_deleted of the database
   (pg_stat_database), instance_wal_bytes, the WAL of every database of the instance, and
   statements_wal_bytes, the WAL of this database's own statements (pg_stat_statements), and
@@ -942,6 +951,10 @@ pg-statements.json fields:
   each step as its name, its microseconds and its outcome, with no words, filters or caller, and
   the step of a search's parallel helpers with asked=, those it wanted, and opened=, those that
   got a connection.
+  `+lateJobsStartFile+` and `+lateJobsEndFile+`, beside this file, are loadgen late-jobs' counts of the
+  overdue background work, each on a connection of its own: the first as soon as -meta names the
+  window's start, so that it costs the window little, and the second once this file is written. A
+  count that failed holds unread, its error.
   With -queue-count-out, the count goes on after the window's end, on the same connection and
   at the same rate, until a second SIGTERM or SIGINT, and that file holds queue_count's fields
   over the whole count, window_end (the window's ended_at) and ended_at (the count's end);
@@ -1052,8 +1065,21 @@ pg-statements.json fields:
 	if *meta != "" {
 		windowStart = pgStatementsWindowStart(*meta)
 	}
+	lateAtStart := make(chan struct{})
+	countAtStart := sync.OnceFunc(func() {
+		go func() {
+			defer close(lateAtStart)
+			recordLateJobs(filepath.Join(*step, lateJobsStartFile), pg, lg)
+		}()
+	})
 	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
-		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
+		windowStart: func() (time.Time, bool) {
+			ws, known := windowStart()
+			if known {
+				countAtStart()
+			}
+			return ws, known
+		}, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
 	if *meaningGraphs {
 		opt.meaningGraphs = meaningKinds
 	}
@@ -1070,6 +1096,8 @@ pg-statements.json fields:
 	n, err := writeSearchRecords(records, db, *step, f.StartedAt, f.EndedAt)
 	recordsCancel()
 	lg.Printf("search records of the window in %s: %d (error: %v)", searchRecordsFile, n, err)
+	<-lateAtStart
+	recordLateJobs(filepath.Join(*step, lateJobsEndFile), pg, lg)
 	if counting == nil {
 		return nil
 	}
@@ -1226,6 +1254,7 @@ type pgStatementReading struct {
 
 	IOTime          float64 `json:"io_time"`
 	ParallelWorkers int64   `json:"parallel_workers"`
+	WALBytes        int64   `json:"wal_bytes,omitempty"`
 	SearchKind      string  `json:"search_kind,omitempty"`
 }
 
@@ -1248,7 +1277,7 @@ var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "row
 const pgParallelWorkersColumn = "parallel_workers_launched"
 
 func pgStatementsWindowQuery(columns []string) string {
-	ioTime, workers := "0::float8", "0::bigint"
+	ioTime, workers, wal := "0::float8", "0::bigint", "0::bigint"
 	var timed []string
 	for _, c := range columns {
 		switch {
@@ -1256,6 +1285,8 @@ func pgStatementsWindowQuery(columns []string) string {
 			timed = append(timed, c)
 		case c == pgParallelWorkersColumn:
 			workers = "sum(" + c + ")"
+		case c == "wal_bytes":
+			wal = "sum(wal_bytes)::bigint"
 		}
 	}
 	if len(timed) > 0 {
@@ -1264,7 +1295,7 @@ func pgStatementsWindowQuery(columns []string) string {
 	return "select queryid, sum(calls) as calls, sum(total_exec_time) as total_exec_time, sum(rows) as rows, " +
 		"sum(shared_blks_read) as shared_blks_read, sum(shared_blks_hit) as shared_blks_hit, " +
 		"sum(shared_blk_read_time) as shared_blk_read_time, " + ioTime + " as io_time, " +
-		workers + " as parallel_workers, min(query) as query\nfrom " + pgStatementsExtension +
+		workers + " as parallel_workers, " + wal + " as wal_bytes, min(query) as query\nfrom " + pgStatementsExtension +
 		"\nwhere dbid = (select oid from pg_database where datname = current_database())\ngroup by queryid"
 }
 
@@ -1308,6 +1339,7 @@ type rankedStatement struct {
 	SharedBlksReadIncrease    int64   `json:"shared_blks_read_increase"`
 	SharedBlksHitIncrease     int64   `json:"shared_blks_hit_increase"`
 	SharedBlkReadTimeIncrease float64 `json:"shared_blk_read_time_increase"`
+	WALBytesIncrease          int64   `json:"wal_bytes_increase,omitempty"`
 }
 
 func matchingStatements(start, end []pgStatementReading, patterns []*regexp.Regexp) []rankedStatement {
@@ -1338,6 +1370,7 @@ func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, 
 			SharedBlksReadIncrease:    e.SharedBlksRead - base.SharedBlksRead,
 			SharedBlksHitIncrease:     e.SharedBlksHit - base.SharedBlksHit,
 			SharedBlkReadTimeIncrease: e.SharedBlkReadTime - base.SharedBlkReadTime,
+			WALBytesIncrease:          e.WALBytes - base.WALBytes,
 		})
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -1365,6 +1398,7 @@ func sumStatementsByQueryID(rows []pgStatementReading) map[int64]pgStatementRead
 		agg.SharedBlkReadTime += s.SharedBlkReadTime
 		agg.IOTime += s.IOTime
 		agg.ParallelWorkers += s.ParallelWorkers
+		agg.WALBytes += s.WALBytes
 		if agg.Query == "" {
 			agg.Query, agg.SearchKind = s.Query, s.SearchKind
 		}
