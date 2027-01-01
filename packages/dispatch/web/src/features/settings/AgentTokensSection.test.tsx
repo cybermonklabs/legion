@@ -3633,11 +3633,11 @@ async function revokeAnswered(
   };
 }
 
-test("a revoke whose first answer is lost and whose repeat finds no such token is refused, and the token stays live", async () => {
-  const missing = `you hold no agent token ${token.id}`;
+test("a revoke whose first answer is lost and whose repeat finds no such token is not confirmed, and the token stays listed", async () => {
+  const missing = `you can revoke no agent token ${token.id} here`;
   const page = await revokeAnswered(
     () => [token],
-    (key, request) =>
+    (_key, request) =>
       request === 1
         ? Response.error()
         : Response.json(
@@ -3650,14 +3650,17 @@ test("a revoke whose first answer is lost and whose repeat finds no such token i
               type: "about:blank",
             },
             {
-              headers: { "Content-Type": "application/problem+json", "Idempotency-Key": key },
+              headers: { "Content-Type": "application/problem+json" },
               status: 404,
             }
           )
   );
   try {
     expect(
-      await screen.findByText(`Not saved: Agent token ${token.id} revoked — ${missing}`)
+      await screen.findByText(
+        `Not confirmed: Agent token ${token.id} revoked — it may have been saved. Dispatch's last answer: "${missing}".`,
+        { exact: false }
+      )
     ).toBeVisible();
     expect(page.keys).toEqual([expect.stringMatching(/./), page.keys[0] ?? ""]);
     expect(screen.getByRole("button", { name: `Revoke ${token.name}` })).toBeVisible();
