@@ -626,16 +626,35 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 // TestReplayCostAtQueuedHeadsWithUnreadRanks covers 128 queued heads under a cap of 256. Each queued
 // pull request has an unread rank and shares its head with a ready pull request at rank 30 that the
 // merge bot takes. Nothing conflicts and nothing is stacked, so each ready pull request is Free and
-// admitted as free. No pull request at a queued head has an open conflict question, so no rank
-// of a queued pull request can decide a hold there: the replay tries none, and the pass stays
-// inside its CPU time and memory limits.
+// admitted as free. No pull request at a queued head has an open conflict question or a verdict of
+// its own that does not pass, so no rank of a queued pull request can decide a verdict there: the
+// replay tries none, and the pass stays inside its CPU time and memory limits.
 func TestReplayCostAtQueuedHeadsWithUnreadRanks(t *testing.T) {
+	requireQueuedHeadCost(t, func(p *mergewindow.PullRequest) {
+		p.Rank = mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", p.Number)}
+	})
+}
+
+// TestReplayCostAtQueuedHeadsWithUnreadStacks covers the same 128 queued heads with each queued pull
+// request at rank 90 and its stack unread. Each queued one targets main, so it lands on main in every
+// stack reading and its head keeps its place, and no pull request at its head has an open conflict
+// question or a verdict of its own that does not pass, so its stack can decide no verdict there: the
+// replay tries none, and the pass stays inside its CPU time and memory limits.
+//
+// Fails where each queued pull request adds its stack as a fact: each head then replays the whole
+// window, and the pass allocates more than its memory limit.
+func TestReplayCostAtQueuedHeadsWithUnreadStacks(t *testing.T) {
+	requireQueuedHeadCost(t, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} })
+}
+
+func requireQueuedHeadCost(t *testing.T, edit func(*mergewindow.PullRequest)) {
+	t.Helper()
 	const heads = 128
 	var prs []mergewindow.PullRequest
 	var queue, takes []int
 	for k := range heads {
 		n := 2*k + 1
-		q := pull(n, mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}, queued)
+		q := pull(n, issueAt("ACME", 90), queued, edit)
 		prs = append(prs, q, pull(n+1, issueAt("ACME", 30), atHead(q.Head)))
 		queue, takes = append(queue, n), append(takes, n+1)
 	}
