@@ -366,9 +366,6 @@ func (d *LiveDelivery) SendLast(ctx context.Context, db execer) {
 	err := d.send(ctx, db)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, event := range d.events {
-		d.giveUpWaitingLocked(event, d.clock.Now())
-	}
 	if err == nil {
 		return
 	}

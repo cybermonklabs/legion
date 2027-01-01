@@ -106,7 +106,7 @@ func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pg
 		waited := time.Since(span.started)
 		span.timing.AddPoolWait(waited)
 		if t.waits != nil {
-			t.waits.Load().Observe(waited.Seconds())
+			t.waits.Load().Observe(1)
 		}
 	}
 }
