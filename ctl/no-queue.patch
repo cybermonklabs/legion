@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/hooks/mod.ts b/packages/claude-envoy/hooks/mod.ts
+--- a/packages/claude-envoy/hooks/mod.ts
++++ b/packages/claude-envoy/hooks/mod.ts
+@@ -547,7 +547,7 @@
+   }
+ 
+   const postBatch = (): Promise<number> => {
+-    const sent = posting.then(sendBatch)
++    const sent = sendBatch()
+     posting = sent.catch(() => undefined)
+     return sent
+   }

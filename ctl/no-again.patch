@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/mod-link.ts b/packages/claude-envoy/src/mod-link.ts
+--- a/packages/claude-envoy/src/mod-link.ts
++++ b/packages/claude-envoy/src/mod-link.ts
+@@ -628,7 +628,7 @@
+     heard()
+     seat.answersPolls()
+     const again = (): readonly ModRequest[] =>
+-      handedOut?.mod === mod && handedOut?.poll === number
++      handedOut?.mod === `no ${mod}` && handedOut?.poll === number
+         ? handedOut.requests.filter(({ id }) => pending.has(id))
+         : []
+     const answer = (taken: readonly ModRequest[]): void => {

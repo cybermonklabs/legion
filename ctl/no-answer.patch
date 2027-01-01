@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/mod-link.ts b/packages/claude-envoy/src/mod-link.ts
+--- a/packages/claude-envoy/src/mod-link.ts
++++ b/packages/claude-envoy/src/mod-link.ts
+@@ -567,7 +567,7 @@
+     }
+     const events = route === MOD_ROUTE_EVENTS ? readEvents(body) : undefined
+     const number = Number(incoming.headers[MOD_NUMBER_HEADER])
+-    if (mod !== undefined && events !== undefined && number <= (takenBatches.get(mod) ?? 0)) {
++    if (mod !== undefined && events !== undefined && number <= (takenBatches.get(mod) ?? 0) && refuses(mod, { isPoll: false, namesSession: false }, path) === undefined) {
+       answerJson(response, 200, { ok: true } satisfies ModAckBody)
+       return
+     }
