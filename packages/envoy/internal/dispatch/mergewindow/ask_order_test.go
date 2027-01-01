@@ -479,15 +479,16 @@ func TestAMissingAnswerAboutASharedLandingLeavesItsPullRequestsNotJudged(t *test
 }
 
 // A pull request whose trunk is another branch takes no place in the default branch's queue cap:
-// with the merge bot on, one place free and #1 queued from branch release, #2 targets release and
-// #3 the default branch. #3 gets the place in a whole pass, and also where #2's answer about #1 is
-// missing.
+// with the merge bot on, one place free and #1 queued from branch release, #2 is the bottom layer of
+// a GitHub stack on release and #3 targets the default branch. (Based on release in no GitHub stack,
+// #2 would be a layer of #1's chain made by hand, whose trunk is the default branch: INFRA-7964
+// R14.) #3 gets the place in a whole pass, and also where #2's answer about #1 is missing.
 func TestAPullRequestOnAnotherTrunkTakesNoPlaceUnderTheQueueCap(t *testing.T) {
 	t.Parallel()
 	s := capped(2, inQueue(1),
 		pull(1, issueAt("ACME", 1), queued, func(p *mergewindow.PullRequest) { p.HeadRef = "release" }),
 		pull(2, issueAt("ACME", 2), func(p *mergewindow.PullRequest) {
-			p.BaseRef = "release"
+			p.BaseRef, p.Stack, p.StackKnown = "release", &mergewindow.StackPlace{Number: 2, Trunk: "release"}, true
 			mergewindowtest.SetGitHubInputs(p, "")
 		}),
 		pull(3, issueAt("ACME", 3)))
