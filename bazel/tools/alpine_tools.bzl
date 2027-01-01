@@ -11,24 +11,27 @@ its system configuration is too unless the caller names a file (GIT_CONFIG_SYSTE
 come from the pinned packages, and so do its network trust roots wherever neither the caller's
 environment nor git's configuration names a bundle. Git's helper path holds its shell commands
 and wraps each executable with the same loader. curl always takes OpenSSL's configuration and
-modules from the pinned packages, and runs with no LD_PRELOAD. Each transfer trusts the pinned
-bundle (SSL_CERT_FILE) and the bundle's directory (SSL_CERT_DIR), which holds no hashed name, so
-libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add none to a server's
-verification; an HTTPS proxy's file stays the built-in one. A caller's SSL_CERT_FILE or SSL_CERT_DIR
-replaces the matching default, and a caller's CURL_CA_BUNDLE replaces
-SSL_CERT_FILE. curl reads neither variable for a transfer that names --cacert or --capath, so the
-wrapper passes the two as --cacert and --capath where each of curl's operations starts: before the
-caller's arguments (after a leading -q or --disable, which curl reads only there; a -q grouped with
-other short options is split from them) and after each --next or -:, alone or in a group of short
-options (-s:). It reads the arguments as curl does: an option's value is no separator, a short
-option that takes a value ends its group, and every argument after -- is a URL. _CURL_VALUE_OPTIONS
-and _CURL_VALUE_LETTERS name curl 8.14.1's options that take a value: those its --help all shows
-with one, and --krb4, which it leaves out; //bazel/tools/curlwrapper:curlwrapper_test compares them
-with the pinned curl. A caller's own --cacert or --capath comes later in its operation and replaces
-the one the wrapper passed. The wrapper reads no config file: an operation that a -K or --config
-file or a .curlrc starts with next trusts SSL_CERT_FILE and SSL_CERT_DIR where it names neither
-cacert nor capath, and libcurl's built-in file or directory beside the one it names; a .curlrc's
-cacert or capath gives way to the wrapper's options in the first operation.
+modules from the pinned packages, and runs with no LD_PRELOAD. Except in an operation that a config
+file starts (below), each transfer trusts the pinned bundle (SSL_CERT_FILE) and the bundle's
+directory (SSL_CERT_DIR), which holds no hashed name, so libcurl's built-in file and directory,
+/etc/ssl/cert.pem and /etc/ssl/certs, add none to a server's verification; an HTTPS proxy's file
+stays the built-in one. A caller's SSL_CERT_FILE or SSL_CERT_DIR replaces the matching default, and
+a caller's CURL_CA_BUNDLE replaces SSL_CERT_FILE. curl reads neither variable for a transfer that
+names --cacert or --capath, so the wrapper passes the two as --cacert and --capath where each of
+curl's operations starts: before the caller's arguments (after a leading -q or --disable, which
+curl reads only there; a -q grouped with other short options is split from them) and after each
+--next or -:, alone or in a group of short options (-s:). It reads the arguments as curl does: an
+option's value is no separator, a short option that takes a value ends its group, and every
+argument after -- is a URL. _CURL_VALUE_OPTIONS and _CURL_VALUE_LETTERS name curl 8.14.1's options
+that take a value: those its --help all shows with one, and --krb4, which it leaves out;
+//bazel/tools/curlwrapper:curlwrapper_test compares them with the pinned curl. A caller's own
+--cacert or --capath comes later in its operation and replaces the one the wrapper passed. The
+wrapper reads no config file: an operation that a -K or --config file starts with next trusts
+SSL_CERT_FILE and SSL_CERT_DIR where it names neither cacert nor capath, and libcurl's built-in
+file or directory beside the one it names. A .curlrc's cacert or capath gives way to the wrapper's
+options unless the .curlrc holds next: curl then gives the wrapper's --cacert to the .curlrc's
+first operation and its --capath to the last, so the first also trusts libcurl's built-in
+directory and the last its built-in file.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
