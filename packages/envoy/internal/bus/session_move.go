@@ -29,7 +29,9 @@ const (
 )
 
 // Standing reads the session's consumer as it stands and changes nothing. serves says whether its filter
-// covers subjects. start.Unsettled says that the stream may have lost messages that the consumer was past.
+// covers subjects and no replacement of it is open: that consumer can have passed mail of a topic that it
+// lacked, also where it has the topic by now, and the replacement brings that mail.
+// start.Unsettled says that the stream may have lost messages that the consumer was past.
 // A relay may pull from the consumer, and gets a message that awaits an acknowledgement again only once
 // its ack wait has passed.
 func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subjects []string) (start SessionConsumerStart, serves bool, err error) {
@@ -37,7 +39,7 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	info, err := s.standingInfo(ctx, sessionID)
+	info, replaced, err := s.standingInfo(ctx, sessionID)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
@@ -53,21 +55,19 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	}.withPrior(info)
 	s.doubtEnd(ctx, sessionID, start, state)
 	start.Unsettled = s.unsettledEnd(sessionID)
-	return start, covers(info.Config, filters), nil
+	return start, !replaced && covers(info.Config, filters), nil
 }
 
-// standingInfo leaves an open replacement open. The consumer can have passed mail of a topic that it lacked,
-// and only the replacement holds the start before that mail. It does not show whether it ever lacked one:
-// another process can have written the topic to it since.
-func (s *SessionConsumers) standingInfo(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) standingInfo(ctx context.Context, sessionID string) (info *jetstream.ConsumerInfo, replaced bool, err error) {
 	if s.fresh == nil {
-		return s.Info(ctx, sessionID)
+		info, err = s.Info(ctx, sessionID)
+		return info, false, err
 	}
-	sel, err := s.freshSelected(ctx, sessionID, s.fresh.names.SelectStanding)
+	sel, err := s.freshCurrent(ctx, sessionID)
 	if err != nil && sel.Unsettled {
 		err = fmt.Errorf("%w: session %s", ErrSessionConsumerUnsettled, sessionID)
 	}
-	return sel.Info, err
+	return sel.Info, sel.Record.Op != nil, err
 }
 
 func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]string, error) {

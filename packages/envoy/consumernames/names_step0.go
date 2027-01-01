@@ -31,9 +31,6 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, req CreateRequest, 
 		return n.settleDelete(ctx, sel, current)
 	}
 	if op.Kind == OpReplace && (op.StartPending || sel.Record.Start == 0) {
-		if req.leavesReplace {
-			return sel, nil
-		}
 		if req.Create == nil {
 			return n.abandon(ctx, sel)
 		}
@@ -53,7 +50,7 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, req CreateRequest, 
 	if !errors.Is(err, ErrNotFound) {
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
 	}
-	if req.leavesReplace && op.Kind == OpReplace {
+	if op.Kind == OpReplace && req.Create == nil && current != deleteCurrent && op.Old != n.fixed(sel.Logical) {
 		return sel, nil
 	}
 	if absent.begins(op.Candidate, n.cfg.Now()) && op.Kind == OpCreate {

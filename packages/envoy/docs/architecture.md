@@ -1692,14 +1692,11 @@ A heartbeat on the unchanged path hands the relay none, also where it read the c
 So that the ranges and the settled entries stay bounded while heartbeats stay unchanged, the relay reads its own consumer once a stream's done ranges and settled entries and the record's dropped unacknowledged messages together pass 256 (`relayDoneRangesBound`, about 4 KiB), at most once every 90 seconds (`relayFloorReadInterval`, the heartbeat), off the lock and on no registration's path, and hands that read on as a registration's would.
 The entries count beside the ranges because adjacent settled sequences join one range, so a session whose messages are all settled without a completion would otherwise keep an entry for each with no read.
 The read goes by the consumer's name (`bus.SessionConsumers.InfoByName`) and leaves the session's record as it is.
-With fresh names a read by the session (`bus.SessionConsumers.Info`) can give up a replacement that another listener left open there, and then a message that the consumer's old filter passed over is lost.
-So this read leaves an open replacement open.
-A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time, until the next change.
-It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
-A relay under the bound makes no such read.
-The read by a restart or a registration that cannot learn which path serves the session (`bus.SessionConsumers.Standing`) leaves it open too.
+With fresh names a failed restart leaves its replacement open, with the start that it saved, and only that start comes before the mail that the old consumer passed for lack of a topic.
+So a read of the session's consumer, a write of its filter and the sweep of its retired consumers leave the replacement open, and no relay starts on the old consumer meanwhile, also where that consumer has the topic by now.
+A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time.
 A registration that does not know the session's place finishes the replacement while the consumer that it replaces stands, since the saved start was read from that consumer, and gives it up once that consumer is gone.
-A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
+The delete of a session's consumer gives it up too, and the session then goes on after the mail that the old consumer passed.
 The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
 A frame crosses it when the pass takes a message of the same stream above both the ack floor and that delivered position: the first message the consumer delivered after the read, so each copy delivered before that read was judged against the done ranges first.
 The record then drops the ranges of that stream at or below the ack floor, and a start drops a floor it has not applied.

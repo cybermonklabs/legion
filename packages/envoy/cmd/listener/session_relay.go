@@ -942,7 +942,7 @@ func relayTransportProofToken(suffix string) (string, bool) {
 
 const relayEdgeInFlight = 16
 
-const relayLacksATopic = "session relay waits: the session's consumer lacks a topic that is stored for the session, and no registration changes the consumer while it is not known which path serves the session"
+const relayLacksATopic = "session relay waits: the session's consumer lacks a topic that is stored for the session, or a failed restart left its replacement open, and no registration changes the consumer while it is not known which path serves the session"
 
 func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig, bindings *bindEvidenceHolder) (*sessionRelays, error) {
 	inbox := delivery.consumers.NewInbox()

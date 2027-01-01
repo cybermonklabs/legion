@@ -70,7 +70,7 @@ var walkRows = []walkRow{
 	{name: "a new run takes the relay over before another process finishes the replacement", modes: []walkMode{walkFresh}, events: []string{
 		thePassReplaces + "refused", thePassLooks, "a new run takes the relay over", theOtherFinishes, thePassKeeps, thePassLooks, thePassStarts,
 	}},
-	{name: "a read gives the replacement up, and then the consumer goes", modes: []walkMode{walkFresh}, events: []string{
+	{name: "another process gives the replacement up, and then the consumer goes", modes: []walkMode{walkFresh}, events: []string{
 		thePassReplaces + "refused", thePassLooks, "another process gives the open operation up", theConsumerVanishes, "a registration creates, and that is answered",
 	}},
 	{name: "the replacement is given up at the consumer limit", modes: []walkMode{walkFresh}, events: []string{

@@ -684,16 +684,19 @@ type failedRestartRow struct {
 	elsewhere  bool
 	goesOn     bool
 	noSide     bool
+	heartbeat  bool
+	follows    bool
+	takenOver  bool
 }
 
 // A restart puts its older filter on the consumer and then fails while it replaces that consumer.
 // Meanwhile a message comes on a topic that another listener stored, and one of the session's own: the
 // waiting pull request of another process passes the first and takes the second. The next restart, of
 // this process or of another, still delivers every message. With fresh names it does so also where the
-// other process confirmed all that it took, since the failed restart had saved its start. The test reads
-// the old consumer by its name, since a read of the session's consumer gives the open one up. A delete
-// that gets no answer has no row: it loses the first message (docs/architecture.md). Control: a
-// correction after every failed restart.
+// other process confirmed all that it took, since the failed restart had saved its start. Nothing that
+// comes before the next restart starts a relay on the old consumer. A delete that gets no answer has no
+// row: it loses the first message (docs/architecture.md). Control: a correction after every failed
+// restart.
 func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 	t.Parallel()
 	fixed, fresh := consumernames.ModeFixed, consumernames.ModeFresh
@@ -708,6 +711,9 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 		{name: "the create is refused, and the other process confirms all that it took", mode: fresh, confirms: true},
 		{name: "the create gets no answer, and the other process confirms all that it took", mode: fresh, unanswered: true, confirms: true},
 		{name: "the create is refused, the other process confirms all, and a restart does not learn which side serves", mode: fresh, confirms: true, noSide: true},
+		{name: "the create is refused, the other process confirms all, and a heartbeat reads the consumer", mode: fresh, confirms: true, heartbeat: true},
+		{name: "the create is refused, the other process confirms all, and the old consumer gets the topic before a restart does not learn which side serves", mode: fresh, confirms: true, follows: true, noSide: true},
+		{name: "the create is refused, the other process confirms all, and the old consumer gets the topic before another listener takes the session over", mode: fresh, confirms: true, follows: true, takenOver: true},
 	} {
 		t.Run(fmt.Sprintf("%s names, %s", row.mode, row.name), func(t *testing.T) {
 			t.Parallel()
@@ -841,9 +847,25 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 				}
 				t.Cleanup(pull.Stop)
 			default:
+				r.fake.Advance(3 * time.Second)
+				if row.heartbeat && !r.deps.hubAnswers(testwait.Context(t), r.fake.Now().Add(time.Hour), landedCreateSession) {
+					t.Fatal("the plant did not take: the heartbeat's reads got no answer")
+				}
+				if row.follows {
+					if err := r.deps.consumers.storedFilterWrite(testwait.Context(t), r.harness.registry, r.deps.sessions, landedCreateSession, "the test's write"); err != nil {
+						t.Fatalf("the plant did not take: the filter write = %v", err)
+					}
+				}
+				if row.takenOver {
+					listed, err := consumers.InfoByName(testwait.Context(t), before.Name)
+					if err != nil || !slices.Contains(listed.Config.FilterSubjects, heldAdded) {
+						t.Fatalf("the plant did not take: the old consumer = %+v, %v; want it with the topic that was added", listed, err)
+					}
+					r.takesOver()
+					r.lists(listed)
+				}
 				if row.noSide {
 					records.reads.fail.Store(true)
-					r.fake.Advance(3 * time.Second)
 					between := r.restart(t)
 					if side := r.deps.consumers.askSide(testwait.Context(t), landedCreateSession, nil); side.Side != sessionpath.NotKnown || between.pull != nil {
 						t.Fatalf("the plant did not take: the side is %+v, and the restart = %+v", side, between)

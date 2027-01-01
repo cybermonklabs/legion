@@ -130,8 +130,6 @@ type CreateRequest struct {
 	First        func(ctx context.Context) (Start, error)
 	Lower        uint64
 	StartDoubted bool
-
-	leavesReplace bool
 }
 
 const MaxConflicts = 16
@@ -168,15 +166,12 @@ func (n *Names) observeErr(op Operation, err error) {
 	}
 }
 
+// Select answers the current and creates nothing. A replace that saved its start and whose candidate the
+// server does not hold stays open in the answer's record (Record.Op), and the answer is the current that it
+// was to replace: only the replace holds the start before mail that this current passed. Resolve and
+// Cleanup leave it open too.
 func (n *Names) Select(ctx context.Context, logical string) (Selection, error) {
 	return n.selectRecord(ctx, logical, CreateRequest{}, markMissing)
-}
-
-// SelectStanding is Select for a caller that may not create now, while a later call will. A replace whose
-// candidate the server does not hold stays open with the start that it saved, and the answer is the
-// current that it was to replace: a Select gives the replace up, and that start with it.
-func (n *Names) SelectStanding(ctx context.Context, logical string) (Selection, error) {
-	return n.selectRecord(ctx, logical, CreateRequest{leavesReplace: true}, markMissing)
 }
 
 func (n *Names) SelectExisting(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
@@ -235,7 +230,9 @@ func (n *Names) selectRecord(ctx context.Context, logical string, req CreateRequ
 		}
 		info, err := n.info(ctx, logical, sel.Record.Current)
 		if err == nil {
-			n.found(ctx, info)
+			if sel.Record.Op == nil {
+				n.found(ctx, info)
+			}
 			sel.Info = info
 			return sel, nil
 		}

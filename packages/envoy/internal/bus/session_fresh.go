@@ -409,14 +409,10 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 }
 
 func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (consumernames.Selection, error) {
-	return s.freshSelected(ctx, sessionID, s.fresh.names.Select)
-}
-
-func (s *SessionConsumers) freshSelected(ctx context.Context, sessionID string, selects func(context.Context, string) (consumernames.Selection, error)) (consumernames.Selection, error) {
 	if err := consumernames.CheckKey(sessionID); err != nil {
 		return consumernames.Selection{}, s.freshAnswer(sessionID, err)
 	}
-	sel, err := selects(ctx, sessionID)
+	sel, err := s.fresh.names.Select(ctx, sessionID)
 	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return sel, err
@@ -558,7 +554,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	if sel.Record.Current != info.Name {
+	if sel.Record.Current != info.Name || sel.Record.Op != nil {
 		return SessionConsumerStart{}, false, nil
 	}
 	if err := s.freshAnswer(sessionID, s.fresh.names.Owns(sessionID, info)); err != nil {

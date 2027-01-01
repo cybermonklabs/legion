@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func TestACallThatCreatesNothingDeletesAConvertsFixedNameBeforeItClosesTheReplace(t *testing.T) {
@@ -70,47 +72,65 @@ func TestACallThatCreatesNothingDeletesAConvertsFixedNameBeforeItClosesTheReplac
 	}
 }
 
-func TestSelectStandingGivesUpNoReplaceAndAdoptsACandidateThatLanded(t *testing.T) {
+// A replace with no saved start holds nothing to lose, and a create that settles it fails once its
+// predecessor is gone, so a call that creates nothing closes it.
+func TestACallThatCreatesNothingLeavesAReplaceOpenWithItsSavedStart(t *testing.T) {
 	const key, old, candidate = "ses-1", "session~O", "session~C"
-	for _, c := range []struct {
-		name         string
-		start        uint64
-		startPending bool
-		landed       bool
-		current      string
-	}{
-		{name: "with a saved start", start: 3, current: old},
-		{name: "before its start is saved", start: 1, startPending: true, current: old},
-		{name: "whose candidate landed", start: 3, landed: true, current: candidate},
+	for name, call := range map[string]func(context.Context, *Names) (*jetstream.ConsumerInfo, error){
+		"Select": func(ctx context.Context, n *Names) (*jetstream.ConsumerInfo, error) {
+			sel, err := n.Select(ctx, key)
+			return sel.Info, err
+		},
+		"Resolve": func(ctx context.Context, n *Names) (*jetstream.ConsumerInfo, error) {
+			_, err := n.Resolve(ctx, key)
+			return nil, err
+		},
+		"Cleanup": func(ctx context.Context, n *Names) (*jetstream.ConsumerInfo, error) {
+			_, _, err := n.Cleanup(ctx, key)
+			return nil, err
+		},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx := context.Background()
-				h := newHarness()
-				held := []string{old}
-				if c.landed {
-					held = append(held, candidate)
-				}
-				for _, name := range held {
-					if _, err := h.server.create(key)(ctx, name, Start{Seq: 3}); err != nil {
-						t.Fatal(err)
+		for _, c := range []struct {
+			name         string
+			start        uint64
+			startPending bool
+			landed       bool
+			open         bool
+			current      string
+		}{
+			{name: "with a saved start", start: 3, open: true, current: old},
+			{name: "before its start is saved", start: 1, startPending: true, current: old},
+			{name: "whose candidate landed", start: 3, landed: true, current: candidate},
+		} {
+			t.Run(name+" "+c.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx := context.Background()
+					h := newHarness()
+					held := []string{old}
+					if c.landed {
+						held = append(held, candidate)
 					}
-				}
-				h.store.put(key, Record{Key: key, Current: old, Start: c.start, Op: &Op{Kind: OpReplace, Old: old, Candidate: candidate, Owner: "p0", ReservedAt: time.Now(), StartPending: c.startPending}})
-				began := time.Now()
-				sel, err := h.names("p1").SelectStanding(ctx, key)
-				if err != nil || sel.Record.Current != c.current || sel.Info == nil || sel.Info.Name != c.current {
-					t.Fatalf("SelectStanding = %+v, %v; want %s with what the server says of it", sel, err, c.current)
-				}
-				if waited := time.Since(began); waited != 0 {
-					t.Fatalf("SelectStanding waited %s for a replace that it does not give up", waited)
-				}
-				record := h.store.record(t, key)
-				if open := record.Op != nil; open == c.landed || record.Start != c.start {
-					t.Fatalf("record %+v; want the replace open: %t, and the start %d", record, !c.landed, c.start)
-				}
+					for _, name := range held {
+						if _, err := h.server.create(key)(ctx, name, Start{Seq: 3}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					h.store.put(key, Record{Key: key, Current: old, Start: c.start, Op: &Op{Kind: OpReplace, Old: old, Candidate: candidate, Owner: "p0", ReservedAt: time.Now(), StartPending: c.startPending}})
+					began := time.Now()
+					info, err := call(ctx, h.names("p1"))
+					if err != nil || name == "Select" && (info == nil || info.Name != c.current) {
+						t.Fatalf("%s = %+v, %v; want %s with what the server says of it", name, info, err, c.current)
+					}
+					if waited := time.Since(began); waited != 0 {
+						t.Fatalf("%s waited %s for a replace that it does not give up", name, waited)
+					}
+					record := h.store.record(t, key)
+					if open := record.Op != nil; open != c.open || record.Start != c.start || record.Current != c.current {
+						t.Fatalf("record %+v; want %s current, the replace open: %t, and the start %d", record, c.current, c.open, c.start)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

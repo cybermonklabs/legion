@@ -46,7 +46,8 @@ revision:
   a delete that fails is the call's error and keeps the replace open.
   Otherwise its candidate, if the server holds it, is published (adopted).
   If not, once the operation is 2 s old (`Config.SettleAge`), the candidate is retired and a fresh one is created at the saved start.
-  A call that creates nothing (`Resolve`, `Select`, `Delete`, `Cleanup`) retires the candidate and closes the operation instead, but closes a convert's replace of the fixed name only once that name is gone:
+  A call that creates nothing (`Resolve`, `Select`, `Cleanup`) leaves a replace with a saved start open and answers the current that it was to replace: that consumer can have passed mail of a topic that it lacked, and only the replace holds the start before that mail.
+  `Delete` retires the candidate and closes the operation instead, and so does each of these calls for a create, a replace with no saved start and a convert's replace of the fixed name, but it closes that last one only once that name is gone:
   with a saved start it deletes the fixed name first, a failed delete being the call's error with the replace kept open;
   with no saved start it leaves the replace open for a call that creates.
 

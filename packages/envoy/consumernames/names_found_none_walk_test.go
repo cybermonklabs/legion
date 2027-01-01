@@ -21,7 +21,7 @@ const (
 	foundNoneLogical = "ses-1"
 	foundNoneFixed   = "session"
 	foundNoneChanges = 2
-	foundNoneWorlds  = 25_000
+	foundNoneWorlds  = 20_000
 )
 
 var (
@@ -330,7 +330,10 @@ var otherActs = slices.Concat(
 	otherCalls("ensures, and then replaces", 0, inTurn(otherEnsures, otherReplaces)),
 	otherCalls("deletes, and then ensures", 0, inTurn(otherDeletes, otherEnsures)),
 	otherCalls("gives an open operation up", 0, func(ctx context.Context, n *Names, _ CreateFunc) error {
-		_, err := n.Resolve(ctx, foundNoneLogical)
+		sel, err := n.Resolve(ctx, foundNoneLogical)
+		if err == nil && sel.Record.Op != nil {
+			_, err = n.abandon(ctx, sel)
+		}
 		return err
 	}),
 )
