@@ -84,11 +84,12 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	if len(departures) == 0 {
 		return true, nil
 	}
-	gone := make(map[int]bool, len(members))
-	for _, left := range withLayersAbove(l.s, departures, run) {
-		if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
-			return false, err
-		}
+	departures = withLayersAbove(l.s, departures, run)
+	if err := l.store.RecordLandingDeparture(ctx, departures...); err != nil {
+		return false, err
+	}
+	gone := make(map[int]bool, len(departures))
+	for _, left := range departures {
 		gone[left.Number] = true
 	}
 	reason := "the staging run did not prove " + strings.Join(failures, ", ")

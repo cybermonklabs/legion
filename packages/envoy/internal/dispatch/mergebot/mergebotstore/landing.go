@@ -546,22 +546,33 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
 }
 
-func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
-	_, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
-		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-		on conflict do nothing`, stagingLeftRow(left.Repo, left.Staging, left)...)
-	return err
+// RecordLandingDeparture records each departure from the landing of a staging that has not ended,
+// in one transaction: a member and the stack layers above it leave together or not at all.
+func (s *Store) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		for _, left := range lefts {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
+				select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+				on conflict do nothing`, stagingLeftRow(left.Repo, left.Staging, left)...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // landingDeparted holds where member m of staging s left its landing alone, at the head that s
-// holds, while the landing goes on: the merge bot's proof of the issue checks before the first
-// merge recorded the member's departure, and the others merge from the same staging commit with no
-// new test. A landing that failed counts each of its members again.
-const landingDeparted = `s.landing_failure='' and exists (select 1 from merge_bot_staging_left d
-	where (d.repo,d.staging,d.number)=(s.repo,s.id,(m->>'number')::integer) and d.head=m->>'head')`
+// holds: the merge bot's proof of the issue checks before the first merge recorded the member's
+// own failure, or the departure of a stack layer below it, and the others merge from the same
+// staging commit with no new test. No other write gives a landing those reasons: a member that
+// was not ready ends the landing (failFor), so it counts. A departure stands after the landing
+// fails, as the members that merged stand on main.
+const landingDeparted = `exists (select 1 from merge_bot_staging_left d
+	where (d.repo,d.staging,d.number)=(s.repo,s.id,(m->>'number')::integer) and d.head=m->>'head'
+		and d.reason in ('` + mergebot.LeftOwnFailure + `','` + mergebot.LeftLayerBelow + `'))`
 
 // anyLandingDeparted holds where a member left the landing of staging s (landingDeparted), so the
-// landed tree is the tested tree less that member's change.
+// landed tree may differ from the tested tree.
 const anyLandingDeparted = `exists (select 1 from jsonb_array_elements(s.members) m where ` + landingDeparted + `)`
 
 // allStagingMembersConfirmed holds where each member of staging s that did not leave its landing
@@ -575,7 +586,7 @@ const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and 
 	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed
 
 // LandingDepartures answers, by number, the head of each member of staging that left its landing
-// alone while the landing goes on (landingDeparted). A landing that failed answers none.
+// alone (landingDeparted).
 func (s *Store) LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error) {
 	rows, err := s.pool.Query(ctx, `select (m->>'number')::integer, m->>'head' from merge_bot_stagings s
 		cross join lateral jsonb_array_elements(s.members) m

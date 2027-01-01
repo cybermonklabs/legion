@@ -1340,8 +1340,8 @@ func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
 }
 
 // finish ends the landing after its last merge, at mainAt on branch. Main then holds the tested
-// tree, or, where members left the landing alone (departed), the tested tree less their changes,
-// which no group tested: the full run on main tests it (spec d-main-moves).
+// tree. Where members left the landing alone (departed), main may hold another tree, which no group
+// tested: the full run on main tests it (spec d-main-moves).
 func (l *landing) finish(ctx context.Context, mainAt, branch string, departed bool) error {
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
 	if err != nil {
@@ -1360,7 +1360,7 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string, departed bo
 	switch {
 	case commit.Tree == l.s.Tree:
 	case departed:
-		l.b.log().Info("dispatch: merge bot: main holds the tested tree less the members that left the landing alone",
+		l.b.log().Info("dispatch: merge bot: main holds a tree other than the tested tree; members left the landing alone",
 			"repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "tree", commit.Tree, "tested_tree", l.s.Tree)
 	default:
 		reason := fmt.Sprintf("the merged commit's tree is %s, not the tested tree %s", commit.Tree, l.s.Tree)
@@ -1423,7 +1423,12 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 			attempted[layer.Number] = true
 		}
 	}
-	for _, m := range l.s.Members {
+	// A member that left the landing alone got no success, and its departure comment tells why.
+	members, err := l.landingMembers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
 		if attempted[m.Number] {
 			continue
 		}
@@ -1470,6 +1475,10 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		commits, reason, err := readChain(ctx, l.reads, l.s.Repo, mainAt, layers)
 		if err != nil || reason != "" || !departed && commits[len(commits)-1].Tree != l.s.Tree {
 			return false, err
+		}
+		if tree := commits[len(commits)-1].Tree; tree != l.s.Tree {
+			l.b.log().Info("dispatch: merge bot: main holds a tree other than the tested tree; members left the landing alone",
+				"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "tree", tree, "tested_tree", l.s.Tree)
 		}
 		reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, action.requiresDirectTrailers(merges))
 		if err != nil {

@@ -41,9 +41,9 @@ func (s failingThen) FailLanding(ctx context.Context, repo string, staging uuid.
 	return s.landingStore.FailLanding(ctx, repo, staging, reason)
 }
 
-func (s failingThen) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
+func (s failingThen) RecordLandingDeparture(ctx context.Context, left ...mergebot.StagingLeft) error {
 	s.then()
-	return s.landingStore.RecordLandingDeparture(ctx, left)
+	return s.landingStore.RecordLandingDeparture(ctx, left...)
 }
 
 type planningThen struct {
