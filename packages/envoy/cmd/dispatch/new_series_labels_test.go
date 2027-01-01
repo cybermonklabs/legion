@@ -68,8 +68,8 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 }
 
 var schemaSeries = map[string]bool{
-	"envoy_dispatch_db_table_bytes": true,
-	"envoy_dispatch_db_index_bytes": true,
+	store.DBTableBytesMetric: true,
+	store.DBIndexBytesMetric: true,
 }
 
 func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bool {
