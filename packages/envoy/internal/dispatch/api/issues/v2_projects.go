@@ -179,14 +179,35 @@ func (s *Server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id st
 }
 
 func (s *Server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
+	id := r.PathValue("id")
+	if !s.requirePriorityV2(w, r, id) {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
-	s.deletePriorityAs(w, r, actor)
+	tx, err := s.Begin(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
+		s.RefusePriorityWrite(w, r, id, err)
+		return
+	}
+	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(r.Context(), event)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {

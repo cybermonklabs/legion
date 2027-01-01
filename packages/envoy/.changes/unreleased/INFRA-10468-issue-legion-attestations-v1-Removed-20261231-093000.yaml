@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves three routes of `/api/v1`. Each answers `410 API_V1_ENDED`. Use `/api/v2`:
+  - `GET /api/v1/issues/{key}/legion`: the `legion` member of `GET /api/v2/issues/{key}?include=legion`, which has the same body. An unknown issue is `404 ISSUE_NOT_FOUND`.
+  - `GET /api/v1/issues/{key}/attestations`: `GET /api/v2/issues/{key}/attestations`, which answers as before.
+  - `POST /api/v1/priorities`: `POST /api/v2/priorities`. A body key that the route does not declare is refused.
+time: 2026-12-31T09:30:00Z
+custom:
+  Issue: INFRA-10468

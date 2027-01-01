@@ -96,7 +96,6 @@ const BOTH_API_TEXT_FIELDS = [
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
   ["POST", "/me/agent-tokens", ["name"]],
   ["POST", "/me/push-subscriptions", ["device_label"]],
-  ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
 ] as const;
@@ -132,6 +131,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     ["attester_block_id", "task_block_id"],
   ],
   ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
+  ["POST", "/api/v2/priorities", "none", ["description", "title"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],

@@ -224,7 +224,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		return document, path, body, first
 	}
 
-	bothVersions, v1Only := []string{"v1", "v2"}, []string{"v1"}
+	bothVersions, v2Only := []string{"v1", "v2"}, []string{"v2"}
 	for _, row := range []struct {
 		name, key string
 		status    int

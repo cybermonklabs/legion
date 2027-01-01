@@ -64,8 +64,7 @@ func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) (
 		t.Fatal(err)
 	}
 	for what, body := range map[string][]byte{
-		"the v1 Legion part": get("/api/v1/issues/" + issue + "/legion"), "the v2 Legion part": parts.Legion,
-		"the live Legion part": world.live(t, login, legionIssueSubscription(issue)),
+		"the Legion part": parts.Legion, "the live Legion part": world.live(t, login, legionIssueSubscription(issue)),
 	} {
 		part := apitest.DecodeLegionIssue(t, body)
 		if part.State == nil || part.Read == nil {

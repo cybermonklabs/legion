@@ -23,7 +23,7 @@ func (s *Server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[issueRoleHoldersInput](r)
-	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape)
+	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, foldedRoleHolderShape)
 }
 
 func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {

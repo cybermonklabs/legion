@@ -23,7 +23,7 @@ func TestReferencedByPagesAndCountLeaveOutALensAndAConstraintTheirAuthorReserved
 	t.Parallel()
 	handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
-	under := "/api/v1/issues/" + strings.TrimPrefix(reference, "dispatch://")
+	issue := strings.TrimPrefix(reference, "dispatch://")
 
 	type standing struct{ row, visibility string }
 	var standings []standing
@@ -37,7 +37,7 @@ func TestReferencedByPagesAndCountLeaveOutALensAndAConstraintTheirAuthorReserved
 			kind, route string
 			body        map[string]any
 		}{{graphstore.KindLens, "/lenses", lens}, {graphstore.KindConstraint, "/constraints", constraint}} {
-			target := under + write.route
+			target := apitest.NodeRoutes{Version: "v1"}.Under(issue, write.route)
 			what := "POST " + target + ", alice's " + visibility + " " + write.kind + " of the issue"
 			response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost, target, write.body, "alice"), http.StatusCreated)
 			written := apitest.DecodeBody[struct {

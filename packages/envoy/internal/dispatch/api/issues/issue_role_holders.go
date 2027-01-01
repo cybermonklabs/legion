@@ -95,8 +95,8 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 
 const maxRoleHolderSessionBytes = 256
 
-func v1RoleHoldersAnswer(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, _ []legionkit.IssueRoleHolderSetRecord) issueRoleHolders {
-	return issueRoleHolders{Issue: issue, Holders: storedV1, Revision: revision}
+func foldedRoleHoldersAnswer(issue string, revision int64, folded []model.IssueRoleHolderRecord, _ []legionkit.IssueRoleHolderSetRecord) issueRoleHolders {
+	return issueRoleHolders{Issue: issue, Holders: folded, Revision: revision}
 }
 
 func sessionRoleHoldersAnswer(issue string, _ int64, _ []model.IssueRoleHolderRecord, storedSession []legionkit.IssueRoleHolderSetRecord) legionkit.IssueRoleHolderSet {
@@ -105,10 +105,10 @@ func sessionRoleHoldersAnswer(issue string, _ int64, _ []model.IssueRoleHolderRe
 
 type roleHolderShape[A any] struct {
 	oneSessionPerRole bool
-	answer            func(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, storedSession []legionkit.IssueRoleHolderSetRecord) A
+	answer            func(issue string, revision int64, folded []model.IssueRoleHolderRecord, storedSession []legionkit.IssueRoleHolderSetRecord) A
 }
 
-var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: true, answer: v1RoleHoldersAnswer}
+var foldedRoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: true, answer: foldedRoleHoldersAnswer}
 
 var sessionRoleHolderShape = roleHolderShape[legionkit.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
 
@@ -271,14 +271,14 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	previous := foldRoleHolders(before.Holders)
-	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
-	foldRoles := make([]string, len(storedV1))
-	foldSessions := make([]string, len(storedV1))
-	foldAts := make([]time.Time, len(storedV1))
-	for index, record := range storedV1 {
+	storedSession, folded := roleHoldersToStore(entries, before.Holders, now)
+	foldRoles := make([]string, len(folded))
+	foldSessions := make([]string, len(folded))
+	foldAts := make([]time.Time, len(folded))
+	for index, record := range folded {
 		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
 	}
-	foldChanged := !sameRoleHolders(previous, storedV1)
+	foldChanged := !sameRoleHolders(previous, folded)
 
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (
@@ -327,7 +327,7 @@ func putIssueRoleHoldersFrom[A any](
 		revision++
 		event, err := s.AppendEvent(r.Context(), tx, model.IssueRoleHoldersChanged.New(
 			core.IssueOwner(issue).Event(writer.Actor), writer.Actor,
-			model.IssueRoleHoldersChangedEventPayload{Key: issue, Holders: storedV1, PreviousHolders: previous},
+			model.IssueRoleHoldersChangedEventPayload{Key: issue, Holders: folded, PreviousHolders: previous},
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -340,7 +340,7 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	s.Publish(r.Context(), changed...)
-	core.WriteJSON(w, http.StatusOK, shape.answer(issue, revision, storedV1, storedSession))
+	core.WriteJSON(w, http.StatusOK, shape.answer(issue, revision, folded, storedSession))
 }
 
 func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []legionkit.IssueRoleHolderSetRecord, now time.Time) ([]legionkit.IssueRoleHolderSetRecord, []model.IssueRoleHolderRecord) {

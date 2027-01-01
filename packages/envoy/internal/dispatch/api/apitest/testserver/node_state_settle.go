@@ -67,7 +67,7 @@ func (r SettleRig) Agent(t *testing.T, session, person, token string) apitest.Se
 
 func (r SettleRig) Posted(t *testing.T, name, path string, as apitest.Sender, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	response := as(http.MethodPost, "/api/v1/issues/"+r.Issue.Key+path, body)
+	response := as(http.MethodPost, apitest.NodeRoutes{Version: "v1"}.Under(r.Issue.Key, path), body)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("%s: status=%d body=%s", name, response.Code, response.Body.String())
 	}

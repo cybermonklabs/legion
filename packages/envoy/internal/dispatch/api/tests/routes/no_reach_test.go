@@ -158,7 +158,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 				t.Errorf("%s answers %d, want 200, an attestation of the issue it names: %s",
 					route.Method+" "+target, response.Code, apitest.FirstLine(response.Body.String()))
 			}
-			if after := apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", owned.issue)); after != owned.attestations {
+			if after := apitest.AsJSON(t, apitest.ListedAttestations(t, handler, owned.issue)); after != owned.attestations {
 				t.Errorf("%s changed %s's attestations:\nbefore %s\nafter  %s", route.Method+" "+target, owned.issue, owned.attestations, after)
 			}
 			continue
@@ -415,10 +415,10 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, "acme/widgets/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
 	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
-	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", issue.Key))
+	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, issue.Key))
 	reasoned := func(path string, body map[string]any) lensOrConstraint {
 		t.Helper()
-		written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, "alice")
+		written := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.NodeRoutes{Version: "v1"}.Under(issue.Key, path), body, "alice")
 		if written.Code != http.StatusCreated {
 			t.Fatalf("seed %s: status=%d body=%s", path, written.Code, written.Body.String())
 		}
