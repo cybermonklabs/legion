@@ -221,7 +221,7 @@ func TestATableRowInsertIsChargedItsRowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "A10", nil, nil)
+	anchor, err := FindQuote(doc, "A10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

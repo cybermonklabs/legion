@@ -2,7 +2,7 @@ import { type ReactNode, useState } from "react";
 
 import type { Project } from "../api/types";
 import { dangerText } from "../theme/shell-classes";
-import { listFieldLabel, listFieldText, listFieldTrigger } from "./list-field-look";
+import { listFieldLabel } from "./list-field-look";
 import { MultiSelect } from "./MultiSelect";
 
 const LOADING = "Loading projects…";
@@ -50,8 +50,7 @@ export function ProjectSelect({
         optionLabel={(key) => labels.get(key)}
         options={projects.map((candidate) => candidate.key)}
         searchLabel="Search projects"
-        triggerClassName={listFieldTrigger}
-        triggerTextClassName={listFieldText}
+        triggerSizing="fill"
         value={value === "" ? undefined : value}
       >
         {value !== "" ? undefined : loading ? LOADING : "Choose a project"}
