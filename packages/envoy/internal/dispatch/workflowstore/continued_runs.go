@@ -11,25 +11,28 @@ import (
 )
 
 // WithNativeEnds gives a step that no record of its own ends, and that runs on as a native attempt of
-// the same id since a continued import brought it, the end of that attempt, and answers the ids of
-// those steps. The daemon writes the end of such a run to the attempt alone. The step keeps its place
-// and its attempt number, and each fact that the attempt does not name.
+// the same id since a continued import brought it, the end of that attempt once it has one, and answers
+// the ids of the steps that such an attempt carries on. The daemon writes the end of such a run to the
+// attempt alone. The step keeps its place and its attempt number, and each fact that the attempt does
+// not name.
 func WithNativeEnds(steps []StepRead, native []model.StepRecord) ([]StepRead, map[string]bool) {
-	ends := make(map[string]model.StepRecord, len(native))
+	attempts := make(map[string]model.StepRecord, len(native))
 	for _, run := range native {
-		if run.EndedAt != nil || run.Result != "" {
-			ends[run.ID] = run
-		}
+		attempts[run.ID] = run
 	}
-	joined, taken := slices.Clone(steps), map[string]bool{}
+	joined, carried := slices.Clone(steps), map[string]bool{}
 	for index := range joined {
 		step := &joined[index]
-		if end, held := ends[step.ID]; held && !step.ended() {
-			step.endAs(end)
-			taken[step.ID] = true
+		run, held := attempts[step.ID]
+		if !held || step.ended() {
+			continue
+		}
+		carried[step.ID] = true
+		if run.EndedAt != nil || run.Result != "" {
+			step.endAs(run)
 		}
 	}
-	return joined, taken
+	return joined, carried
 }
 
 func (step StepRead) ended() bool { return step.EndedAt != nil || step.Result != "" }

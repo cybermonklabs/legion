@@ -62,10 +62,10 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 			unreported := attempt.Report == nil
 			if run.OfItsStep = unreported && facts.continued[attempt.ID]; run.OfItsStep {
 				if _, later := facts.undatedReports[attempt.ID]; later {
-					run.EndedAt, run.Result = nil, ""
+					run.Result = ""
 				}
 				run.StepRecord = model.StepRecord{ID: run.ID, EndedAt: run.EndedAt, Result: run.Result}
-				run.Undated = nativeRunUnknowns{result: run.Result != ""}.members()
+				run.Undated = nativeRunUnknowns{latestLaunch: len(attempt.Launches) > 1, result: run.Result != ""}.members()
 				runs = append(runs, run)
 				continue
 			}

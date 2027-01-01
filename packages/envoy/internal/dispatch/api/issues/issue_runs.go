@@ -176,7 +176,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	for index, attestation := range attestations {
 		read.Attestations[index] = shownAttestation(ctx, attestation)
 	}
-	steps, ended := workflowstore.WithNativeEnds(steps, nativeRecordsOf(native))
+	steps, carried := workflowstore.WithNativeEnds(steps, nativeRecordsOf(native))
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
 		if task.Planned != nil {
@@ -185,7 +185,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	}
 	undated := map[string][]string{}
 	for _, run := range native {
-		if ended[run.ID] {
+		if carried[run.ID] {
 			undated[run.ID] = run.Undated
 		}
 	}

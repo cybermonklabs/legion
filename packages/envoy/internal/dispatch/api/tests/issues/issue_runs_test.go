@@ -346,6 +346,17 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		}, first.Token, "stopped"},
 		{"a second launch without a session", func() { bind("2", secondBinding, testserver.TourCaller{}) }, first.Token, "stopped"},
 		{"a second launch with its session", func() { bind("2", secondBinding, second) }, second.Token, ""},
+		{"a late report of the first launch", func() {
+			late := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the run late", rig.Submit(t, work, firstBinding, first,
+				report.Facts{Summary: "Late", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK))
+			if late.Status != "historical" {
+				t.Fatalf("the late report is %q, want historical", late.Status)
+			}
+		}, second.Token, ""},
+		{"a report of the second launch", func() {
+			apitest.WantStatus(t, "report the run", rig.Serve(rig.ReportRequest(t, work, second, report.Submission{Launch: 2, BindingID: secondBinding,
+				Facts: report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"}}, uuid.NewString())), http.StatusOK)
+		}, second.Token, "passed"},
 	} {
 		stage.act()
 		run := runOf(stage.name, work)
@@ -565,6 +576,41 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	requireRunsOfThen(t, []any{letGo, then[1]}, runs(rig.Issue.Key, cutNow()), map[string][]string{run: {"result"}, again: {"result"}})
 }
 
+func endFirstLaunchNow(t *testing.T, rig testserver.TaskWorkflowRig, continued testserver.TaskContinuation) {
+	t.Helper()
+	at := apitest.DatabaseClock(t, rig.Database)
+	apitest.WantStatus(t, "end the launch", rig.Call(t, http.MethodPut, "/runs/"+continued.Attempt["id"].(string)+"/launches/1/execution", rig.Daemon,
+		report.LaunchExecution{TeamRun: continued.Attempt["team_run"].(string), EndedAt: &at,
+			BindingID: continued.Attempt["launches"].([]map[string]any)[0]["binding_id"].(string)}), http.StatusOK)
+}
+
+func TestARunThatAContinuedImportBroughtNamesWhatItsLaterLaunchHidesAtAPastTime(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
+	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterWithEmptyPlan)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
+		continued.Import, continued.Plan, 1)
+	run, held := continued.Attempt["id"].(string), runs(rig.Issue.Key, "")
+	endFirstLaunchNow(t, rig, continued)
+	apitest.WantStatus(t, "retire the launch 1", rig.Call(t, http.MethodDelete, "/runs/"+run+"/launches/1", rig.Daemon, nil), http.StatusOK)
+	stopped, between := runs(rig.Issue.Key, "")[0].(map[string]any), cutNow()
+	if stopped["ended_at"] == nil || stopped["result"] != "stopped" {
+		t.Fatalf("between its two launches the run has the end %v and the result %q, want an end and stopped", stopped["ended_at"], stopped["result"])
+	}
+	before := maps.Clone(held[0].(map[string]any))
+	before["ended_at"] = stopped["ended_at"]
+	requireRunsOfThen(t, []any{before}, runs(rig.Issue.Key, between), map[string][]string{run: {"result"}})
+
+	next := rig.Worker(t, "issue-runs-next-worker")
+	apitest.WantStatus(t, "bind the launch 2", rig.Call(t, http.MethodPut, "/runs/"+run+"/launches/2"+apitest.DurableReportBind, rig.Daemon, map[string]any{
+		"team_run": continued.Attempt["team_run"], "session": next.Token, "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, run)}), http.StatusOK)
+	requireRunsOfThen(t, held, runs(rig.Issue.Key, between), map[string][]string{run: {"ended_at", "model", "result"}})
+	if now := runs(rig.Issue.Key, "")[0].(map[string]any); now["ended_at"] != nil || now["result"] != "" {
+		t.Errorf("with its second launch the run has the end %v and the result %q, want neither", now["ended_at"], now["result"])
+	}
+}
+
 func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 	t.Parallel()
 	type answer = map[string]any
@@ -620,6 +666,10 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 		}
 	}
 	then, unreported := runs(rig.Issue.Key, ""), cutNow()
+	endFirstLaunchNow(t, rig, continued)
+	ended := maps.Clone(then[0].(answer))
+	ended["ended_at"] = reads["the runs"]()["ended_at"]
+	between := cutNow()
 	failTheCheckAt(t, rig, apitest.SettlementRepo, apitest.TaskWorkflowHead)
 	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the continued run", rig.Submit(t, id, launch["binding_id"].(string), worker,
 		report.Facts{Summary: "Tested to the end", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: `{"tested":"HEAD"}`}), http.StatusOK))
@@ -637,6 +687,10 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 		}
 	}
 	requireRunsOfThen(t, then, runs(rig.Issue.Key, unreported), nil)
+	if ended["ended_at"] == nil {
+		t.Errorf("the continued run has no end after its launch ended")
+	}
+	requireRunsOfThen(t, []any{ended}, runs(rig.Issue.Key, between), nil)
 	now, undated := runs(rig.Issue.Key, ""), map[string][]string{}
 	for _, run := range now {
 		undated[run.(answer)["id"].(string)] = []string{"result"}
@@ -683,6 +737,7 @@ func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {
 		map[string]any{"team_run": teams[1], "session": next.Token, "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, relaunched)}), http.StatusOK)
 	then, cut := runs(rig.Issue.Key, ""), cutNow()
 	letGoOf(t, rig, "dropped", teams[1], dropped)
+	rig.Take(t, "dropped", teams[1])
 	requireRunsOfThen(t, then, runs(rig.Issue.Key, cut), map[string][]string{
 		dropped:    {"result"},
 		reported:   {"result"},
