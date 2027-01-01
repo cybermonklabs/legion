@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const retainedTasksColumnsVersion = 20261231160308
+const retainedTasksColumnsVersion = 20270101030742
 
 func TestTheRetainedTasksViewReadsEveryColumnOfPlanTasks(t *testing.T) {
 	t.Parallel()
