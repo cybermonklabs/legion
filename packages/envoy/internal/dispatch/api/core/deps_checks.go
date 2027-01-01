@@ -29,6 +29,15 @@ type ChecksDeps struct {
 	// POST /api/v2/projects/{key}/test-reports holds a report's token to. A repository that they do
 	// not name sends no report.
 	RepositorySettings reposettings.Settings
+	// ForwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS. On, the merge bot gate
+	// counts no pass at an earlier head of a before_merge check that CI does not prove after a merge
+	// of the base into the pull request: the check needs a new result or a recorded carry at the
+	// merge commit, and the gate records the carry of the producer's receipt while it waits, so the
+	// merger can launch and record that decision (R41). On also ends the merge bot's interim waiver
+	// (NoBranchNoResult) for a check that CI does not run, so such a check with no result keeps the
+	// pull request out. Off, the gate counts such a check's pass at the head the producer reported
+	// for the merge commit (carryManualChecks).
+	ForwardMergeManualResults bool
 }
 
 // ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the

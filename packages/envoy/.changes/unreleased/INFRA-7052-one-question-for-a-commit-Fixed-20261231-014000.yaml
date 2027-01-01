@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Many CI webhooks of one commit that arrive just after the listener renewed its NATS login no longer get
+  HTTP 503 because they waited for each other. Until the listener's copy of the CI records follows the store
+  again, a webhook that names no pull request asks the store which records its commit has, and at most four
+  such questions run at one time. Each webhook sent a question of its own, so in a burst the last ones had no
+  turn within the four seconds that each may wait. One question now answers every webhook of the same commit
+  that was waiting when the question was sent. A webhook that comes later is answered by a later question.
+  A webhook that waits for its turn is also answered from the listener's copy as soon as that follows again.
+  Before, it went on waiting for its turn.
+  The log line `ci store asked in place of a copy that did not follow it` has two new numbers: `questions`,
+  the questions sent to the store, and `from_copy`, the webhooks that waited and that the copy answered.
+  Its `reads`, `found` and `failed` count webhooks as before.
+time: 2026-12-31T01:40:00Z
+custom:
+  Issue: INFRA-7052

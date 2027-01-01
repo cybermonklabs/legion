@@ -132,11 +132,13 @@ func natsArgs() *envoyaws.NatsServiceArgs {
 		ServerArgs:    []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"},
 		ConfigPath:    pulumi.StringRef("/tmp/nats-server.conf"),
 
-		NatsImage:              "example.registry/nats:placeholder",
+		NatsImage:              "example.registry/nats@sha256:" + strings.Repeat("0", 64),
 		TailscaleImage:         "example.registry/tailscale@sha256:" + strings.Repeat("0", 64),
 		TailnetHostname:        "example-bus",
 		TailnetTags:            []string{"tag:example-a"},
 		TailnetClientSecretArn: pulumi.String(placeholderArn + "tailnet-oauth"),
+
+		NatsReplicas: pulumi.IntRef(1),
 
 		Region:           "example-region-1",
 		VpcId:            pulumi.String("example-vpc"),
@@ -226,6 +228,8 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 		header        []string
 		serverArgs    []string
 		configPath    string
+		memberConfig  string
+		maxFileStore  *int
 	}{
 		{
 			name:          "header lines, server arguments and a fallback user",
@@ -234,32 +238,37 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 			header:        []string{"Rendered by envoy-infra from placeholder inputs.", "Public keys only."},
 			serverArgs:    []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"},
 			configPath:    "/tmp/nats-server.conf",
+			memberConfig:  `{"name":"example-bus","primary":true,"maxFileStoreGb":9}`,
+			maxFileStore:  pulumi.IntRef(9),
 		},
 		{
 			name:   "no header line, one server argument, no fallback user",
 			header: []string{},
 			file: `{"users": [{"name": "example-host-a", "nkey": "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", ` +
-				`"publish": {"allow": [">"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}]}`,
+				`"publish": {"allow": ["envoy.host-a.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}]}`,
 			authorization: &envoyaws.AuthorizationArgs{Users: []envoyaws.UserArgs{{
 				Name:      "example-host-a",
 				NKey:      "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO",
-				Publish:   &envoynats.RulesArgs{Allow: []string{">"}},
+				Publish:   &envoynats.RulesArgs{Allow: []string{"envoy.host-a.>"}},
 				Subscribe: &envoynats.RulesArgs{Allow: []string{">"}},
 				HasSeed:   true,
 			}}},
-			serverArgs: []string{"--jetstream"},
-			configPath: "/etc/nats/example server.conf",
+			serverArgs:   []string{"--jetstream"},
+			configPath:   "/etc/nats/example server.conf",
+			memberConfig: `{"name":"example-bus","primary":true}`,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			args := append([]string{"nats-start-script", "--authorization-file", writeFile(t, c.file)}, flags("config-header", c.header...)...)
-			args = append(append(args, flags("server-arg", c.serverArgs...)...), "--config-path", c.configPath)
+			member := writeFile(t, c.memberConfig)
+			args = append(append(args, flags("server-arg", c.serverArgs...)...), "--config-path", c.configPath, "--member-config", member)
 			stdout, stderr, code := run(args...)
 			require.Equal(t, 0, code, stderr)
 			require.Empty(t, stderr)
 
 			in := natsArgs()
 			in.Authorization, in.ConfigHeader, in.ServerArgs, in.ConfigPath = c.authorization, c.header, c.serverArgs, pulumi.StringRef(c.configPath)
+			in.MaxFileStoreGb = c.maxFileStore
 			m := registered(t, func(ctx *pulumi.Context, opts pulumi.ResourceOption) error {
 				_, err := envoyaws.NewNatsService(ctx, "example-nats", in, opts)
 				return err
@@ -408,13 +417,21 @@ func TestWebhookListenerEnvSenderMessageFlags(t *testing.T) {
 			stdout, stderr, code := run(listenerFlags(nil, set...)...)
 			require.Equal(t, 0, code, stderr)
 			require.Empty(t, stderr)
-			var printed []string
-			for _, line := range strings.Split(stdout, "\n") {
-				if strings.HasPrefix(line, "ENVOY_SENDER_") {
-					printed = append(printed, line)
-				}
+			want := []string{
+				"PORT=9020",
+				"ENVOY_LISTEN_HOST=0.0.0.0",
+				"ENVOY_MACHINE_ID=example-machine",
+				"NATS_URLS=nats://example-bus.example-namespace.internal.example:4222",
+				"ENVOY_ALLOW_REMOTE_NATS=1",
 			}
-			require.Equal(t, c.want, printed)
+			want = append(want, c.want...)
+			want = append(want,
+				"ENVOY_NATS_REPLICAS=1",
+				"ENVOY_WEBHOOKS=github,slack",
+				"ENVOY_GITHUB_MENTION_TRIGGER=@legion",
+				"ENVOY_REVIEWER_APP_ID=1234567",
+			)
+			require.Equal(t, strings.Join(want, "\n")+"\n", stdout)
 
 			in := listenerArgs()
 			in.SenderMessagesPerMinute, in.SenderMessageBurst = c.rate, c.burst
@@ -587,6 +604,16 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 			want: `refused: --authorization-file: users[0]: key "NKey" is spelled "nkey" in the schema`,
 		},
 		{
+			name: "a case-folded alias overwrites an authorization object",
+			args: with(writeFile(t, strings.TrimSuffix(authorizationJSON, "}")+`,"protectedConsumers":{},"protectedconsumers":null}`)),
+			want: `refused: --authorization-file: key "protectedconsumers" is spelled "protectedConsumers" in the schema`,
+		},
+		{
+			name: "a case-folded alias replaces an authorization array",
+			args: with(writeFile(t, strings.TrimSuffix(authorizationJSON, "}")+`,"accountLayoutEdgeMachines":["example-a"],"accountlayoutedgemachines":[]}`)),
+			want: `refused: --authorization-file: key "accountlayoutedgemachines" is spelled "accountLayoutEdgeMachines" in the schema`,
+		},
+		{
 			name: "an --authorization-file with a rule's key in another case",
 			args: with(writeFile(t, strings.Replace(authorizationJSON, `"allow"`, `"Allow"`, 1))),
 			want: `refused: --authorization-file: users[0].publish: key "Allow" is spelled "allow" in the schema`,
@@ -604,7 +631,22 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 		{
 			name: "an authorization the component refuses",
 			args: with(writeFile(t, `{"users": []}`)),
-			want: "refused: --authorization-file: authorization: users: an authorization needs at least one user",
+			want: "refused: --authorization-file: authorization: users: at least one user is required",
+		},
+		{
+			name: "a legacy startup file grants a protected subject",
+			args: with(writeFile(t, strings.Replace(authorizationJSON, `"envoy.example.>"`, `"notifications.>"`, 1))),
+			want: "its publish rules admit notifications.envoy.hold.barrier",
+		},
+		{
+			name: "a cluster member config with no file-store limit",
+			args: with(valid, "--member-config", writeFile(t, `{"name":"example-bus","primary":true,"cluster":"example-hub"}`)),
+			want: "refused: --member-config: maxFileStoreGb",
+		},
+		{
+			name: "a member config uses a format placeholder in the cluster name",
+			args: with(valid, "--member-config", writeFile(t, `{"name":"example-bus","primary":true,"maxFileStoreGb":9,"cluster":"example-%s"}`)),
+			want: "refused: --member-config: cluster must contain only letters, digits, hyphens and underscores",
 		},
 		{
 			name: "a null authorization",
@@ -631,21 +673,22 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 
 func TestNatsStartScriptChecksAnonymousSubjectScope(t *testing.T) {
 	t.Parallel()
+	const protectedDenies = `"deny":["notifications.envoy.hold.barrier","notifications.envoy.mailbox.hold.barrier","$JS.FC.KV_envoy_context_records.>","$JS.FC._.*.KV_envoy_context_records.>"]`
 	for _, row := range []struct {
 		name      string
 		publish   string
 		subscribe string
 		refuse    string
 	}{
-		{"unrestricted anonymous user", `{"allow":[">"]}`, `{"allow":["envoy.public.reply"]}`, "publish.allow[0]"},
-		{"wildcards covering all subject lengths", `{"allow":["*","*.>"]}`, `{"allow":["envoy.public.reply"]}`, "publish.allow[0]"},
+		{"unrestricted anonymous user", `{"allow":[">"],` + protectedDenies + `}`, `{"allow":["envoy.public.reply"]}`, "publish.allow[0]"},
+		{"wildcards covering all subject lengths", `{"allow":["*","*.>"],` + protectedDenies + `}`, `{"allow":["envoy.public.reply"]}`, "publish.allow[0]"},
 		{"unscoped queue subscription with a wildcard deny", `{"allow":["envoy.public.request"]}`, `{"allow":["*.> workers"],"deny":["private.>"]}`, "subscribe.allow[0]"},
 		{"scoped anonymous subjects with a wildcard deny", `{"allow":["public.>"],"deny":["*.private.>"]}`, `{"allow":["public.* workers"]}`, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			file := writeFile(t, fmt.Sprintf(`{
   "users": [
-    {"name":"example-authenticated","nkey":"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO","publish":{"allow":[">"]},"subscribe":{"allow":[">"]},"hasSeed":true},
+    {"name":"example-authenticated","nkey":"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO","publish":{"allow":["envoy.authenticated.>"]},"subscribe":{"allow":[">"]},"hasSeed":true},
     {"name":"example-fallback","nkey":"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD","publish":%s,"subscribe":%s}
   ],
   "noAuthUser":"example-fallback"
@@ -663,7 +706,7 @@ func TestNatsStartScriptChecksAnonymousSubjectScope(t *testing.T) {
 			require.Contains(t, stdout, `no_auth_user: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD"`)
 			require.Contains(t, stdout, `"publish": {"allow": ["public.>"], "deny": ["*.private.>"]}`)
 			require.Contains(t, stdout, `"subscribe": {"allow": ["public.* workers"]}`)
-			require.Contains(t, stdout, `"publish": {"allow": [">"]}, "subscribe": {"allow": [">"]}`)
+			require.Contains(t, stdout, `"publish": {"allow": ["envoy.authenticated.>"]}, "subscribe": {"allow": [">"]}`)
 		})
 	}
 }
@@ -687,22 +730,49 @@ func listenerFlags(drop []string, set ...string) []string {
 	return append(args, set...)
 }
 
+func TestWebhookListenerEnvRendersWebhookControls(t *testing.T) {
+	t.Parallel()
+	args := listenerFlags([]string{"webhook", "reviewer-app-id", "mention-trigger"},
+		"--webhook", "github",
+		"--verdict-app-id", "1234",
+		"--merge-window-app-id", "2345",
+		"--merge-bot-app-id", "3456",
+		"--webhook-body-budget", "8388608",
+		"--ci-lane", "--github-ci-copies", "--github-bodies", "--github-repository-cache",
+		"--github-merge-state-form", "--github-repository-renames", "owner/old=owner/new")
+	stdout, stderr, code := run(args...)
+	require.Zero(t, code, stderr)
+	require.Empty(t, stderr)
+	lines := strings.Split(stdout, "\n")
+	require.Contains(t, lines, "ENVOY_WEBHOOKS=github")
+	require.Contains(t, lines, "ENVOY_VERDICT_APP_ID=1234")
+	require.Contains(t, lines, "ENVOY_MERGE_WINDOW_APP_ID=2345")
+	require.Contains(t, lines, "ENVOY_MERGE_BOT_APP_ID=3456")
+	require.Contains(t, lines, "ENVOY_WEBHOOK_BODY_BUDGET=8388608")
+	require.Contains(t, lines, "ENVOY_CI_LANE=on")
+	require.Contains(t, lines, "ENVOY_GITHUB_CI_COPIES=on")
+	require.Contains(t, lines, "ENVOY_GITHUB_BODIES=on")
+	require.Contains(t, lines, "ENVOY_GITHUB_REPOSITORY_CACHE=on")
+	require.Contains(t, lines, "ENVOY_GITHUB_MERGE_STATE_FORM=on")
+	require.Contains(t, lines, "ENVOY_GITHUB_REPOSITORY_RENAMES=owner/old=owner/new")
+}
+
 func TestWebhookListenerEnvRefusals(t *testing.T) {
 	requireRefused(t, []refusal{
 		{
-			name: "--webhook github alone",
-			args: listenerFlags([]string{"webhook"}, "--webhook", "github"),
-			want: `refused: --webhook: webhooks ["github"] is not supported: this version takes [] or ["github" "slack"]`,
+			name: "duplicate --webhook github",
+			args: listenerFlags([]string{"webhook"}, "--webhook", "github", "--webhook", "github"),
+			want: `refused: --webhook: webhooks lists "github" more than once`,
 		},
 		{
-			name: "--webhook github without --reviewer-app-id",
+			name: "--webhook github without either App ID",
 			args: listenerFlags([]string{"reviewer-app-id"}),
-			want: `refused: --reviewer-app-id: reviewerAppId is required with webhook "github"`,
+			want: `refused: --verdict-app-id: verdictAppId or the legacy reviewerAppId is required with webhook "github"`,
 		},
 		{
-			name: "--webhook github without --mention-trigger",
-			args: listenerFlags([]string{"mention-trigger"}),
-			want: `refused: --mention-trigger: mentionTrigger is required with webhook "github"`,
+			name: "--webhook github with an invalid body budget",
+			args: listenerFlags(nil, "--webhook-body-budget", "-1"),
+			want: `refused: --webhook-body-budget: webhookBodyBudget must be a positive number of bytes`,
 		},
 		{
 			name: "a '%' in --machine-id",
@@ -737,12 +807,12 @@ func TestWebhookListenerEnvRefusals(t *testing.T) {
 		{
 			name: "a line break in --mention-trigger",
 			args: listenerFlags([]string{"mention-trigger"}, "--mention-trigger", "@leg\nion"),
-			want: "refused: --mention-trigger: holds a line break, which a KEY=value line cannot carry",
+			want: "refused: --mention-trigger: mentionTrigger contains a control character",
 		},
 		{
 			name: "a line break in --reviewer-app-id",
 			args: listenerFlags([]string{"reviewer-app-id"}, "--reviewer-app-id", "123\n4567"),
-			want: "refused: --reviewer-app-id: holds a line break, which a KEY=value line cannot carry",
+			want: "refused: --reviewer-app-id: reviewerAppId contains a control character",
 		},
 		{
 			name: "a --verdict-app-id that is not a GitHub App id",

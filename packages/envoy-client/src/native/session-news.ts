@@ -175,6 +175,9 @@ export function wordsAfter(
     : left;
 }
 
+export const isMarkedAfter = (stands: boolean, news: SessionNews): boolean =>
+  news.listWasAsked ?? (stands && !endsMark(news));
+
 export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
   const saved = news.list ?? before;
   const removed = removedBy(news);

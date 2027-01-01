@@ -83,7 +83,7 @@ func TestTheV2RoutesThatAdmitALimitedToken(t *testing.T) {
 
 func TestAV2GrantStandsWithoutTheV1RouteFiles(t *testing.T) {
 	t.Parallel()
-	hooks := slices.DeleteFunc(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()), func(declaration core.RouteDeclForTest) bool { return !declaration.TestHook })
+	hooks := slices.DeleteFunc(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()), func(declaration core.RouteDeclForTest) bool { return !declaration.TestHook.Marked() })
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	served.RouteRegistries = testserver.WithRouteRegistry(hooks)
 	holdLimitedTokenGrantsV2(t, api.ServerRoutesForTest(served))

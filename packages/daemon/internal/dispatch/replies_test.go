@@ -2,7 +2,7 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -12,91 +12,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-func strictBody(t *testing.T, r *http.Request, into any) {
-	t.Helper()
-	if r.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("Content-Type = %q, want application/json", r.Header.Get("Content-Type"))
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(into); err != nil {
-		t.Fatalf("%s %s body: %v", r.Method, r.URL.Path, err)
-	}
-}
-
 func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
+	const tester, architect = `{"kind":"session","id":"ses_tester"}`, `{"kind":"session","id":"ses_architect"}`
+	bodies := map[string]string{
+		"/api/v2/messages/m-1/replies":        `{"attempt":2,"body":"Plum.","actor":` + tester + `}`,
+		"/api/v2/comments/c-1/replies":        `{"target":"role:legion-legion-legion-9-tester","attempt":1,"body":"Pear.","actor":` + tester + `}`,
+		"/api/v2/issues/LEGION-9/comments":    `{"body":"Fig.","ask_id":"a-1","actor":` + architect + `}`,
+		"/api/v2/issues/LEGION-10/comments":   `{"body":"Kiwi.","reply_to":"c-6","actor":` + tester + `}`,
+		"/api/v2/comments/c-7/direct-replies": `{"actor":` + tester + `,"attempt":2,"target":"session:ses_tester","body":"Quince."}`,
+	}
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		switch r.URL.Path {
-		case "/api/v1/messages/m-1/reply":
-			var body struct {
-				Actor   actor   `json:"actor"`
-				Attempt int     `json:"attempt"`
-				Body    *string `json:"body"`
-				Error   *string `json:"error"`
-			}
-			strictBody(t, r, &body)
-			if body.Actor != (actor{"session", "ses_tester"}) || body.Attempt != 2 || body.Body == nil || *body.Body != "Plum." || body.Error != nil {
-				t.Fatalf("message reply = %+v", body)
-			}
-		case "/api/v1/comments/c-1/reply":
-			var body struct {
-				Actor   actor   `json:"actor"`
-				Target  *string `json:"target"`
-				Attempt int     `json:"attempt"`
-				Body    *string `json:"body"`
-				Error   *string `json:"error"`
-			}
-			strictBody(t, r, &body)
-			if body.Actor != (actor{"session", "ses_tester"}) || body.Target == nil || *body.Target != "role:legion-legion-legion-9-tester" ||
-				body.Attempt != 1 || body.Body == nil || *body.Body != "Pear." || body.Error != nil {
-				t.Fatalf("comment reply = %+v", body)
-			}
-		case "/api/v1/issues/LEGION-9/comments":
-			var body struct {
-				Body    string  `json:"body"`
-				ReplyTo *string `json:"reply_to"`
-				AskID   *string `json:"ask_id"`
-				Actor   *actor  `json:"actor"`
-			}
-			strictBody(t, r, &body)
-			if body.Actor == nil || *body.Actor != (actor{"session", "ses_architect"}) || body.AskID == nil || *body.AskID != "a-1" ||
-				body.ReplyTo != nil || body.Body != "Fig." {
-				t.Fatalf("ask comment = %+v", body)
-			}
-		case "/api/v1/issues/LEGION-10/comments":
-			var body struct {
-				Body    string  `json:"body"`
-				ReplyTo *string `json:"reply_to"`
-				AskID   *string `json:"ask_id"`
-				Actor   *actor  `json:"actor"`
-			}
-			strictBody(t, r, &body)
-			if body.Actor == nil || *body.Actor != (actor{"session", "ses_tester"}) || body.ReplyTo == nil || *body.ReplyTo != "c-6" ||
-				body.AskID != nil || body.Body != "Kiwi." {
-				t.Fatalf("thread comment = %+v", body)
-			}
-		case "/api/v2/comments/c-7/direct-replies":
-			var body struct {
-				Actor   actor   `json:"actor"`
-				Attempt int     `json:"attempt"`
-				Target  *string `json:"target"`
-				Body    *string `json:"body"`
-			}
-			strictBody(t, r, &body)
-			if body.Actor != (actor{"session", "ses_tester"}) || body.Attempt != 2 || body.Target == nil || *body.Target != "session:ses_tester" ||
-				body.Body == nil || *body.Body != "Quince." {
-				t.Fatalf("direct reply = %+v", body)
-			}
-		default:
-			t.Fatalf("request %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("%s %s with the content type %q, want POST and application/json", r.Method, r.URL.Path, r.Header.Get("Content-Type"))
 		}
-		if r.Method != http.MethodPost {
-			t.Fatalf("method = %s, want POST", r.Method)
+		if body, err := io.ReadAll(r.Body); err != nil || string(body) != bodies[r.URL.Path] {
+			t.Errorf("%s sent the body\n%s\nwant\n%s (%v)", r.URL.Path, body, bodies[r.URL.Path], err)
 		}
 		status := http.StatusCreated
-		if r.URL.Path == "/api/v2/comments/c-7/direct-replies" && slices.Contains(got, r.URL.Path) {
+		if slices.Contains(got, r.URL.Path) {
 			status = http.StatusOK
 		}
 		got = append(got, r.URL.Path)

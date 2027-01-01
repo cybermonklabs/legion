@@ -12,6 +12,7 @@ var (
 	defaultAssigneeRefusal  = apicode.Refusal{Condition: apicode.DefaultAssigneeNotOwner, Code: apicode.AssigneeNotAllowed}
 	accessListFullRefusal   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
 	privateSwitchRefusal    = apicode.Refusal{Condition: apicode.PrivateSwitchOff, Code: apicode.PrivateSwitchUnavailable}
+	privateListRefusal      = apicode.Refusal{Condition: apicode.PrivateListPending, Code: apicode.PrivateListBehind}
 	restrictedMemberRefusal = apicode.Refusal{Condition: apicode.RestrictedMemberOff, Code: apicode.RestrictedMemberUnavailable}
 	approvalInFlightRefusal = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
 	adminRequiredRefusal    = apicode.Refusal{Condition: apicode.AdminMissing, Code: apicode.AdminRequired}
@@ -27,3 +28,7 @@ var (
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal}, more...)
 }
+
+var (
+	AccessAccountRefusal = apicode.Refusal{Condition: apicode.AccessAccountMissing, Code: apicode.AccessAccountRequired}
+)

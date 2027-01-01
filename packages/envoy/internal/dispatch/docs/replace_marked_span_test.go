@@ -384,7 +384,7 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 				{Op: "replace", Find: test.find, With: test.with},
 			}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
 			var crossed *ErrFindCrossesSpan
-			if !errors.As(err, &crossed) || crossed.Kind() != test.kind || crossed.Span.Text != test.span || (test.markup != "" && spanMarkup(t, service, artifactID, crossed.Span) != test.markup) {
+			if !errors.As(err, &crossed) || spanKind(crossed.Span.Mark.Type) != test.kind || crossed.Span.Text != test.span || (test.markup != "" && spanMarkup(t, service, artifactID, crossed.Span) != test.markup) {
 				t.Fatalf("replace %q with %q in %q = %v, want it refused for crossing the %s %q", test.find, test.with, test.markdown, err, test.kind, test.span)
 			}
 			if message := err.Error(); (test.says != "" && !strings.Contains(message, test.says)) || (test.unsaid != "" && strings.Contains(message, test.unsaid)) {

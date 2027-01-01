@@ -1635,7 +1635,9 @@ func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables i
 // when it already is, so the owed arm takes it oldest first as it takes every other.
 func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) error {
 	if _, err := tx.Exec(ctx, `
-		update `+tables.state+` set owed_at = coalesce(owed_at, now()) where `+tables.item+` = $1::uuid
+		insert into `+tables.state+` (`+tables.item+`, owed_at)
+		select id, now() from `+tables.items+` where id = $1::uuid
+		on conflict (`+tables.item+`) do update set owed_at = coalesce(`+tables.state+`.owed_at, excluded.owed_at)
 	`, itemID); err != nil {
 		return fmt.Errorf("mark %s %s owed a block index: %w", kind, itemID, err)
 	}

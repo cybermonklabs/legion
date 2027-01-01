@@ -27,8 +27,6 @@ import {
   dashboardOrigin,
   e2eAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
-  publishAgentStreamImagePiece,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
@@ -58,6 +56,8 @@ import { commentField, refPicker } from "./ref-picker";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
+import { recordTabReloads, tabReloads } from "./shell";
+import { answerAgentStream } from "./stack-bus";
 import {
   type Browser,
   type BrowserContext,
@@ -115,6 +115,13 @@ test.beforeAll(() => {
 
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
+});
+
+let stopAgentStream: (() => Promise<void>) | undefined;
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 const machine = "two-builds-host";
@@ -287,7 +294,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     name: "rollout.wav",
   });
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n`,
+    content: `# Handbook\n\n${shown.document}\n\ndispatch://issues?project=CORE\n`,
     name: "handbook.md",
   });
   const priority = await createPriority({
@@ -302,10 +309,17 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
-  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
-  await publishAgentStreamFrame(
-    session.session_id,
-    {
+  stopAgentStream = await answerAgentStream(session.session_id, {
+    history: {
+      "picture-1": {
+        frames: [],
+        image: { data: PNG_RED },
+        kind: "history",
+        session_id: session.session_id,
+        v: 1,
+      },
+    },
+    replay: {
       frames: [
         {
           kind: "message",
@@ -357,8 +371,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
       session_id: session.session_id,
       v: 1,
     },
-    "replay"
-  );
+  });
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
   if (hasChunk(dist, "DeliveryPage")) {
@@ -445,6 +458,8 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
+const accountActionsChunk = /^\/assets\/AccountActions-[A-Za-z0-9_-]+\.js$/;
+
 function hasChunk(dist: Dist, name: string): boolean {
   return [...dist.files.keys()].some(
     (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
@@ -462,6 +477,7 @@ const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js
 const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
 
 const datePickerChunk = /^\/assets\/DateMentionPicker-[A-Za-z0-9_-]+\.js$/;
+const issueQueryTableChunk = /^\/assets\/IssueQueryTable-[A-Za-z0-9_-]+\.js$/;
 
 function treeRow(page: Page, row: string): Locator {
   return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
@@ -505,6 +521,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
+  const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
@@ -512,9 +529,20 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
+  const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
   return [
     {
       after: async (page) => {
+        if (accountActions) {
+          const trigger = page.getByRole("button", { exact: true, name: "Dispatch" });
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          const menu = page.getByRole("menu", { name: "Account" });
+          await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(menu).toBeHidden();
+          await expect(trigger).toBeFocused();
+        }
         if (!tooltipPopup) return;
         const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
         const words = `P1, from ${seed.issue}`;
@@ -786,7 +814,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         ]
       : []),
     {
-      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
@@ -837,7 +864,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
-      addsNoAsset: true,
       route: "/projects/:key/access",
       shows: (page) => [
         page
@@ -845,6 +871,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .or(heading(page, "Page not found")),
       ],
       url: "/projects/CORE/access",
+    },
+    {
+      addsNoAsset: true,
+      route: "/projects/:key/finished",
+      shows: (page) => {
+        const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
+        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+      },
+      url: "/projects/CORE/finished",
     },
     {
       addsNoAsset: true,
@@ -881,9 +916,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/pipeline",
     },
     {
-      loads: ["editor"],
+      loads: ["editor", "issue-query-table"],
       route: "/projects/:key/documents/:slug",
-      shows: (page) => openDocument(page, shown.document),
+      shows: (page) => {
+        const content = openDocument(page, shown.document);
+        if (!drawsIssueQueries) return content;
+        return [
+          ...content,
+          page
+            .getByRole("table", { name: "Issues: Project CORE table" })
+            .getByText(shown.issue, { exact: true }),
+        ];
+      },
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
@@ -1009,6 +1053,11 @@ interface VisitReads {
   readonly unanswered: Set<Request>;
 }
 
+const endedCodes = [
+  ["API_V1_ENDED", "/api/v1/"],
+  ["API_ROUTE_ENDED", "/api/v2/"],
+] as const;
+
 function watchReads(page: Page, dist: Dist) {
   const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
   const visitOf = new WeakMap<Request, VisitReads>();
@@ -1049,10 +1098,9 @@ function watchReads(page: Page, dist: Dist) {
       if (
         releasePage &&
         response.status() === 410 &&
-        body?.code === "API_V1_ENDED" &&
-        pathname.startsWith("/api/v1/")
+        endedCodes.some(([code, prefix]) => body?.code === code && pathname.startsWith(prefix))
       ) {
-        reads.ended.push({ route, said: body.error ?? "" });
+        reads.ended.push({ route, said: body?.error ?? "" });
       } else {
         reads.refused.push(
           `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
@@ -1105,7 +1153,7 @@ function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
 
 function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
   const said = [
-    `${where}: ${excused.length} visits excused for a route that answered 410 API_V1_ENDED`,
+    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodes.map(([code]) => code).join(" or ")}`,
     ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
   ].join("\n");
   test.info().annotations.push({ description: said, type: "excused visits" });
@@ -1431,6 +1479,53 @@ for (const [pageProcess, assetProcess] of [
   }
 }
 
+test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+  await createProject({ key: "CLOSED", name: "Closed work" });
+  const issue = await createIssue({
+    project: "CLOSED",
+    title: "An issue from the shared database",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const attribution = responseAttributionHeader.toLowerCase();
+    for (const process of ["a", "b"] as const) {
+      await page.route(plans, (route) =>
+        route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
+      );
+      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const document = await page.goto("/projects/CLOSED/finished");
+      expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
+      const response = await answered;
+      expect(response.status()).toBe(200);
+      expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
+      const payload = (await response.json()) as { items: Record<string, unknown>[] };
+      expect(payload.items).toHaveLength(1);
+      const record = payload.items[0];
+      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
+      if (process === "a" || record?.attempts !== undefined) {
+        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
+        console.log(`Finished plans from ${process}: current fields`);
+      } else {
+        expect(record).not.toHaveProperty("attempts");
+        expect(record).not.toHaveProperty("failures");
+        expect(record).not.toHaveProperty("plans");
+        console.log(`Finished plans from ${process}: legacy fields`);
+      }
+      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
+      await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
+      await page.unroute(plans);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
   if (path === "/api/v1/dashboard/builds") return { live, serving };
   return {
@@ -1576,7 +1671,8 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
+  const seed = await seedEveryRoute(from.dist);
+  const planned = walkOf(seed, from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1586,11 +1682,43 @@ async function roll(
   const page = await context.newPage();
   const watched = watchReads(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
+  const inboxRow = page.locator(`[data-inbox-row="${seed.inheritedAsk}"]`);
+  const releaseInboxList = Promise.withResolvers<void>();
+  const heldInboxLists = new Set<Request>();
+  let firstHeldInboxListAt: number | undefined;
+  let heldInboxListAnswered = false;
+
+  const assetQuietMs = 200;
+  const inboxListHoldMs = 2 * assetQuietMs;
+  let lastAssetFinishedAt = performance.now();
+
+  const stale = from.name === "A" ? await context.newPage() : undefined;
+  const tips = stale ? [await context.newPage(), await context.newPage()] : [];
+  let accountRequests = 0;
+  const gone = { status: 404, contentType: "text/plain", body: "not found" };
+  for (const tab of tips) {
+    await tab.route(
+      (url) => tooltipPopupChunk.test(url.pathname),
+      (route) => route.fulfill(gone)
+    );
+  }
+  await stale?.route(
+    (url) => accountActionsChunk.test(url.pathname),
+    async (route) => {
+      accountRequests++;
+      await route.fulfill(gone);
+    }
+  );
 
   let stopped = false;
   let walking = false;
   const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
   const pending = new Set<Request>();
+  const assetsQuietSince = (since: number) =>
+    pending.size === 0 && performance.now() - Math.max(since, lastAssetFinishedAt) >= assetQuietMs;
+  const assetFinished = (request: Request) => {
+    if (pending.delete(request)) lastAssetFinishedAt = performance.now();
+  };
   const refused: string[] = [];
   const uncaught: Error[] = [];
   let documents = 0;
@@ -1598,15 +1726,18 @@ async function roll(
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
     if (isAsset(new URL(request.url()))) pending.add(request);
   });
-  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfinished", assetFinished);
   page.on("requestfailed", (request) => {
-    pending.delete(request);
+    assetFinished(request);
     const url = new URL(request.url());
     if (stopped && isAsset(url)) {
       refused.push(`${url.pathname} failed: ${request.failure()?.errorText}`);
     }
   });
   page.on("response", (response) => {
+    if (heldInboxLists.has(response.request()) && response.status() === 200) {
+      heldInboxListAnswered = true;
+    }
     const url = new URL(response.url());
     if (!isAsset(url)) return;
     if (!stopped) loaded.beforeTheStop.add(url.pathname);
@@ -1618,14 +1749,68 @@ async function roll(
   page.on("pageerror", (error) => uncaught.push(error));
 
   try {
+    if (outgoing === "a") {
+      await page.route(new URL("/api/v2/me/inbox", baseUrl).href, async (route) => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          firstHeldInboxListAt ??= performance.now();
+          heldInboxLists.add(request);
+          await releaseInboxList.promise;
+        }
+        await route.fallback();
+      });
+    }
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
       page.goto("/")
     );
     await expect(heading(page, "Inbox")).toBeVisible();
     const entry = await entryScript.getAttribute("src");
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
-    await expect.poll(() => pending.size, "the first load's assets have all arrived").toBe(0);
+    if (outgoing === "a") {
+      await expect
+        .poll(
+          () =>
+            firstHeldInboxListAt !== undefined &&
+            performance.now() - firstHeldInboxListAt >= inboxListHoldMs &&
+            assetsQuietSince(firstHeldInboxListAt),
+          { message: "the Inbox shell is asset-quiet while its initial list request is held" }
+        )
+        .toBe(true);
+      await expect(inboxRow, "the seeded Inbox row is absent while the list is held").toHaveCount(
+        0
+      );
+      releaseInboxList.resolve();
+    }
+    await expect(inboxRow, "the outgoing tab draws its seeded Inbox row").toBeVisible();
+    if (outgoing === "a") {
+      expect(
+        heldInboxListAnswered,
+        "the held Inbox list answered 200 before asset quiescence"
+      ).toBe(true);
+    }
+    const inboxReadyAt = performance.now();
+    await expect
+      .poll(() => assetsQuietSince(inboxReadyAt), {
+        message: "the first load's assets have all arrived after the Inbox row drew",
+      })
+      .toBe(true);
 
+    if (stale) {
+      for (const tab of tips) {
+        await tab.goto("/");
+        await expect(heading(tab, "Inbox")).toBeVisible();
+        await expect(tab.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
+          "src",
+          from.dist.entry
+        );
+      }
+      await stale.goto("/");
+      await expect(heading(stale, "Inbox")).toBeVisible();
+      await expect(stale.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
+        "src",
+        from.dist.entry
+      );
+    }
     const registry = { timeout: 2 * liveWindowSeconds * 1000 };
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
@@ -1776,7 +1961,62 @@ async function roll(
       `${lazy.filter((file) => loaded.inTheWalk.has(file)).length} of them lazy files of ${from.name}`;
     test.info().annotations.push({ description: walked, type: `${direction} walk` });
     console.log(walked);
+    if (stale) {
+      const outcomes = await Promise.allSettled(
+        tips.map(async (tab, index) => {
+          const input = index === 0 ? "keyboard" : "pointer";
+          const reloads = await recordTabReloads(tab, [3, 2, 1]);
+          const failed = tab.waitForResponse((res) =>
+            tooltipPopupChunk.test(new URL(res.url()).pathname)
+          );
+          const search = tab.getByRole("button", { name: "Search", exact: true });
+          if (input === "keyboard") {
+            await tab.getByRole("button", { name: "Dispatch", exact: true }).press("Tab");
+          } else {
+            await search.hover();
+          }
+          const response = await failed;
+          expect(response.status()).toBe(404);
+          await tab.evaluate(async (url) => {
+            await import(url).catch(() => undefined);
+            await new Promise<void>((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => done()))
+            );
+          }, response.url());
+          await expect.soft(search, `${input} keeps Search available`).toBeVisible();
+          if (!(await search.isVisible())) return;
+          if (input === "keyboard") await expect.soft(search).toBeFocused();
+          await expect(tab.getByRole("tooltip")).toHaveCount(0);
+          expect(await search.getAttribute("aria-describedby")).toBeNull();
+          await tab.keyboard.press("Escape");
+          await expect(heading(tab, "Inbox")).toBeVisible();
+          expect(await tabReloads(tab)).toEqual(reloads);
+          await tab
+            .getByRole("navigation", { name: "Navigation" })
+            .getByRole("link", { name: /^Agents/ })
+            .click();
+          await expect(tab).toHaveURL(/\/agents$/);
+        })
+      );
+      expect.soft(outcomes.filter((result) => result.status === "rejected")).toEqual([]);
+      const spent = await recordTabReloads(stale, [3, 2, 1]);
+      expect(accountRequests, "the menu's code asked for before its first press").toBe(0);
+      const missing = stale.waitForResponse((response) =>
+        accountActionsChunk.test(new URL(response.url()).pathname)
+      );
+      await stale.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
+      expect((await missing).status()).toBe(404);
+      const signOut = stale.getByRole("button", { name: "Sign out", exact: true });
+      await expect(signOut).toBeVisible();
+      await expect(stale.getByRole("link", { name: "alice", exact: true })).toBeFocused();
+      await expect(heading(stale, "Inbox")).toBeVisible();
+      expect(await tabReloads(stale)).toEqual(spent);
+      expect(accountRequests).toBe(1);
+      await signOut.press("Enter");
+      await expect(stale.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+    }
   } finally {
+    releaseInboxList.resolve();
     await context.close();
   }
 }

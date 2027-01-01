@@ -27,6 +27,7 @@ import (
 )
 
 func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mergeBase string
 		wrongHead       bool
@@ -39,6 +40,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 		{name: "different head on protected base", mergeBase: "main", wrongHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"),
 				map[string]any{"id": "downstream", "role": "implementer", "needs": []string{"join"}})
 			h := mergewindowtest.NewHarness(t, f.Database)
@@ -145,6 +147,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 }
 
 func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
+	t.Parallel()
 	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	join := apitest.JoinedTask()
 	join["needs"] = []string{"work"}
@@ -192,6 +195,7 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 }
 
 func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
+	t.Parallel()
 	workTask := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	join := apitest.JoinedTask()
 	join["needs"] = []string{"work"}
@@ -282,6 +286,7 @@ func TestLateFailedTaskReportRecordsOnlyTheDeliveredDefect(t *testing.T) {
 }
 
 func TestLateFailedTaskReportAfterCloseKeepsOnlyTheReceipt(t *testing.T) {
+	t.Parallel()
 	checkLateTaskDefect(t, true)
 }
 

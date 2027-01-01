@@ -33,7 +33,7 @@ import (
 
 type AsOfWorld struct {
 	Parent, child, other                                      string
-	spec, notes, verification, Removed, handbook              string
+	spec, notes, verification, Removed, handbook, withdrawn   string
 	notesSlug, handbookSlug, uploadSlug                       string
 	threadRoot, longComment                                   string
 	delivered, editedMessage                                  string
@@ -53,8 +53,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	for key, name := range map[string]string{apitest.AsOfProject: "The as-of world", apitest.AsOfOtherProject: "The other project"} {
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}, "alice")
 	}
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+apitest.AsOfProject+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+apitest.AsOfOtherProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "alice"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfOtherProject, map[string]any{"default_assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": apitest.AsOfKeptPriority, "title": "Keep the record"}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": apitest.AsOfAddedPriority, "title": "Answer the past"}, "alice")
@@ -72,9 +72,9 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		"project": apitest.AsOfProject, "title": "A child that waits on the blocker", "parent": w.Parent,
 		"blocked_by": []string{w.other}, "labels": []string{"child"},
 	}).Key
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent,
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
-	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.child+"/claim", map[string]any{})
+	apitest.AsOfSessionWrite(t, handler, http.MethodPut, "/api/v2/issues/"+w.child+"/claim", map[string]any{})
 
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
@@ -157,6 +157,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"body": "The handbook's first remark."}, "alice")
 	w.handbookAsk = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/asks",
 		map[string]any{"question": "Does the handbook name the cut?"})).ID
+	w.withdrawn = apitest.AsOfUpload(t, handler, "/api/v1/projects/"+apitest.AsOfProject, "withdrawn.md", "# Withdrawn\n\nA document withdrawn before the cut.\n").ID
+	apitest.MarkDeleted(t, database, w.withdrawn, 1)
 	upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as first sent."), "alice")
 	if upload.Code != http.StatusCreated {
@@ -203,7 +205,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 	apitest.SettleAskAsTheCatchUp(t, database, w.resolved, change)
 }
 
-func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
+func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handler http.Handler) {
 	t.Helper()
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
 		map[string]any{"body": "The " + apitest.AsOfSearchWord + " keeps its log, corrected after the cut."}, "alice")
@@ -233,15 +235,15 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.approval+"/answer", map[string]any{"selected": []string{"Approve"}}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"priority": 2}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfKeptPriority, apitest.AsOfAddedPriority}}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfAddedPriority}}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"external_links": []map[string]string{}}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child,
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.child, map[string]any{"priority": 2}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfKeptPriority, apitest.AsOfAddedPriority}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfAddedPriority}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"external_links": []map[string]string{}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.child,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+apitest.AsOfProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepSpec})
 
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
@@ -261,8 +263,11 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
-	if removed := apitest.RemoveDocument(t, handler, w.Removed); removed.Code != http.StatusNoContent {
-		t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
+	apitest.UnmarkDeleted(t, database, w.withdrawn)
+	for _, document := range [apitest.AsOfDocumentsRemoved]string{w.Removed} {
+		if removed := apitest.RemoveDocument(t, handler, document); removed.Code != http.StatusNoContent {
+			t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
+		}
 	}
 }
 
@@ -408,6 +413,25 @@ var AsOfEqualityRows = []AsOfRow{
 	}), Window: apitest.AnswersCursorWindow},
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+	{Route: "GET /api/v2/artifacts/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/artifacts/" + w.notes},
+			{Target: "/api/v2/artifacts/" + w.spec + "?include=text,blocks"},
+			{Target: "/api/v2/artifacts/" + w.handbook + "?include=blocks"},
+			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
+		}
+	}},
+	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/artifacts"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
+	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/projects/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
+		return []apitest.AsOfRead{
+			{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug},
+			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
+		}
+	}, Window: apitest.PageWindow},
 	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }
 

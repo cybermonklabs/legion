@@ -115,65 +115,6 @@ func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 	}
 }
 
-func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing.T) {
-	t.Parallel()
-	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
-	if err != nil {
-		t.Fatalf("parse table: %v", err)
-	}
-	tableID := tree.Children[0].ID()
-	op := model.EditOp{Op: "delete_row", Block: tableID, Index: []byte("1")}
-	snapshot, marks, table, err := tableAnchorCheck(newBatchTree(tree), op)
-	if err != nil || !table || len(marks) != 0 {
-		t.Fatalf("table snapshot = %#v marks=%#v err=%v", snapshot, marks, err)
-	}
-	var markText func(*pmdoc.Node) bool
-	markText = func(node *pmdoc.Node) bool {
-		if node.Type == "text" && node.Text == "delete" {
-			node.Marks = append(node.Marks, pmdoc.Mark{
-				Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("comment-1"), By: pmdoc.Some("user:alice")}},
-			})
-			return true
-		}
-		for _, child := range node.Children {
-			if markText(child) {
-				return true
-			}
-		}
-		return false
-	}
-	if !markText(tree) {
-		t.Fatal("delete cell text missing")
-	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
-	var invalid *ErrInvalidOp
-	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
-		t.Fatalf("table snapshot validation error = %v", err)
-	}
-}
-
-func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T) {
-	t.Parallel()
-	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n:::requirement{#r1}\nRule.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse the document: %v", err)
-	}
-	deleteRow := model.EditOp{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}
-	snapshot, _, table, err := tableAnchorCheck(newBatchTree(tree), deleteRow)
-	if err != nil || !table {
-		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
-	}
-	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
-	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
-	var placement *ErrInsertDoesNotFit
-	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
-		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
-	}
-	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 {
-		t.Fatalf("the refusal offers %v, want no anchor: %v", offered, err)
-	}
-}
-
 func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -204,7 +145,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	tree := liveTree(t, service, artifactID)
 	tableID := tree.Children[0].ID()
 	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
-	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, notInTransaction)
+	prevalidated, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, model.EditPrecondition{}, notInTransaction)
 	if err != nil {
 		t.Fatalf("prevalidate resolved comment: %v", err)
 	}
@@ -219,7 +160,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	if _, _, err := lockArtifactOwner(context.Background(), tx, artifactID); err != nil {
 		t.Fatalf("lock the document owner: %v", err)
 	}
-	err = checkTableAnchorRows(context.Background(), tx, artifactID, snapshots)
+	err = checkTableAnchorRows(context.Background(), tx, artifactID, prevalidated.snapshots)
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "active anchors") {
 		t.Fatalf("reopened table comment check error = %v", err)

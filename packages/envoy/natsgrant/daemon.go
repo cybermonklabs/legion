@@ -64,7 +64,6 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: dispatch, Filter: issues, Intake: true, Dispatch: true, Probe: true},
 		{Name: name(consumernames.DaemonProject), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
-		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonWake), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
@@ -147,9 +146,9 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 	}
 	for _, entry := range grant.Publish {
 		switch entry {
-		case daemonStreamInfo, githubRateLane:
+		case githubRateLane:
 			pub(entry)
-		case daemonStreamGet:
+		case daemonStreamInfo, daemonStreamGet:
 		case daemonConsumerAPI + "CREATE." + bus.Stream + ".>":
 			for _, c := range consumers {
 				pub(calls("CREATE", c.Name) + "." + c.Filter)

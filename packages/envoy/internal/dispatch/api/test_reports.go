@@ -18,12 +18,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -54,7 +55,7 @@ var pullRequestMergeRef = regexp.MustCompile(`^refs/pull/([1-9][0-9]{0,9})/merge
 // stores, the commit the report is bound to and the branch its bindings apply to.
 type testReportSource struct {
 	project  string
-	run      oauthwire.Run
+	run      cipheroauth.Run
 	settings reposettings.Repository
 	producer reposettings.Producer
 	kind     string
@@ -170,7 +171,7 @@ func readTestReportInput(body []byte) (cireportwire.TestReportInput, error) {
 
 // testReportClaims refuses a report whose own words differ from the claims of the token that sent
 // it: a publisher sends only its own attempt's report.
-func testReportClaims(input cireportwire.TestReportInput, run oauthwire.Run) error {
+func testReportClaims(input cireportwire.TestReportInput, run cipheroauth.Run) error {
 	if !strings.EqualFold(input.Repository, run.Repository) || input.RunID != run.ID ||
 		int64(input.RunAttempt) != run.Attempt || input.Event != run.EventName {
 		return core.Errorf(apicode.ReportNotTheRuns,
@@ -190,7 +191,7 @@ func reportSourceRefused(format string, args ...any) error {
 
 // testReportSource holds the run to the project and to the repository's settings, and answers the
 // kind of run it is. It reads none of Dispatch's records of the run's commit: bindTestReport does.
-func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input cireportwire.TestReportInput) (testReportSource, error) {
+func (s *server) testReportSource(r *http.Request, run cipheroauth.Run, input cireportwire.TestReportInput) (testReportSource, error) {
 	ctx, project := r.Context(), r.PathValue("key")
 	if err := reportRepositoryIsTheProjects(ctx, s.Deps.Store.Pool, project, run.Repository); err != nil {
 		return testReportSource{}, err
@@ -303,7 +304,7 @@ func (s *server) bindPullRequestReport(r *http.Request, source *testReportSource
 
 // bindStagingReport takes a push to a merge bot staging branch only when the bot recorded that
 // push and the staging commit it pushed before it pushed it: the branch name alone proves nothing.
-func bindStagingReport(ctx context.Context, q store.Queryer, run oauthwire.Run) error {
+func bindStagingReport(ctx context.Context, q store.Queryer, run cipheroauth.Run) error {
 	var recorded bool
 	if err := q.QueryRow(ctx, `select exists (
 		select 1 from merge_bot_staging_pushes p
@@ -321,7 +322,7 @@ func bindStagingReport(ctx context.Context, q store.Queryer, run oauthwire.Run) 
 // bindMergeGroupReport takes a merge_group run only at a merge group commit Dispatch recorded from
 // GitHub's merge_group event for the run's ref. The merge queue's own read records a group with no
 // ref, which does not count.
-func bindMergeGroupReport(ctx context.Context, q store.Queryer, run oauthwire.Run) error {
+func bindMergeGroupReport(ctx context.Context, q store.Queryer, run cipheroauth.Run) error {
 	var recorded bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from merge_window_merge_groups
 		where lower(repo) = lower($1) and head_sha = $2 and head_ref = $3)`,
@@ -363,7 +364,7 @@ func (s *server) testReportChecksOf(ctx context.Context, q core.Queryer, project
 	if err != nil || !held {
 		return nil, err
 	}
-	blocks, err := core.CheckBlocksOf(ctx, q, s.Deps.Docs, artifact, nil)
+	blocks, err := checkkit.CheckBlocksOf(ctx, q, s.Deps.Docs, artifact, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s: %w", issue, err)
 	}

@@ -47,9 +47,9 @@ type passRig struct {
 	sends    *clocktest.Fake
 }
 
-func newPassRig(t *testing.T) *passRig {
+func newPassRig(t *testing.T, options ...bus.ConnectOption) *passRig {
 	t.Helper()
-	return newPassRigOf(t, rolePassMaxInFlight)
+	return newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{connect: options})
 }
 
 func newPassRigOf(t *testing.T, slots int) *passRig {
@@ -81,6 +81,8 @@ func passSession(sessionID string, projects ...string) native.VerifiedDelegatedC
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sessionID, Session: sessionID,
 		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: slices.Sorted(slices.Values(projects)), OnBehalfOf: "person:outside@example.com"}}
 }
+
+const passDispatchSends = "envoy.roles.v1.send.dispatch.example-dispatch"
 
 func passDispatch() native.VerifiedDelegatedCaller {
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "example-dispatch",

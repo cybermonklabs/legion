@@ -4,12 +4,12 @@ package inbox_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -144,18 +144,27 @@ func assertDismissedScaleSeed(t *testing.T, shape *apitest.DismissedScaleShape) 
 			t.Fatalf("%s on %s: %d rows, want %d", counted.what, shape.Name, got, counted.want)
 		}
 	}
-	for _, state := range []struct {
-		query string
-		total int
-	}{
-		{"?kind=reply,agent&state=inbox", dismissedScaleInboxRows()},
-		{"?kind=reply,agent&state=unread&limit=1", dismissedScaleUnreadRows()},
-		{"?kind=reply,agent&state=dismissed",
-			min(shape.DismissedReplies+shape.DismissedAgents, inbox.MyRepliesDismissedPageForTest)},
-	} {
-		page := apitest.GetMyReplies(t, shape.Handler, apitest.DismissedScaleLogin, state.query)
-		if page.Total != state.total {
-			t.Fatalf("%s on %s answered total=%d, want %d", state.query, shape.Name, page.Total, state.total)
+	const inboxPages, unreadQuery = "?kind=reply,agent&state=inbox&limit=200&offset=%d", "?kind=reply,agent&state=unread&limit=1"
+	inboxThreads := map[string]bool{}
+	for offset := 0; offset < dismissedScaleInboxRows(); offset += 200 {
+		query := fmt.Sprintf(inboxPages, offset)
+		page := apitest.GetMyThreadsV2(t, shape.Handler, apitest.DismissedScaleLogin, query)
+		if total := apitest.ThreadsTotalV2(t, page); total != dismissedScaleInboxRows() {
+			t.Fatalf("%s on %s answered total=%d, want %d", query, shape.Name, total, dismissedScaleInboxRows())
 		}
+		for _, row := range page.Items {
+			inboxThreads[row.ThreadID] = true
+		}
+	}
+	if len(inboxThreads) != dismissedScaleInboxRows() {
+		t.Fatalf("the pages of state=inbox on %s hold %d threads, want %d", shape.Name, len(inboxThreads), dismissedScaleInboxRows())
+	}
+	unread := apitest.GetMyThreadsV2(t, shape.Handler, apitest.DismissedScaleLogin, unreadQuery)
+	if total := apitest.ThreadsTotalV2(t, unread); total != dismissedScaleUnreadRows() {
+		t.Fatalf("%s on %s answered total=%d, want %d", unreadQuery, shape.Name, total, dismissedScaleUnreadRows())
+	}
+	dismissed := apitest.GetMyThreadsV2(t, shape.Handler, apitest.DismissedScaleLogin, dismissedNarrowingPage)
+	if want := min(shape.DismissedReplies+shape.DismissedAgents, dismissedNarrowingLimit); len(dismissed.Items) != want {
+		t.Fatalf("%s on %s answered %d rows, want %d", dismissedNarrowingPage, shape.Name, len(dismissed.Items), want)
 	}
 }

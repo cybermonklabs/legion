@@ -1090,7 +1090,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 	if !t.Run("a batch under the live hold narrows the replaced rows of one issue", func(t *testing.T) {
 		fill.holder = uuid.New()
 		var err error
-		if hold, err = duty.TryHold(t.Context(), database.Pool, fillHoldName, fill.holder, holdOptions); err != nil || hold == nil {
+		if hold, err = duty.TryHold(t.Context(), database.Pool, HoldName, fill.holder, holdOptions); err != nil || hold == nil {
 			t.Fatalf("take the fill's hold: %v, %v", hold, err)
 		}
 		parent.Cleanup(func() { _ = hold.Release(context.Background()) })
@@ -1107,7 +1107,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 		if err := hold.Lapse(ctx); err != nil {
 			t.Fatalf("let the fill's hold lapse: %v", err)
 		}
-		taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
+		taken, err := duty.TryHold(ctx, database.Pool, HoldName, uuid.New(), holdOptions)
 		if err != nil || taken == nil {
 			t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
 		}

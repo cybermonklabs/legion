@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -142,7 +142,7 @@
+ 	if tooLarge {
+ 		return f.word(text, size, envelope)
+ 	}
+-	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)
++	return f.encode(native.SessionMailCopyKindMessage, string(text), f.envelope.MentionDedupeKeys)
+ }
+ 
+ func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error) {

@@ -108,10 +108,12 @@ class EarlyRefusalTest(unittest.TestCase):
         for command in ("score", "outcome", "production", "gate", "gate dry run"):
             for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
                 case(command, f"{name} gateway token file", "--gateway-token-file", {"--gateway-token-file": path})
-        case("production", "missing DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": ""})
+        case("production", "missing DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN_FILE",
+             variables={"DISPATCH_TOKEN_FILE": "", "DISPATCH_PROXY_SOCKET": ""})
         for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
             case("production", f"{name} bearer file", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": str(path)})
-        case("run", "missing bearer option", "--bearer-file", {"--bearer-file": None}, status=2)
+        case("run", "no bearer file outside dispatch proxy", "--bearer-file", {"--bearer-file": None},
+             variables={"DISPATCH_PROXY_SOCKET": ""})
         for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
             case("run", f"{name} bearer file", "bearer file", {"--bearer-file": path})
 

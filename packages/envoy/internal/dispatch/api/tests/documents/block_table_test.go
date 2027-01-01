@@ -104,8 +104,9 @@ func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	}
 
 	sami := past.Table.Rows[1]
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "delete_row", "block": past.ID, "index": sami.Index}},
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":          []map[string]any{{"op": "delete_row", "block": past.ID, "index": sami.Index}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("delete_row %d: status=%d body=%s", sami.Index, edited.Code, edited.Body.String())
@@ -145,8 +146,9 @@ func TestDeleteColumnWithAListedColumnRemovesThatCell(t *testing.T) {
 	if due.Text != "Due" {
 		t.Fatalf("header cell 1 = %#v, want Due", due)
 	}
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "delete_column", "block": table.ID, "index": due.Column}},
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":          []map[string]any{{"op": "delete_column", "block": table.ID, "index": due.Column}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("delete_column %d: status=%d body=%s", due.Column, edited.Code, edited.Body.String())
@@ -216,7 +218,7 @@ func requirePlacedAsTheBlockRoute(t *testing.T, handler http.Handler, artifactID
 		if id == "" {
 			t.Fatalf("table %s lists a row or cell with no block id: %#v", table.ID, table.Table)
 		}
-		routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks/"+id, nil, "alice")
+		routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/blocks/"+id, nil, "alice")
 		if routed.Code != http.StatusOK {
 			t.Fatalf("GET /blocks/%s: status=%d body=%s", id, routed.Code, routed.Body.String())
 		}

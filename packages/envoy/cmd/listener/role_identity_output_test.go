@@ -125,9 +125,13 @@ func TestASameHolderAgentKeyRepeatPrecedesANewModeRefusal(t *testing.T) {
 
 func TestAReceiptBearingDirectKeySizeFallbackKeepsTheWholeMessage(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testAReceiptBearingDirectKeySizeFallbackKeepsTheWholeMessage)
+}
+
+func testAReceiptBearingDirectKeySizeFallbackKeepsTheWholeMessage(t *testing.T, options ...bus.ConnectOption) {
 	const role, holder, token = "legion-infra-infra-10-reviewer", "ses_receipt_holder", "receipt-size-daemon"
-	client, url := recordSizeBus(t, 0, answeredRequests(t), answeredPublishes(t))
-	rig := &passRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: url})}
+	client, url := recordSizeBus(t, 0, append(options, answeredRequests(t), answeredPublishes(t))...)
+	rig := &passRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: url, connect: options})}
 	rig.token = rig.namedToken(passSender, "INFRA")
 	rig.broker.Says(token, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 	item := passEnvelope(role, "agent", passDaemonSession, "agent."+holder+"."+strings.Repeat("k", 1000), "the full receipt-bearing message")
@@ -147,7 +151,7 @@ func TestAReceiptBearingDirectKeySizeFallbackKeepsTheWholeMessage(t *testing.T) 
 	forward.KeptAt, forward.HolderEpoch = &at, &epoch
 	msgID := bus.ForwardMsgID(kept.EventID, subject)
 	header := natsgo.Header{
-		natsgo.MsgIdHdr:       {msgID},
+		natsgo.MsgIdHdr:       {plantedID(t, client, msgID)},
 		"Envoy-Keep-Since":    {"1000000000000"},
 		"Envoy-Keep-Receipts": {"true"},
 		"Envoy-Receipt-Id":    {receiptKeyPrefix + role + "." + msgID},
@@ -183,11 +187,12 @@ func TestAReceiptBearingDirectKeySizeFallbackKeepsTheWholeMessage(t *testing.T) 
 	if err := json.Unmarshal(stored.Data, &held); err != nil || held.Payload != item.Payload || held.PayloadSummary != item.PayloadSummary || held.DedupeKey != item.DedupeKey {
 		t.Fatalf("the fallback holds %d payload bytes, key %q and summary %q (%v), want all %d bytes under the original key and summary", len(held.Payload), held.DedupeKey, held.PayloadSummary, err, len(item.Payload))
 	}
-	if stored.Header.Get(natsgo.MsgIdHdr) != bus.ForwardMsgID(accepted.taken.EventID, subject) {
+	wantID := bus.ForwardMsgID(accepted.taken.EventID, subject)
+	if stored.Header.Get(natsgo.MsgIdHdr) != plantedID(t, client, wantID) {
 		t.Fatalf("the fitting fallback has storage id %q, want the event-id form", stored.Header.Get(natsgo.MsgIdHdr))
 	}
 	receipt := bus.KeepOf(subject, stored.Header).Receipt
-	if receipt.Key != item.DedupeKey || receipt.Role != role || receipt.ID != receiptKeyPrefix+role+"."+stored.Header.Get(natsgo.MsgIdHdr) || stored.Header.Get(receiptsWire) != "true" {
+	if receipt.Key != item.DedupeKey || receipt.Role != role || receipt.ID != receiptKeyPrefix+role+"."+wantID || stored.Header.Get(receiptsWire) != "true" {
 		t.Fatalf("the fitting fallback lost its receipt: %+v, headers %v", receipt, stored.Header)
 	}
 	if got := stored.Header.Get(originWire); got != "" && got != item.Topic {

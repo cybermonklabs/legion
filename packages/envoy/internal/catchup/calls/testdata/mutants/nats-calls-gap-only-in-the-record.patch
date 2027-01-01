@@ -1,0 +1,14 @@
+# nats-calls-gap-only-in-the-record: changed and stored leave the gap of a lost list to the next page.
+# package: ./internal/catchup/calls/
+# must fail: TestALostBaseComesWithItsGap
+--- a/packages/envoy/internal/catchup/calls/answer.go
++++ b/packages/envoy/internal/catchup/calls/answer.go
+@@ -74,7 +74,7 @@
+ }
+ 
+ func gapOf(gap *mailrules.Gap) *native.SessionMailPageGap {
+-	if gap == nil {
++	if gap == nil || gap.Kind == native.SessionMailGapKindLost {
+ 		return nil
+ 	}
+ 	return &native.SessionMailPageGap{

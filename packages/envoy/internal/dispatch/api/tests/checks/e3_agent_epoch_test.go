@@ -79,6 +79,7 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	if got := client.AgentFrame(t, "agent", "responder"); got != `{"v":1,"responding":true}` {
 		t.Fatalf("responder after unanswered replay = %s, want responding:true", got)
 	}
+	testwait.Receive(t, "the reader sent to the replay request before the access notice", source.readers)
 
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	apitest.CreateTestProject(t, rig.Handler, addedProject)
@@ -99,11 +100,11 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 		t.Fatal("the access notice did not invalidate the socket access epoch")
 	}
 
-	retryAt := fake.Now().Add(apiMoveAccess.AgentStreamWatchIntervalForTest)
-	fake.AwaitArmedAt(t, "the first agent re-arm", retryAt)
-	close(source.answering)
+	retryAt := fake.Now().Add(apiMoveAccess.AgentStreamReplayTimeoutForTest)
+	fake.AwaitArmedAt(t, "the replay request after the access notice", retryAt)
 	fake.Set(retryAt)
 	retry := testwait.Receive(t, "the reader sent to the agent replay retry", source.readers)
+	close(source.answering)
 	if retry.ID != login || retry.Viewer == nil || retry.Viewer.Person != login ||
 		!slices.Contains(retry.Viewer.Sees, priorProject) || !slices.Contains(retry.Viewer.Sees, addedProject) {
 		t.Errorf("retry replay reader = %q, viewer = %+v; want %s seeing both %s and %s after the access notice", retry.ID, retry.Viewer, login, priorProject, addedProject)

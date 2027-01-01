@@ -12,6 +12,8 @@ import {
   type RoundTripAnswer,
 } from "./dispatch-blocks";
 import { artifactSlug, modelString } from "./dispatch-model";
+import { isV2, refusedAtV2 } from "./dispatch-v2";
+import { v1Write, v2WriteAnswer } from "./dispatch-v2-writes";
 import { chosenComponents, chosenDependencies, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
@@ -176,7 +178,24 @@ export class ReplayWrites {
     return this.#parser.roundTrip(route, body);
   }
 
-  async write(request: WriteRequest): Promise<WriteOutcome> {
+  async write(sent: WriteRequest): Promise<WriteOutcome> {
+    const { pathname } = sent.url;
+    if (!isV2(pathname) || goPathSegments(pathname) === undefined) return this.#write(sent);
+    const key = sent.headers.get(IDEMPOTENCY_KEY_HEADER);
+    const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+    const at = v1Write(sent);
+    if ("refused" in at) return { response: at.refused, answered: true };
+    if ("reason" in at)
+      return {
+        response: await refusedAtV2(pathname, recordedWriteRefusal("dispatch", headers)),
+        answered: false,
+        reason: at.reason,
+      };
+    const outcome = await this.#write(at.request);
+    return { ...outcome, response: await v2WriteAnswer(sent.url, outcome.response, this.memory) };
+  }
+
+  async #write(request: WriteRequest): Promise<WriteOutcome> {
     const segments = goPathSegments(request.url.pathname);
     if (segments === undefined) return { response: badRequestPath(), answered: true };
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);

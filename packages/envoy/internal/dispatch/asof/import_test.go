@@ -95,6 +95,20 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 		t.Errorf("the imported transaction reads %+v, want %+v", got, want)
 	}
 
+	if imported, err = asof.BeginImportAtOnce(cut, ctx, db.Pool, snapshot); err != nil {
+		t.Fatalf("BeginImportAtOnce: %v", err)
+	}
+	got = read(imported)
+	if err := imported.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got.timeout = ""; got != (reading{"repeatable read", "on", "", 0, 0}) {
+		t.Errorf("the transaction imported at once reads %+v, want the snapshot at the cut, read-only", got)
+	}
+	if _, err := asof.BeginImportAtOnce(ctx, ctx, db.Pool, snapshot); !errors.Is(err, asof.ErrImportNeedsACut) {
+		t.Errorf("BeginImportAtOnce with no cut answered %v, want ErrImportNeedsACut", err)
+	}
+
 	var begun importDeadline
 	traced := storetest.Traced(t, db.Pool, &begun, nil)
 	if imported, err = asof.BeginImport(cut, traced, importWait, snapshot); err != nil {

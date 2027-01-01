@@ -21,7 +21,8 @@ function markIdsAround(view: EditorView, target: EventTarget | null): string[] {
 
 function rangeSize(view: EditorView, markId: string): number {
   const held = findRecordMark(view.state.doc, markId);
-  return held === null ? Number.POSITIVE_INFINITY : held.range.to - held.range.from;
+  if (held === null) return Number.POSITIVE_INFINITY;
+  return held.ranges.reduce((size, { from, to }) => size + to - from, 0);
 }
 
 export function markIdAt(view: EditorView, target: EventTarget | null): string | null {

@@ -1,4 +1,4 @@
-import { GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, GrowingTextarea, PaletteScope } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -17,10 +17,10 @@ import {
   borderDefault,
   dangerText,
   pageMutedText,
-  pressClearanceCompact,
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { held } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -59,7 +59,7 @@ export function RewriteInstructionsBox({
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
-    if (node === null) return;
+    if (node === null || held()) return;
     node.focus();
     if (openedSelected.current) node.select();
     else node.setSelectionRange(node.value.length, node.value.length);
@@ -93,7 +93,7 @@ export function RewriteInstructionsBox({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the focus leaving the box closes it, and a press inside it keeps the focus in its field; its controls are its field and its choices
     <div
-      className={`mb-2 min-w-0 basis-full space-y-2 rounded-lg border p-2.5 ${tooltips ? `${borderDefault} ${surfaceMutedBg}` : ON_PAGE.frame}`}
+      className={`mb-2 min-w-0 basis-full space-y-2 rounded-lg border p-2 ${tooltips ? `${borderDefault} ${surfaceMutedBg}` : ON_PAGE.frame}`}
       data-rewrite-instructions=""
       onBlur={(event) => {
         if (!box.current?.contains(event.relatedTarget as Node | null)) onClose();
@@ -123,7 +123,7 @@ export function RewriteInstructionsBox({
           value={text}
         />
       </PaletteScope>
-      <div className={`flex flex-wrap items-center gap-2 ${pressClearanceCompact}`}>
+      <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
             hooks={{ "data-rewrite-instructions-choice": choice.id }}

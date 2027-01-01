@@ -1,0 +1,19 @@
+# nats-visible-private-first-name-ignored: a copy that was first published under a private name counts as one with a public name.
+# package: ./internal/visible/
+# must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/the-first-name-alone/none-listed/full/without-it
+# must fail: TestACopyThatDoesNotFitItsPrivateNameIsWithheldFromEveryone/the-first-name-alone
+# must fail: TestACopyThatDoesNotFitItsPrivateNameIsWithheldFromEveryone/a-copy-of-a-persons-direct-message
+# package: ./cmd/listener/
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/without_the_right
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/a_name_that_does_not_fit
+--- a/packages/envoy/internal/visible/private.go
++++ b/packages/envoy/internal/visible/private.go
+@@ -29,7 +29,7 @@
+ func HasPrivateName(subject, origin string) bool { return privateNameOf(subject, origin) != "" }
+ 
+ func privateNameOf(subject, origin string) string {
+-	for _, name := range [...]string{subject, origin} {
++	for _, name := range [...]string{subject} {
+ 		if strings.HasPrefix(name, contracts.PrivatePrefix) {
+ 			return name
+ 		}

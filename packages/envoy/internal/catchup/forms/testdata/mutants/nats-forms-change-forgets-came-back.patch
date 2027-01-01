@@ -1,0 +1,14 @@
+# nats-forms-change-forgets-came-back: the next change of a topic forgets which rights came back.
+# package: ./internal/catchup/forms/
+# must fail: TestAnEntryGoesBackAsWhatItWas
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -207,7 +207,7 @@
+ 		list.TakenOff[taken.Reason] = append(list.TakenOff[taken.Reason], taken.Topic)
+ 	}
+ 	list.Waiting = waiting(list.Waiting, next.Waiting)
+-	list.CameBack = cameBack(list.CameBack, next.CameBack)
++	list.CameBack = nil
+ 	list.From = from(list.From, next.From)
+ 	return list
+ }

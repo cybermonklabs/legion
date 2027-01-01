@@ -20,8 +20,6 @@ const (
 	acceptAgain  = time.Second
 )
 
-// startReportsTimeout is how long start-task waits for the final answers to the agent's reports. The
-// daemon may take 25 seconds to say whether the agent may start, and both fit in DaemonTimeout.
 const startReportsTimeout = 5 * time.Second
 
 type line struct {

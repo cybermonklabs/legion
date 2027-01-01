@@ -294,7 +294,7 @@ func (s *curveStep) judge() {
 	v[critFailed] = check(s.sampledDispatch())
 }
 
-func (s *curveStep) sampledDispatch() bool { return s.role(dispatchRoleName) != nil }
+func (s *curveStep) sampledDispatch() bool { return s.role("dispatch") != nil }
 
 func (s *curveStep) markVoid() error {
 	if !s.se.voidsStarved || s.failed {

@@ -14,25 +14,32 @@ import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 import { useCloseOnNavigation, useDialog } from "./useDialog";
 
+const DIALOG_FRAME = "top-0 max-h-dvh p-4 xl:max-w-lg";
+const BAR_FRAME = "top-12 max-h-[calc(100dvh-3rem)] rounded-b-lg p-3 xl:max-w-2xl";
+
 export function EarlyDialog({
+  bar,
+  children,
   field,
   maxLength,
   name,
   onClose,
+  onEnter,
+  placeholder,
   say,
-  sendsTo,
   type,
   words,
 }: {
   field: string;
-  maxLength: number;
+  maxLength?: number;
   name: string;
   onClose: () => void;
+  onEnter?: () => void;
+  placeholder?: string;
   say: SayEarly;
-  sendsTo?: string | undefined;
   type: "search" | "text";
   words: EarlyWords;
-}): ReactNode {
+} & ({ bar: true; children: ReactNode } | { bar?: undefined; children?: undefined })): ReactNode {
   const fieldRef = useRef<HTMLInputElement>(null);
   const { containerRef } = useDialog<HTMLFormElement>({
     initialFocusRef: fieldRef,
@@ -47,7 +54,7 @@ export function EarlyDialog({
     loadDialogParts().catch(() => {
       if (!waiting) return;
       setFailed(true);
-      say({ sendsTo: undefined });
+      say({ entered: false, sendsTo: undefined });
     });
     return () => {
       waiting = false;
@@ -55,7 +62,7 @@ export function EarlyDialog({
   }, [say]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!failed && words.text.trim() !== "") say({ sendsTo });
+    if (!failed) onEnter?.();
   };
   const held = words.sendsTo !== undefined;
   return (
@@ -69,17 +76,19 @@ export function EarlyDialog({
       <form
         aria-label={name}
         aria-modal="true"
-        className={`fixed inset-x-0 top-0 z-(--layer-modal) mx-auto max-h-dvh space-y-3 overflow-y-auto border p-4 shadow-2xl xl:top-20 xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
+        className={`fixed inset-x-0 z-(--layer-modal) mx-auto space-y-3 overflow-y-auto border shadow-2xl xl:top-20 xl:rounded-lg ${bar ? BAR_FRAME : DIALOG_FRAME} ${card} ${borderDefault}`}
         onSubmit={submit}
         ref={containerRef}
         role="dialog"
       >
-        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
+        {bar ? null : <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>}
+        {children == null ? null : <div className="invisible -mx-3 -mt-3">{children}</div>}
         <Field label={field} labelHidden>
           <Input
             aria-disabled={held || undefined}
             maxLength={maxLength}
-            onChange={(event) => say({ text: event.target.value })}
+            onChange={(event) => say({ entered: false, text: event.target.value })}
+            placeholder={placeholder}
             readOnly={held}
             ref={fieldRef}
             type={type}

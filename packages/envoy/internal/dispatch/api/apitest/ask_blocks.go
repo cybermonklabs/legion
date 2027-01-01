@@ -109,18 +109,13 @@ func AskLines(entries []model.TextAsk) string {
 
 func AwaitTextShows(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool) string {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	return testwait.Until(t, "the document's text to show "+what, func() (string, bool) {
 		text := AgentText(t, handler, document)
 		if refused != nil && refused(text) {
 			t.Fatalf("the document's text showed what it must not while waiting for %s:\n%s", what, text)
 		}
-		if holds(text) {
-			return text
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the document's text never showed %s:\n%s", what, text)
-		}
-	}
+		return text, holds(text)
+	})
 }
 
 func Contains(parts ...string) func(string) bool {

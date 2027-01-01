@@ -21,6 +21,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -328,8 +329,8 @@ func (b *scratchBroker) answersWhoami(next http.Handler) http.Handler {
 func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Request) bool {
 	answer, minted := b.presented(r)
 	switch {
-	case minted && r.Method == http.MethodGet && r.URL.Path == "/api/v1/whoami":
-		caller := map[string]any{"kind": "agent", "owner": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
+	case minted && r.Method == http.MethodGet && r.URL.Path == "/api/v2/me":
+		caller := map[string]any{"kind": "agent", "person": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
 		if len(answer.Projects) == 1 {
 			caller["project"] = answer.Projects[0]
 		}
@@ -341,15 +342,15 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("null"))
 		return true
-	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
-		var binding dispatch.ProjectControllerPublication
+	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
+		var binding legion.ProjectControllerRecord
 		if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
 			http.Error(w, "the controller publication is no JSON body", http.StatusBadRequest)
 			return true
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(dispatch.ProjectControllerRecord{Session: binding.Session,
-			StatusSession: binding.StatusSession, Revision: &binding.Revision, WrittenAt: new(time.Now().UTC())})
+		_ = json.NewEncoder(w).Encode(legion.ProjectControllerRecord{Session: binding.Session,
+			StatusSession: binding.StatusSession, Revision: binding.Revision, WrittenAt: new(time.Now().UTC())})
 		return true
 	}
 	return false

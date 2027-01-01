@@ -1,4 +1,3 @@
-import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
@@ -13,6 +12,7 @@ import {
   type CodexInboxItem,
   fitStatusLine,
   forgetHookTakes,
+  hasReadOutage,
   hookTakeState,
   inboxItemName,
   markPossibleRepeat,
@@ -20,11 +20,12 @@ import {
   retryHookTake,
   returnServerTake,
   takeInbox,
+  withdrawUnreadLines,
   withdrawWaiting,
   withRepeatOf,
 } from "./codex-inbox"
 import { olderIdentity } from "./codex-older-item"
-import type { EntryAnswer } from "./codex-take-rule"
+import type { EntryAnswer, MoveAnswer } from "./codex-take-rule"
 import type { InboxEntry } from "./codex-whereabouts"
 
 export interface CodexInboxHandoff {
@@ -97,12 +98,13 @@ export interface CodexDeliveryOptions {
   readonly passOn: (item: CodexInboxItem) => Promise<void> | undefined
   readonly settle: (sessionId: string, item: CodexInboxItem, help: SettleHelp) => Promise<Settled>
   readonly entry: (held: InboxEntry, current: string) => Promise<EntryAnswer>
+  readonly move: () => MoveAnswer
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
 
 export interface CodexDelivery {
-  deliver(item: CodexInboxItem, deliveryKey?: string, lineOf?: string): Promise<void>
+  deliver(item: CodexInboxItem, deliveryKey?: string, about?: string): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
   turnForgotten(): void
@@ -115,10 +117,13 @@ export interface CodexDelivery {
 
 const WAITING_POLL_MS = 250
 
+class SessionLeftError extends Error {}
+
 interface Waiter {
   readonly directory: string
   readonly thread: string
   readonly item: CodexInboxItem
+  readonly isNotice: boolean
   readonly managed: boolean
   readonly landed: Promise<boolean>
   readonly resolve: () => void
@@ -261,6 +266,15 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       if (managed) await handoffs?.confirm(handoff)
       return settle()
     }
+    if (answer === "leave" && waiter.isNotice) {
+      if (lane === "hook") {
+        markPossibleRepeat(directory, name)
+        retryHookTake(directory, name)
+      }
+      waiter.ended.resolve("free")
+      if (waiting.delete(name)) waiter.resolve()
+      return
+    }
     if (answer === "leave") {
       if (lane === "hook") forgetHookTakes(directory, name)
       else if (!(await withdrawWaiting(directory, name))) return
@@ -307,7 +321,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   const requireOpen = (thread = options.sessionId()): void => {
     if (stopped) throw new Error("the Codex session's delivery has stopped")
     if (ended && thread === options.sessionId()) {
-      throw new Error(
+      throw new SessionLeftError(
         "the Codex session ended; the message is sent again once the session that follows starts",
       )
     }
@@ -316,6 +330,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   const place = async (
     item: CodexInboxItem,
     deliveryKey: string | undefined,
+    about: string | undefined,
     earlier: Promise<void>,
     placed: () => void,
   ): Promise<void> => {
@@ -328,9 +343,21 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       () => undefined,
     )
     const bindingCurrent = await ready
+    if (about !== undefined && about !== options.sessionId()) {
+      requireOpen(about)
+      const move = options.move()
+      if (move === "wait") {
+        throw new StartupDeferral("it is not known yet whether the Codex session holds a role")
+      }
+      if (move === "leave") {
+        await putInbox(options.inboxDirectory(about), item)
+        if (about === options.sessionId() && !running && !ended) void sweep()
+        return
+      }
+    }
     requireOpen()
     if (!bindingCurrent()) {
-      throw new Error(
+      throw new SessionLeftError(
         "the Codex session changed while its transcript was being read; the message is sent again",
       )
     }
@@ -343,7 +370,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     const requireSession = (): void => {
       requireOpen()
       if (options.sessionId() !== sessionId) {
-        throw new Error("the Codex session changed while a message waited in its queue")
+        throw new SessionLeftError("the Codex session changed while a message waited in its queue")
       }
     }
     const directory = options.inboxDirectory(sessionId)
@@ -391,7 +418,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     if (kept === undefined && !running) await handOver()
     requireOpen()
     if (!bindingCurrent()) {
-      throw new Error("the Codex session changed while preparing its handoff")
+      throw new SessionLeftError("the Codex session changed while preparing its handoff")
     }
     if (kept === undefined && (!running || deliveryKey !== undefined)) {
       await options.queue(given, deliveryKey)
@@ -411,6 +438,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       directory: inbox,
       thread: held?.thread ?? sessionId,
       item: held?.item ?? given,
+      isNotice: about !== undefined,
       done: written.promise,
       managed: managed !== undefined,
       landed: landed.promise,
@@ -437,27 +465,21 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     requireAnswer()
   }
 
-  const linesPut = new Map<string, string>()
   let linesPlaced: Promise<void> = Promise.resolve()
-  const placeStatusLine = async (
-    directory: string,
-    { line, ...item }: CodexInboxItem,
-  ): Promise<void> => {
-    const slot = line === undefined ? undefined : join(directory, line.of)
-    const earlier = slot === undefined ? undefined : linesPut.get(slot)
-    const wasUnread = earlier !== undefined && (await withdrawWaiting(directory, earlier))
-    if (slot !== undefined) linesPut.delete(slot)
-    if (wasUnread && line?.isOver === true) return
-    const kept = line?.isOver === true ? { ...item, line } : item
-    const name = await putInbox(directory, { ...kept, content: fitStatusLine(item.content) })
-    if (slot !== undefined && line?.isOver === false) linesPut.set(slot, name)
+  const placeStatusLine = async (directory: string, item: CodexInboxItem): Promise<void> => {
+    const { line } = item
+    if (line !== undefined && line.of !== "listener") {
+      await withdrawUnreadLines(directory, line)
+      if (line.isOver && !(await hasReadOutage(directory, line))) return
+    }
+    await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
   }
 
   return {
-    async deliver(item, deliveryKey, lineOf = options.sessionId()) {
-      requireOpen(lineOf)
+    async deliver(item, deliveryKey, about) {
       if (item.status === true) {
-        const directory = options.inboxDirectory(lineOf)
+        requireOpen(about)
+        const directory = options.inboxDirectory(about ?? options.sessionId())
         const placed = linesPlaced.then(() => placeStatusLine(directory, item))
         linesPlaced = placed.catch(() => undefined)
         return await placed
@@ -466,7 +488,11 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       const earlier = placing
       placing = placed.promise
       try {
-        await place(item, deliveryKey, earlier, placed.resolve)
+        requireOpen(about)
+        await place(item, deliveryKey, about, earlier, placed.resolve)
+      } catch (error) {
+        if (about === undefined || !(error instanceof SessionLeftError)) throw error
+        throw new StartupDeferral(error.message)
       } finally {
         placed.resolve()
       }

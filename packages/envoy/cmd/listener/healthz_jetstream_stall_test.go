@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -42,6 +43,7 @@ type subjectStallRelay struct {
 	conns    []net.Conn
 	limited  bool
 	left     int
+	passes   string
 }
 
 type droppedRequest struct {
@@ -115,7 +117,7 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 			if _, err := io.ReadFull(lines, payload); err != nil {
 				return
 			}
-			if r.stalls(fields[1]) {
+			if r.stalls(fields[1], payload) {
 				r.swallowed.Add(fields[1])
 				r.dropped.Add(droppedRequest{subject: fields[1], reply: replyOf(fields)})
 				continue
@@ -127,9 +129,12 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 	}
 }
 
-func (r *subjectStallRelay) stalls(subject string) bool {
+func (r *subjectStallRelay) stalls(subject string, payload []byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.passes != "" && bytes.Contains(payload, []byte(r.passes)) {
+		return false
+	}
 	if !slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(subject, prefix) }) {
 		return false
 	}
@@ -155,6 +160,12 @@ func (r *subjectStallRelay) stallFirst(n int, prefixes ...string) {
 	r.prefixes = prefixes
 	r.limited = true
 	r.left = n
+}
+
+func (r *subjectStallRelay) pass(text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.passes = text
 }
 
 func (r *subjectStallRelay) close() {

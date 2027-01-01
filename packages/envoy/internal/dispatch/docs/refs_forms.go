@@ -196,15 +196,10 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain, budget 
 	return tick.Full, spent
 }
 
-func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
-	tick, _, err := s.reconcileRefsForms(ctx, queue, after, liveAhead, 0, clock.Real())
-	return tick, err
-}
-
-// reconcileRefsForms is ReconcileRefsForms bounded by budget as well as by its batches: once the
+// reconcileRefsForms takes queue from after, bounded by budget as well as by its batches: once the
 // rows it has taken have run for budget on clk, timed from the pass's start, it ends after the row
 // it is on, reports itself full and leaves its cursor there, so the next pass, which comes after
-// blockIndexStep, takes the rows after it. A zero budget bounds nothing (ReconcileRefsForms).
+// blockIndexStep, takes the rows after it. A zero budget bounds nothing.
 //
 // Why a time and not a count. A row's cost is that of the text it indexes again, a document's its
 // whole markdown and blocks, and a count that keeps one queue's passes short holds another's long;

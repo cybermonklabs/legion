@@ -19,11 +19,7 @@ import {
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import {
-  claimEnvoyRole,
-  refusedForHolder,
-  subscribeLegionNotice,
-} from "@legion/pi-shared/role-claim-bridge";
+import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import {
@@ -86,7 +82,6 @@ export function createControllerSession(
 ): ControllerSession {
   const { daemon, persistedTranscript, pi } = deps;
   let controllerSessionID: string | undefined;
-  const claimedFor = new Set<string>();
   let controllerCapability: string | undefined;
   let mintControllerGrant: (() => Promise<LegionGrant>) | undefined;
   let controllerReader: StateReader | undefined;
@@ -271,11 +266,6 @@ export function createControllerSession(
       if (claimRefusedForStop(error)) stopped.abort();
       throw error;
     };
-    const heldByOwnSession = (error: unknown): boolean => {
-      const holder = refusedForHolder(error);
-      return holder !== undefined && holder !== sessionID && claimedFor.has(holder);
-    };
-    claimedFor.add(sessionID);
     try {
       await claimRoleAgainOnBusy(
         (retryState) =>
@@ -305,7 +295,6 @@ export function createControllerSession(
                 if (ui.setWidget !== undefined) showWaiting(line, error);
               },
               maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
-              claimAgain: heldByOwnSession,
               firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }

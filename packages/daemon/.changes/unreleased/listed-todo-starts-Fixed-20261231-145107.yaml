@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A person's move of a stopped issue back to todo now starts the issue again, once, when a listing
+  showed that todo before its own event arrived. Before, the listing could record a later sequence,
+  or the event at the listing's sequence cleared the stop without a new run, and the issue waited
+  with no start. A listing of a stopped issue now records the todo at the move it proves, and never
+  past a todo whose event has not arrived.
+time: 2026-12-31T14:51:07Z
+custom:
+    Issue: listed-todo-starts

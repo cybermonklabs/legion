@@ -17,7 +17,10 @@ type (
 	HeldStreamRead = kvwatchtest.HeldStreamRead
 )
 
-const ScanIdleTimeout = kvwatch.ScanIdleTimeout
+const (
+	ScanIdleTimeout        = kvwatch.ScanIdleTimeout
+	BackoffScanIdleTimeout = kvwatch.BackoffScanIdleTimeout
+)
 
 func ScanExistingKeys(ctx context.Context, kv KeyValue, keys string, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...kvwatch.ScanOption) (kvwatch.KeyScan, error) {
 	return kvwatch.ScanExistingKeys(ctx, kv, keys, what, idle, log, visitLive, opts...)

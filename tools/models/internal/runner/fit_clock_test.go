@@ -22,8 +22,11 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
+// Commands that end and commands that start at one instant of the fake clock reach the meter in any order, so a load
+// counts towards the peaks only once the clock has moved past the instant that made it.
 type fitMeter struct {
 	mu                sync.Mutex
+	at                time.Time
 	commands          int
 	slots, peakSlots  int
 	heapGiB, peakHeap float64
@@ -34,8 +37,11 @@ type fitMeter struct {
 func (fm *fitMeter) add(slots int, gib float64) {
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
+	if now := time.Now(); now.After(fm.at) {
+		fm.at = now
+		fm.peakSlots, fm.peakHeap = max(fm.peakSlots, fm.slots), max(fm.peakHeap, fm.heapGiB)
+	}
 	fm.slots, fm.heapGiB = fm.slots+slots, fm.heapGiB+gib
-	fm.peakSlots, fm.peakHeap = max(fm.peakSlots, fm.slots), max(fm.peakHeap, fm.heapGiB)
 }
 
 type meteredServer struct {

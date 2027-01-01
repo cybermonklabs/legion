@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -33,23 +35,23 @@ import (
 )
 
 type searchRecordAnswer struct {
-	ID             string                       `json:"id"`
-	SearchedAt     time.Time                    `json:"searched_at"`
-	Source         string                       `json:"source"`
-	CallerKind     string                       `json:"caller_kind"`
-	CallerID       string                       `json:"caller_id"`
-	Client         string                       `json:"client"`
-	Words          string                       `json:"words"`
-	KeywordsOnly   bool                         `json:"keywords_only"`
-	FallbackReason *string                      `json:"fallback_reason"`
-	TotalUS        int64                        `json:"total_us"`
-	EmbedUS        *int64                       `json:"embed_us"`
-	LessEmbedUS    int64                        `json:"less_embed_us"`
-	Status         string                       `json:"status"`
-	RealCaller     bool                         `json:"real_caller"`
-	Results        []map[string]json.RawMessage `json:"results"`
-	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
-	Steps          []core.SearchStepForTest     `json:"steps"`
+	ID             string                        `json:"id"`
+	SearchedAt     time.Time                     `json:"searched_at"`
+	Source         string                        `json:"source"`
+	CallerKind     string                        `json:"caller_kind"`
+	CallerID       string                        `json:"caller_id"`
+	Client         string                        `json:"client"`
+	Words          string                        `json:"words"`
+	KeywordsOnly   bool                          `json:"keywords_only"`
+	FallbackReason *string                       `json:"fallback_reason"`
+	TotalUS        int64                         `json:"total_us"`
+	EmbedUS        *int64                        `json:"embed_us"`
+	LessEmbedUS    int64                         `json:"less_embed_us"`
+	Status         string                        `json:"status"`
+	RealCaller     bool                          `json:"real_caller"`
+	Results        []map[string]json.RawMessage  `json:"results"`
+	OpenedHits     []map[string]json.RawMessage  `json:"opened_hits"`
+	Steps          []searchkit.SearchStepForTest `json:"steps"`
 }
 
 type searchRecordsAnswer struct {
@@ -918,6 +920,53 @@ func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t
 	requireEach("once VAULT is public", [][]string{all, all, all, all, all})
 }
 
+func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDelegationAPIRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, ciphertest.DelegationProject, "Quillmarsh survey", "Notes on the survey.")
+	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Vault roster", "Notes on the roster.")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	fixture, subject := rig.BrokerFixture, rig.BrokerFixture.Subject
+	ordinary := ciphertest.TokenForm(t, fixture.Broker.URL, subject.Key,
+		ciphertest.PodExchangeForm(fixture.Broker.MintSubjectToken(t, subject.Account, subject.PodUID), subject.Session))
+	if ordinary.Status != http.StatusOK || ordinary.AccessToken == "" {
+		t.Fatalf("the session's own pod token = %d %s, want 200 and an access token", ordinary.Status, ordinary.Body)
+	}
+	delegated := holderOf(t, rig.BrokerTokenRig, rig.Caller, rig.Token)
+	session := holderOf(t, rig.BrokerTokenRig, testserver.DelegationCaller(t, subject.Key), ordinary.AccessToken)
+	daemon := holderOf(t, rig.BrokerTokenRig, rig.Caller, fixture.Daemon.AccessToken)
+	search, page := searchPageAs(t, rig.BrokerTokenRig, delegated, "/api/v1/search?q=quillmarsh")
+	rank := rankOnPage(t, page, "issue", issue.Key)
+	var maker *string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select acting_session from search_records where id = $1::uuid`, search).Scan(&maker); err != nil {
+		t.Fatalf("read the search's record: %v", err)
+	}
+	if maker == nil || *maker != rig.Subject {
+		stored := "no session"
+		if maker != nil {
+			stored = fmt.Sprintf("the session %q", *maker)
+		}
+		t.Errorf("the delegated token's search holds %s, want the session it acts for, %q, not the daemon's", stored, rig.Subject)
+	}
+	now := time.Now().UTC()
+	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	requireEach := func(when string, daemonFinds []string) {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			requireListedRecords(t, version+", "+when+": the delegated token", delegated, version+window, []string{search})
+			requireListedRecords(t, version+", "+when+": the session's own token", session, version+window, []string{search})
+			requireListedRecords(t, version+", "+when+": the daemon's own token", daemon, version+window, daemonFinds)
+		}
+	}
+	requireEach("while VAULT is private", nil)
+	requireAnsweredAsNoRecord(t, rig.BrokerTokenRig, daemon, "while VAULT is private, the daemon's own token", search, "issue", issue.Key, rank)
+	requireOpenedBy(t, "while VAULT is private, the session's own token", session, search, "issue", issue.Key, rank)
+	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	requireEach("once VAULT is public", []string{search})
+}
+
 func listingAgent(t *testing.T, rig *testserver.BrokerTokenRig, machine *testserver.BrokerCaller, session string, projects ...string) sendAs {
 	t.Helper()
 	answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
@@ -1059,7 +1108,7 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	})
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
-		if (record.Shape == core.SearchShapeIssueKey) != search.direct {
+		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct {
 			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
 		}
 		if record.Filters.ProjectCount != search.count {
@@ -1113,7 +1162,7 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 		apitest.ServeSearch(rig.Handler, apitest.SearchAs("/api/v1/search?q=OPEN21&kind=issue", "alice", "")))
 	api.ServerDetachedForTest(rig.Served).Wait()
 	record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
-	if record.Shape != core.SearchShapeIssueKey || record.Total == nil {
+	if record.Shape != searchkit.SearchShapeIssueKey || record.Total == nil {
 		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read with a total", record.Shape, record.Total)
 	}
 	if *record.Total != 1 {
@@ -1167,13 +1216,13 @@ func TestASearchRecordsRuleReadsTheProjectsOfAKeyAsTheSearchDoes(t *testing.T) {
 		"999", "A-1", "utf-8", "words of INFRA-1", `"INFRA-1"`,
 	} {
 		want := []string{}
-		keys, _ := core.SearchKeyFormsForTest(text)
+		keys, _ := searchkit.SearchKeyFormsForTest(text)
 		for _, key := range keys {
 			project, _, _ := strings.Cut(key, "-")
 			want = append(want, project)
 		}
 		var got []string
-		if err := database.Pool.QueryRow(t.Context(), `select array(`+core.SearchKeyProjectsSQL("$1::text")+`)`, text).Scan(&got); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select array(`+apiMoveSearch.SearchKeyProjectsSQL("$1::text")+`)`, text).Scan(&got); err != nil {
 			t.Fatalf("read the projects of %q: %v", text, err)
 		}
 		slices.Sort(want)
@@ -1246,8 +1295,8 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	keyOfEleven, keyOfTen := keyOf("eleven projects", named["project"]), keyOf("the ten ROSTER projects", rosters)
 	api.ServerDetachedForTest(served).Wait()
 	for _, id := range []string{keyOfEleven, keyOfTen} {
-		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != core.SearchShapeIssueKey {
-			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, core.SearchShapeIssueKey)
+		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
+			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
 		}
 	}
 	now := time.Now().UTC()

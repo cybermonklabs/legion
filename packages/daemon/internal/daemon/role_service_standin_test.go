@@ -14,31 +14,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// The replies that are the contract's shared examples are functions, so a test reads the contract's file when it takes
+// one and loading the test binary reads no file. //packages/daemon:rig_test_binaries runs this binary where the file
+// is not.
 var (
-	serviceStored      = rolestandin.Example("stored")
-	serviceEnded       = rolestandin.Example("ended as expired")
-	serviceEndedUnread = rolestandin.Example("ended as recipient_refused")
-	serviceUnclaimed   = rolestandin.Example("refused as unclaimed")
-	serviceLapsed      = rolestandin.Lapsed("ses_silent", native.HolderUnresponsive)
-	serviceGone        = rolestandin.Lapsed("ses_deleted", native.HolderGone)
-	serviceMode        = rolestandin.Example("refused as forbidden_mode")
-	serviceTooLarge    = rolestandin.Example("refused as too_large")
-	serviceKeyTaken    = rolestandin.Example("refused as key_taken")
-	serviceUnknownWord = rolestandin.Example("refused for a reason that this build does not know")
-	serviceCaller      = rolestandin.Example("refused as forbidden_caller")
-	serviceProject     = rolestandin.Example("refused as topic_not_in_project")
-	serviceUnreadable  = rolestandin.Reply{Name: "the error 400", Code: 400}
-	serviceForbidden   = rolestandin.Reply{Name: "the error 403", Code: 403}
-	serviceConflict    = rolestandin.Reply{Name: "the error 409", Code: 409}
-	serviceBroken      = rolestandin.Reply{Name: "the error 500", Code: 500}
-	serviceUnavailable = rolestandin.Example("unavailable")
-	serviceMaybeStored = rolestandin.Example("unavailable while the message may be stored")
-	serviceLimited     = rolestandin.Example("unavailable to a sender past its rate")
-	serviceSilent      = rolestandin.Reply{Name: "no answer", Silent: true}
-	serviceGarbled     = rolestandin.Reply{Name: "an answer that cannot be read", Answer: serviceUnavailable.Answer, Unheard: true}
-	leaseUnavailable   = &native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 1000}
-	leaseNotAllowed    = &native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
+	serviceStored      = sharedReply("stored")
+	serviceEnded       = sharedReply("ended as expired")
+	serviceEndedUnread = sharedReply("ended as recipient_refused")
+	serviceUnclaimed   = sharedReply("refused as unclaimed")
+	serviceLapsed      = func() rolestandin.Reply { return rolestandin.Lapsed("ses_silent", native.HolderUnresponsive) }
+	serviceGone        = func() rolestandin.Reply { return rolestandin.Lapsed("ses_deleted", native.HolderGone) }
+	serviceMode        = sharedReply("refused as forbidden_mode")
+	serviceTooLarge    = sharedReply("refused as too_large")
+	serviceKeyTaken    = sharedReply("refused as key_taken")
+	serviceUnknownWord = sharedReply("refused for a reason that this build does not know")
+	serviceCaller      = sharedReply("refused as forbidden_caller")
+	serviceProject     = sharedReply("refused as topic_not_in_project")
+	serviceUnavailable = sharedReply("unavailable")
+	serviceMaybeStored = sharedReply("unavailable while the message may be stored")
+	serviceLimited     = sharedReply("unavailable to a sender past its rate")
+	serviceGarbled     = func() rolestandin.Reply {
+		return rolestandin.Reply{Name: "an answer that cannot be read", Answer: serviceUnavailable().Answer, Unheard: true}
+	}
 )
+
+var (
+	serviceUnreadable = rolestandin.Reply{Name: "the error 400", Code: 400}
+	serviceForbidden  = rolestandin.Reply{Name: "the error 403", Code: 403}
+	serviceConflict   = rolestandin.Reply{Name: "the error 409", Code: 409}
+	serviceBroken     = rolestandin.Reply{Name: "the error 500", Code: 500}
+	serviceSilent     = rolestandin.Reply{Name: "no answer", Silent: true}
+	leaseUnavailable  = &native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 1000}
+	leaseNotAllowed   = &native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
+)
+
+func sharedReply(name string) func() rolestandin.Reply {
+	return func() rolestandin.Reply { return rolestandin.Example(name) }
+}
 
 type noticeNobodyHolds struct {
 	refusalRow

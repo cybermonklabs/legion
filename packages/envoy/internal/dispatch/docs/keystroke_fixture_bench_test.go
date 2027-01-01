@@ -126,8 +126,11 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 		b.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := NewPgVersioned(database).AppendUpdateTx(withUnowedAppend(ctx), tx, artifactID, state, true); err != nil {
+	if _, err := NewPgVersioned(database).AppendUpdateTx(ctx, tx, artifactID, state, true); err != nil {
 		b.Fatalf("store the fixture's state: %v", err)
+	}
+	if err := clearSettlementPendingRow(ctx, tx, artifactID); err != nil {
+		b.Fatalf("take back the settlement the fixture's state owes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		b.Fatal(err)

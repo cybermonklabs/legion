@@ -159,7 +159,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
       (value) => ({ made: value }),
       (error: unknown) => ({
         refused: isPreconditionFailed(error),
-        stopped: error instanceof SendStoppedError,
+        stopped: error instanceof SendStoppedError ? error.message : undefined,
       })
     );
   try {
@@ -189,8 +189,15 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
     }).toEqual({
       landed: { made: { saved: true } },
       lostAnswer: { made: answer(" Beta ").answer },
-      otherSave: { refused: true, stopped: false },
-      readFailed: { refused: false, stopped: true },
+      otherSave: { refused: true, stopped: undefined },
+      readFailed: {
+        refused: false,
+        stopped:
+          "Dispatch has not confirmed this change: it may have been made. Retry sends it again. " +
+          "If you retry within 24 hours of the first try, Dispatch makes this change only once. " +
+          "After 24 hours, a Retry is a new write, so check first that nobody has made a newer " +
+          "change.",
+      },
       reads: 3,
       saves: [request, request, request, request],
     });
@@ -200,7 +207,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
   }
 });
 
-test("an edit's unedited Retry after Stop trying keeps the If-Match its press read", () => {
+test("an edit's Retry after Stop trying keeps its key and If-Match while its text is the same, and other text goes under a new key", () => {
   const stopped: SentRequest = {
     ...refused,
     draft: { body: "Beta", replacement: "" },
@@ -214,6 +221,10 @@ test("an edit's unedited Retry after Stop trying keeps the If-Match its press re
     edit: heldTo('"5"'),
   };
   expect(requestFor(stopped, new SendStoppedError(), readSince)).toBe(stopped);
+  const changed = { ...readSince, draft: { body: "Gamma", replacement: "" } };
+  const anew = requestFor(stopped, new SendStoppedError(), changed);
+  expect(anew).toEqual({ ...changed, sendKey: anew.sendKey });
+  expect(anew.sendKey).not.toBe(stopped.sendKey);
 });
 
 test("a comment on a statement is sent with its quote and no occurrence", async () => {

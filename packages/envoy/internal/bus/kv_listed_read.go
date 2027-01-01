@@ -155,11 +155,5 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 	if !ok || next.Message.Sequence < revision {
 		return nil, fmt.Errorf("the stream answered subject %s at sequence %d", next.Message.Subject, next.Message.Sequence)
 	}
-	message := &nats.RawStreamMsg{Sequence: next.Message.Sequence, Data: next.Message.Data, Time: next.Message.Time}
-	if len(next.Message.Header) > 0 {
-		if message.Header, err = nats.DecodeHeadersMsg(next.Message.Header); err != nil {
-			return nil, fmt.Errorf("decode the headers of sequence %d: %w", message.Sequence, err)
-		}
-	}
-	return kv.entryOf(key, message), nil
+	return kv.entryOf(key, (*storedAnswer)(next.Message)), nil
 }

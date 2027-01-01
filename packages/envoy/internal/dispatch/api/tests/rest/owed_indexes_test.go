@@ -12,13 +12,15 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -122,13 +124,18 @@ func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build ownedBuild, r
 	})
 }
 
-func startOverdueCheck(t *testing.T, fake *clocktest.Fake, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
+func startOverdueCheck(t *testing.T, fake *clocktest.Fake, database *store.Store, every, after time.Duration) (stop func()) {
+	t.Helper()
+	return startOverdueCheckOn(t, fake, database.SettleFirstTries, platform.OwedIndexBuildReadsForTest(database), every, after)
+}
+
+func startOverdueCheckOn(t *testing.T, fake *clocktest.Fake, settle func(context.Context) error, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		platform.RunIndexBuildOverdueCheckOnForTest(ctx, fake, reads, every, after)
+		platform.RunIndexBuildOverdueCheckOnForTest(ctx, fake, settle, reads, every, after)
 	}()
 	stop = func() {
 		cancel()
@@ -168,17 +175,8 @@ func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testi
 		t.Fatalf("the loop ran a sixth round (last %q); want the failed round, the one at once and three retries", last)
 	default:
 	}
-	failed := apitest.LinesOf(records, slog.LevelError, indexBuildFailedLine)
-	if len(failed) != 1 {
-		t.Fatalf("the loop wrote %d failed lines; want 1", len(failed))
-	}
-	want := map[string]string{"index": "public.u.k", "table": "public.u", "sqlstate": "23505"}
-	for key, value := range want {
-		if got, ok := attrOf(failed[0], key); !ok || got.String() != value {
-			t.Errorf("the failed line's %s is %v (present %t); want %q", key, got, ok, value)
-		}
-	}
-	if value, ok := attrOf(failed[0], "error"); !ok || !store.ReadSQLState(errorOf(value)).Is(pgerrcode.UniqueViolation) {
+	failed := requireOneUniqueFailedLine(t, records, "the unique build")
+	if value, ok := attrOf(failed, "error"); !ok || !store.ReadSQLState(errorOf(value)).Is(pgerrcode.UniqueViolation) {
 		t.Errorf("the failed line's error is %v (present %t); want the build's SQLSTATE 23505", value, ok)
 	}
 	if building := linesFor(apitest.LinesOf(records, slog.LevelInfo, "dispatch: building an owed index"), "public.u.k"); len(building) != 1 {
@@ -248,15 +246,7 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfARoundTheStopEnds(t *testing.T) {
 		<-ctx.Done()
 		return nil, &store.IndexBuildFailure{Index: ibX, Table: "public.t", Err: errors.New("the test's build fails for good")}
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	serving := make(chan struct{})
-	close(serving)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		platform.RunOwedIndexBuildOnForTest(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
-	}()
+	stop, done := stoppableOwedIndexBuild(t, build)
 	testwait.Receive(t, "the loop's first round", inRound)
 	stop()
 	testwait.Receive(t, "the loop to end once stopped", done)
@@ -281,11 +271,11 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfAnAnswerTheStopFollows(t *testing
 	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	proxy.holdMessageAfterStatement(uniqueOwedStatement)
+	proxy.afterStatement.arm(uniqueOwedStatement)
 	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
-	testwait.Receive(t, "the proxy to hold the first message the build's session sends after its statement", proxy.messageHeld)
+	testwait.Receive(t, "the proxy to hold the first message the build's session sends after its statement", proxy.afterStatement.held)
 	stop()
-	close(proxy.heldReleased)
+	close(proxy.afterStatement.released)
 	testwait.Receive(t, "the loop to end once stopped", done)
 	requireOneUniqueFailedLine(t, records, "the build the stop followed")
 }
@@ -302,16 +292,54 @@ func TestAnOwedBuildThatOutlivesTheStopWritesTheFailedLineOfItsError(t *testing.
 	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	proxy.holdReadyAfterErrorOf(uniqueOwedStatement)
+	proxy.readyAfterError.arm(uniqueOwedStatement)
 	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
-	testwait.Receive(t, "the proxy to hold the ReadyForQuery after the build's error", proxy.readyHeld)
+	testwait.Receive(t, "the proxy to hold the ReadyForQuery after the build's error", proxy.readyAfterError.held)
 	stop()
 	testwait.Receive(t, "the loop to end while the build's ReadyForQuery is held, the build outliving it", done)
-	close(proxy.readyReleased)
+	close(proxy.readyAfterError.released)
 	testwait.Until(t, "an ERROR line once the outlived build's statement returns", func() (struct{}, bool) {
 		return struct{}{}, slices.ContainsFunc(records.Records(), func(record slog.Record) bool { return record.Level == slog.LevelError })
 	})
 	requireOneUniqueFailedLine(t, records, "the build that outlived the stop")
+}
+
+//nolint:paralleltest // logtest.SetDefault changes the process logger.
+func TestAnOwedBuildReportsItsErrorBeforeReadyForQueryOrRestore(t *testing.T) {
+	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	proxy.readyAfterError.arm(uniqueOwedStatement)
+	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
+	defer stop()
+	defer func() {
+		select {
+		case <-proxy.readyAfterError.released:
+		default:
+			close(proxy.readyAfterError.released)
+		}
+	}()
+	testwait.Receive(t, "the error's ReadyForQuery to be held", proxy.readyAfterError.held)
+	testwait.Until(t, "the permanent error's failed line while ReadyForQuery is held", func() (bool, bool) {
+		found := len(apitest.LinesOf(records, slog.LevelError, indexBuildFailedLine)) != 0
+		return found, found
+	})
+	failed := requireOneUniqueFailedLine(t, records, "the error before ReadyForQuery")
+	if failure, ok := attrOf(failed, "error"); !ok {
+		t.Fatal("the failed line has no error")
+	} else {
+		err, ok := failure.Any().(error)
+		pgErr := store.ReadSQLState(err).PgError()
+		if !ok || pgErr == nil || pgErr.Detail == "" || !strings.Contains(err.Error(), pgErr.Detail) {
+			t.Errorf("the failed line's error %v lost the duplicate key's detail", failure)
+		}
+		if !strings.Contains(fmt.Sprint(err), "delete or change the rows that share a key") {
+			t.Errorf("the failed line's error %v lost the duplicate-key remedy", failure)
+		}
+	}
+	stop()
+	testwait.Receive(t, "the stopped build loop", done)
+	close(proxy.readyAfterError.released)
 }
 
 var uniqueOwedBuild = map[string]string{
@@ -324,13 +352,16 @@ const uniqueOwedStatement = `create unique index concurrently if not exists "u.k
 func proxiedOwingStore(t *testing.T, files map[string]string) (*store.Store, *postgresProxy) {
 	t.Helper()
 	earlier := storetest.Open(t)
-	proxy := newPostgresProxy(t, core.Deps{Store: earlier})
+	proxy := newPostgresProxy(t, earlier)
 	proxied, err := url.Parse(earlier.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("read the test database's URL: %v", err)
 	}
 	proxied.Host = proxy.listener.Addr().String()
 	query := proxied.Query()
+	query.Del("port")
+	query.Del("host")
+	query.Del("hostaddr")
 	query.Set("sslmode", "disable")
 	proxied.RawQuery = query.Encode()
 	return owingStoreAt(t, proxied.String(), files), proxy
@@ -350,7 +381,7 @@ func stoppableOwedIndexBuild(t *testing.T, build ownedBuild) (func(), <-chan str
 	return stop, done
 }
 
-func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of string) {
+func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of string) slog.Record {
 	t.Helper()
 	failed := apitest.LinesOf(records, slog.LevelError, indexBuildFailedLine)
 	if len(failed) != 1 {
@@ -362,15 +393,48 @@ func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of stri
 			t.Errorf("the failed line's %s is %v (present %t); want %q", key, got, ok, value)
 		}
 	}
+	return failed[0]
 }
 
-// The loop tries nothing until the process serves: with serving open it calls no build. Once
-// serving closes, its first round finds the job's key held by another session and writes the
-// wait at INFO with why; once the key is free, the round after the fake clock passes retry builds
-// the owed index.
+func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		ctx, stop := context.WithCancel(context.Background())
+		serving, done := make(chan struct{}), make(chan struct{})
+		builds := 0
+		build := func(context.Context, func(store.IndexName) bool, []store.IndexName) ([]store.IndexName, error) {
+			builds++
+			return nil, nil
+		}
+		go func() {
+			defer close(done)
+			platform.RunOwedIndexBuildOnForTest(ctx, clock.Real(), build, time.Minute, serving)
+		}()
+		testwait.Idle(t, 24*time.Hour, "the loop's own retry is a minute, so a timer of its that could start it before the process serves fires within the day")
+		if builds != 0 {
+			t.Fatalf("the loop called its build %d times in the day before the process served, want none", builds)
+		}
+		close(serving)
+		synctest.Wait()
+		if builds != 1 {
+			t.Errorf("the loop called its build %d times once the process served, want its first round at once", builds)
+		}
+		stop()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("the loop still runs once it was stopped")
+		}
+	})
+}
+
+// The loop's first round finds the job's key held by another session and writes the wait at INFO
+// with why; once the key is free, the round after the fake clock passes retry builds the owed
+// index.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
-func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
+func TestTheOwedIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_s.up.sql":   "create table s (k integer); insert into s select generate_series(1, 10)",
 		"29991231000002_s_k.up.sql": markedIndexBuild("s_k", "s (k)"),
@@ -385,14 +449,10 @@ func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	const retry = time.Minute
 	serving := make(chan struct{})
+	close(serving)
 	build, lasts := recordedBuild(later)
 	startOwedIndexBuild(t, fake, build, retry, serving)
-	testwait.Quiet(t, "a call of the owed build", lasts, 500*time.Millisecond, "before serving closes the loop arms no clock wait, logs nothing and builds nothing, so neither the test's state nor a later action's effect shows that it tried nothing: only a span does")
-	if found, _ := apitest.IndexStands(t, later, "s_k"); found {
-		t.Fatal("s_k stands before the process serves; want nothing built")
-	}
-	close(serving)
-	testwait.Receive(t, "the first round once the process serves", lasts)
+	testwait.Receive(t, "the first round", lasts)
 	fake.AwaitArmed(t, "the loop's wait after the round the held key turned away", 1)
 	waits := apitest.LinesOf(records, slog.LevelInfo, platform.OwedIndexBuildWaitsLineForTest)
 	if len(waits) != 1 {
@@ -436,12 +496,12 @@ func awaitJobLockWait(t *testing.T, database *store.Store) jobLockWait {
 
 // A retryable failure is written at WARN and tried again after retry, its index built after the
 // others until a round builds it. H holds a and b in share mode, so each build waits for its table
-// lock with no bound, and the test cancels the job's session at each wait (SQLSTATE 57014, no
-// permanent class; the build's lock bound is a store field this package cannot reach). The first
-// round meets a_k, in version order; the second, with a_k last, meets b_k; the third, with
-// [a_k, b_k] last, meets a_k; so the fourth is given [b_k, a_k] last and, H committed, builds b_k
-// first and then a_k; the fifth is given no last. Each cancelled round wrote one WARN line with the
-// retry's error, and no round wrote a failed line.
+// lock with no bound, and at each wait the test cancels the job's session (SQLSTATE 57014) or ends
+// it (57P01), neither a permanent class; the build's lock bound is a store field this package
+// cannot reach. The first round meets a_k, in version order; the second, with a_k last, meets b_k;
+// the third, with [a_k, b_k] last, meets a_k; so the fourth is given [b_k, a_k] last and, H
+// committed, builds b_k first and then a_k; the fifth is given no last. Each ended round wrote one
+// WARN line with the retry's error, and no round wrote a failed line.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
@@ -469,12 +529,13 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 	startOwedIndexBuild(t, fake, build, retry, serving)
 	aK, bK := store.IndexName{Schema: "public", Index: "a_k"}, store.IndexName{Schema: "public", Index: "b_k"}
 	for round, want := range []struct {
-		last  []store.IndexName
-		table string
+		last       []store.IndexName
+		table      string
+		end, state string
 	}{
-		{nil, "a"},
-		{[]store.IndexName{aK}, "b"},
-		{[]store.IndexName{aK, bK}, "a"},
+		{nil, "a", "pg_cancel_backend", pgerrcode.QueryCanceled},
+		{[]store.IndexName{aK}, "b", "pg_terminate_backend", pgerrcode.AdminShutdown},
+		{[]store.IndexName{aK, bK}, "a", "pg_cancel_backend", pgerrcode.QueryCanceled},
 	} {
 		if round > 0 {
 			fake.Advance(retry)
@@ -486,8 +547,8 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 		if wait.relation != want.table {
 			t.Fatalf("round %d's build waits to lock %s; want %s", round+1, wait.relation, want.table)
 		}
-		if _, err := later.Pool.Exec(ctx, "select pg_cancel_backend($1)", wait.pid); err != nil {
-			t.Fatalf("cancel the job's session %d: %v", wait.pid, err)
+		if _, err := later.Pool.Exec(ctx, "select "+want.end+"($1)", wait.pid); err != nil {
+			t.Fatalf("%s of the job's session %d: %v", want.end, wait.pid, err)
 		}
 		fake.AwaitArmed(t, fmt.Sprintf("the loop's wait after round %d", round+1), 1)
 		warned := apitest.LinesOf(records, slog.LevelWarn, platform.OwedIndexBuildRetryLineForTest)
@@ -496,8 +557,8 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 		}
 		value, _ := attrOf(warned[round], "error")
 		var retried *store.OwedIndexRetry
-		if !errors.As(errorOf(value), &retried) || retried.Index != (store.IndexName{Schema: "public", Index: want.table + "_k"}) || !store.ReadSQLState(retried).Is(pgerrcode.QueryCanceled) {
-			t.Fatalf("round %d's WARN line has the error %v; want the *store.OwedIndexRetry of public.%s_k with SQLSTATE 57014", round+1, value, want.table)
+		if !errors.As(errorOf(value), &retried) || retried.Index != (store.IndexName{Schema: "public", Index: want.table + "_k"}) || !store.ReadSQLState(retried).Is(want.state) {
+			t.Fatalf("round %d's WARN line has the error %v; want the *store.OwedIndexRetry of public.%s_k with SQLSTATE %s", round+1, value, want.table, want.state)
 		}
 	}
 	if err := h.Commit(ctx); err != nil {
@@ -526,6 +587,68 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 			t.Errorf("%s found %t, valid %t after round 4; want it valid", index, found, valid)
 		}
 	}
+	if failed := apitest.LinesOf(records, slog.LevelError, indexBuildFailedLine); len(failed) != 0 {
+		t.Errorf("the loop wrote %d failed lines; want none", len(failed))
+	}
+}
+
+// A cut of the network between the job and Postgres while a build runs is no failure of the index:
+// the round writes one WARN line and no failed line. Postgres goes on with the statement, whose
+// session keeps the job's key, so the job's next rounds find the key held or the index built, and
+// a_k is valid once H, whose lock the build waits for, has committed.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
+func TestAnOwedBuildWhoseConnectionIsCutIsLoggedAtWarnAndBuilt(t *testing.T) {
+	later, proxy := proxiedOwingStore(t, map[string]string{
+		"29991231000001_a.up.sql":   "create table a (k integer); insert into a select generate_series(1, 10)",
+		"29991231000002_a_k.up.sql": markedIndexBuild("a_k", "a (k)"),
+	})
+	ctx := testwait.Context(t)
+	config := later.Pool.Config().ConnConfig.Copy()
+	config.DialFunc = proxy.dialPostgres
+	holder, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect H beside the proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	h, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Exec(ctx, "lock table a in share mode"); err != nil {
+		t.Fatalf("H's lock of a: %v", err)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Now())
+	serving := make(chan struct{})
+	close(serving)
+	build, lasts := recordedBuild(later)
+	startOwedIndexBuild(t, fake, build, time.Minute, serving)
+	testwait.Receive(t, "round 1's call", lasts)
+	awaitJobLockWait(t, later)
+	proxy.cut()
+	fake.AwaitArmed(t, "the loop's wait after the round whose connection was cut", 1)
+	warned := apitest.LinesOf(records, slog.LevelWarn, platform.OwedIndexBuildRetryLineForTest)
+	if len(warned) != 1 {
+		t.Fatalf("the round whose connection was cut wrote %d WARN lines; want 1", len(warned))
+	}
+	value, _ := attrOf(warned[0], "error")
+	var retried *store.OwedIndexRetry
+	if !errors.As(errorOf(value), &retried) || retried.Index.String() != "public.a_k" {
+		t.Errorf("the WARN line has the error %v; want the *store.OwedIndexRetry of public.a_k", value)
+	}
+	if err := h.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "a_k to be valid once H has committed", func() (struct{}, bool) {
+		var valid bool
+		err := holder.QueryRow(ctx, "select indisvalid from pg_index where indexrelid = to_regclass('a_k')").Scan(&valid)
+		return struct{}{}, err == nil && valid
+	})
+	fake.Advance(time.Minute)
+	testwait.Receive(t, "the round after the retry", lasts)
+	fake.AwaitArmed(t, "the loop's wait after that round", 1)
 	if failed := apitest.LinesOf(records, slog.LevelError, indexBuildFailedLine); len(failed) != 0 {
 		t.Errorf("the loop wrote %d failed lines; want none", len(failed))
 	}
@@ -578,7 +701,7 @@ func TestTheOverdueCheckWritesTheOverdueLineAtEachRead(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, later, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", t1Since, false, 1, "at the first read")
 	requireOverdueLines(t, records, "public.t2_k", "public.t2", time.Time{}, false, 0, "at the first read")
@@ -614,7 +737,7 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 		return later.DeclaredIndexes(ctx)
 	}}
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, reads, time.Hour, 6*time.Hour)
+	startOverdueCheckOn(t, fake, later.SettleFirstTries, reads, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its failed read", 1)
 	failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest)
 	if len(failed) != 1 {
@@ -630,6 +753,38 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	if failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest); len(failed) != 1 {
 		t.Errorf("the check wrote %d read failed lines after the second read; want 1", len(failed))
 	}
+}
+
+// A clean-up of the first-try rows that fails is logged and hides no declaration: the test refuses
+// the delete of a built index's first-try row, 7 hours old, and the earlier build's check, whose set
+// lacks t1_k's migration, still writes the overdue line of t1_k from its declaration, which is 7
+// hours old too, and none of the built index.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckReportsADeclarationBesideAFailedCleanUp(t *testing.T) {
+	earlier, later := owingStores(t, map[string]string{
+		"29991231000001_t1.up.sql": `create table t1 (k integer); insert into t1 select generate_series(1, 10);
+			create index t1_built on t1 (k);
+			insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (0, 'public', 't1', 't1_built', now() - interval '7 hours');
+			create function refuse_clean_up() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the clean-up'; end $$;
+			create trigger refuse_clean_up before delete on index_build_declarations for each row execute function refuse_clean_up()`,
+		"29991231000002_t1_k.up.sql": markedIndexBuild("t1_k", "t1 (k)"),
+	})
+	since := owedHoursAgo(t, later, 29991231000002, 7)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Now())
+	startOverdueCheck(t, fake, earlier, time.Hour, 6*time.Hour)
+	fake.AwaitArmed(t, "the check's wait after its first read", 1)
+	failed := apitest.LinesOf(records, slog.LevelError, platform.FirstTriesUnsettledLineForTest)
+	if len(failed) != 1 {
+		t.Fatalf("the check wrote %d lines of the refused clean-up; want 1", len(failed))
+	}
+	if value, ok := attrOf(failed[0], "error"); !ok || errorOf(value) == nil || !strings.Contains(errorOf(value).Error(), "the test refuses the clean-up") {
+		t.Errorf("the line's error is %v (present %t); want the clean-up's", value, ok)
+	}
+	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "beside the refused clean-up")
+	requireOverdueLines(t, records, "public.t1_built", "public.t1", time.Time{}, false, 0, "beside the refused clean-up")
 }
 
 // A database no migration run of this build has reached has no index_build_declarations, as a
@@ -650,7 +805,7 @@ func TestTheOverdueCheckWithNoDeclarationsTableWritesItsOwnSetsLines(t *testing.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, later, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "at the first read")
 	fake.Advance(time.Hour)
@@ -677,7 +832,7 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	stop := startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(earlier), time.Hour, 6*time.Hour)
+	stop := startOverdueCheck(t, fake, earlier, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the earlier build's check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "at the earlier build's first read")
 	fake.Advance(time.Hour)
@@ -685,7 +840,7 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 2, "at the earlier build's second read")
 	stop()
 	laterFake := clocktest.New(time.Now())
-	startOverdueCheck(t, laterFake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, laterFake, later, time.Hour, 6*time.Hour)
 	laterFake.AwaitArmed(t, "the later build's check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 3, "at the later build's first read")
 }
@@ -713,7 +868,7 @@ func TestTheOverdueCheckReportsNoDeclarationOfAnIndexItsBuildRetires(t *testing.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(retiring), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, retiring, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the retiring build's check's wait after its first read", 1)
 	fake.Advance(time.Hour)
 	fake.AwaitArmed(t, "the retiring build's check's wait after its second read", 1)
@@ -803,5 +958,186 @@ func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
 			where i.indrelid = 'public.meaning_vectors_p_owgr'::regclass and i.indisvalid and c.relname like '%hnsw'`).Scan(&graphs); err != nil || graphs != row.graphs {
 			t.Errorf("with t_k owed for %d hours OWGR has %d valid graphs (%v) after the pass, want %d", row.hours, graphs, err, row.graphs)
 		}
+	}
+}
+
+const meaningGraphQueue = "public.meaning_vectors_*_hnsw"
+
+func meaningGraphsAwaited(t *testing.T, project string) (database *store.Store, graphs []string) {
+	t.Helper()
+	ctx := context.Background()
+	database = storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range store.MeaningGraphKinds {
+		graphs = append(graphs, store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(project), kind.Key))
+	}
+	return database, graphs
+}
+
+func ageFirstTries(t *testing.T, database *store.Store, hours int) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `update index_build_declarations
+		set owed_since = owed_since - make_interval(hours => $1) where version = 0`, hours); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheOverdueCheckNamesAQueueOfMeaningGraphsThatStandsStill: graphs wait, and none has its turn,
+// since each pass finds another session holding the pass's key, or since no worker runs a pass. The
+// first check writes a row for the queue. Its owed_since stays the same through every pass and every
+// check, so once the queue has stood for 7 hours each check writes one overdue line, which names the
+// queue. Once the graphs are built, the next check writes none.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckNamesAQueueOfMeaningGraphsThatStandsStill(t *testing.T) {
+	for _, worker := range []bool{true, false} {
+		t.Run(fmt.Sprintf("worker %t", worker), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database, _ := meaningGraphsAwaited(t, "QSTL")
+			holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Close(context.Background())
+			if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.MeaningVectorsIndexLockKeyForTest); err != nil {
+				t.Fatal(err)
+			}
+			passes := func() {
+				for range 3 {
+					if worker {
+						search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+					}
+				}
+			}
+			since := func() (at time.Time) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `select owed_since from index_build_declarations
+					where version = 0 and 'public.' || index_name = $1`, meaningGraphQueue).Scan(&at); err != nil {
+					t.Fatalf("read the queue's row: %v", err)
+				}
+				return at
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			passes()
+			fake := clocktest.New(time.Now())
+			startOverdueCheck(t, fake, database, time.Hour, 6*time.Hour)
+			fake.AwaitArmed(t, "the check's wait after its first read", 1)
+			check := func(which string) {
+				t.Helper()
+				fake.Advance(time.Hour)
+				fake.AwaitArmed(t, "the check's wait after its "+which+" read", 1)
+			}
+			ageFirstTries(t, database, 5)
+			first := since()
+			passes()
+			check("second")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", time.Time{}, false, 0, "after 5 hours")
+			if at := since(); !at.Equal(first) {
+				t.Fatalf("the queue's row moved from %s to %s after passes with no turn and a check", first, at)
+			}
+			ageFirstTries(t, database, 2)
+			first = since()
+			passes()
+			check("third")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", first, false, 1, "after 7 hours")
+			passes()
+			check("fourth")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", first, false, 2, "one more hour on")
+			if _, err := holder.Exec(ctx, "select pg_advisory_unlock_all()"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
+				t.Fatal(err)
+			}
+			check("fifth")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", first, false, 2, "once the graphs are built")
+		})
+	}
+}
+
+// TestTheOverdueCheckIsSilentWhileTheQueueOfMeaningGraphsMoves: one pass builds a project's graphs
+// one after another, and each build waits for a snapshot of the test's own while 4 hours pass, so all
+// together take 4 hours for each graph and none takes 6. The check at each of these waits writes no
+// overdue line. Control: with a first try for every graph from the start of the pass, the graphs at
+// the end of the queue get overdue lines while they wait for their turn.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckIsSilentWhileTheQueueOfMeaningGraphsMoves(t *testing.T) {
+	for _, everyRowAtTheStart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("every row at the start %t", everyRowAtTheStart), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database, graphs := meaningGraphsAwaited(t, "QMOV")
+			if everyRowAtTheStart {
+				for _, graph := range graphs {
+					if _, err := database.Pool.Exec(ctx, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since)
+						values (0, 'public', 'meaning_vectors_p_qmov', $1, now())`, graph); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			snapshot := func() (end func()) {
+				t.Helper()
+				conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { conn.Close(context.Background()) })
+				if _, err := conn.Exec(ctx, "begin isolation level repeatable read; select 1"); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					if _, err := conn.Exec(ctx, "rollback"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			fake := clocktest.New(time.Now())
+			startOverdueCheck(t, fake, database, time.Hour, 6*time.Hour)
+			fake.AwaitArmed(t, "the check's wait after its first read", 1)
+			end := snapshot()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+				answered <- err
+			}()
+			seen := map[string]bool{}
+			for range graphs {
+				building := testwait.UntilBeforeAnswer(t, "the next graph to wait for the snapshot", "BuildMeaningVectorIndexes", answered, func() (string, bool) {
+					var name string
+					err := database.Pool.QueryRow(ctx, `select c.relname from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
+						where p.datname = current_database() and p.phase = 'waiting for old snapshots'`).Scan(&name)
+					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal(err)
+					}
+					return name, name != "" && !seen[name]
+				})
+				seen[building] = true
+				ageFirstTries(t, database, 4)
+				fake.Advance(time.Hour)
+				fake.AwaitArmed(t, "the check's wait after its read beside "+building, 1)
+				next := snapshot()
+				end()
+				end = next
+			}
+			end()
+			if err := testwait.Receive(t, "the pass to end", answered); err != nil {
+				t.Fatal(err)
+			}
+			overdue := apitest.LinesOf(records, slog.LevelError, platform.IndexBuildOverdueLineForTest)
+			if everyRowAtTheStart != (len(overdue) != 0) {
+				t.Fatalf("the check wrote %d overdue lines while the queue moved, %v", len(overdue), overdue)
+			}
+		})
 	}
 }

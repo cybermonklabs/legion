@@ -145,7 +145,7 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 		}
 		resolved.apiSchema = target
 	}
-	resolved.null = slices.Contains(resolved.Type, "null")
+	resolved.null = slices.Contains(resolved.Type, "null") || resolved.takesAnything()
 	var branches []resolvedSchema
 	for _, branch := range slices.Concat(resolved.AnyOf, resolved.OneOf) {
 		if slices.Equal(branch.Type, apiTypes{"null"}) {
@@ -181,6 +181,10 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 	joined.Type = slices.Compact(joined.Type)
 	joined.name = strings.Join(slices.Compact(names), "|")
 	return joined
+}
+
+func (s *apiSchema) takesAnything() bool {
+	return len(s.Type)+len(s.Enum)+len(s.AnyOf)+len(s.OneOf) == 0
 }
 
 func (s resolvedSchema) kinds() []string {
@@ -418,9 +422,11 @@ type jsonField struct {
 	name      string
 	typ       reflect.Type
 	omitempty bool
+	exported  bool
 }
 
 func jsonFields(t reflect.Type) []jsonField {
+	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/")
 	var fields, promoted []jsonField
 	for field := range t.Fields() {
 		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
@@ -436,7 +442,7 @@ func jsonFields(t reflect.Type) []jsonField {
 			if name == "" {
 				name = strings.ToLower(field.Name)
 			}
-			fields = append(fields, jsonField{name: name, typ: field.Type, omitempty: strings.Contains(options, "omit")})
+			fields = append(fields, jsonField{name: name, typ: field.Type, omitempty: strings.Contains(options, "omit"), exported: exported})
 		}
 	}
 	for _, field := range promoted {
@@ -459,6 +465,7 @@ type goTypes struct {
 	query    url.Values
 	write    bool
 	actor    bool
+	exported bool
 	fault    func(string, ...any)
 	seen     map[string]bool
 }
@@ -474,13 +481,10 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 		custom = jsonMarshaler
 	}
 	raw := t.Kind() == reflect.Interface || t != timeType && reflect.PointerTo(t).Implements(custom)
-	if value, ok := g.named.rawValue(at); ok {
-		if raw {
+	if raw {
+		if value, ok := g.named.rawValue(at); ok {
 			g.compare(value, schema, at+" (raw)", true)
 			return
-		}
-		if t != value {
-			g.fault("%s is %s in Go, which is not raw: delete it from rawValues", at, t)
 		}
 	}
 	if !g.write && s.null && !nullable && !raw && !g.named.has(nullReadsAsZero, at) {
@@ -547,6 +551,8 @@ func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
 		reason = holdsActor
 	case g.named.exported[s.name]:
 		reason = exportedUnused
+	case g.named.joinsExported(s.name):
+		reason = joinsAnswers
 	case g.actor:
 		reason = besideActor
 	}
@@ -571,7 +577,7 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 		return
 	}
 	g.seen[visit] = true
-	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/")
+	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/") || t.Name() == "" && g.exported
 	if !exported {
 		g.own(t, s, s.name == "Actor" || s.name == "ActorInput" || g.document.holdsActor(s.apiSchema, map[string]bool{}))
 	}
@@ -594,6 +600,7 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 				g.fault("the document does not require %s: name why it may be absent", at)
 			}
 		}
+		g.exported = field.exported || exported
 		g.compare(field.typ, property, at, field.omitempty)
 	}
 	if !g.write {

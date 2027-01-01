@@ -117,6 +117,9 @@ const ALICE_KEYS = {
   "project.board-edges": "dispatch.project.board-edges:alice",
   "project.issue-filters": "dispatch.project.issue-filters:alice",
   "project.issue-view": "dispatch.project.issue-view:alice",
+  "sidebar.fold.agents": "dispatch.sidebar.fold.agents:alice",
+  "sidebar.fold.pinned": "dispatch.sidebar.fold.pinned:alice",
+  "sidebar.fold.projects": "dispatch.sidebar.fold.projects:alice",
 } as const;
 
 describe("a preference reaches every reader", () => {

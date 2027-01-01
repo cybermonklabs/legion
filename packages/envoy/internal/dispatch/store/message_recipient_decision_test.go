@@ -36,7 +36,7 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 		editStoredFunction(t, database, "-message-recipient-control="+*messageRecipientControl, edit)
 	}
 	beginKeyFills(t, database)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,9 +210,8 @@ func TestMessageRecipientHelpersRetainTheirPrivilegeBoundary(t *testing.T) {
 		`select * from public.dispatch_writer_keys('{}'::jsonb, null, null, false, 'deployment', 'session:recipient-hidden', false, null, null)`,
 		`select * from public.dispatch_writer_keys('{}'::jsonb, null, null, false, 'deployment', 'session:recipient-hidden', false, null, null, null)`,
 	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
-			t.Errorf("%s: %v, want SQLSTATE 42501", statement, err)
-		}
+		_, err := request.Exec(ctx, statement)
+		wantInsufficientPrivilege(t, statement, err)
 	}
 	for _, session := range []string{"recipient-hidden", "recipient-missing"} {
 		var project *string

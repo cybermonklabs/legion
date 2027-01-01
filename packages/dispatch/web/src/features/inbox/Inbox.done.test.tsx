@@ -8,6 +8,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
@@ -62,6 +63,8 @@ import {
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 import { answeredReferenceRoute } from "./list-row";
 import { clearReplyDraft } from "./reply-drafts";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1137,12 +1140,18 @@ function before(first: Element, second: Element): boolean {
 
 for (const [surface, pane] of DONE_SURFACES) {
   for (const dismissed of [false, true]) {
-    test(`an answered item in Done whose ask read fails keeps its head, with More's Open page and Copy reference${dismissed ? " and Move to Inbox" : ""}, and its record, with the failure and Retry between them, in ${surface}${dismissed ? ", its thread dismissed" : ""}`, async () => {
+    test(`an answered item in Done whose ask read fails keeps its head, with More's Open page and Copy reference${dismissed ? " and Move to Inbox" : ""}, the row's question, and its record, with the failure and Retry between them, in ${surface}${dismissed ? ", its thread dismissed" : ""}`, async () => {
       const user = userEvent.setup();
       const widthWas = widenToReadingPane();
       doneReads({
         answers: () => answersPage([answerEntry({ event_id: 101 })]),
-        dismissed: dismissed ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [],
+        dismissed: dismissed
+          ? [
+              dismissedAskThread("ask-1", "2026-10-08T04:00:00Z", {
+                subject: "Which release path?",
+              }),
+            ]
+          : [],
         issue: async () => CORE_1_READ,
       });
       const getAsk = spyOn(api, "getAsk").mockRejectedValue(
@@ -1171,6 +1180,11 @@ for (const [surface, pane] of DONE_SURFACES) {
         );
         expect(before(head, alert)).toBe(true);
         expect(before(alert, record)).toBe(true);
+        expect(
+          screen
+            .getAllByText("Which release path?")
+            .filter((question) => before(head, question) && before(question, alert))
+        ).not.toHaveLength(0);
         const kind = head.querySelector("[data-ask-kind]");
         if (dismissed) expect(kind).toHaveTextContent("Question");
         else expect(kind).toBeNull();

@@ -1,0 +1,13 @@
+# nats-lists-passed-over-list-owes-its-repair: a list that is not written again gets the gap of its repair
+# package: ./internal/catchup/lists/
+# must fail: TestAPassedOverListIsWrittenOnceAnHour
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -321,7 +321,6 @@
+ 	case stood:
+ 		k.settings.Found(ListPassedOver, r.Session)
+ 		if time.UnixMilli(c.now).Sub(r.atFinished.storedAt) < passedOverFor {
+-			r.owes = nil
+ 			if answer.Gap {
+ 				r.owes = r.lost(answer.GapSince, answer.OpenStart)
+ 			}

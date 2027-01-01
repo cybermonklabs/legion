@@ -68,6 +68,7 @@ go_test(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

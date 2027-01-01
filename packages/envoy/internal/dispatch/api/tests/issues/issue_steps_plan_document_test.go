@@ -119,7 +119,7 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 		t.Errorf("runs seen = %v, want %v", seen, wantRuns)
 	}
 
-	defaults := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Default plan"}, "alice").Key
+	defaults := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "Default plan"}, "alice").Key
 	defaultPlanID := uuid.NewString()
 	apitest.PutPlanRecordOK(t, handler, defaults, defaultPlanID, apitest.DefaultPlanBody(daemon, 1))
 	defaultAt := apitest.DatabaseClock(t, database)
