@@ -454,17 +454,21 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual(server.answers, [])
         self.assertEqual(set_path.read_bytes(), payload)
 
-    def test_hook_runs_only_for_successful_nonempty_full_search(self):
-        from quality_run import RunRefused, run_set
-
+    def one_query(self):
+        """A set of one query and a bearer in a directory that ends with the test: the directory, the query id,
+        the set's bytes, the set as read, and the paths of the set and the bearer."""
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         qid = next(qid for n in range(1, 30) if not held_out(qid := f"A{n:03d}"))
-        payload = data(agent(qid, filters={"project": "ACME"}, pool={ITEM: 3},
-                             opened=[ITEM], unreadable=[]))
-        query_set = read_set(payload, ISSUE)
+        payload = data(agent(qid, filters={"project": "ACME"}, pool={ITEM: 3}, opened=[ITEM], unreadable=[]))
         set_path, bearer = directory / "set.gz", directory / "bearer"
         set_path.write_bytes(payload)
         bearer.write_text("synthetic-search-token", encoding="utf-8")
+        return directory, qid, payload, read_set(payload, ISSUE), set_path, bearer
+
+    def test_hook_runs_only_for_successful_nonempty_full_search(self):
+        from quality_run import RunRefused, run_set
+
+        directory, qid, payload, query_set, set_path, bearer = self.one_query()
         hits = [
             {"kind": "issue", "id": f"ACME-{number}",
              "owner": {"key": f"ACME-{number}", "title": f"Parcel title {number}"},
@@ -530,14 +534,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         from quality_rerank import measurement_hook
         from quality_run import run_set
 
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        qid = next(qid for n in range(1, 30) if not held_out(qid := f"A{n:03d}"))
-        payload = data(agent(qid, filters={"project": "ACME"}, pool={ITEM: 3},
-                             opened=[ITEM], unreadable=[]))
-        query_set = read_set(payload, ISSUE)
-        set_path, bearer = directory / "set.gz", directory / "bearer"
-        set_path.write_bytes(payload)
-        bearer.write_text("synthetic-search-token", encoding="utf-8")
+        directory, qid, payload, query_set, set_path, bearer = self.one_query()
         private = "PRIVATE_PROVIDER_RESPONSE_SENTINEL"
         document = "00000000-0000-0000-0000-000000000001"
         hits = [
