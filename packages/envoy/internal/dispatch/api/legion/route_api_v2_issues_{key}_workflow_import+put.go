@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import",
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
 			core.RunReportConflictRefusal, core.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			core.ProjectNotCoveredRefusal)...),
 	}
@@ -42,6 +42,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
 	if len(input.Plan.Tasks) != 0 {
 		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			dependencies = core.PlanDependencies{}
 			if !writer.ProvesProjectDaemon(project) {
 				return nil
 			}

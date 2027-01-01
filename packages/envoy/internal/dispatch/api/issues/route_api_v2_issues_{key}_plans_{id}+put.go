@@ -83,7 +83,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredPlanEdit,
 		IDs:                    &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal,
+			core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal,
 			core.RunReportForbiddenRefusal, core.RunReportConflictRefusal, core.GraphMovedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},

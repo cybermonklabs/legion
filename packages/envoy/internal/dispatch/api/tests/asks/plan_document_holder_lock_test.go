@@ -31,6 +31,7 @@ type planHolderRig struct {
 	testserver.TaskWorkflowRig
 	plan      model.Artifact
 	architect testserver.TourCaller
+	teams     http.Handler
 }
 
 func newPlanHolderRig(t *testing.T, text string) planHolderRig {
@@ -42,7 +43,14 @@ func newPlanHolderRig(t *testing.T, text string) planHolderRig {
 	apitest.WantStatus(t, "select the workflow document by version", source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon,
 		map[string]any{"source": "owner", "artifact_id": selected.ID, "version": 1, "generation": 1,
 			"tasks": []map[string]any{apitest.GraphTask("work")}}), http.StatusOK)
-	return planHolderRig{TaskWorkflowRig: source, plan: plan, architect: source.Worker(t, "session-architect")}
+	return planHolderRig{TaskWorkflowRig: source, plan: plan, architect: source.Worker(t, "session-architect"), teams: source.Handler}
+}
+
+func (rig planHolderRig) callOfTeam(t *testing.T, path string, caller testserver.TourCaller, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	rig.teams.ServeHTTP(response, rig.RequestFor(t, http.MethodPost, path, caller, body))
+	return response
 }
 
 func (rig planHolderRig) team(t *testing.T, title string) planHolder {
@@ -82,7 +90,7 @@ func (rig planHolderRig) take(t *testing.T, holder planHolder) string {
 	if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 		t.Fatalf("no plan task in the source workflow: %+v", workflow)
 	}
-	return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the source plan for "+holder.issue, rig.Call(t, http.MethodPost, "/tasks/@plan/take", rig.Daemon,
+	return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the source plan for "+holder.issue, rig.callOfTeam(t, "/tasks/@plan/take", rig.Daemon,
 		apitest.OutsideTaskTakeBody(holder.issue, holder.run, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)).Attempt
 }
 
@@ -90,9 +98,9 @@ func (rig planHolderRig) giveBack(t *testing.T, holder planHolder, attempt strin
 	t.Helper()
 	release := apitest.DecodeBody[struct {
 		ID string `json:"release_id"`
-	}](t, apitest.WantStatus(t, "close the plan attempt of "+holder.issue, rig.Call(t, http.MethodPost, "/tasks/@plan/release/close", testserver.TourPerson("alice"),
+	}](t, apitest.WantStatus(t, "close the plan attempt of "+holder.issue, rig.callOfTeam(t, "/tasks/@plan/release/close", testserver.TourPerson("alice"),
 		map[string]any{"team_run": holder.run, "attempt": attempt}), http.StatusOK))
-	apitest.WantStatus(t, "give the plan of "+holder.issue+" back", rig.Call(t, http.MethodPost, "/tasks/@plan/release/open", testserver.TourPerson("alice"),
+	apitest.WantStatus(t, "give the plan of "+holder.issue+" back", rig.callOfTeam(t, "/tasks/@plan/release/open", testserver.TourPerson("alice"),
 		map[string]any{"team_run": holder.run, "release_id": release.ID, "ended": []any{}, "verified_team_stop": true}), http.StatusOK)
 }
 
@@ -284,6 +292,7 @@ func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
 		t.Parallel()
 		const text = "Written for the new holder."
 		rig := newPlanHolderRig(t, "The original plan.")
+		rig.teams, _ = testserver.OneConnectionHandler(t, rig.Served.Deps)
 		first, next := rig.team(t, "Weathered copper kettle"), rig.team(t, "Migrating geese at dusk")
 		attempt := rig.take(t, first)
 		heldFirst := rig.hold(t, first.issue)
@@ -324,6 +333,7 @@ func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPlanHolderRig(t, "The original plan.")
+			rig.teams, _ = testserver.OneConnectionHandler(t, rig.Served.Deps)
 			holder := rig.team(t, "Weathered copper kettle")
 			attempt := rig.take(t, holder)
 			before := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID)

@@ -157,14 +157,14 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
 // that branch is the default branch, and the carries of the head. moved is true when one of those
 // rows changed since the reads; it then writes nothing.
 func (g *GateReader) returnTaskHead(ctx context.Context, issue, repo string, number int, head, base, branch string, producer *workflowstore.TaskAttempt) (moved bool, err error) {
-	tx, err := g.S.Begin(ctx)
+	ctx = store.WithoutTurnRequest(ctx)
+	tx, err := g.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwners(ctx, tx, store.IssueOwner(issue))
+	})
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
-		return false, err
-	}
 	held, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		return false, err
