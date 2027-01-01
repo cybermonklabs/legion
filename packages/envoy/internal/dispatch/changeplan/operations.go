@@ -74,30 +74,6 @@ const changeQuestion = "Count the changes in Dispatch that `request` asks the as
 
 const fewerChanges = "None: `request` asks for fewer than %d changes."
 
-// ChooseOperations is the names of the catalogue's write operations that request asks for, in the
-// order chosen, and none when it asks for no write. Typed judgments choose them, against the request
-// and the page it was typed on, from one choice that holds every write of the catalogue and an
-// explicit answer that the words ask for none. Each write is offered as what it does to which kind
-// of record, the first sentence of its route's description, and an example of words that ask for
-// it. Every write that changes a document's text is one option, and code chooses which of them
-// plans the change. A write whose route names another that makes its change is offered only for
-// the members it alone carries, and the other write's offer names the changes it makes for it;
-// when such a write is chosen, a further call asks whether the words ask for one of those members,
-// and the other write stands in for it when they do not. The words ask for no write when the
-// answer that there is none, taken one and a half times, is more likely than every write
-// together; otherwise the most likely write is the first, so that near writes which share the
-// likelihood do not lose to none. The first call also asks whether the words ask for more than one write.
-// When they do, one further call shows the write chosen for the first change and asks, for each
-// change up to the fourth, which write makes it, among every write and the answer that there is no
-// such change; these questions do not wait on each other's answers. Each change whose chosen write
-// is more likely than that there is no such change is kept, also after an earlier change that
-// answered there is none, since the questions are asked apart and one can miss a change another
-// finds. A write chosen for an earlier change may make a later one too, and is then not chosen twice.
-func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
-	chosen, _, err := chooseWrites(ctx, source, request, catalogue)
-	return chosen, err
-}
-
 func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, error) {
 	c, err := newChooser(ctx, source, request, catalogue)
 	if err != nil || len(c.writes) == 0 {

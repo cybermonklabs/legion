@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
-// PlanChosen plans the writes that request asks for, in the order ChooseOperations chooses them
+// PlanChosen plans the writes that request asks for, in the order typed judgments choose them
 // from the catalogue. A chosen operation that keeps an issue's change, as its route declares, is
 // planned by the issue planner, once for all of them; every other one is filled from its route's
 // schema as a call of the dispatch tool. Words for which no write is chosen, or only issue

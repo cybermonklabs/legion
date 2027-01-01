@@ -312,13 +312,6 @@ func ResolvesNodeKind(kind string) bool {
 	return nodeRegistry[kind].load != nil
 }
 
-// ReadByEveryReader is whether the access rule of kind admits every reader (everyReader): no
-// project, document or person holds a node of it from anyone.
-func ReadByEveryReader(kind string) bool {
-	entry, held := nodeRegistry[kind]
-	return held && entry.access != nil && entry.access("id", false, func() string { return "$1" }) == everyRowTrue
-}
-
 // VisibilityArg is the one argument every rendered predicate binds: the acting credential, as
 // the kinds that compare the whole credential read it, with the author it proved beside it, which
 // graphstore's one author rule reads (graphstore.ActingCredential). A read binds it once and names
