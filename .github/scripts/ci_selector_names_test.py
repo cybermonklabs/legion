@@ -115,8 +115,23 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
     def test_a_test_that_the_selector_names_when_a_bzl_file_changes(self):
         self.each(named=True, macro=True)
 
+    def test_the_name_in_the_head_of_a_test_of_the_base(self):
+        for base, head, label, want in (
+            ({NAME}, {FIRST, SECOND}, NAME, FIRST),
+            ({FIRST, SECOND}, {NAME}, FIRST, NAME),
+            ({NAME}, {NAME, FIRST}, NAME, NAME),
+            ({FIRST}, {NAME, FIRST}, FIRST, FIRST),
+            ({NAME, FIRST}, {NAME}, FIRST, FIRST),
+            ({NAME, FIRST}, {FIRST}, NAME, NAME),
+            ({SECOND}, {FIRST}, SECOND, SECOND),
+        ):
+            with self.subTest(base=sorted(base), head=sorted(head), label=label):
+                self.assertEqual(want, SELECTOR.head_name(label, base, head))
+
     def test_a_test_that_the_selector_asks_for_by_one_name(self):
-        for label in (SELECTOR.GAZELLE_TEST, SELECTOR.NOTE_CHECK, SELECTOR.LEGIOND_TEST,
+        for label in (SELECTOR.GAZELLE_TEST, SELECTOR.CHANGELOG_TEST, SELECTOR.NOTE_CHECK, SELECTOR.LEGIOND_TEST,
+                      SELECTOR.GO_MOD_TIDY, SELECTOR.GO_WORK_SUM, '//packages/envoy:go_vet_linux',
+                      '//packages/envoy:edited_migrations', '//docs/site:build',
                       f'//{SELECTOR.DISPATCH_WEB}:route_budget_test'):
             with self.subTest(label=label):
                 self.assertEqual(label, SELECTOR.head_name(label, {label}, {f'{label}_shard_1', f'{label}_shard_2'}))

@@ -272,14 +272,11 @@ func (r Record) prunable(now time.Time) bool {
 		(r.Claim == nil || r.Claim.Until <= t)
 }
 
-func (r *Record) Published(head string, sessions []string) bool {
+func (r *Record) Published(head string) bool {
 	if r.Pending == nil || r.Pending.Head != head {
 		return false
 	}
 	r.Pending = nil
-	for _, session := range sessions {
-		r.recordDelivery(head, session)
-	}
 	return true
 }
 

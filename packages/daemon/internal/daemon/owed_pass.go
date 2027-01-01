@@ -39,6 +39,7 @@ type owedPassTimer struct {
 	paidBy     string
 	floor      time.Duration
 	last       admit.PassReport
+	pacedBegan time.Time
 	ended      time.Time
 	cycle      []time.Time
 	sum        time.Duration
@@ -65,9 +66,14 @@ func (o *owedPassTimer) Passed(report admit.PassReport) {
 	if o.failedOn > 0 && o.paidBy == "" && report.Paid >= o.failedOn {
 		o.paidBy = owedPassPayer(report)
 	}
-	o.count(report.Began, now.Add(-took), took)
+	if !report.DeferredMembers {
+		o.count(report.Began, now.Add(-took), took)
+		if !report.Began.Before(o.pacedBegan) {
+			o.pacedBegan, o.ended = report.Began, now
+		}
+	}
 	if !report.Began.Before(o.last.Began) {
-		o.last, o.ended = report, now
+		o.last = report
 	}
 	o.mu.Unlock()
 	o.wake()

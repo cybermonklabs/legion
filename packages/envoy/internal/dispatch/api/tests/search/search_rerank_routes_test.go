@@ -565,18 +565,14 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		hedge    time.Duration
 		reranker bool
 	}{
-		{"the fallback after the meaning statement, reranked", 0, true},
-		{"the words read beside a hedged meaning statement, reranked", 10 * time.Millisecond, true},
-		{"the fallback after the meaning statement, with no reranker", 0, false},
-		{"the words read beside a hedged meaning statement, with no reranker", 10 * time.Millisecond, false},
+		{"the fallback after the meaning statement, reranked", true},
+		{"the fallback after the meaning statement, with no reranker", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchHedgeAfter: tc.hedge}},
-				"SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
+			w := newSearchAtCutWorld(t, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 			for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
 				w.Comment(t, body)
 			}
@@ -1004,15 +1000,11 @@ func TestTheRerankerGetsNoPlanTaskAttributes(t *testing.T) {
 	var mu sync.Mutex
 	var inputs []rerank.Input
 	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute,
-		Client: rerankForTest(func(_ context.Context, _ string, given []rerank.Input) ([]int, error) {
+		Client: rerankForTest(func(ctx context.Context, q string, given []rerank.Input) ([]int, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			inputs = append(inputs, given...)
-			positions := make([]int, len(given))
-			for i := range positions {
-				positions[i] = i
-			}
-			return positions, nil
+			return rerank.KeptOrder{}.Rerank(ctx, q, given)
 		})}
 	response := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/search/results?q=orrery+ledger&limit=20", nil)
 	api.ServerDetachedForTest(rig.Served).Wait()

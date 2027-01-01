@@ -2,6 +2,7 @@
 
 load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 load(":merged_directories.bzl", _merged_directories = "merged_directories_rule")
@@ -573,7 +574,7 @@ def daemon_test_parts(daemon_test_env):
             "LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)",
         } | plugin_pack_caps.env,
         services = [],
-        tags = ["go-case-cap", "x86_64"],
+        tags = ["go-case-cap", "x86_64"] + part_of("daemon_test"),
         test = "//bazel/go:wrapper.sh",
         tools = [
             "jj",
@@ -645,7 +646,7 @@ def daemon_test_parts(daemon_test_env):
             "nats_jetstream",
             "postgres",
         ],
-        tags = ["go-case-cap", "x86_64"],
+        tags = ["go-case-cap", "x86_64"] + part_of("daemon_test"),
         test = "step-models-chain-run.sh",
         tools = [
             "bun",

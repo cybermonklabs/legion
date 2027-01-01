@@ -92,7 +92,7 @@ async function menuHead(page: Page, row: Locator, says: string): Promise<void> {
 }
 
 async function rejectedFits(row: Locator): Promise<{ cut: boolean; outside: boolean }> {
-  return row.locator('[data-tree-state="rejected"]').evaluate((element) => {
+  return row.locator('[data-tree-label] [data-node-state="rejected"]').evaluate((element) => {
     const box = element.getBoundingClientRect();
     const right = Math.min(
       element.closest("[data-tree-row]")?.getBoundingClientRect().right ?? window.innerWidth,
@@ -135,7 +135,9 @@ test("no row draws its writer's name or a time, for the person and for a session
         ""
       );
       await expect(reply.locator("[data-tree-fields]")).toHaveText("");
-      await expect(requirement.locator('[data-tree-state="rejected"]')).toHaveText("rejected");
+      await expect(
+        requirement.locator('[data-tree-label] [data-node-state="rejected"]')
+      ).toHaveText("Rejected");
       expect(await rejectedFits(requirement), "the rejected word fits in its row").toEqual({
         cut: false,
         outside: false,

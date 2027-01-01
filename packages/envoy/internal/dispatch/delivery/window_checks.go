@@ -66,10 +66,8 @@ func reduceWindowChecks(held *windowSettlement, in cistore.Summary) windowSettle
 			mergeWindowStatuses(nil, in.Statuses, false))
 	}
 	if in.Generation == held.Generation {
-		saved, read := statusesBothGive(held.Summary, in)
-		view := *held
-		view.Summary = saved
-		held, in = &view, read
+		saved, read := statusesBothGive(*held, in)
+		held, in = &saved, read
 	}
 	known := windowCheckRuns(held.Summary)
 	var higher, lower bool
@@ -98,16 +96,19 @@ func reduceWindowChecks(held *windowSettlement, in cistore.Summary) windowSettle
 	return view
 }
 
-func statusesBothGive(held, in cistore.Summary) (cistore.Summary, cistore.Summary) {
+func statusesBothGive(held windowSettlement, in cistore.Summary) (windowSettlement, cistore.Summary) {
 	type run struct {
 		name string
 		id   uint64
 	}
+	lists := []*[]cistore.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &held.RunsWithoutApp, &in.CheckRuns, &in.CheckRunsByApp}
 	without := map[run]bool{}
-	for _, ref := range slices.Concat(held.CheckRuns, held.CheckRunsByApp, in.CheckRuns, in.CheckRunsByApp) {
-		without[run{ref.Name, ref.ID}] = without[run{ref.Name, ref.ID}] || ref.Status == ""
+	for _, refs := range lists {
+		for _, ref := range *refs {
+			without[run{ref.Name, ref.ID}] = without[run{ref.Name, ref.ID}] || ref.Status == ""
+		}
 	}
-	for _, refs := range []*[]cistore.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &in.CheckRuns, &in.CheckRunsByApp} {
+	for _, refs := range lists {
 		*refs = slices.Clone(*refs)
 		for i, ref := range *refs {
 			if without[run{ref.Name, ref.ID}] {

@@ -1,3 +1,4 @@
+"""The tests that a rule of the selector names for a change, and a change that removes, renames or shrinks one of them."""
 import json
 import unittest
 
@@ -157,6 +158,31 @@ class DroppedRequiredTest(RequiredFixture):
                 self.git('-C', str(workspace), 'checkout', '-q', '--detach', base)
                 self.base = base
                 self.assertIn(f'{message}//{access}:{names[6]}\n', self.select(lost, fails=True).stderr)
+
+    def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        names = ('conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
+        rules = {f'{api}/tests/{name}': [['go_test', f'{name}_test', []]] for name in names}
+        rules[f'{api}/tests/issues'].append(['go_test', 'issue_key_census_test', []])
+        rules[f'{api}/tests/routes'].append(['go_test', 'no_database_test', []])
+        cases = {'conversations': ['conversations'], 'core': ['routes'],
+                 'issues/issuekit': ['issuelists', 'issues', 'issuestate', 'projects']}
+        for package in (*rules, *(f'{api}/{package}' for package in cases)):
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = {}
+        for package in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(f'{api}/{package}/route.go')
+            heads[package] = self.commit()
+        self.comparison('')
+        for package, tests in cases.items():
+            for mode, expected in (('larger', tests), ('required', []), ('medium', [])):
+                with self.subTest(package=package, mode=mode):
+                    self.git('checkout', '-q', '--detach', heads[package])
+                    labels = self.select(heads[package], mode=(mode,)).stdout.splitlines()
+                    self.assertEqual(expected, [name for name in names if f'//{api}/tests/{name}:{name}_test' in labels])
 
     def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
         api = 'packages/envoy/internal/dispatch/api'

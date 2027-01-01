@@ -81,7 +81,7 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 		}
 		return nil
 	})
-	if err != nil {
+	if err = opts.hooks.runAfterIssueMarks(ctx, markedWorkerKeys, err); err != nil {
 		return nil, err
 	}
 
@@ -89,9 +89,6 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 		keys = markedWorkerKeys
 		if len(keys) == 0 {
 			return states, nil
-		}
-		if err := opts.hooks.runAfterIssueMarks(ctx); err != nil {
-			return nil, err
 		}
 	}
 	vectorSQL := issueVectors

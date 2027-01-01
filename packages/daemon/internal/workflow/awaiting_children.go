@@ -263,6 +263,10 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if !record.OpenChildHolds(issue.Phase) || len(open) == 0 || issue.WaitsOnChildren() {
 		return false, nil
 	}
+	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+	if err != nil || owned {
+		return false, err
+	}
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return false, err
@@ -415,6 +419,10 @@ func phaseTaken(issue record.Issue, entry record.Run) bool {
 func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !issue.WaitsOnChildren() {
 		return nil
+	}
+	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+	if err != nil || owned {
+		return err
 	}
 	c, err := e.ownerStart(ctx, tx, issue)
 	if err != nil {

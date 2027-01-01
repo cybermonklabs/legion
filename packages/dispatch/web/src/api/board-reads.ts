@@ -1,4 +1,4 @@
-import type { IssueStatus } from "@legion/contracts";
+import type { IssueStatus, IssueSummary } from "@legion/contracts";
 import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
 import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import {
@@ -12,7 +12,6 @@ import { ApiError, api, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled } from "./queries";
 import { sameRead } from "./read-purpose";
-import type { IssueSummary } from "./types";
 
 export const BOARD_PAGE_ROWS = 50;
 export type BoardCellLane = 0 | 1 | 2 | 3 | null;
