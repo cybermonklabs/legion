@@ -37,14 +37,14 @@ func readerCostFilled(t testing.TB) storetest.Filled {
 	requireEagerUser(t, readerCostUsers)
 	return storetest.Filled{
 		Key: "OPEN and VAULT, ten times its size, each item holding the word routine (seedReaderCostCorpus)",
-		Fill: func(_ context.Context, database *store.Store) error {
-			seedReaderCostCorpus(t, database)
+		Fill: func(ctx context.Context, database *store.Store) error {
+			seedReaderCostCorpus(t, ctx, database)
 			return nil
 		},
 	}
 }
 
-func seedReaderCostCorpus(t testing.TB, database *store.Store) {
+func seedReaderCostCorpus(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "comments", "asks", "messages", "artifacts", "artifact_versions", "search_items"} {
 		apitest.SeedExec(t, database, "hold "+table+"'s statistics still",
@@ -67,7 +67,7 @@ func seedReaderCostCorpus(t testing.TB, database *store.Store) {
 	} {
 		apitest.SeedExec(t, database, step.what, step.statement)
 	}
-	apitest.DrainThenAnalyze(t, t.Context(), database, "vacuum analyze")
+	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze")
 }
 
 func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.Store) {
