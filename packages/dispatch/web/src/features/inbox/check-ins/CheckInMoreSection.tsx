@@ -1,4 +1,4 @@
-import { TextButton } from "@legion/design/ui";
+import { MenuGroup, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -12,12 +12,7 @@ import { pageMutedText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { commentQuery } from "../../refs/reference-target";
 import { AgentDialog } from "./AgentDialog";
-import {
-  type CheckInAct,
-  type CheckInWrite,
-  checkInWriteNote,
-  useCheckInWrite,
-} from "./check-in-write";
+import { type CheckInAct, checkInWriteNote, useCheckInWrite } from "./check-in-write";
 import { DEFAULT_PROMPT, MORE_HOURS, NEW_CHECK_IN_HOURS, scheduleWords } from "./words";
 
 function MenuRow({
@@ -77,11 +72,6 @@ function createAct(
   };
 }
 
-function writeRefusal(write: CheckInWrite): ReactNode {
-  const note = checkInWriteNote(write);
-  return note === undefined ? null : <QueryError message={note} onRetry={write.retry} />;
-}
-
 export function NewCheckInDialog({
   issueKey,
   onClose,
@@ -92,10 +82,11 @@ export function NewCheckInDialog({
   threadId: string;
 }): ReactNode {
   const write = useCheckInWrite(issueKey, onClose);
+  const note = checkInWriteNote(write);
   return createPortal(
     <AgentDialog
       chosen={undefined}
-      failure={writeRefusal(write)}
+      failure={note === undefined ? undefined : { message: note, onRetry: write.retry }}
       onCancel={onClose}
       onChoose={(sessionId) => write.mutate(createAct(threadId, sessionId, NEW_CHECK_IN_HOURS))}
       pending={write.isPending}
@@ -125,16 +116,16 @@ export function CheckInMoreSection({
   const pending = write.isPending || write.keptPending;
   if (read === undefined || viewer?.kind !== "user") return null;
   const live = read.check_in;
-  const failure = writeRefusal(write);
+  const note = checkInWriteNote(write);
+  const failure = note === undefined ? null : <QueryError message={note} onRetry={write.retry} />;
   if (live !== null) {
     if (live.thread_id === threadId || live.owner !== viewer.login) return null;
     return (
-      // biome-ignore lint/a11y/useSemanticElements: the More menu groups inline menu items, and a fieldset groups form controls.
-      <span
+      <MenuGroup
         aria-label="Check-in"
         className="flex flex-col"
         data-check-in-more="elsewhere"
-        role="group"
+        render={<span />}
       >
         <SectionHead>The check-in is in another thread</SectionHead>
         <MenuRow
@@ -144,30 +135,33 @@ export function CheckInMoreSection({
           Move it here
         </MenuRow>
         {failure}
-      </span>
+      </MenuGroup>
     );
   }
   const newest = newestSession(thread);
   if (newest === undefined) {
     return (
-      // biome-ignore lint/a11y/useSemanticElements: the More menu groups inline menu items, and a fieldset groups form controls.
-      <span
+      <MenuGroup
         aria-label="Check-in"
         className="flex flex-col"
         data-check-in-more="choose"
-        role="group"
+        render={<span />}
       >
         <MenuRow onPress={onChooseAgent} pending={pending}>
           Get a check-in…
         </MenuRow>
-      </span>
+      </MenuGroup>
     );
   }
   const name = agents.sessionText(newest.id, newest.origin?.session_title || undefined);
   const label = `Get a check-in from ${name}`;
   return (
-    // biome-ignore lint/a11y/useSemanticElements: the More menu groups inline menu items, and a fieldset groups form controls.
-    <span aria-label={label} className="flex flex-col" data-check-in-more="create" role="group">
+    <MenuGroup
+      aria-label={label}
+      className="flex flex-col"
+      data-check-in-more="create"
+      render={<span />}
+    >
       <SectionHead>{label}</SectionHead>
       {MORE_HOURS.map((hours) => (
         <MenuRow
@@ -179,6 +173,6 @@ export function CheckInMoreSection({
         </MenuRow>
       ))}
       {failure}
-    </span>
+    </MenuGroup>
   );
 }

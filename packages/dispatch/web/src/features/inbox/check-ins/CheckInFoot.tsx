@@ -42,7 +42,7 @@ function FootDialog({
   write: CheckInWrite;
 }): ReactNode {
   const note = checkInWriteNote(write);
-  const failure = note === undefined ? null : <QueryError message={note} onRetry={write.retry} />;
+  const failure = note === undefined ? undefined : { message: note, onRetry: write.retry };
   return createPortal(
     opened === "agent" ? (
       <AgentDialog

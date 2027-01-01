@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 
 import { MultiSelect } from "../../../components/MultiSelect";
+import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
 import { inputClasses } from "../../../theme/shell-classes";
 import { useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
@@ -41,7 +42,7 @@ export function AgentDialog({
   threadId,
 }: {
   chosen: string | undefined;
-  failure?: ReactNode;
+  failure?: Pick<QueryErrorProps, "message" | "onRetry"> | undefined;
   onCancel: () => void;
   onChoose: (sessionId: string) => void;
   pending: boolean;
@@ -87,7 +88,7 @@ export function AgentDialog({
           value={current}
         />
       </div>
-      {failure}
+      {failure === undefined ? null : <QueryError {...failure} />}
       <div className="flex items-center justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
         <Button

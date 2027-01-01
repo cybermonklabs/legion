@@ -1,6 +1,7 @@
 import { Button, Field, Textarea } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
+import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
 import { ModalForm } from "../../shell/ModalForm";
 import { DEFAULT_PROMPT } from "./words";
 
@@ -14,7 +15,7 @@ export function QuestionDialog({
   prompt,
   restoreFocusTo,
 }: {
-  failure?: ReactNode;
+  failure?: Pick<QueryErrorProps, "message" | "onRetry"> | undefined;
   onCancel: () => void;
   onSave: (prompt: string) => void;
   pending: boolean;
@@ -45,7 +46,7 @@ export function QuestionDialog({
           value={text}
         />
       </Field>
-      {failure}
+      {failure === undefined ? null : <QueryError {...failure} />}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {trimmed === DEFAULT_PROMPT ? null : (
           <Button onClick={() => setText(DEFAULT_PROMPT)} variant="ghost">

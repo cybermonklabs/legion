@@ -505,9 +505,9 @@ const BOX_BEFORE_READ = "data-reply-box-before-read";
 
 function ThreadTurns({
   boxBeforeRead = false,
+  checkInFoot,
   checkInLines = NO_CHECK_IN_LINES,
   children,
-  foot,
   marked,
   opening,
   stale,
@@ -519,9 +519,9 @@ function ThreadTurns({
   unread,
 }: {
   boxBeforeRead?: boolean;
+  checkInFoot?: ComponentProps<typeof CheckInFoot> | undefined;
   checkInLines?: CheckInLines;
   children?: ReactNode;
-  foot?: ReactNode;
   marked?: { readonly id: string | undefined; readonly ref: DwellRef };
   opening: FirstRead | undefined;
   stale?: StaleRead | undefined;
@@ -612,6 +612,12 @@ function ThreadTurns({
       >
         {composer}
       </div>
+    );
+  const foot =
+    checkInFoot === undefined ? null : (
+      <Suspense fallback={null}>
+        <CheckInFoot {...checkInFoot} />
+      </Suspense>
     );
   const inFlow = held ? null : box;
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
@@ -732,9 +738,9 @@ function useAgentThreadRead(
 }
 
 function QuotableReplyThread({
+  checkInFoot,
   checkInLines,
   children,
-  foot,
   opening,
   openAtFirstUnread,
   owner,
@@ -745,9 +751,9 @@ function QuotableReplyThread({
   thread,
   turnActions,
 }: {
+  checkInFoot?: ComponentProps<typeof CheckInFoot> | undefined;
   checkInLines?: CheckInLines;
   children: ReactNode;
-  foot?: ReactNode;
   opening: FirstRead | undefined;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
@@ -778,8 +784,8 @@ function QuotableReplyThread({
     >
       <ThreadTurns
         boxBeforeRead={root === undefined}
+        checkInFoot={checkInFoot}
         checkInLines={checkInLines}
-        foot={foot}
         marked={{ id: newest?.id, ref: markNewest }}
         opening={opening}
         stale={stale}
@@ -853,14 +859,12 @@ function CommentThreadBody({
   );
   return (
     <QuotableReplyThread
-      checkInLines={checkInLines}
-      foot={
-        issueKey === undefined || hereCheckIn === undefined ? null : (
-          <Suspense fallback={null}>
-            <CheckInFoot checkIn={hereCheckIn} issueKey={issueKey} />
-          </Suspense>
-        )
+      checkInFoot={
+        issueKey === undefined || hereCheckIn === undefined
+          ? undefined
+          : { checkIn: hereCheckIn, issueKey }
       }
+      checkInLines={checkInLines}
       opening={opening}
       openAtFirstUnread={openAtFirstUnread}
       owner={owner}
@@ -1343,7 +1347,6 @@ export interface ThreadBodyProps {
   approvalLines?: boolean;
   askFrame?: AskFrame;
   askHead?: AskCardHead;
-  beforeConversation?: ReactNode;
   openAtFirstUnread?: boolean;
   quote?: boolean;
   textChanged?: boolean;
@@ -1355,7 +1358,6 @@ export function ThreadBody({
   approvalLines = false,
   askFrame,
   askHead,
-  beforeConversation,
   openAtFirstUnread = false,
   quote = false,
   textChanged = false,
@@ -1380,7 +1382,6 @@ export function ThreadBody({
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
-      {beforeConversation}
     </>
   );
   const body = (): ReactNode => {
