@@ -716,7 +716,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			slog.Error("dispatch outbox: the publisher hold is no longer this process's, so the owners' back-offs and releases were not written",
 				"holder", holder, "owners", group)
 			lostHold = true
-			return
 		}
 		result.published += done.published
 		var givenBack []string
