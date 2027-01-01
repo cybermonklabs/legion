@@ -454,22 +454,24 @@ func (m *ownMail) looksUp(r native.SessionReadOneRequest) {
 	body, err := native.EncodeSessionReadOneRequest(r)
 	body, err = m.paced(native.SessionCallVerbRead, body, err)
 	key := fmt.Sprint(native.SessionCallVerbRead, " ", number)
-	m.goes(key, calls(m, native.SessionCallVerbRead, r.RequestID, false, body, err, decodeLookup, func(a *native.SessionCallAnswer[native.SessionReadOneResult]) {
+	m.goes(key, calls(m, native.SessionCallVerbRead, r.RequestID, false, body, err, m.decodeLookup, func(a *native.SessionCallAnswer[native.SessionReadOneResult]) {
 		delete(m.calls, key)
 		if a == nil {
 			return
 		}
 		if a.Result != nil {
-			m.pace.brings("the event " + b.lookup.tries[number].key)
+			try := b.lookup.tries[number]
+			m.pace.brings(fmt.Sprint("the event ", try.key, " of ", try.copy.Session, " at ", try.copy.Seq))
 		}
 		b.lookedUp(number, a, m.now())
 		m.hears(native.SessionCallVerbRead, a.Refusal, b.lookup.beat)
 	}))
 }
 
-func decodeLookup(raw []byte) (native.SessionCallAnswer[native.SessionReadOneResult], error) {
+func (m *ownMail) decodeLookup(raw []byte) (native.SessionCallAnswer[native.SessionReadOneResult], error) {
 	a, err := native.DecodeSessionReadOneAnswer(raw)
 	if err != nil && a.RequestID != "" {
+		m.log().Warn("the answer with the text of a CI event cannot be read", "error", err)
 		a.Result, err = &native.SessionReadOneResult{Status: native.SessionReadOneStatusEnded}, nil
 	}
 	return a, err

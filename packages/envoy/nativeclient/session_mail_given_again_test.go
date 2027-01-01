@@ -139,3 +139,30 @@ func TestSessionMail_RC10_WhatIsHandledAgainGoesOnAtAClear(t *testing.T) {
 		h.returns(5*time.Second, 5*time.Second+100*time.Millisecond, messageID(1)+" 1000")
 	})
 }
+
+func TestSessionMail_RC16_PuttingAGivenMessageOffDelaysNoOrdinaryOneOnItsWay(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the host goes by the number of its put-offs", func(t *testing.T, r *mailRig) {
+		r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+			if g.Text == "one" {
+				return &nativeclient.Handled
+			}
+			return nil
+		})
+		r.signedIn(topicOne)
+		r.svc.stores("one")
+		after(time.Second)
+		r.operatorGives(1_000, 1, 1)
+		after(2 * time.Minute)
+		r.svc.stores("two")
+		after(time.Second)
+		r.host.got("one", "one at 1000", "two")
+		putOffs, two := r.host.nth(2).answer(nativeclient.NotNow), r.host.nth(3)
+		if two.Item.PutOffs < putOffs {
+			t.Errorf("the host has to put the ordinary message off with the one given again: it came after %d put-offs, and now there are %d", two.Item.PutOffs, putOffs)
+		}
+		two.answer(nativeclient.Handled)
+		after(time.Minute)
+		r.host.got("one", "one at 1000", "two", "one at 1000")
+	})
+}
