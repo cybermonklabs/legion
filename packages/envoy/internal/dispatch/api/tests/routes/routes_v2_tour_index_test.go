@@ -84,7 +84,7 @@ func TestTheV2IndexListsTheQueryKeysEachRouteReads(t *testing.T) {
 		"POST /api/v2/artifacts/{id}/asks":   {"dry_run", "session"},
 		"PATCH /api/v2/asks/{id}":            {"dry_run", "session"},
 		"POST /api/v2/issues/{key}/comments": {"session"},
-		"POST /api/v2/me/capability-checks":  {},
+		"POST /api/v2/session-moves":         {},
 	} {
 		entry, served := entries[route]
 		if !served || !slices.Equal(entry.Query, want) {
