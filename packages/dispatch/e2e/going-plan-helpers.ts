@@ -11,8 +11,8 @@ export function titlesReply(...titles: readonly string[]): string {
 
 export function needsStandIns(): void {
   test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
+    process.env.DISPATCH_E2E_MODELS !== "fake" || process.env.DISPATCH_E2E_DECISIONS !== "fake",
+    "the server plans and names a line only with its two models: DISPATCH_E2E_MODELS=fake and DISPATCH_E2E_DECISIONS=fake"
   );
 }
 

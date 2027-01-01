@@ -3,8 +3,8 @@
  *  approves and undoes, and the chip that says how the run stands while the bar is closed. */
 import { createIssue, createProject, createProjectDocument, getIssue } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
+import { bar, box, closeBar, needsStandIns, openBar } from "./going-plan-helpers";
 import { pressOnceTheShellListens } from "./keyboard";
-import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 
 const RUN_READ = "**/api/v2/going-runs/*";
@@ -25,14 +25,6 @@ interface PlanRowFixture {
   readonly tool: string;
 }
 
-function bar(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Search" });
-}
-
-function box(page: Page): Locator {
-  return bar(page).getByRole("combobox");
-}
-
 function pageBar(page: Page): Locator {
   return page.getByTestId("going-page-bar");
 }
@@ -46,16 +38,6 @@ function drawnAt(page: Page, key: string): Locator {
     `[data-issue-row="${key}"] [data-testid="going-planned"], ` +
       `[data-board-card="${key}"] [data-testid="going-planned"]`
   );
-}
-
-async function openBar(page: Page): Promise<void> {
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
-}
-
-async function closeBar(page: Page): Promise<void> {
-  await page.keyboard.press("Escape");
-  await expect(bar(page), "the bar after Escape").toBeHidden();
 }
 
 async function readTheRunAgain(page: Page): Promise<void> {
@@ -130,10 +112,7 @@ function planOf(run: Record<string, unknown>, rows: readonly PlanRowFixture[]): 
 test("the issue list draws a waiting plan at its rows, and the page's bar lands and undoes them @phone", async ({
   page,
 }, testInfo) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const rigging = (await createIssue({ project: "CORE", title: "Rigging inspection" })).key;
@@ -197,10 +176,7 @@ test("the issue list draws a waiting plan at its rows, and the page's bar lands 
 test("the board and both issue pages draw the plan where the issue stands @phone", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });
@@ -234,10 +210,7 @@ test("the board and both issue pages draw the plan where the issue stands @phone
 test("the new issue page draws the plan under its header, in Dispatch's own font", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });
@@ -278,10 +251,7 @@ test("the new issue page draws the plan under its header, in Dispatch's own font
 test("the Children tab and a document page draw the plan's rows that belong to them", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const made = await createProjectDocument("CORE", {
@@ -379,10 +349,7 @@ test("the Children tab and a document page draw the plan's rows that belong to t
 test("a chip on a page that draws no row says how the run stands, and opens it", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });

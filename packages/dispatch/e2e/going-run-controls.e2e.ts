@@ -2,9 +2,8 @@
  *  go with the run, and a run stopped at its level's step limit offers Continue at the level
  *  chosen when it is pressed. The rows answer the run's own routes at the HTTP boundary. */
 import { createIssue, createProject } from "./api";
-import { pressOnceTheShellListens } from "./keyboard";
-import { modKey } from "./keyboard-palette";
-import { expect, type Locator, type Page, test } from "./test";
+import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
+import { expect, type Page, test } from "./test";
 
 const FIRST = "5b0e7c35-3f49-4b1c-9e3b-0c2f1d7a9e11";
 const NEXT = "8d41a2f0-77c3-4e5a-b1d9-2a6f0c3e4b52";
@@ -31,10 +30,6 @@ function run(id: string, words: string, shape: Record<string, unknown>): Record<
     words,
     ...shape,
   };
-}
-
-function bar(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Search" });
 }
 
 async function answerRuns(page: Page, words: string): Promise<Record<string, unknown>[]> {
@@ -84,10 +79,7 @@ async function answerRuns(page: Page, words: string): Promise<Record<string, unk
 test("the level and Approvals chosen in the bar go with the run, and Continue after a step limit carries on at the level chosen then", async ({
   page,
 }) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the bar offers changes only where the server has a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const words = `set ${hull} to P1`;
@@ -95,8 +87,7 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
 
   await page.goto("/projects/CORE/issues");
   await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
+  await openBar(page);
   const controls = bar(page).getByTestId("run-controls");
   await expect(controls).toContainText("Approvals: Ask");
   const level = controls.getByRole("button", { name: /^Level: /u });
@@ -119,9 +110,8 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   await menu.getByRole("radio", { name: /^Auto-review/u }).click();
   await expect(controls).toContainText("Approvals: Auto-review");
 
-  const box = bar(page).getByRole("combobox");
-  await box.fill(words);
-  await box.press("Enter");
+  await box(page).fill(words);
+  await box(page).press("Enter");
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toEqual(expect.objectContaining({ level: "deep", mode: "auto_review", words }));
 

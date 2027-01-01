@@ -1,23 +1,12 @@
 /** @stack real The pages and the sign-in are the real Dispatch; the going run, its answer and the
  *  capability are fixed at the HTTP boundary, so these rows measure the panel at the side. */
 import { createIssue, createProject } from "./api";
-import { pressOnceTheShellListens } from "./keyboard";
+import { panel } from "./going-agent-helpers";
+import { bar, box, openBar } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Page, test } from "./test";
 
 const RUN = "run-at-the-side";
-
-function bar(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Search" });
-}
-
-function box(page: Page): Locator {
-  return bar(page).getByRole("combobox");
-}
-
-function panel(page: Page): Locator {
-  return page.getByTestId("going-side-panel");
-}
 
 function run(shape: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -84,8 +73,7 @@ async function fixedRun(page: Page, answer: string, issues: readonly string[]): 
 }
 
 async function askInTheBar(page: Page, words: string): Promise<void> {
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after its key").toBeVisible();
+  await openBar(page);
   await box(page).fill(words);
   await expect(
     bar(page).getByRole("option", { name: /^Ask: /u }),
@@ -202,8 +190,7 @@ async function fixedChange(page: Page, issue: string): Promise<string[]> {
 }
 
 async function planInTheBar(page: Page, words: string): Promise<void> {
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after its key").toBeVisible();
+  await openBar(page);
   await box(page).fill(words);
   await expect(bar(page).getByRole("option").first(), "the Do row for a change").toHaveId(
     "search-option-do"
