@@ -87,7 +87,12 @@ export interface ToolFallbackStatus {
   readonly word: string;
 }
 
+function foundRow(found: Element): Element | null {
+  return found.closest('[data-slot="tool-fallback-root"]');
+}
+
 export function ToolFallback({
+  call,
   children,
   defaultOpen = false,
   duration,
@@ -100,6 +105,7 @@ export function ToolFallback({
   status,
   title,
 }: {
+  call?: string;
   children: ReactNode;
   defaultOpen?: boolean;
   duration?: string;
@@ -119,11 +125,12 @@ export function ToolFallback({
     setToggled(true);
     onOpenChange?.(true);
   }, [onOpenChange]);
-  const content = useFoundOpens(open, opens);
+  const content = useFoundOpens(open, opens, foundRow);
   const tone = status.tone ?? textMutedOnCanvas;
   return (
     <div
       className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${status.failed ? calloutDangerBorder : borderDefault}`}
+      data-call={call}
       data-kind={kind}
       data-slot="tool-fallback-root"
       data-status={status.name}

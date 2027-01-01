@@ -20,14 +20,20 @@ const COMMANDS = ["lint", "build", "test", "pack"] as const;
 
 const MODEL = "anthropic/claude-opus-5-6";
 
-function ended(at: number, id: string, seq: number, failed = false): AgentStreamFrame {
+function ended(
+  at: number,
+  id: string,
+  seq: number,
+  failed = false,
+  output = `${id} ${failed ? "failed" : "passed"}`
+): AgentStreamFrame {
   return {
     kind: "tool-result",
     result: {
       at,
       endedAt: at,
       isError: failed,
-      output: `${id} ${failed ? "failed" : "passed"}`,
+      output,
       status: failed ? "failed" : "completed",
       toolCallId: id,
       toolName: "bash",
@@ -294,21 +300,48 @@ function framesWithTitledCommand(at: number): AgentStreamFrame[] {
     type: "tool-call",
     view: { command: TARGET_COMMAND, cwd: "/work/importer", kind: "execute" },
   };
+  const output = Array.from({ length: 40 }, (_, line) => `tree line ${line + 1}`).join("\n");
   return [
     reply(at - 50_000, "a1", 1, [
       { text: "I look at the tree first.", type: "text" },
       call(at, "lint", 0),
       target,
       call(at, "build", 2),
+      call(at, "test", 3),
+      call(at, "pack", 4),
     ]),
     ended(at - 48_000, "lint", 2),
-    ended(at - 47_000, "target", 3),
+    ended(at - 47_000, "target", 3, false, output),
     ended(at - 46_000, "build", 4),
+    ended(at - 45_000, "test", 5),
+    ended(at - 44_000, "pack", 6),
   ];
 }
 
+function wordsInScrollport(
+  scroller: Locator,
+  words: string
+): Promise<{ bottom: number; portBottom: number; portTop: number; top: number } | null> {
+  return scroller.evaluate(async (port, words) => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const texts = document.createTreeWalker(port, NodeFilter.SHOW_TEXT);
+    for (let node = texts.nextNode(); node !== null; node = texts.nextNode()) {
+      const at = node.textContent?.indexOf(words) ?? -1;
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + words.length);
+      const shown = range.getBoundingClientRect();
+      const portTop = port.getBoundingClientRect().top + port.clientTop;
+      const portBottom = portTop + port.clientHeight;
+      return { bottom: shown.bottom, portBottom, portTop, top: shown.top };
+    }
+    return null;
+  }, words);
+}
+
 for (const width of [1280, 390]) {
-  test(`at ${width} px, Chrome's jump to the command of a titled call in a folded run opens the run and that call and shows the command`, async ({
+  test(`at ${width} px, Chrome's jump to the command of a titled call in a folded run opens the run and that call, puts the command inside the transcript's scrollport and stops following the live end`, async ({
     browser,
   }) => {
     const session: FakeSession = {
@@ -335,7 +368,7 @@ for (const width of [1280, 390]) {
       await page.goto(`/agents/${session.session_id}/live`);
       const run = frontLiveView(page).getByTestId("agent-tool-run");
       const line = run.getByTestId("agent-tool-run-header");
-      await expect(line).toHaveText("Ran 3 commandsdone");
+      await expect(line).toHaveText("Ran 5 commandsdone");
       await expect(line).toHaveAttribute("aria-expanded", "false");
       await expect(run.getByTestId("agent-tool-call")).toHaveCount(0);
 
@@ -353,7 +386,16 @@ for (const width of [1280, 390]) {
         "true"
       );
       await expect(target.getByTestId("agent-terminal")).toContainText(TARGET_COMMAND);
-      await expect(target.getByTestId("agent-terminal")).toBeInViewport();
+      const thread = frontLiveView(page).getByTestId("agent-thread");
+      await expect
+        .poll(async () => {
+          const at = await wordsInScrollport(thread, TARGET_COMMAND);
+          return at !== null && at.top >= at.portTop && at.bottom <= at.portBottom;
+        }, "the command stands inside the transcript's scrollport")
+        .toBe(true);
+      await expect(
+        frontLiveView(page).getByRole("button", { name: "Jump to latest" })
+      ).toBeVisible();
       await expect(
         run
           .getByTestId("agent-tool-call")

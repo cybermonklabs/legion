@@ -448,8 +448,9 @@ function findWords(scope: HTMLElement, query: string): void {
   });
 }
 
-test("a folded run holds each call's title and its command, and finding the command opens the run and that call to it", () => {
+test("a folded run holds each call's title and its command, and finding the command opens the run and that call to it, and the view stops following the live end", () => {
   draw([command("lint"), TARGET, command("test")], [ended("lint"), ended("target"), ended("test")]);
+  expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   const run = screen.getByTestId("agent-tool-run");
   const box = controlled(run, within(run).getByTestId("agent-tool-run-header"));
   expect(box.textContent).toContain("Inspect asterfindtarget");
@@ -465,9 +466,10 @@ test("a folded run holds each call's title and its command, and finding the comm
     within(rowNamed(run, "Inspect asterfindtarget")).getByTestId("agent-terminal").textContent
   ).toContain("make alpha-command-separate-token");
   expect(rowHeader(run, "Run lint").getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("button", { name: "Jump to latest" })).toBeDefined();
 });
 
-test("a closed call in an open run holds its command for the browser's find where its row shows only its title, and a match opens the call", async () => {
+test("a closed call in an open run holds its command for the browser's find where its row shows only its title, and a match opens the call, and the view stops following the live end", async () => {
   const named: CallPart = { ...command("lint"), view: { command: "Run lint", kind: "execute" } };
   draw([named, TARGET], [ended("lint"), ended("target")]);
   const run = screen.getByTestId("agent-tool-run");
@@ -477,6 +479,7 @@ test("a closed call in an open run holds its command for the browser's find wher
   expect(box).toHaveAttribute("hidden", "until-found");
   expect(box.textContent).toBe("make alpha-command-separate-token");
   expect(controlled(run, rowHeader(run, "Run lint")).textContent).toBe("");
+  expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
 
   findWords(run, "make alpha-command-separate-token");
   expect(target.getAttribute("aria-expanded")).toBe("true");
@@ -485,6 +488,7 @@ test("a closed call in an open run holds its command for the browser's find wher
     "make alpha-command-separate-token"
   );
   expect(rowHeader(run, "Run lint").getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("button", { name: "Jump to latest" })).toBeDefined();
 });
 
 test("finished calls of one kind fold across replies when nothing stands between them, and stay open as more replies come", async () => {

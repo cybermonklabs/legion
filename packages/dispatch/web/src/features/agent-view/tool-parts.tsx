@@ -137,6 +137,7 @@ function ToolRow({
   const row = useRowFocus(part.toolCallId);
   return (
     <ToolFallback
+      call={part.toolCallId}
       duration={duration}
       facts={facts}
       held={heldName(title, tool)}

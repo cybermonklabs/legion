@@ -44,6 +44,14 @@ export interface GroupedToolCount {
   readonly word: string;
 }
 
+function foundCall(found: Element, box: HTMLElement): HTMLElement | undefined {
+  const call = found instanceof HTMLElement ? found.dataset.call : undefined;
+  if (call === undefined) return undefined;
+  return [...box.querySelectorAll<HTMLElement>("[data-call]")].find(
+    (row) => row.dataset.call === call
+  );
+}
+
 export function ToolGroup({
   children,
   counts,
@@ -64,7 +72,7 @@ export function ToolGroup({
   ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   const contentId = useId();
-  const box = useFoundOpens(open, onOpenChange);
+  const box = useFoundOpens(open, onOpenChange, foundCall);
   return (
     <div
       className="my-1"

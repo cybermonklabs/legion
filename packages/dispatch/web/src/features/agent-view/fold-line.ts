@@ -1,4 +1,7 @@
-import { type RefObject, useLayoutEffect, useRef } from "react";
+import { type RefObject, useContext, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
+
+import { ReasoningThread } from "./reasoning-body";
 
 export const SESSION_LINE = "min-h-8 items-center text-xs any-pointer-coarse:min-h-11";
 
@@ -10,19 +13,26 @@ export function holdUntilFound(element: HTMLElement | null): void {
 
 export function useFoundOpens(
   open: boolean,
-  opens: (open: true, found: Element) => void
+  opens: (open: true, found: Element) => void,
+  shows?: (found: Element, box: HTMLElement) => Element | null | undefined
 ): RefObject<HTMLDivElement | null> {
   const folded = useRef<HTMLDivElement>(null);
+  const { landOn } = useContext(ReasoningThread);
   useLayoutEffect(() => {
     const element = folded.current;
     if (element === null) return;
     if (open) element.removeAttribute("hidden");
     else holdUntilFound(element);
     const found = ({ target }: Event) => {
-      setTimeout(() => opens(true, target instanceof Element ? target : element));
+      const at = target instanceof Element ? target : element;
+      setTimeout(() => {
+        flushSync(() => opens(true, at));
+        const shown = shows?.(at, element);
+        if (shown instanceof HTMLElement) landOn?.(shown);
+      });
     };
     element.addEventListener("beforematch", found);
     return () => element.removeEventListener("beforematch", found);
-  }, [open, opens]);
+  }, [landOn, open, opens, shows]);
   return folded;
 }
