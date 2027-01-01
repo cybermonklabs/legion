@@ -19,7 +19,7 @@ import {
   INBOX_TIGHT_HEAD_QUERY,
   useMediaQuery,
 } from "../../features/shell/useDialog";
-import { useUserPreference } from "../../features/shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the

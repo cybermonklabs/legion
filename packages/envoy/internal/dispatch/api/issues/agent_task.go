@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -78,7 +79,7 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 	var newest *workflowstore.SessionTaskLaunch
 	for i := range launches {
 		launch := &launches[i]
-		if sees, err := s.ReadsRow(r.Context(), core.ProjectPathIssueForAPI, core.StepPath{"key": launch.Issue}); err != nil {
+		if sees, err := s.ReadsRow(r.Context(), routing.ProjectPathIssue, core.StepPath{"key": launch.Issue}); err != nil {
 			return task, nil, err
 		} else if !sees {
 			continue

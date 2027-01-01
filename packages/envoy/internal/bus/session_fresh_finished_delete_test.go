@@ -101,7 +101,7 @@ var finishingFreshCalls = []freshCall{
 		return err
 	}},
 	{"PrepareAt", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
-		_, _, err := consumers.PrepareAt(ctx, session, filters, 0, 0, false, AtOwnStart)
+		_, _, err := consumers.PrepareAt(ctx, session, filters, 0, false, AtOwnStart)
 		return err
 	}},
 	{"CleanRetired", func(ctx context.Context, consumers *SessionConsumers, session string, _ []string, _ *jetstream.ConsumerInfo) error {

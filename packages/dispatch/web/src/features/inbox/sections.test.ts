@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-
+import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
 import { replyRow } from "../threads/replies-fixture";
 import { answerEntry, answeredAsk } from "./done-fixture";
 import { filterCounts } from "./grouping";
 import { issueAsk } from "./inbox-fixture";
 import type { InboxListRow } from "./list-row";
-import { inAssigneeFilter, isMine, sectionOf, UNASSIGNED_FILTER_VALUE } from "./sections";
+import { inAssigneeFilter, isMine, sectionOf } from "./sections";
 
 const VIEWER = "alice";
 
