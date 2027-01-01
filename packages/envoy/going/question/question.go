@@ -77,7 +77,8 @@ type Read struct {
 // the same words in the same run, one that its Settle ended so that a plan came first: an answer
 // without Settle takes them and does not ask that decision again when they answer each of its
 // questions. PlanAsks is the question that the plan after the answer asks the person before it
-// can plan the change, when it asks one.
+// can plan the change, when it asks one, and Plan what that plan changes: its summary and each of
+// its calls.
 type Request struct {
 	Words    string
 	Issue    string
@@ -92,6 +93,7 @@ type Request struct {
 	Settle   *Settle
 	Looked   map[string]agentloop.Decision
 	PlanAsks string
+	Plan     string
 }
 
 // Settle is the judgment of what the words ask for, of a run that settles its own line. Its

@@ -46,6 +46,7 @@ const (
 	documentsNamedRead   = 2
 	itemChars            = 3000
 	suggestedChars       = 500
+	planChars            = 6000
 	documentChars        = 12000
 	fileBytesRead        = 4 << 20
 	workIssuesKept       = 12
