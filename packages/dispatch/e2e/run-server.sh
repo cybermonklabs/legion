@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-case ${BASH_SOURCE[0]} in */*) run_server_dir=${BASH_SOURCE[0]%/*} ;; *) run_server_dir=. ;; esac
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 case "${DISPATCH_E2E_PROCESSES:-1}" in
@@ -365,10 +364,11 @@ done
 
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
 
-envoy_dir="$(cd "$(dirname "$0")/../../envoy" && pwd -P)"
+migrate_database="$(cd "$(dirname "$0")" && pwd)/migrate-database.sh"
+cd "$(dirname "$0")/../../envoy"
 if [ -z "$server_bin" ]; then
-  (cd "$envoy_dir" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch)
-  server_bin=$envoy_dir/dispatch-e2e
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
+  server_bin=./dispatch-e2e
 fi
 probed=0
 listed_names=''
@@ -421,19 +421,13 @@ fi
 
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
-  if ! (
-    cd "$envoy_dir" &&
-      env -i "$server_bin" migrate --help >/dev/null
-  ); then
+  if ! env -i "$server_bin" migrate --help >/dev/null; then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
-  DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
-    bash "$run_server_dir/migrate-database.sh" \
-      "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
+  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
-cd "$envoy_dir"
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"

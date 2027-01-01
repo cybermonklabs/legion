@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import (
@@ -15,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+const manySource = "9d000000-0000-4000-8000-000000000001"
 
 type manyChildren struct {
 	name, table   string

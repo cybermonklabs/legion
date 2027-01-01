@@ -3,6 +3,7 @@ package searchkit
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -73,6 +74,7 @@ type meaningRow struct {
 	Project  *string `json:"meaning_project"`
 	Distance float64 `json:"meaning_distance"`
 	project  string
+	raw      json.RawMessage
 }
 
 type meaningArmRows struct {
@@ -108,6 +110,7 @@ type meaningQueue struct {
 	arms         []*meaningVectorArmKind
 	window       searchWindow
 	form         searchProjectScope
+	cutItems     map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement
 	readProjects []string
 	fillUnread   bool
 	onePro       bool
@@ -155,16 +158,16 @@ func meaningQueueArms(parameters SearchParameters, armsRun bool) []*meaningVecto
 	}
 	var arms []*meaningVectorArmKind
 	for _, arm := range meaningVectorArmKinds {
-		if arm.rankedIn(parameters.Kinds) {
+		if arm.rankedIn(parameters.Kinds) && (parameters.Versions == nil || !slices.Contains(meaningVectorFormArms, arm)) {
 			arms = append(arms, arm)
 		}
 	}
 	return arms
 }
 
-func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVectorArmKind, readProjects []string, deadline time.Time, identity string) *meaningQueue {
+func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVectorArmKind, readProjects []string, deadline time.Time, identity string, cutItems map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement) *meaningQueue {
 	q := &meaningQueue{
-		s: s.Server, parameters: parameters, arms: arms,
+		s: s.Server, parameters: parameters, arms: arms, cutItems: cutItems,
 		window: searchSince, form: parameters.projectScope(),
 		readProjects: readProjects,
 		onePro:       parameters.Project != "", deadline: deadline, clock: parameters.boundClock(), identity: identity,
@@ -230,7 +233,10 @@ func (q *meaningQueue) lockRelations() []string {
 	for _, arm := range q.arms {
 		relations = append(relations, arm.relations...)
 	}
-	if q.parameters.filtered() {
+	if q.cutItems != nil {
+		relations = append(relations, searchAsOfItemRelations...)
+	}
+	if q.filteredSearch() {
 		relations = append(relations, "search_items")
 	}
 	slices.Sort(relations)

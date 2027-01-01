@@ -19,8 +19,6 @@ import (
 type Store struct {
 	pool   *store.Pool
 	broker *events.Broker
-
-	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
 }
 
 var _ mergebot.Store = (*Store)(nil)
@@ -33,9 +31,7 @@ func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
 		return s
 	}
-	copy := *s
-	copy.broker = broker
-	return &copy
+	return &Store{pool: s.pool, broker: broker}
 }
 
 func groupRecordedPayloadOf(g mergebot.Group) model.GroupRecordedPayload {
@@ -168,11 +164,16 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 			return false, err
 		}
 	}
-	last, found, err := oneGroup(ctx, tx, `where repo = $1`, g.Repo)
+	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, g.Repo)
 	if err != nil {
 		return false, err
 	}
-	if found && mergebot.SameGroup(last, g) {
+	groups, err := pgx.CollectRows(rows, scanGroup)
+	if err != nil {
+		return false, err
+	}
+	if len(groups) != 0 && mergebot.SameGroup(groups[0], g) {
 		return false, tx.Commit(ctx)
 	}
 	if !isJudgedPass {
@@ -252,9 +253,9 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	return g, nil
 }
 
-// oneGroup is the latest group where names, if any.
-func oneGroup(ctx context.Context, q store.Queryer, where string, args ...any) (mergebot.Group, bool, error) {
-	rows, err := q.Query(ctx, `select `+groupColumns+` from merge_bot_groups `+where+` order by judgement desc, pass_at desc, id desc limit 1`, args...)
+func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
+	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, repo)
 	if err != nil {
 		return mergebot.Group{}, false, err
 	}
@@ -265,17 +266,23 @@ func oneGroup(ctx context.Context, q store.Queryer, where string, args ...any) (
 	return groups[0], true, nil
 }
 
-func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
-	return oneGroup(ctx, s.pool, `where repo = $1`, repo)
-}
-
 func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error) {
-	return oneGroup(ctx, s.pool, `where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
+	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+		where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
 			and not exists (
 				select 1 from jsonb_array_elements(left_out) as omitted(value)
 				where (omitted.value->>'number')::int = any($4::int[])
-					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)`, repo, at, after, members,
+					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)
+		order by judgement desc, pass_at desc, id desc limit 1`, repo, at, after, members,
 		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue)
+	if err != nil {
+		return mergebot.Group{}, false, err
+	}
+	groups, err := pgx.CollectRows(rows, scanGroup)
+	if err != nil || len(groups) == 0 {
+		return mergebot.Group{}, false, err
+	}
+	return groups[0], true, nil
 }
 
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {

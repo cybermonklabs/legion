@@ -50,15 +50,12 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	if route.RefusalFormForAPI() != apirefusal.V2Problem {
 		return nil
 	}
-	handlerCodes := append(codesOf(route, routeOwnRefusalCodes), codesOf(route, handlerOnlyRefusalCodes)...)
-	layerCodes := codesOf(route, operationCodes)
-	if route.Ref.Entry {
-		layerCodes = append(layerCodes, apicode.InvalidBody)
-	}
+	p, facts := mountedPolicy(route), routeFactsOf(route)
+	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
 		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
-		LayerCodes: apicode.NewSet(slices.Concat(layerCodes, []apicode.Code{
+		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 			apicode.ShuttingDown,
 		}, platform.SlowWriteLayerCodes())...),

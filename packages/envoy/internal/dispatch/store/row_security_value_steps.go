@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import (
@@ -7,6 +5,10 @@ import (
 	"slices"
 	"strings"
 )
+
+// AgentRootLockNamespace is the first key of the advisory lock on the root of an Agent thread. A dismissal takes it alone, and
+// the trigger user_agent_thread_dismissed_clear takes it shared for a session's reply.
+const AgentRootLockNamespace int32 = 0x44534D53
 
 func itemLockKey(repository, number string) string {
 	return ValueLockKey("pull_request_items", repository+" || '#' || "+number)

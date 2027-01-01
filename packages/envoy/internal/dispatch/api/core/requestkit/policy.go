@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var operationOnlyFields = []string{
@@ -14,7 +14,7 @@ var operationOnlyFields = []string{
 	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
 }
 
-func DefaultRefusals(module string, defaults routing.Policy) []string {
+func DefaultRefusals(module string, defaults core.Policy) []string {
 	value := reflect.ValueOf(defaults)
 	var refused []string
 	for _, name := range operationOnlyFields {

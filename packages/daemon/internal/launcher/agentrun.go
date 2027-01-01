@@ -650,7 +650,6 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		Saved:          filepath.Join(state, agentSavedDir),
 		LoginMade:      login.Made,
 		Log:            m.agentLog(),
-		Work:           func(line string) { m.logf("%s", line) },
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {

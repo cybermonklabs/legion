@@ -103,21 +103,13 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 }
 
-var issueFactsQuery = issueFactsText(issueFactReads)
-
-var issueFactsQueryLimited = func() string {
-	reads := issueFactReads
-	reads[issueFactChild].from += issuekit.IssueChildSeen("$2")
-	return issueFactsText(reads)
-}()
-
-func issueFactsText(reads [issueFactCount]issueFactRead) string {
+var issueFactsQuery = func() string {
 	query := `with listed as materialized (
 		select r.issue_key as key, k.place::integer as place, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
 		from unnest($1::text[]) with ordinality as k(key, place)
 		join issue_resolved r on r.issue_key = k.key
 	)`
-	for fact, read := range reads {
+	for fact, read := range issueFactReads {
 		if fact > 0 {
 			query += `
 	union all`
@@ -142,7 +134,7 @@ func issueFactsText(reads [issueFactCount]issueFactRead) string {
 		}
 	}
 	return query
-}
+}()
 
 type issueOwnerComponents struct {
 	mode         string
@@ -151,21 +143,18 @@ type issueOwnerComponents struct {
 }
 
 type issueRun struct {
-	query      string
-	arguments  []any
 	keys       []string
 	parts      [][issueFactCount]IssueFactRows
 	components map[string]*issueOwnerComponents
 	repos      map[string]*string
 }
 
-func newIssueRun(ctx context.Context, keys []string) issueRun {
-	query, viewerArgument := textsForViewer(ctx, issueFactsQuery, issueFactsQueryLimited)
-	return issueRun{query: query, arguments: append([]any{keys}, viewerArgument...), keys: keys, parts: make([][issueFactCount]IssueFactRows, len(keys)/IssueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
+func newIssueRun(keys []string) issueRun {
+	return issueRun{keys: keys, parts: make([][issueFactCount]IssueFactRows, len(keys)/IssueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
 }
 
 func (run *issueRun) queue(batch *pgx.Batch) {
-	batch.Queue(run.query, run.arguments...).Query(run.scan)
+	batch.Queue(issueFactsQuery, run.keys).Query(run.scan)
 }
 
 func (run *issueRun) scan(rows pgx.Rows) error {
@@ -377,8 +366,8 @@ func queueIssueKeys(batch *pgx.Batch, keys *[]string, query string, arguments ..
 	})
 }
 
-func queueIssuesByKey(ctx context.Context, batch *pgx.Batch, keys []string, moved bool, issues *[]displaymodel.IssueSummary) {
-	run := newIssueRun(ctx, keys)
+func queueIssuesByKey(batch *pgx.Batch, keys []string, moved bool, issues *[]displaymodel.IssueSummary) {
+	run := newIssueRun(keys)
 	run.queue(batch)
 	newIssueBlock(moved).queue(batch, &run, 0, len(keys), issues)
 }

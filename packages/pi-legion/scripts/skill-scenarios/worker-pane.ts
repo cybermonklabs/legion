@@ -60,8 +60,8 @@ writeFileSync(
     .map(([key, value]) => `${key}=${value}\n`)
     .join("")
 );
-if (pane.systemPromptPath === undefined) {
-  console.error("worker-pane.ts: the daemon composed no system prompt path");
+if (pane.systemPromptArgument === undefined) {
+  console.error("worker-pane.ts: the daemon composed no system prompt argument");
   process.exit(2);
 }
-writeFileSync(path.join(runDir, "system-prompt-path"), pane.systemPromptPath);
+writeFileSync(path.join(runDir, "system-args"), pane.systemPromptArgument);

@@ -6,12 +6,13 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()
 
-func BodyTypes(body routing.RequestBody) []reflect.Type {
+func BodyTypes(body core.RequestBodyForAPI) []reflect.Type {
 	var types []reflect.Type
 	for _, typ := range append(slices.Collect(maps.Values(body.Arms)), reflect.TypeOf(body.Type)) {
 		if typ != nil {
@@ -21,7 +22,7 @@ func BodyTypes(body routing.RequestBody) []reflect.Type {
 	return types
 }
 
-func AddressesSessions(body routing.RequestBody) bool {
+func AddressesSessions(body core.RequestBodyForAPI) bool {
 	return slices.ContainsFunc(BodyTypes(body), func(typ reflect.Type) bool {
 		return typ.Implements(sessionAddressingType) || reflect.PointerTo(typ).Implements(sessionAddressingType)
 	})

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"slices"
 )
 
@@ -29,7 +28,7 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, listUsersResponse{Users: users})
+	core.WriteJSON(w, http.StatusOK, listUsersResponse{Users: users})
 }
 
 func (s *Server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
@@ -66,7 +65,7 @@ func (s *Server) listPeople(w http.ResponseWriter, r *http.Request) {
 	if people == nil {
 		people = []core.DirectoryPerson{}
 	}
-	routing.WriteJSON(w, http.StatusOK, people)
+	core.WriteJSON(w, http.StatusOK, people)
 }
 
 type whoamiUser struct {
@@ -106,7 +105,7 @@ func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
 	scopes := WhoamiScopes(actor.Credential)
 	origins := s.Deps.WhoamiOrigins
 	if human {
-		routing.WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
+		core.WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
 		return
 	}
 	var owner *string
@@ -130,7 +129,7 @@ func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, whoamiAgent{
+	core.WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",
 		Owner:          owner,

@@ -1,17 +1,11 @@
 package apicode
 
-// Condition names one condition a request can be refused for. A v2 route, but a test hook and a row
-// in the plain form, which keeps its /api/v1 answers, declares each refusal it answers as a Refusal,
-// a (condition, code) pair.
-//
-// Some conditions are cases that many routes meet: what the request names is missing, its body is too
-// large, its revision is old. Each such case is one condition, which its declaration (shared) binds to
-// its one code. A route that meets the case declares that condition with that code, and none of its
-// own, so a caller reads one answer for one case whatever route it called, and a code of its own
-// always means another next step. A new kind's missing condition, or any other new case, is declared
-// with shared too.
-//
-// Like a Code it is a struct with an unexported field, so a string does not convert to one.
+// Condition names one condition a request can be refused for. A v2 route but a row of the
+// INFRA-979 tree, which keeps its /api/v1 answers, and a test hook,
+// declares a refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
+// one code on every route that declares it (dispatch://INFRA-4071/spec R7). Like a Code it is a
+// struct with an unexported field, so a string does
+// not convert to one.
 type Condition struct {
 	name string
 }
@@ -31,8 +25,11 @@ var (
 //carry:part issues_conditions.go
 )
 
-// The things a request names by their kind, in its path, its query or its body, each missing: no row
-// holds it, or the caller may not see it. ThingMissing is one that the request names by no kind.
+// The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
+// {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
+// version a Define body names (POST /api/v2/definitions's version), or the query of GET
+// /api/v2/artifacts/{id}/spec-form names, that its document does not have, which the version routes
+// answer the same way.
 var (
 	//carry:part issues_conditions.go
 	//carry:part projects_conditions.go
@@ -49,10 +46,10 @@ var (
 	//carry:part documents_conditions.go
 	//carry:part posts_conditions.go
 	//carry:part identity_conditions.go
-	PushSubscriptionMissing = shared("push subscription not held by the caller", PushSubscriptionNotFound)
+	PushSubscriptionMissing = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
 	// that names no thread's root: no ask, no root comment and no root message.
-	ThreadMissing = shared("thread missing", ThreadNotFound)
+	ThreadMissing = Condition{"thread missing"}
 	//carry:part legion_conditions.go
 	//carry:part architecture_conditions.go
 	//carry:part search_conditions.go
@@ -87,15 +84,11 @@ var (
 	InvocationQueryTooLarge = Condition{"invocation step query past its bound"}
 )
 
-// The conditions of the revision a write is made over.
+// The conditions of a request's headers.
 var (
-	// RevisionMissing is a write that takes effect only over the state its caller read, sent without
-	// the revision of that state: an If-Match left out, empty or `*`, an answer to an ask with no
-	// expected_edited_at, or an upload with no precondition that replaces a document Dispatch can read.
-	RevisionMissing = shared("revision missing", PreconditionRequired)
-	// RevisionMoved is such a write with a revision that what it changes no longer stands at, or a
-	// revision of what does not exist yet.
-	RevisionMoved = shared("revision moved", PreconditionFailed)
+	// IfMatchMissing is a write that takes effect only over the state its caller read, sent with
+	// no If-Match naming an ETag of that state: none at all, an empty one, or `*`.
+	IfMatchMissing = Condition{"If-Match missing"}
 )
 
 //carry:part agents_conditions.go
@@ -127,7 +120,7 @@ var (
 // The conditions of a request body's members.
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
-	ValuePastBound = shared("value past its bound", CapExceeded)
+	ValuePastBound = Condition{"value past its bound"}
 	// SettingValueInvalid is a settings write with a missing or invalid value.
 	SettingValueInvalid = Condition{"setting value invalid"}
 	//carry:part issues_conditions.go
@@ -185,7 +178,7 @@ var (
 	//carry:part posts_conditions.go
 	//carry:part graph_conditions.go
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
-	RefPrefixAmbiguous = shared("reference prefix ambiguous", IDAmbiguous)
+	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
 	//carry:part asks_conditions.go
 	//carry:part checks_conditions.go
 	//carry:part issues_conditions.go
@@ -268,17 +261,15 @@ var (
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
-// The conditions of a request's path and query that any v2 route can meet.
+// The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
 var (
 	// PathUnknown is a path under /api/v2 that no route serves.
-	PathUnknown = shared("path unknown", NoRoute)
-	// RouteEnded is a method and path that /api/v2 served once and serves no longer.
-	RouteEnded = shared("route ended", APIRouteEnded)
+	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
-	QueryKeyUndeclared = shared("query key undeclared", QueryKeyUnknown)
+	QueryKeyUndeclared = Condition{"query key undeclared"}
 	// FormNotServedAtACut is a parameter or a value of one that a read of the present answers and
 	// the row does not answer at a past time (apiform.RefuseFormAtCut).
-	FormNotServedAtACut = shared("form not served at a cut", AsOfNotServed)
+	FormNotServedAtACut = Condition{"form not served at a cut"}
 	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
 	// route reads one (GET /api/v2/me/inbox's issue and artifact).
 	QueryOwnersConflict = Condition{"query owners conflict"}
@@ -287,7 +278,7 @@ var (
 	// OffsetOutOfBounds is an offset that is no integer within the route's bound.
 	OffsetOutOfBounds = Condition{"offset out of bounds"}
 	// PositionMalformed is a position parameter that is not one of the route's position field.
-	PositionMalformed = shared("position malformed", PositionInvalid)
+	PositionMalformed = Condition{"position malformed"}
 	//carry:part issues_conditions.go
 )
 
@@ -309,7 +300,7 @@ var (
 	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
 	// server's, that names no continuation, or whose continuation is of another expiry, another
 	// route or another project path, or a place that is not above 0 and below the list's total.
-	PageTokenUnreadable = shared("page token unreadable", PageTokenInvalid)
+	PageTokenUnreadable = Condition{"page token unreadable"}
 	// ContinuationExpired is a page_token whose expiry, or whose continuation's expires_at, is at
 	// or before the database's now(), whose continuation names a project the caller does not see
 	// now, or whose continuation keeps an issue the caller may no longer read.
@@ -320,7 +311,7 @@ var (
 	// ContinuationOfOtherFilters is a page_token whose continuation's filter digest is not the
 	// request's: another filter value, another option moved or include, or one key's values in
 	// another order.
-	ContinuationOfOtherFilters = shared("continuation of other filters", PageTokenFilters)
+	ContinuationOfOtherFilters = Condition{"continuation of other filters"}
 )
 
 // The conditions of what the caller's credential covers.

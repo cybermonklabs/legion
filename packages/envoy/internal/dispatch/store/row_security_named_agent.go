@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import "github.com/sjawhar/envoy/internal/contracts"

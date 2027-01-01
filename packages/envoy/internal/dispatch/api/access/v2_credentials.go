@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"slices"
 )
 
@@ -456,7 +455,7 @@ func (s *Server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the secrets broker's sign-in revoke: %w", err))
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, signInRevokedV2{TokensEnded: revoked.TokensEnded})
+	core.WriteJSON(w, http.StatusOK, signInRevokedV2{TokensEnded: revoked.TokensEnded})
 }
 
 var (
@@ -478,7 +477,7 @@ var (
 
 	brokerNoSuchCodeRefusal = apicode.Refusal{Condition: apicode.BrokerNoSuchCode, Code: apicode.NoSuchCode}
 
-	BrokerRequestTooLargeRefusal = apicode.Refusal{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge}
+	BrokerRequestTooLargeRefusal = apicode.Refusal{Condition: apicode.BrokerRequestTooLarge, Code: apicode.RequestTooLarge}
 )
 
 type brokerAccountRefusal struct {
@@ -629,7 +628,7 @@ func BrokerRefusals(own []apicode.Refusal, calls ...BrokerCall) []apicode.Refusa
 	return refusals
 }
 
-func BrokerRefusalAnswers(calls ...BrokerCall) []routing.StatusBody {
+func BrokerRefusalAnswers(calls ...BrokerCall) []core.RouteAnswer {
 	statuses := []int{apicode.AgentSecretsRefusalUndeclared.Status()}
 	for _, call := range calls {
 		for _, refusal := range call.Refusals {
@@ -645,9 +644,9 @@ func BrokerRefusalAnswers(calls ...BrokerCall) []routing.StatusBody {
 		}
 	}
 	slices.Sort(statuses)
-	answers := make([]routing.StatusBody, 0, len(statuses))
+	answers := make([]core.RouteAnswer, 0, len(statuses))
 	for _, status := range slices.Compact(statuses) {
-		answers = append(answers, routing.StatusBody{Status: status, Body: BrokerRefusalV2{}})
+		answers = append(answers, core.RouteAnswer{Status: status, Body: BrokerRefusalV2{}})
 	}
 	return answers
 }
@@ -711,5 +710,5 @@ func WriteBrokerPage[Answer, Item any](s *core.Server, w http.ResponseWriter, r 
 		s.WriteHandlerError(w, r, fmt.Errorf("read the secrets broker's list: %w", err))
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(items(answer), core.V2Query[BrokerListV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(items(answer), core.V2Query[BrokerListV2Query](r).PageQuery))
 }

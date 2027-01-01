@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectPrivacyState struct {
@@ -62,7 +61,7 @@ func (s *Server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	routing.WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +106,7 @@ func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, projectPrivacyAck{Project: key, Store: storeName, Revision: input.Revision, Held: input.Held})
+	core.WriteJSON(w, http.StatusOK, projectPrivacyAck{Project: key, Store: storeName, Revision: input.Revision, Held: input.Held})
 }
 
 const (

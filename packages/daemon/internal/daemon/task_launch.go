@@ -987,8 +987,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return w.noticeTaskPlacementRefused(ctx, c.Role, launch, bindingErr)
 	}
 	plannedCheck := openingPullForDefaultCheck(snapshot, attempt) == nil && taskHasPlannedPullCheck(attempt)
-	if binding.Revision == "" && !(plannedCheck && identifiedPullHead(snapshot, binding.PullRequest)) &&
-		(binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
+	if binding.Revision == "" && !plannedCheck && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
 		if !podRuntime || podWorktrees {
 			retained, err = w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
@@ -1122,19 +1121,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return store.ErrTaskCustodyChanged
 	}
 	attachToProcess := binding.Session != "" && !resumeHeldSession
-	if reviewTask && !attachToProcess && !awaitingProcessSession {
-		p := confirmed.Placement
-		identity := &report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}
-		pull := taskLaunchPull(snapshot, p.Repository, p.PullRequest, identity, p.RepositoryID > 0 && p.PullID > 0)
-		if pull != nil && pull.State == "closed" {
-			reason := fmt.Errorf("pull request %s#%d closed without merging, so review task %s waits for it to reopen or for the plan to change",
-				pull.Repository, pull.Number, slot.Key)
-			w.deferTaskLaunch(launch, snapshot.Revision, "its review pull request closed", reason)
-			key := fmt.Sprintf("%s/%s#%d", snapshot.Issue, strings.ToLower(pull.Repository), pull.Number)
-			return w.noticeTaskLaunchOnce(ctx, snapshot.Issue, "pr-closed-unmerged", key,
-				record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
-		}
-	}
 	if attachToProcess || awaitingProcessSession {
 		byCommand = processByCommand
 	}
@@ -2056,14 +2042,6 @@ func taskHasPlannedPullCheck(attempt dispatch.WorkflowAttempt) bool {
 	return attempt.PreparedPlacement == nil && task.PullRequest > 0 && task.Type != "production" &&
 		!legacyProductionTask(attempt.TaskKey) && (task.Role == "tester" || task.Role == "reviewer" ||
 		task.Role == "acceptance" || task.Type == "testing" || task.Type == "reviewing" || len(task.Attests) > 0)
-}
-
-// identifiedPullHead reports whether Dispatch has read the head of an identified pull request with this
-// number, under any repository name. Only then can Dispatch choose the revision of a planned check.
-func identifiedPullHead(snapshot dispatch.WorkflowSnapshot, number int) bool {
-	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
-		return pull.Number == number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0)
-	})
 }
 
 func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {

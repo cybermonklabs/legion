@@ -157,7 +157,7 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 		case ownRank:
 			upper.Rank = stOwed(r.number)
 		case ownReadiness:
-			unreadChecks(&upper)
+			upper.Unread = []string{mergewindow.UnreadChecks}
 		case ownStrict, ownStrictGreen:
 			upper.Unread = []string{mergewindow.UnreadQueue}
 			strict = true
@@ -190,9 +190,7 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 		}))
 	case noHeadQueueUnread:
 		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
-			if p.GitHubReadiness != nil {
-				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
-			}
+			p.Approvals = nil
 			p.Unread = []string{mergewindow.UnreadQueue}
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
@@ -210,11 +208,11 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 		}
 	}
 	if strict {
-		strictBot(&s)
+		s.BotHeadChecks = true
 		for k := range s.PullRequests {
 			p := &s.PullRequests[k]
-			if slices.Contains(p.Unread, mergewindow.UnreadQueue) && !slices.Contains(green, p.Number) && p.GitHubReadiness.HeadChecks != nil {
-				headCIOKPending(p)
+			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) || slices.Contains(green, p.Number) {
+				p.SuccessfulChecks = []string{"ci-ok"}
 			}
 		}
 	}
@@ -569,7 +567,7 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	// realized one would show none of it.
 	for _, marker := range []string{
 		"the stack of #1, not up to date", "the stack of #4, not up to date", "the queue of #1", "the queue of #4",
-		"the Dispatch issue of #1", "the Dispatch issue of #4", "the required checks of #1", "the required checks of #4",
+		"the Dispatch issue of #1", "the Dispatch issue of #4", "the checks of #1", "the checks of #4",
 		"the Dispatch issue of #3", "the Dispatch issue of #10", "the state of #11", "Held[#3", "Held[#10@#7", "Held[#10@#4",
 	} {
 		if !slices.ContainsFunc(outcomes, func(o stOutcome) bool { return strings.Contains(o.v1, marker) || strings.Contains(o.v4, marker) }) {

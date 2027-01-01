@@ -1256,12 +1256,10 @@ func TestTenClaimsThroughTwoChangesOfTheLeaderShareOneWalkForEachLeader(t *testi
 		case inTheFirstWalk:
 			far.awaitAsked(t, walking, claims)
 			cluster.MoveStreamLeader(t, bus.Stream, 1)
-			cluster.AwaitLeaderInterest(t, bus.Stream, 0)
 			clk.Advance(keptWalkLeaderRecheck)
 		case theSecondWalksFirst:
 			far.awaitAsked(t, walking, claims)
 			cluster.MoveStreamLeader(t, bus.Stream, 2)
-			cluster.AwaitLeaderInterest(t, bus.Stream, 0)
 			clk.Advance(keptWalkLeaderRecheck)
 		}
 	})

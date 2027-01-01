@@ -544,17 +544,15 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the event's transaction: %v", err)
 	}
-	event, err := broker.Append(ctx, tx, model.Event{
+	if _, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("TT-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"}},
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("append the event: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the event: %v", err)
 	}
-	broker.Publish(event)
 	testwait.Receive(t, "the outbox to send the event", publisher.entered)
 
 	stop()

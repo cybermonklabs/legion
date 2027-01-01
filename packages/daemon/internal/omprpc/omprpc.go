@@ -25,9 +25,6 @@ import (
 
 const DefaultGrace = 5 * time.Second
 
-// DefaultExitGrace is how long Close waits after SIGTERM before it kills the process group: Oh My Pi's own cleanup pass on SIGTERM runs for up to 10s, and its last session writes land within it.
-const DefaultExitGrace = 12 * time.Second
-
 const abortWait = 2 * time.Second
 
 const maxLine = 4 << 20
@@ -298,7 +295,7 @@ func (c *Client) end() {
 	select {
 	case <-c.exited:
 		return
-	case <-time.After(DefaultExitGrace):
+	case <-time.After(procgroup.StopGraceNow()):
 	}
 	c.signal(syscall.SIGKILL)
 }

@@ -6,17 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/search-results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightFiltered,
+		Method: http.MethodGet, Pattern: "/search-results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightFilteredForAPI,
 		Read:        s.DeclaredRead("GET /api/v1/search/results"),
 		Description: searchResultsV2Description,
 		Handler:     (&Server{Server: s}).searchResultsV2,
-		Resource:    "search-results", Kind: routing.KindCollection,
+		Resource:    "search-results", Kind: core.KindCollectionForAPI,
 		TimeFields: []string{"written_at"}, CrossProject: true,
 		Query: searchResultsV2Query{},
 		Shape: core.RouteShape{
@@ -25,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"(newSearchTrace, searchResultsV2), and its took_ms is the time that read's search took " +
 				"(runKeywordSearch, runMeaningSearch).",
 		},
-		List: routing.ListBounds{Default: searchkit.SearchDefaultLimit, Max: searchMaxLimit},
+		List: core.ListBoundsForAPI{Default: searchkit.SearchDefaultLimit, Max: searchMaxLimit},
 		Refusals: core.ListRefusals(core.QueryProjectMalformedRefusal, numberProjectMalformedRefusal, core.IssueStatusInvalidRefusal,
 			searchAuthorInvalidRefusal, core.ValuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal,
 			apicode.Refusal{Condition: apicode.SearchResultsQueryInvalid, Code: apicode.InvalidQuery}),

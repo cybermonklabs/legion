@@ -7,9 +7,6 @@
       },
       "type": "array"
     },
-    "build": {
-      "$ref": "#/components/schemas/MergeBotBuildRunV2"
-    },
     "intended_at": {
       "format": "date-time",
       "type": "string"

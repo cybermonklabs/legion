@@ -16,7 +16,7 @@ import {
   signInScopesText,
 } from "../settings/dispatch-scope-choices";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { doubtedNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialDecisionButtons } from "./CredentialDecisionButtons";
 import { CredentialRecordFacts } from "./CredentialRecordFacts";
@@ -250,12 +250,11 @@ export function MachineLoginPage(): ReactNode {
         </form>
         {lookup.isError ? (
           <p className={dangerText} id={lookupErrorId}>
-            {doubtedNote(
-              lookup.error,
-              "the lookup of that code",
-              "made",
-              "Look up sends the code in the field as a new lookup."
-            ) ?? apiErrorMessage(lookup.error, "Could not look up that code.")}
+            {lookup.error instanceof SendStoppedError
+              ? stoppedWriteNote("the lookup of that code", "made", {
+                  anew: "Look up sends the code in the field as a new lookup.",
+                })
+              : apiErrorMessage(lookup.error, "Could not look up that code.")}
           </p>
         ) : null}
         {view === undefined ? null : (

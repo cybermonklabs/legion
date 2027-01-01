@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -51,7 +50,7 @@ func TestARunThatItsPersonNoLongerSeesCountsAgainstTheirLimits(t *testing.T) {
 		as := func(login string) context.Context {
 			ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: reader.sees, Open: true})
 			return store.WithOwnerRules(ctx, "a route of this test",
-				[]ownerrule.Rule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant})
+				[]store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant})
 		}
 		queue := func(ctx context.Context, pool *store.Pool, login, project string, continues *string) Run {
 			t.Helper()

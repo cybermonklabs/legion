@@ -28,7 +28,7 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { ApiError, api, isNoIdentity, isUnauthorized, type WriteBounds } from "./api/client";
+import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -143,7 +143,7 @@ import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
-import { doubtedNote } from "./features/writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
@@ -204,13 +204,10 @@ const CloseFormerPush = lazy(() =>
   )
 );
 
-async function signOutWithDeviceCleanup(
-  login: string,
-  bounds: Pick<WriteBounds, "sent">
-): Promise<{ ok: true }> {
-  if (!navigator.serviceWorker) return api.logout(bounds);
+async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
+  if (!navigator.serviceWorker) return api.logout();
   let revocation: Promise<{ ok: true }> | undefined;
-  const revoke = () => (revocation ??= api.logout(bounds));
+  const revoke = () => (revocation ??= api.logout());
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(deadline.resolve, 5_000);
   try {
@@ -415,14 +412,11 @@ function ShellSkeleton(): ReactNode {
 }
 
 function signOutFailure(error: Error): string {
-  return (
-    doubtedNote(
-      error,
-      "the sign-out",
-      "made",
-      "Every change is still here. Retry ends your session, or finds it ended, and signs you out here."
-    ) ?? "The sign-out did not go through. You are still signed in, with every change."
-  );
+  return error instanceof SendStoppedError
+    ? stoppedWriteNote("the sign-out", "made", {
+        anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
+      })
+    : "The sign-out did not go through. You are still signed in, with every change.";
 }
 
 function NavigationContents({
@@ -888,9 +882,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       signIns.signedOut(signingOut);
     },
     method: "POST",
-    stored: false,
-    write: (signingOut, bounds) =>
-      signOutWithDeviceCleanup(signingOut, bounds).catch((error: unknown) =>
+    write: (signingOut) =>
+      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
         isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
       ),
   });

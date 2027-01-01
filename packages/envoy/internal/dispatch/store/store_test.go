@@ -371,7 +371,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_recipients_key",
 		"event_recipients_session",
 		"event_recipients_unlisted",
-		"event_recipients_deletable",
 		"embeddings_window_owner",
 		"asks_issue_key",
 		"messages_issue_roots",

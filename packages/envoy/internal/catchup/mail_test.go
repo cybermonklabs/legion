@@ -43,6 +43,7 @@ var (
 func askingForItsEnd() natsgrant.Permissions {
 	grant := natsgrant.CatchupAnswer()
 	grant.Publish = append(slices.Clone(grant.Publish), natsgrant.LoginSubject)
+	grant.Subscribe = append(slices.Clone(grant.Subscribe), natsgrant.CatchupAnswerInbox+".>")
 	return grant
 }
 

@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-// The Dispatch shapes mirror the producer's JSON fields, optionality and closed objects.
+// The Dispatch shapes below mirror the producer's JSON tags: a field without omitempty is
+// required, a nullable field is a pointer, and an object Dispatch closes is closed here. The
+// fields marked "ahead of the producer" are the checkers' contract, listed in
+// testdata/contracts/ahead-of-the-producer.json and held by the contract test.
 
 type dispatchStagings struct {
 	closedObject
@@ -33,7 +36,6 @@ type dispatchStaging struct {
 	Retried   []string                `json:"retried"`
 	Left      []dispatchStagingLeft   `json:"left"`
 	Tester    string                  `json:"tester" enum:"github|build"`
-	MainRuns  []dispatchMainRun       `json:"main_runs,omitempty"`
 }
 
 type dispatchStagingMember struct {
@@ -55,13 +57,7 @@ type dispatchStagingPush struct {
 	Retry      []dispatchRetryPair `json:"retry"`
 	BaseRuns   []dispatchBaseRun   `json:"base_runs"`
 	Build      *dispatchBuildRun   `json:"build,omitempty"`
-}
-
-type dispatchMainRun struct {
-	closedObject
-	Commit     string           `json:"commit"`
-	IntendedAt time.Time        `json:"intended_at"`
-	Build      dispatchBuildRun `json:"build"`
+	MainRuns   []dispatchBaseRun   `json:"main_runs,omitempty"`
 }
 
 type dispatchRetryPair struct {
@@ -221,6 +217,9 @@ func readDispatchJournal(source string, raw []byte) ([]dispatchJournalEntry, gap
 	_, repeated := uniqueBy("entries", journal.Entries, func(e dispatchJournalEntry) int64 { return e.ID })
 	return journal.Entries, append(g, repeated.from(source)...)
 }
+
+// The target-report route, legion#14048 at 41cfdd26. failure and missing_output are omitted when
+// empty, so their absence is no gap; every other field is required and the objects are closed.
 
 type dispatchTargetReports struct {
 	closedObject

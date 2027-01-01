@@ -29,11 +29,7 @@ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outc
 			if !s.knowsEnd(ctx, p.answer, judged.answer) {
 				return native.SessionMailPage{}, errNoKnownEnd
 			}
-			page, err := s.calls.Mail(ctx, p.conns(), caller, request)
-			if errors.Is(err, calls.ErrElsewhere) {
-				return s.handsOn(ctx, p, msg, caller, page)
-			}
-			return page, err
+			return s.calls.Mail(ctx, p.conns(), caller, request)
 		},
 		encode:  native.EncodeSessionMailAnswer,
 		outcome: pageOutcome,

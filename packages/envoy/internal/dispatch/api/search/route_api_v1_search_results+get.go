@@ -6,14 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search/results",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightFiltered,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightFilteredForAPI,
 	Description: searchDescription(searchDeclaresTen) +
 		" In v1 this route declares all ten search parameters. Clients send number_project, status, author, " +
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +
@@ -23,7 +22,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).search(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/search-results"),
-	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchResultsRouteQuery{},
 	},

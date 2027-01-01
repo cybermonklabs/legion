@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -33,9 +32,7 @@ type AskKit struct {
 
 func (k AskKit) Decode(r *http.Request, input any) error { return core.DecodeJSON(r, input) }
 
-func (k AskKit) Answer(w http.ResponseWriter, status int, body any) {
-	routing.WriteJSON(w, status, body)
-}
+func (k AskKit) Answer(w http.ResponseWriter, status int, body any) { core.WriteJSON(w, status, body) }
 
 func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
@@ -112,7 +109,7 @@ func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, e
 }
 
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
-	return k.RequireCallerReads(w, r, missing, routing.ProjectPathAsk)
+	return k.RequireCallerReads(w, r, missing, core.ProjectPathAskForAPI)
 }
 
 func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {

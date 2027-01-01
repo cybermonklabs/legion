@@ -14,9 +14,7 @@ import (
 // PipeServer stands in for a NATS server over an in-memory pipe (nats.InProcessServer). A connection
 // made in a testing/synctest bubble with nats.NoReconnect then has no goroutine or socket outside
 // the bubble, so a wait on it moves the bubble's clock. It speaks as much of the protocol as a
-// request needs: it holds no stream, and answers each publish as its answer function says. It takes
-// the next line also while its client reads none of its answers, since a NATS client can write while it
-// holds the lock that its own reader waits for.
+// request needs: it holds no stream, and answers each publish as its answer function says.
 type PipeServer struct {
 	answer func(subject string) (payload string, permitted bool)
 
@@ -30,8 +28,6 @@ type PipeServer struct {
 func NewPipeServer(answer func(subject string) (payload string, permitted bool)) *PipeServer {
 	return &PipeServer{answer: answer}
 }
-
-const unreadAnswers = 1024
 
 func (p *PipeServer) InProcessConn() (net.Conn, error) {
 	client, server := net.Pipe()
@@ -54,10 +50,9 @@ func (p *PipeServer) record(fields []string) {
 
 func (p *PipeServer) serve(conn net.Conn) {
 	defer conn.Close()
-	answers := make(chan string, unreadAnswers)
-	defer close(answers)
-	go writeEach(conn, answers)
-	answers <- `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"
+	if _, err := io.WriteString(conn, `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
+		return
+	}
 	lines := bufio.NewReader(conn)
 	subscriptions := map[string]string{}
 	connected := false
@@ -90,16 +85,11 @@ func (p *PipeServer) serve(conn net.Conn) {
 			}
 			answer = p.published(fields, subscriptions)
 		}
-		if answer != "" {
-			answers <- answer
+		if answer == "" {
+			continue
 		}
-	}
-}
-
-func writeEach(conn net.Conn, answers <-chan string) {
-	for answer := range answers {
 		if _, err := io.WriteString(conn, answer); err != nil {
-			conn.Close()
+			return
 		}
 	}
 }

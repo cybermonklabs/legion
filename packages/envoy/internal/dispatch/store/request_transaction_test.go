@@ -10,8 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 func TestARequestsTransactionTakesItsStepsAsTheRequestRole(t *testing.T) {
@@ -30,7 +28,7 @@ func TestARequestsTransactionTakesItsStepsAsTheRequestRole(t *testing.T) {
 			return err
 		}
 	}
-	viewed := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []ownerrule.Rule{probeRule})
+	viewed := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []OwnerRule{probeRule})
 	ctx := WithBeforeCommit(
 		WithFenceStep(viewed, step("fence", `select project_key, epoch from legion_fences for share`)),
 		step("mark", `update request_keys set committed_at = now() where login = 'nobody'`),
@@ -199,7 +197,7 @@ func TestAnOwnersReadThatEndsATransactionIsNeverSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := WithOwnerRules(WithViewer(t.Context(), Viewer{}), "GET /probe", []ownerrule.Rule{probeRule})
+	ctx := WithOwnerRules(WithViewer(t.Context(), Viewer{}), "GET /probe", []OwnerRule{probeRule})
 	for name, read := range map[string]func(Queryer) error{
 		"Query": func(q Queryer) error {
 			rows, err := q.Query(ctx, `commit`)

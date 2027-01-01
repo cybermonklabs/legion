@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func CommentEventID(t *testing.T, database *store.Store, commentID string) int64 {
@@ -34,5 +33,12 @@ func UnpublishedEvents(t *testing.T, database *store.Store, issueKey string) int
 
 func Unmark(t *testing.T, database *store.Store, id int64) {
 	t.Helper()
-	storetest.ForgetRecipients(t, database, id)
+	for _, statement := range []string{
+		`delete from event_recipients_written where event_id = $1`,
+		`delete from event_recipients where event_id = $1`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement, id); err != nil {
+			t.Fatalf("unmark event %d: %s: %v", id, statement, err)
+		}
+	}
 }

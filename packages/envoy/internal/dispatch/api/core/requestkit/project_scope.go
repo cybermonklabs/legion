@@ -10,15 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func PathObjectOf(collection, wildcard string) routing.ProjectPath {
+func PathObjectOf(collection, wildcard string) core.ProjectPathForAPI {
 	if collection == "agents" && wildcard == "{session_id}" {
-		return routing.ProjectPathSession
+		return core.ProjectPathSessionForAPI
 	}
-	return core.ProjectPathOf(routing.ProjectPathNone, "/"+collection+"/"+wildcard)
+	return core.ProjectPathOf(core.ProjectPathNoneForAPI, "/"+collection+"/"+wildcard)
 }
 
 func (s *Server) ProjectOfIssue(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {

@@ -7,13 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/states", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight: routing.SightOpenOnly,
+		Method: http.MethodGet, Pattern: "/agents/states", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+
 			"list that GET /api/v1/agents and GET /api/v2/agents list, at most 5 s old: each session whose id an id "+
@@ -33,9 +32,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"long as the listener has not answered.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
 		Handler:  (&Server{Server: s}).listAgentStates,
-		Resource: "states", Kind: routing.KindCollection,
+		Resource: "states", Kind: core.KindCollectionForAPI,
 		Query: core.AgentStatesQuery{},
-		List:  routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		List:  core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.Page[agentStateRow]{},
 			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
@@ -44,6 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
 			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
 		)...),
-		RefusalForm: routing.RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

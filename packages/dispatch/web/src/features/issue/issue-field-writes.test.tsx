@@ -55,12 +55,7 @@ import type {
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
 import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
-import {
-  MAX_BACKOFF_MS,
-  SEND_DEADLINE_MS,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
@@ -4234,8 +4229,7 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
       stoppedWriteNote("the priority of CORE-1", "saved", {
-        anew: "The newer change shown goes to Dispatch after it.",
-        stopped: new SendStoppedError(),
+        anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
       })
     );
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();

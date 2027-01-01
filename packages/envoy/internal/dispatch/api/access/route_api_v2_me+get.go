@@ -5,13 +5,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:        routing.SightOwn,
+		Method: http.MethodGet, Pattern: "/me", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:        core.SightOwnForAPI,
 		Read:         s.DeclaredRead(AsOfCallerRow),
 		DeploysScope: true,
 		Description: "Who the server takes the caller for. " +
@@ -57,9 +56,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"origins is the origins this Dispatch answers at and reads dashboard links of, the canonical one first, " +
 			"absent where the server is configured with no other.",
 		Handler:  (&Server{Server: s}).GetMeV2,
-		Resource: "me", Kind: routing.KindSingleton,
+		Resource: "me", Kind: core.KindSingletonForAPI,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: MeV2{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: routing.RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

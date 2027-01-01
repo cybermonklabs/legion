@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"slices"
 )
@@ -42,7 +41,7 @@ func (s *Server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
+	core.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
 func ListsServiceAccount(caller model.Actor, subjects []core.ServiceSubject) bool {

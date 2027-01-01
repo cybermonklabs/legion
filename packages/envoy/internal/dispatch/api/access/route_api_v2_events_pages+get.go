@@ -5,13 +5,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/events/pages", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Method: http.MethodGet, Pattern: "/events/pages", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "Read independent event pages for the repeated issue parameter, 1 to 50 distinct issue keys, " +
 			"in the request's order. issue_before=<key>:<seq>, repeatable once per requested issue, keeps that issue's " +
@@ -28,13 +27,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"this read admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses " +
 			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
 		Handler:  (&Server{Server: s}).listEventPagesV2,
-		Resource: "pages", Kind: routing.KindReport,
+		Resource: "pages", Kind: core.KindReportForAPI,
 		Query: eventPagesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: eventPagesV2{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.PositionRefusal,
 			{Condition: apicode.EventPagesIssuesInvalid, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: routing.RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

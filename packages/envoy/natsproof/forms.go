@@ -139,16 +139,7 @@ func (o *otherForms) imports(at string, value any, exported map[crossing]bool) {
 	seen := map[crossing]bool{}
 	for _, row := range rowsOf(value) {
 		kind := kindOf(row)
-		if kind == "service" {
-			o.keys(where, row, kind, "to", "share")
-		} else {
-			o.keys(where, row, kind, "to")
-		}
-		if share, set := row["share"]; set {
-			if _, whether := share.(bool); !whether {
-				o.add(where + ": share")
-			}
-		}
+		o.keys(where, row, kind, "to")
 		from, _ := row[kind].(map[string]any)
 		o.keys(where, from, "account", "subject")
 		account, _ := from["account"].(string)

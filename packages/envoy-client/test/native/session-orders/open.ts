@@ -1,4 +1,4 @@
-import type { SessionRequest } from "../session-judge/types";
+import type { SessionRequest } from "../../../src/native/session";
 import type { World } from "./world";
 
 export const KINDS = [

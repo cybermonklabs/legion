@@ -129,7 +129,6 @@ test("an answer stopped on a question that closed promises no Retry the card doe
     expect(card.getByRole("alert").textContent).toBe(
       stoppedWriteNote("your answer", "saved", {
         anew: "The question has closed, and the record above shows how.",
-        stopped: new SendStoppedError(),
       })
     );
   } finally {

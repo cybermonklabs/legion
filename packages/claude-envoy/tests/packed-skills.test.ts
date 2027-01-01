@@ -93,10 +93,7 @@ beforeAll(async () => {
     "dispatch-decision-support",
     "dispatch-first",
     "dispatch-writing-specs",
-    "envoy",
     "spec-statement-review",
-    "thermonuclear-code-quality",
-    "thermonuclear-deep-review",
     "using-dispatch",
   ]
   packageCopy = await copyPackage("packed")
@@ -120,7 +117,7 @@ async function members(tar: string): Promise<string[]> {
 }
 
 test("the pack ships each linked skill and each skill whose front matter names claude-envoy as its own files", async () => {
-  expect(frontedNames).toContain("envoy")
+  expect(skillNames).toContain("envoy")
   expect(frontedNames).toContain("dispatch-first")
   expect(frontedNames).toContain("using-dispatch")
   expect(frontedNames).toContain("asking-well")
@@ -284,10 +281,7 @@ test("the build refuses a link or a staged copy of a skill whose front matter na
       "dispatch-decision-support",
       "dispatch-first",
       "dispatch-writing-specs",
-      "envoy",
       "spec-statement-review",
-      "thermonuclear-code-quality",
-      "thermonuclear-deep-review",
       "using-dispatch",
     ]
     expect(shippedSkills(plugin, linked, repoSkills).map(([name]) => name)).toEqual(

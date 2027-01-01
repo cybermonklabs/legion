@@ -12,29 +12,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
+func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"invalid cursor", "rate limit", "canceled continuation"} {
 		t.Run(mode, func(t *testing.T) {
-			r, fake := newReadinessTestReconcileWithClock(t, censusPacingClock{clocktest.New(windowTestStart)})
-			pull := readinessTestPull("MERGEABLE", "base")
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			pull := windowTestPull(7, "main")
 			cursor := "page-0"
 			if mode == "invalid cursor" {
 				cursor = ""
 			}
-			pull["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
-				"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": cursor},
-					"nodes": []any{map[string]any{"__typename": "CheckRun", "id": "run-1", "databaseId": 1,
-						"name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS",
-						"checkSuite": map[string]any{"app": map[string]any{"databaseId": 15368}}}}}}
+			pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": cursor}
 			fake.pulls = []map[string]any{pull}
-			if err := r.Pass(t.Context()); err != nil {
-				t.Fatal(err)
-			}
 			passCtx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			continued := 0
@@ -51,7 +44,7 @@ func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 						t.Errorf("decode request: %v", err)
 						return
 					}
-					if strings.Contains(body.Query, "object(oid:$oid)") && strings.Contains(body.Query, "contexts(first:100,after:$after)") {
+					if strings.Contains(body.Query, "pullRequest(number:$number)") {
 						continued++
 						switch mode {
 						case "rate limit":
@@ -69,14 +62,13 @@ func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 				}
 				fake.app.mux.ServeHTTP(w, req)
 			}})
-			seeded := seedReadinessCoverage(t, r)
-			err := r.sweepGitHubReadiness(passCtx)
-			wantContinuations := 1
+			err := r.Pass(passCtx)
+			wantContinuations, wantErr := 1, true
 			if mode == "invalid cursor" {
-				wantContinuations = 0
+				wantContinuations, wantErr = 0, false
 			}
-			if err == nil || continued != wantContinuations {
-				t.Fatalf("mode=%s continuations=%d want=%d sweep error=%v; want incomplete coverage", mode, continued, wantContinuations, err)
+			if (err != nil) != wantErr || continued != wantContinuations {
+				t.Fatalf("mode=%s continuations=%d want=%d pass error=%v want error=%t", mode, continued, wantContinuations, err, wantErr)
 			}
 			t.Logf("the pass reports %s: %v", mode, err)
 			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
@@ -84,19 +76,10 @@ func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 				t.Fatal(err)
 			}
 			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-			if i < 0 || read.PullRequests[i].Facts == nil {
-				t.Fatalf("approved #7 vanished after %s: %+v", mode, read.PullRequests)
+			if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
+				t.Fatalf("approved #7 vanished after %s: ReadWindow=%+v facts=%q", mode, read.PullRequests, factsRow(t, r, 7))
 			}
-			if got := read.PullRequests[i].Facts.GitHubReadiness; got != nil && got.HeadChecks != nil {
-				t.Fatalf("%s recorded a partial check rollup as read: %+v", mode, got)
-			}
-			s, err := NewAttributor().LoadEveryWindowSnapshot(t.Context(), r.pool, "acme/widgets", r.clock.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if readinessCoverageRenewed(t, r, seeded) {
-				t.Fatalf("%s renewed the completed sweep's clock: %v", mode, s.GitHubReadinessCompleteAt)
-			}
+			t.Logf("%s retains #7 with unread reviews", mode)
 		})
 	}
 }

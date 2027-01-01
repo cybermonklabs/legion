@@ -9,7 +9,6 @@ import (
 )
 
 const SearchDefaultPlans = `set local plan_cache_mode to default`
-const SearchCustomPlans = `set local plan_cache_mode = force_custom_plan`
 
 func (s *Server) SendInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if _, atCut := asof.CutFrom(ctx); atCut {

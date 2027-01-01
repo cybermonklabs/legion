@@ -1,7 +1,7 @@
 package apicode
 
 var (
-	ProjectMissing = shared("project missing", ProjectNotFound)
+	ProjectMissing = Condition{"project missing"}
 )
 
 var (
@@ -16,6 +16,8 @@ var (
 	ProjectInputInvalid = Condition{"project input invalid"}
 	// ProjectKeyHeld is a project's key another project has.
 	ProjectKeyHeld = Condition{"project key held"}
+	// KeptProjectUnseen is the project that a repeated create made and that its caller no longer sees.
+	KeptProjectUnseen = Condition{"kept project unseen"}
 )
 
 var (
@@ -65,7 +67,7 @@ var (
 	// full nor restricted.
 	MemberInputInvalid = Condition{"member input invalid"}
 	// MemberUnknown is a member write naming an email nobody has signed in with.
-	MemberUnknown = shared("member nobody signed in as", MemberNotFound)
+	MemberUnknown = Condition{"member nobody signed in as"}
 	// MemberStillOwns is a person made restricted while they own a project or an access group.
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service

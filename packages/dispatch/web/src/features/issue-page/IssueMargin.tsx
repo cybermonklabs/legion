@@ -34,7 +34,7 @@ import { standsFailed } from "../refs/reference-target";
 import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
-import { doubtedNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
@@ -96,17 +96,14 @@ import { usePriorityHandOffs } from "./usePriorityHandOffs";
 export const PARENT_ERROR_ID = "issue-parent-error";
 
 function closedStoppedNote(
-  write: { readonly error: unknown; readonly isClosed: boolean },
+  write: { readonly isClosed: boolean; readonly stopped: boolean },
   what: string,
   field: string
 ): string | undefined {
-  return write.isClosed
-    ? doubtedNote(
-        write.error,
-        what,
-        "saved",
-        `The issue is closed, so the ${field} cannot be saved again.`
-      )
+  return write.isClosed && write.stopped
+    ? stoppedWriteNote(what, "saved", {
+        anew: `The issue is closed, so the ${field} cannot be saved again.`,
+      })
     : undefined;
 }
 
@@ -201,6 +198,7 @@ export function IssueMarginPanel({
     firstUsable(...rowControls, developmentHeading.current)?.focus();
   }, [editingField]);
   const fieldFailure = useSaidFailure(writes.fieldWrites.route);
+  const routeStopped = fieldFailure?.error instanceof SendStoppedError;
   const routeFailureShown =
     fieldFailure !== null &&
     fieldFailure.variables?.input.route !== undefined &&
@@ -277,7 +275,7 @@ export function IssueMarginPanel({
   const sayRepoFailure = (failure: RepoControlFailure): ReactNode => (
     <DetailsErrorLine
       message={
-        closedStoppedNote({ error: failure.stopped, isClosed }, repoWhat, "repository") ??
+        closedStoppedNote({ isClosed, stopped: failure.stopped }, repoWhat, "repository") ??
         failure.message
       }
       onRetry={isClosed ? undefined : failure.retry}
@@ -297,7 +295,7 @@ export function IssueMarginPanel({
       message={
         failure.words === undefined
           ? (closedStoppedNote(
-              { error: failure.stopped, isClosed },
+              { isClosed, stopped: failure.stopped },
               `the due date of ${issue.key}`,
               "due date"
             ) ?? failure.message)
@@ -439,7 +437,7 @@ export function IssueMarginPanel({
           {writes.parentSaveFailed ? (
             <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(
-                { error: writes.fieldWrites.parent.error, isClosed },
+                { isClosed, stopped: writes.fieldWrites.parent.error instanceof SendStoppedError },
                 "the new parent",
                 "parent"
               ) ?? writes.parentError}
@@ -586,17 +584,15 @@ export function IssueMarginPanel({
               failure={fieldFailure.count}
               message={
                 closedStoppedNote(
-                  { error: fieldFailure.error, isClosed },
+                  { isClosed, stopped: routeStopped },
                   "this change to the issue",
                   "route"
                 ) ??
-                doubtedNote(
-                  fieldFailure.error,
-                  "this change to the issue",
-                  "saved",
-                  "Retry sends what the field holds now as a new write."
-                ) ??
-                apiErrorMessage(fieldFailure.error, "Could not update this issue.")
+                (routeStopped
+                  ? stoppedWriteNote("this change to the issue", "saved", {
+                      anew: "Retry sends what the field holds now as a new write.",
+                    })
+                  : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
               }
               onRetry={isClosed ? undefined : writes.drafts.requestRouteSubmit}
               refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}

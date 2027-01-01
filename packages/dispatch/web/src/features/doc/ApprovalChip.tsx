@@ -38,7 +38,12 @@ import { documentSourceOf } from "../refs/text-references";
 import { AppDialog } from "../shell/AppDialog";
 import { focusIsLoose } from "../shell/roving";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  SendStoppedError,
+  stoppedWriteNote,
+  writeFailure,
+} from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { pressStillReaders, useWriteSelection } from "../writes/write-store";
@@ -307,12 +312,12 @@ function RequestChangesDialog({
               ? movedText(error, documentName, REVIEW_WORDS.read_then_request)
               : isCapExceeded(error)
                 ? error.message
-                : (doubtedNote(
-                    error,
-                    REVIEW_WORDS.what,
-                    REVIEW_WORDS.made,
-                    REVIEW_WORDS.request_changes_anew
-                  ) ?? "Could not request changes. Try again.")}
+                : error instanceof SendStoppedError
+                  ? stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
+                      anew: REVIEW_WORDS.request_changes_anew,
+                      stopped: error,
+                    })
+                  : "Could not request changes. Try again."}
           </p>
         )}
         {refusal === null ? null : (

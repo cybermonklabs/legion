@@ -40,8 +40,6 @@ type passState struct {
 	observe            bool
 	watched            time.Time
 	decided            string
-	// judgement is the judgment recorded with decided (merge_window_decision_inputs), 0 where none.
-	judgement int64
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
@@ -51,10 +49,9 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
-		coalesce((select input from merge_window_decision_inputs where repo=$1), ''),
-		coalesce((select judgement from merge_window_decision_inputs where repo=$1), 0)
+		coalesce((select input from merge_window_decision_inputs where repo=$1), '')
 		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
-		&mintRetry, &mintGiveWay, &s.observe, &s.decided, &s.judgement)
+		&mintRetry, &mintGiveWay, &s.observe, &s.decided)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
 	}
@@ -237,8 +234,9 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 }
 
 type workerMemo struct {
-	base    string
-	answers Answers
+	base          string
+	answers       Answers
+	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {
@@ -298,23 +296,17 @@ func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpoo
 	return tx.Commit(ctx)
 }
 
-func (j publicationJournal) cancelUnsent(lease *pgxpool.Conn, attempt int64, invalidate, confirmed bool) error {
-	ctx, cancel := duty.LeaseCall()
-	defer cancel()
-	_, err := j.exec(ctx, lease, `with unsent as (
-		delete from merge_window_post_attempts where id=$1/*check*/ returning repo, head_sha)
-		update merge_window_verdicts v set confirmed=$3 from unsent
-		where $2 and v.repo=unsent.repo and v.head_sha=unsent.head_sha/*check*/`, attempt, invalidate, confirmed)
-	return err
-}
-
 func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, row verdictRow) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err = j.storeVerdict(ctx, tx, repo, head, row); err != nil {
+	if err = j.storeVerdict(ctx, tx, repo, head, row, `
+		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+		values ($1,$2,$3,$4,$5,$6,$7,$8)
+		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
 		return err
 	}
 	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
@@ -542,7 +534,11 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 	latest.confirmed = observed.highestID <= latest.id && !held
 	latest.postedAt = now
 	if adopt {
-		if err := j.storeVerdict(ctx, tx, repo, head, latest); err != nil {
+		if err := j.storeVerdict(ctx, tx, repo, head, latest, `
+			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+			values ($1,$2,$3,$4,$5,$6,$7,$8)
+			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
 			return nil, err
 		}
 	}

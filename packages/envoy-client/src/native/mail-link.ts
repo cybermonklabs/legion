@@ -117,7 +117,7 @@ export class MailLink {
     return this.#calls.request({
       verb: call.verb,
       encode: (id) => sessionCallBody(call, id, presence, this.#options.pathChange?.()),
-      decode: (body) => sessionCallAnswer(call.verb, body, this.#options.warn),
+      decode: (body) => sessionCallAnswer(call.verb, body),
       answer,
       malformed,
       authority: this.#authority,

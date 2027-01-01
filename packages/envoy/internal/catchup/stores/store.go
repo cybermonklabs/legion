@@ -73,7 +73,7 @@ func Request[T any](ctx context.Context, conn *nats.Conn, places *Places, kind K
 }
 
 func (s *Store) publish(ctx context.Context, stream string, call func(conn *nats.Conn) (uint64, error)) (uint64, error) {
-	conn, err := s.conns.To(stream)
+	conn, err := s.conns.to(stream)
 	if err != nil {
 		return 0, err
 	}

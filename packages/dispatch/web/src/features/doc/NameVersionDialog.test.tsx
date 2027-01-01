@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
+
 import { pressHeld } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
-import { lateEndings } from "../../__tests__/late-endings";
 import { pressIsArmedOwn } from "../../components/focus-place";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { NameVersionDialog } from "./NameVersionDialog";
 
 test("renders nothing when closed", () => {
@@ -233,24 +233,26 @@ test("a failed save keeps the dialog and the typed summary and shows the error i
   }
 });
 
-test.each(lateEndings)(
-  "a version %s says it may have been named, not that it failed",
-  (_ending, { stopped }) => {
-    const view = render(
-      <NameVersionDialog error={stopped} onClose={() => {}} onSave={() => {}} open saving={false} />
+test("a version the reader stopped says it may have been named, not that it failed", () => {
+  const view = render(
+    <NameVersionDialog
+      error={new SendStoppedError()}
+      onClose={() => {}}
+      onSave={() => {}}
+      open
+      saving={false}
+    />
+  );
+  try {
+    expect(
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
+        .textContent
+    ).toBe(
+      stoppedWriteNote("the new version", "made", {
+        anew: "Saving it again names a new version.",
+      })
     );
-    try {
-      expect(
-        within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
-          .textContent
-      ).toBe(
-        stoppedWriteNote("the new version", "made", {
-          anew: "Saving it again names a new version.",
-          stopped,
-        })
-      );
-    } finally {
-      view.unmount();
-    }
+  } finally {
+    view.unmount();
   }
-);
+});

@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type dashboardBuildsV2Query struct {
@@ -26,5 +25,5 @@ func (s *Server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 	for index, entry := range entries {
 		builds[index] = dashboardBuildV2{Entry: entry, Serving: entry == s.Deps.DashboardEntry}
 	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(builds, core.V2Query[dashboardBuildsV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(builds, core.V2Query[dashboardBuildsV2Query](r).PageQuery))
 }

@@ -901,11 +901,12 @@ func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			if readiness := r.botReadinessWith(moved, decided, nil); !readiness.Ready {
+			required := []string{mergebot.CIOKCheck}
+			if readiness := r.botReadinessWith(moved, decided, required, nil); !readiness.Ready {
 				t.Fatalf("the bot at %s after proof's decision, with the repository's required check passed, reads %+v; want it ready", moved, readiness)
 			}
-			if readiness := r.botReadinessWith(moved, decided, func(pull *mergewindow.PullRequest) {
-				pull.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "FAILURE"
+			if readiness := r.botReadinessWith(moved, decided, required, func(pull *mergewindow.PullRequest) {
+				pull.PassedChecks, pull.SuccessfulChecks = nil, []string{"pr-title", "private-names"}
 			}); readiness.Ready || readiness.Reason != mergebot.LeftOutCIOKNotPassed {
 				t.Fatalf("the bot at %s with the repository's required check not passed reads %+v; want it left out for that check", moved, readiness)
 			}
@@ -951,23 +952,24 @@ func (r *approvalCommitRig) mergerSlot(t *testing.T) workflowstore.TaskSlot {
 }
 
 func (r *approvalCommitRig) botReadiness(head string, results mergebot.IssueResults) mergebot.Readiness {
-	return r.botReadinessWith(head, results, nil)
+	return r.botReadinessWith(head, results, nil, nil)
 }
 
-// botReadinessWith is botReadiness on a pull request whose GitHub readiness read change, when given,
-// alters first.
-func (r *approvalCommitRig) botReadinessWith(head string, results mergebot.IssueResults, change func(*mergewindow.PullRequest)) mergebot.Readiness {
+// botReadinessWith is botReadiness under the repository's required checks, on a pull request that
+// change, when given, alters first.
+func (r *approvalCommitRig) botReadinessWith(head string, results mergebot.IssueResults, required []string, change func(*mergewindow.PullRequest)) mergebot.Readiness {
 	project, _, _ := strings.Cut(r.f.Issue.Key, "-")
 	own := deliveryrank.Base{Issue: r.f.Issue.Key, Project: project, Board: "a"}
 	priority := 1
 	pull := mergewindow.PullRequest{Number: apitest.SettlementPull, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/work", BaseRef: "main",
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.f.Issue.Key, Project: project, Priority: &priority, BoardRank: "a",
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	mergewindowtest.SetGitHubInputs(&pull, "base")
 	if change != nil {
 		change(&pull)
 	}
-	return mergebot.Ready(pull, mergewindow.Admission{Number: apitest.SettlementPull, Head: head, Kind: mergewindow.Free}, results, "main", "base", 0)
+	return mergebot.Ready(pull, mergewindow.Admission{Number: apitest.SettlementPull, Head: head, Kind: mergewindow.Free}, results, required, nil, "main", mergewindow.ApprovalCheck{})
 }
 
 // requireDeliveryKept requires that join's delivery at head was not sent back: its receipt is
@@ -1107,6 +1109,8 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 	return r
 }
 
+// setManualResults sets DISPATCH_FORWARD_MERGE_MANUAL_RESULTS for the served routes, and builds the
+// rig's gate and settlers again with it, as Dispatch starts again with the new setting.
 func (r *approvalCommitRig) setManualResults(on bool) {
 	api.ServerDepsForTest(r.f.Served).ForwardMergeManualResults = on
 	r.deps.ForwardMergeManualResults = on

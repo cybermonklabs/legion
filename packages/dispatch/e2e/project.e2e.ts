@@ -574,7 +574,8 @@ test("after a gap the Finished page names its project by the key in its address 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.clock.install();
+    let now = Date.now();
+    await page.clock.setFixedTime(now);
     const gap = await watchLiveGap(page);
     let held: Promise<void> | undefined;
     let withProject = true;
@@ -621,7 +622,8 @@ test("after a gap the Finished page names its project by the key in its address 
       await expect(page.getByRole("table", { name: "Finished issues" })).toBeVisible();
       if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
       await expect(async () => {
-        await page.clock.fastForward(5_000);
+        now += 5_000;
+        await page.clock.setFixedTime(now);
         await expect(heading).toHaveText("Named project", { timeout: 2_000 });
       }, `${where} the heading does not name the project`).toPass({ timeout: 15_000 });
       await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
@@ -629,7 +631,8 @@ test("after a gap the Finished page names its project by the key in its address 
       const before = await place();
       for (const answer of ["with", "without"] as const) {
         const release = hold();
-        await page.clock.fastForward(5_000);
+        now += 5_000;
+        await page.clock.setFixedTime(now);
         await gap.open();
         await expect(
           heading,
@@ -639,7 +642,8 @@ test("after a gap the Finished page names its project by the key in its address 
         await expect(heading, `${where} the heading lost the focus`).toBeFocused();
         expect(await place(), `${where} the heading moved or changed its height`).toEqual(before);
         withProject = answer === "with";
-        await page.clock.fastForward(5_000);
+        now += 5_000;
+        await page.clock.setFixedTime(now);
         release();
         if (answer === "with") {
           await expect(

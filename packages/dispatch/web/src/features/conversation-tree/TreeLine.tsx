@@ -10,12 +10,12 @@ import {
   BULLET,
   depthStyle,
   HERE_MARK,
-  ROW_GRID,
+  MARGIN_COLOUR,
+  marginWord,
   ROW_SPACE,
   rowDomId,
   SELECTED_FILL,
 } from "./TreeRow";
-import { TreeLineLabel } from "./TreeRowLabel";
 import {
   holdsNoWords,
   kindsTyped,
@@ -68,7 +68,6 @@ export interface TreeLineProps {
   readonly tabStop: boolean;
   readonly here: boolean;
   readonly live: boolean;
-  readonly maySettle: boolean;
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
@@ -85,7 +84,6 @@ function TreeLineView({
   tabStop,
   here,
   live,
-  maySettle,
   kinds,
   issueKey,
   hands,
@@ -124,7 +122,7 @@ function TreeLineView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`${ROW_GRID} rounded-md ${ROW_SPACE} pr-2 outline-none ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md ${ROW_SPACE} pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={line.kind}
       data-tree-line=""
       data-tree-parent={parent ?? undefined}
@@ -249,7 +247,22 @@ function TreeLineView({
           </span>
         )}
       </div>
-      <TreeLineLabel kind={line.kind} maySettle={maySettle} />
+      <span
+        aria-hidden
+        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
+        data-tree-margin=""
+      >
+        {marginWord(line.kind)}
+      </span>
+      {marginWord(line.kind) === null ? null : (
+        <span
+          aria-hidden
+          className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
+          data-tree-narrow-kind=""
+        >
+          {marginWord(line.kind)}
+        </span>
+      )}
     </div>
   );
 }
