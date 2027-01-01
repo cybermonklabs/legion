@@ -340,6 +340,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
   It leaves the row of a decided suggestion where the decision left it, but for the id of a block that is gone, and takes off a mark of it that comes back.
   A direct call of the API can put two rows on one mark.
+  A row whose own words are gone has no place in a block that another row of the mark names, so each row ends on its own words or as an orphan.
   While one of them has no place, a settlement takes that mark off no text, and an accept leaves the places of all of its rows undecided, so neither moves a row to the other's paragraph.
   The accept of a replace or a delete is always refused where something stands between the marked words that no quote shows: a picture, a footnote reference, HTML, a divider or a typed block without text.
   Where text without the mark stands there, it is refused unless all the text from the first marked word to the last is the quote.
@@ -352,8 +353,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
   A refusal and the answer of an edit that changes nothing name tokens of that same document, because both put the marks back, and any other token would refuse the next edit.
   A read, and a page that only opens the document, changes nothing.
+  Where an agent's open write keeps that settlement from a page's edit, the page's next edit asks for it again.
 
-- An upload asks `pmdoc.PlaceFinder` once for a place, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+- An upload asks `pmdoc.PlaceFinder` once for the place of each row, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
   Words without the mark that stand inside the place get none, unless they are in the quote too: an accept would else remove words that the suggestion never showed.
   An upload looks for the text beside the place by the words of that text alone.
   Where the whole place is not found, and unmarked words stand inside it or text beside it, it looks for each marked piece of it in its own block, so a comment around a code block keeps the pieces that the upload left alone.

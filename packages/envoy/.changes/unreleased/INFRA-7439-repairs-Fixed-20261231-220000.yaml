@@ -14,6 +14,9 @@ body: |-
   A comment torn into two other paragraphs, whose own paragraph reads its pieces together, becomes an orphan at the first settlement and not at the second.
   A comment on a word of an answered question's option, which somebody changed and moved out of the option, becomes an orphan in the settlement that brings the option back. Before, the mark stayed on the moved word until the next edit.
   A suggestion on two paragraphs that an earlier release stored with the text of the first alone can be accepted again once nothing stands between the two.
+  Where an API call put several comments on one mark, an upload keeps each on its own words. Before, all moved to the paragraph of the first. A comment whose words are gone becomes an orphan and no longer moves to the words of another.
+  A resolved comment or an answered question says that it is an orphan once its text is gone. An accepted or rejected suggestion does not, because its decision takes the mark off.
+  A document that an earlier release stored with a comment on two places is settled before a page's next edit too, where an agent's open write kept the settlement from the first.
 time: 2026-12-31T22:00:00Z
 custom:
     Issue: INFRA-7439
