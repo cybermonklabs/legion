@@ -58,7 +58,8 @@ export function useSendMarkOnce<T, R>({
     if (!shouldSend || current === undefined) return;
     const last = sent.current;
     if (
-      last?.mark.key === key &&
+      last !== undefined &&
+      last.mark.key === key &&
       (last.refusedUnder === undefined ||
         sameInputs(last.refusedUnder, { key, shouldSend, wake, writes }))
     ) {

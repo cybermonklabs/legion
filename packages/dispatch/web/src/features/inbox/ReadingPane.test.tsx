@@ -18,7 +18,11 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
-import { installResizeObserver, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import {
+  installResizeObserver,
+  type WatchedScroll,
+  watchScrolls,
+} from "../../__tests__/scroll-box";
 import {
   type AskSnoozeMark,
   answerAskAnswers,
@@ -1339,7 +1343,10 @@ test("an approval's document keeps the floor of its tallest draw while it is rea
 });
 
 test("an approval's column opens another request at its top once its document is read, and a move of the reader first keeps the column where it is", async () => {
-  const reads = { "artifact-1": Promise.withResolvers<Artifact>(), "artifact-2": Promise.withResolvers<Artifact>() };
+  const reads = {
+    "artifact-1": Promise.withResolvers<ArtifactV2>(),
+    "artifact-2": Promise.withResolvers<ArtifactV2>(),
+  };
   getArtifact.mockImplementation((id) => reads[id as keyof typeof reads].promise);
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
@@ -1370,7 +1377,7 @@ test("an approval's column opens another request at its top once its document is
     const first = scrolledColumn();
     fireEvent.wheel(first);
     rerender(ask("ask-top-1", "artifact-1"));
-    await act(async () => reads["artifact-1"].resolve(phoneSpec("awaiting")));
+    await act(async () => reads["artifact-1"].resolve(documentRow(phoneSpec("awaiting"))));
     await within(approvalItem()).findByLabelText("Document version 4");
     expect(scrollsOf(first)).toEqual([]);
 
@@ -1378,7 +1385,7 @@ test("an approval's column opens another request at its top once its document is
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
     const second = scrolledColumn();
     await act(async () =>
-      reads["artifact-2"].resolve({ ...phoneSpec("awaiting"), id: "artifact-2" })
+      reads["artifact-2"].resolve(documentRow({ ...phoneSpec("awaiting"), id: "artifact-2" }))
     );
     await within(approvalItem()).findByLabelText("Document version 4");
     expect(scrollsOf(second)).toEqual([["scrollTo", [{ top: 0 }]]]);

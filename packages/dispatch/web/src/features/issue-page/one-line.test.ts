@@ -354,7 +354,8 @@ test("a plain line's names are kept while the full list's poll changes only a se
   const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const full = registryOf(client).page.count("full");
-  const poll = (agents: readonly Agent[]) => client.setQueryData(agentsQuery().queryKey, agents);
+  const poll = (agents: readonly Agent[]) =>
+    client.setQueryData(agentsQuery().queryKey, [...agents]);
   poll([listed(writer, "Planner", 1), listed(helper, "Helper", 1), listed(other, "Other", 1)]);
   const names = renderHook(() => useIssueNames("KEY-1"), {
     wrapper: ({ children }: { children: ReactNode }) =>

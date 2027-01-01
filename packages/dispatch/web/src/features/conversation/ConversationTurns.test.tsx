@@ -112,8 +112,8 @@ test("the steps that draw more turns ask each turn's props once, not again for a
   );
   try {
     await waitFor(() => expect(drawnTurns()).toBe(TURNS));
-    expect(asked.toSorted(), "the turns whose props were asked").toEqual(
-      shown.map((item) => item.id).toSorted()
+    expect([...asked].sort(), "the turns whose props were asked").toEqual(
+      shown.map((item) => item.id).sort()
     );
   } finally {
     view.unmount();

@@ -392,7 +392,10 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         ["threads", false],
         ["conversation", true],
       ] as const) {
-        const view = drawHistory(undefined, { at: presetPath(KEY, preset), writer: {} });
+        const view = drawHistory(undefined, {
+          at: presetPath(KEY, preset),
+          writer: { current: undefined },
+        });
         try {
           const turn = await waitFor(() => {
             const drawn = document.querySelector<HTMLElement>('[data-history-item="m-turn"]');

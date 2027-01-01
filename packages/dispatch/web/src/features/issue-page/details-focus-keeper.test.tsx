@@ -634,7 +634,7 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
 
 test("a Retry whose read answers hands the focus on by itself, its press kept through each render of the same failure", async () => {
   const restore = chromiumLayout();
-  const reads: PromiseWithResolvers<string>[] = [];
+  const reads: ReturnType<typeof Promise.withResolvers<string>>[] = [];
   const read = () => {
     const answer = Promise.withResolvers<string>();
     reads.push(answer);

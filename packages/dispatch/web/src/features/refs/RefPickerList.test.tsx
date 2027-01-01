@@ -13,7 +13,7 @@ function row(): RefPickerRow {
   return {
     detail: "Worker",
     id: "s-1",
-    kind: "session",
+    kind: "agent",
     label: "s-1",
     reference: "dispatch://agent/s-1",
     seen: SEEN,

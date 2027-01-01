@@ -118,7 +118,7 @@ function PendingNames({ mutationKey, name }: { mutationKey: string; name: string
 }
 
 function writes(client: QueryClient) {
-  const answers: PromiseWithResolvers<void>[] = [];
+  const answers: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const requests: Promise<unknown>[] = [];
   return {
     finish: () =>

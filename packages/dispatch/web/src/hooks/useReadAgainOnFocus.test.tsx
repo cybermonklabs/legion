@@ -16,7 +16,7 @@ const never = () => false;
 const always = () => true;
 
 async function watching(initialProps: Shown) {
-  const answers: PromiseWithResolvers<string>[] = [];
+  const answers: ReturnType<typeof Promise.withResolvers<string>>[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryFn = () => {
     const answer = Promise.withResolvers<string>();
