@@ -1,8 +1,14 @@
-import { type QueryCacheNotifyEvent, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryCacheNotifyEvent,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 
+import { isMissingOrForbidden } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import type { Ask, AskRead } from "../../api/types";
+import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 
 interface ListedCopy {
   readonly listedAt: number;
@@ -22,7 +28,10 @@ const copiesOf = new WeakMap<QueryClient, Copies>();
 export const HeldAskContext = createContext<string | undefined>(undefined);
 
 export function askVersion(
-  ask: Pick<Ask, "answer" | "edited_at" | "multiple" | "options" | "question" | "revision" | "state">
+  ask: Pick<
+    Ask,
+    "answer" | "edited_at" | "multiple" | "options" | "question" | "revision" | "state"
+  >
 ): string {
   return JSON.stringify([
     ask.state,
@@ -61,7 +70,7 @@ function copiesIn(client: QueryClient): Copies {
     const { action } = event;
     if (action.type === "success" && action.manual !== true) {
       land(copies, id, event.query.state.data as AskRead | undefined);
-    } else if (action.type === "error") {
+    } else if (action.type === "error" && isMissingOrForbidden(action.error)) {
       land(copies, id, undefined);
       event.query.setState({ data: undefined, dataUpdatedAt: 0 });
     }
@@ -101,7 +110,7 @@ export function useCardReadPending(): () => boolean {
   return useCallback(() => askReadPending(client, askId), [askId, client]);
 }
 
-export function useAskReadLanding(client: QueryClient, askId: string): number {
+function useCopies<T>(client: QueryClient, read: (copies: Copies | undefined) => T): T {
   const subscribe = useCallback(
     (listener: () => void) => {
       const { listeners } = copiesIn(client);
@@ -112,6 +121,17 @@ export function useAskReadLanding(client: QueryClient, askId: string): number {
     },
     [client]
   );
-  const read = () => copiesOf.get(client)?.landings.get(askId) ?? 0;
-  return useSyncExternalStore(subscribe, read, read);
+  const now = () => read(copiesOf.get(client));
+  return useSyncExternalStore(subscribe, now, now);
+}
+
+export function useAskReadLanding(client: QueryClient, askId: string): number {
+  return useCopies(client, (copies) => copies?.landings.get(askId) ?? 0);
+}
+
+export function useReadWait(askId: string): string | null {
+  const client = useQueryClient();
+  return useCopies(client, (copies) =>
+    copies?.pending.has(askId) === true ? THREAD_UNREAD_REFUSAL : null
+  );
 }

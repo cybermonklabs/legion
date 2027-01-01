@@ -6,7 +6,7 @@ import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { AskCardActions } from "../inbox/ask-card-keys";
-import { useCardReadPending } from "../inbox/ask-read-copy";
+import { useCardReadPending, useReadWait } from "../inbox/ask-read-copy";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
@@ -81,6 +81,7 @@ export function useAskCardMenu({
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
   const readPending = useCardReadPending();
+  const readWait = useReadWait(displayedAsk.id) ?? undefined;
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
   const [handOnOpen, setHandOnOpen] = useState(false);
@@ -166,7 +167,12 @@ export function useAskCardMenu({
           closeDefinition: definition === null ? undefined : () => setDefinition(null),
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
-          handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
+          handOn:
+            isOpen && !handOnHeld
+              ? () => {
+                  if (!readPending()) setHandOnOpen(true);
+                }
+              : undefined,
           hasSelection: () => wordsInCard() !== null,
           rewrite:
             isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),
@@ -190,14 +196,14 @@ export function useAskCardMenu({
                   hotkey: "r",
                   id: "rewrite",
                   label: ASK_MENU_WORDS.rewrite,
-                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : readWait,
                   run: rewriting.start,
                 },
                 {
                   hotkey: "R",
                   id: "rewrite-with-instructions",
                   label: ASK_MENU_WORDS.rewrite_with_instructions,
-                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : readWait,
                   run: rewriting.startWithInstructions,
                 },
               ]),
@@ -220,7 +226,7 @@ export function useAskCardMenu({
             hotkey: "a",
             id: "hand-on",
             label: ASK_MENU_WORDS.hand_on,
-            refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
+            refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : readWait,
             run: () => setHandOnOpen(true),
           },
         ],
@@ -239,7 +245,7 @@ export function useAskCardMenu({
             hotkey: "d",
             id: "define",
             label: ASK_MENU_WORDS.define,
-            refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : undefined,
+            refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : readWait,
             run: () => openDefine(menuSelection),
           },
         ],

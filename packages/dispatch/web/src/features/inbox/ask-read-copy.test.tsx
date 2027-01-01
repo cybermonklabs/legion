@@ -6,17 +6,22 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
-import type { Ask, AskRead } from "../../api/types";
+import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import { ConversationPin } from "../issue-threads/ThreadActions";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskCard } from "./AskCard";
+import { AskAssignWritesProvider } from "./AssignToMe";
 import { installAskCardApiMocks, openAsk, thread } from "./ask-card-fixture";
 import { askReadPending, HeldAskContext, offerAskRead, useAskReadLanding } from "./ask-read-copy";
 import { useAskWrites } from "./ask-writes";
 import { useAskSubmitGuard } from "./second-press";
+import { ThreadRowCard } from "./ThreadRowCard";
+import { AskSnoozeWritesProvider } from "./useAskSnooze";
 
 installAskCardApiMocks();
 pressEachControlAtItsOwnPlace();
@@ -28,6 +33,10 @@ function newClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+}
+
+function dataOf(client: QueryClient): AskRead | undefined {
+  return client.getQueryData(KEY);
 }
 
 function readOf(ask: Ask): AskRead {
@@ -57,12 +66,12 @@ test("a listed question answers the pane's read until its own read lands, and th
   const client = newClient();
   const listed = readOf(openAsk());
   offerAskRead(client, listed, 10);
-  expect(client.getQueryData(KEY)).toEqual(listed);
+  expect(dataOf(client)).toEqual(listed);
   expect(askReadPending(client, "ask-1")).toBe(true);
   expect(client.getQueryState(KEY)?.isInvalidated).toBe(true);
   const own = readOf(openAsk());
   await fetchRead(client, async () => own);
-  expect(client.getQueryData(KEY)).toEqual(own);
+  expect(dataOf(client)).toEqual(own);
   expect(askReadPending(client, "ask-1")).toBe(false);
 });
 
@@ -71,17 +80,17 @@ test("an older list never replaces a newer read or a newer list", async () => {
   const read = readOf(openAsk({ question: "The pane's own read." }));
   client.setQueryData(KEY, read);
   offerAskRead(client, readOf(openAsk({ question: "An older list." })), 10);
-  expect(client.getQueryData(KEY)).toEqual(read);
+  expect(dataOf(client)).toEqual(read);
   expect(askReadPending(client, "ask-1")).toBe(false);
 
   const fresh = newClient();
   const newer = readOf(openAsk({ question: "The newer list." }));
   offerAskRead(fresh, newer, 20);
   offerAskRead(fresh, readOf(openAsk({ question: "The older list." })), 10);
-  expect(fresh.getQueryData(KEY)).toEqual(newer);
+  expect(dataOf(fresh)).toEqual(newer);
   const newest = readOf(openAsk({ question: "The newest list." }));
   offerAskRead(fresh, newest, 30);
-  expect(fresh.getQueryData(KEY)).toEqual(newest);
+  expect(dataOf(fresh)).toEqual(newest);
   expect(askReadPending(fresh, "ask-1")).toBe(true);
 });
 
@@ -108,7 +117,7 @@ test("a read refused with 404 takes the copy away, so the pane shows its failed 
   await fetchRead(client, () => Promise.reject(new ApiError(404, { error: "gone" }))).catch(
     () => undefined
   );
-  expect(client.getQueryData(KEY)).toBeUndefined();
+  expect(dataOf(client)).toBeUndefined();
   expect(client.getQueryState(KEY)?.status).toBe("error");
   expect(askReadPending(client, "ask-1")).toBe(false);
 });
@@ -120,7 +129,7 @@ test("a patch of the copy does not end the wait, and the lookup's own read does"
   expect(askReadPending(client, "ask-1")).toBe(true);
   const looked = readOf(openAsk({ question: "Looked up." }));
   offerAskRead(client, looked);
-  expect(client.getQueryData(KEY)).toEqual(looked);
+  expect(dataOf(client)).toEqual(looked);
   expect(askReadPending(client, "ask-1")).toBe(false);
 });
 
@@ -218,6 +227,12 @@ interface HeldCard {
   readonly unmount: () => void;
 }
 
+function shownWait(root: HTMLElement): HTMLElement[] {
+  return within(root)
+    .queryAllByText(THREAD_UNREAD_REFUSAL)
+    .filter((words) => !words.classList.contains("sr-only"));
+}
+
 function drawHeldCard(): HeldCard {
   const client = newClient();
   const ask = openAsk();
@@ -232,7 +247,9 @@ function drawHeldCard(): HeldCard {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <AskCard ask={ask} initialThread={listed} />
+        <KeymapProvider>
+          <AskCard ask={ask} initialThread={listed} />
+        </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -241,8 +258,8 @@ function drawHeldCard(): HeldCard {
     land: async () => {
       await act(async () => {
         landed.resolve(readOf(ask));
-        await waitFor(() => expect(askReadPending(client, ask.id)).toBe(false));
       });
+      await waitFor(() => expect(askReadPending(client, ask.id)).toBe(false));
     },
     unmount: () => {
       view.unmount();
@@ -259,10 +276,22 @@ test("Ask back on a card drawn from the list sends nothing and keeps the words u
     const box = await within(held.container).findByRole("textbox", { name: "Ask a question back" });
     await user.click(box);
     await user.paste("Which region?");
-    await user.click(within(held.container).getByRole("button", { name: "Ask back" }));
+    const askBack = within(held.container).getByRole("button", { name: "Ask back" });
+    expect(askBack).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
+    expect(shownWait(held.container)).toEqual([]);
+    await user.click(askBack);
     expect(sent).toEqual([]);
     expect(box).toHaveValue("Which region?");
+    const [reason, ...more] = shownWait(held.container);
+    expect(more).toEqual([]);
+    if (reason === undefined) throw new Error("the held press says nothing");
+    expect(askBack.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(askBack).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
     await held.land();
+    expect(shownWait(held.container)).toEqual([]);
+    expect(within(held.container).getByRole("button", { name: "Ask back" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
     await user.click(within(held.container).getByRole("button", { name: "Ask back" }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/issues/CORE-1/comments"])
@@ -284,11 +313,17 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     const dialog = within(await card.findByRole("dialog", { name: "Decline to answer" }));
     await user.click(dialog.getByLabelText("Note (optional)"));
     await user.paste("Ask the release owner.");
-    await user.click(dialog.getByRole("button", { name: "Decline to answer" }));
+    const decline = dialog.getByRole("button", { name: "Decline to answer" });
+    expect(decline).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
+    await user.click(decline);
     expect(sent).toEqual([]);
     expect(dialog.getByLabelText("Note (optional)")).toHaveValue("Ask the release owner.");
     expect(dialog.queryByRole("button", { name: "Declining…" })).not.toBeInTheDocument();
+    const [reason] = shownWait(held.container);
+    if (reason === undefined) throw new Error("the held decline says nothing");
+    expect(decline.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await held.land();
+    expect(shownWait(held.container)).toEqual([]);
     await user.click(dialog.getByRole("button", { name: "Decline to answer" }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/asks/ask-1/decline"])
@@ -298,20 +333,26 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
   }
 });
 
-test("Hand this question to on a card drawn from the list sends nothing until the read lands", async () => {
+test("Hand this question to on a card drawn from the list says it waits for the read, its key opens no picker, and it sends after the read", async () => {
   const user = userEvent.setup();
   const held = drawHeldCard();
   try {
     const page = within(document.body);
-    const handOn = async () => {
-      await user.click(await within(held.container).findByRole("button", { name: "More actions" }));
-      await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-      await user.click(await page.findByRole("option", { name: /^bob/ }));
-    };
-    await handOn();
+    const card = within(held.container);
+    await user.click(await card.findByRole("button", { name: "More actions" }));
+    const item = await page.findByRole("menuitem", { name: /^Hand this question to/ });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
+    await user.click(item);
+    await user.keyboard("{Escape}");
+    act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
+    await user.keyboard("a");
+    expect(page.queryByRole("option", { name: /^bob/ })).toBeNull();
     expect(sent).toEqual([]);
     await held.land();
-    await handOn();
+    await user.click(await card.findByRole("button", { name: "More actions" }));
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    await user.click(await page.findByRole("option", { name: /^bob/ }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/asks/ask-1/asked-of"])
     );
@@ -320,24 +361,103 @@ test("Hand this question to on a card drawn from the list sends nothing until th
   }
 });
 
-test("Rewrite on a card drawn from the list sends nothing until the read lands", async () => {
+test("Rewrite on a card drawn from the list says it waits for the read, r neither sends nor shows Rewriting…, and r sends after the read", async () => {
   const user = userEvent.setup();
   const held = drawHeldCard();
   const rewrite = spyOn(api, "rewriteAsk").mockImplementation(() => new Promise(() => {}));
   try {
     const page = within(document.body);
-    const rewriteNow = async () => {
-      await user.click(await within(held.container).findByRole("button", { name: "More actions" }));
-      await user.click(await page.findByRole("menuitem", { name: /^Rewrite$/ }));
-    };
-    await rewriteNow();
+    const card = within(held.container);
+    await user.click(await card.findByRole("button", { name: "More actions" }));
+    const item = await page.findByRole("menuitem", { name: /^Rewrite$/ });
+    expect(item).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
+    await user.click(item);
+    await user.keyboard("{Escape}");
+    act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
+    await user.keyboard("r");
     expect(rewrite).not.toHaveBeenCalled();
+    expect(card.queryByText("Rewriting…")).toBeNull();
     expect(sent).toEqual([]);
     await held.land();
-    await rewriteNow();
+    act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
+    await user.keyboard("r");
     await waitFor(() => expect(rewrite).toHaveBeenCalledTimes(1));
   } finally {
     rewrite.mockRestore();
     held.unmount();
+  }
+});
+
+test("a listed question whose read fails while the connection is down stays readable, its send says what it waits for, and Retry brings the read", async () => {
+  const user = userEvent.setup();
+  const client = newClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const ask = openAsk({ issue_key: "CORE-1" });
+  let answer: () => Promise<AskRead> = () =>
+    Promise.reject(new NetworkError(`/api/v1/asks/${ask.id}`, new TypeError("Failed to fetch")));
+  const restores = [
+    spyOn(api, "getAsk").mockImplementation(() => answer()),
+    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+  ];
+  offerAskRead(client, readOf(ask), 10);
+  const row: MyReplyThreadRow = {
+    issue: { key: "CORE-1", title: "Fix the thing" },
+    kind: "ask",
+    priority_from: null,
+    read_through: "2026-10-12T00:30:00Z",
+    ref: `/issues/CORE-1?ask=${ask.id}`,
+    reply: {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      first_line: "Agreed.",
+      id: "comment-2",
+      kind: "reply",
+    },
+    resolved_priority: null,
+    subject: ask.question,
+    thread_id: ask.id,
+    unread: true,
+    unread_count: 1,
+    version: 1,
+  };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskSnoozeWritesProvider>
+          <AskAssignWritesProvider>
+            <ThreadRowCard thread={row} />
+          </AskAssignWritesProvider>
+        </AskSnoozeWritesProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const page = within(view.container);
+    const failure = await page.findByText("Could not load this thread.");
+    const retry = page.getByRole("button", { name: "Retry" });
+    const card = view.container.querySelector(`[data-ask-card="${ask.id}"]`);
+    if (card === null) throw new Error("the failed read took the card away");
+    expect(failure.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(askReadPending(client, ask.id)).toBe(true);
+    const box = page.getByRole("textbox", { name: "Ask a question back" });
+    await user.click(box);
+    await user.paste("Which region?");
+    await user.click(page.getByRole("button", { name: "Ask back" }));
+    expect(sent).toEqual([]);
+    expect(shownWait(view.container)).toHaveLength(1);
+    answer = async () => readOf(ask);
+    await user.click(retry);
+    await waitFor(() => expect(askReadPending(client, ask.id)).toBe(false));
+    expect(page.queryByText("Could not load this thread.")).toBeNull();
+    expect(shownWait(view.container)).toEqual([]);
+    expect(box).toHaveValue("Which region?");
+    await user.click(page.getByRole("button", { name: "Ask back" }));
+    await waitFor(() =>
+      expect(sent.map((request) => request.path)).toEqual(["/api/v1/issues/CORE-1/comments"])
+    );
+  } finally {
+    view.unmount();
+    for (const restore of restores) restore.mockRestore();
   }
 });

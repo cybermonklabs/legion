@@ -34,6 +34,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
+import { useReadWait } from "../inbox/ask-read-copy";
 import type { AskPress } from "../inbox/ask-writes";
 import {
   AskDeclineWritesContext,
@@ -92,6 +93,7 @@ function DeclineAct({
   look,
   marks,
   onPress,
+  onRefusedPress,
   palette,
   pending,
   refused,
@@ -100,6 +102,7 @@ function DeclineAct({
   look: keyof typeof PAGE_ACTS;
   marks: TextMarks | undefined;
   onPress: () => void;
+  onRefusedPress?: () => void;
   palette: AskPalette;
   pending: boolean;
   refused?: string;
@@ -111,6 +114,7 @@ function DeclineAct({
           armHeldClick(event);
           onPress();
         }}
+        onClickCapture={refused === undefined ? undefined : onRefusedPress}
         pending={pending}
         {...refusedFor(refused)}
         variant={look}
@@ -143,6 +147,7 @@ function DeclineDialog({
   onSubmit,
   palette,
   project,
+  readWait,
   saving,
 }: {
   error: Error | null;
@@ -153,6 +158,7 @@ function DeclineDialog({
   onSubmit: (note: string) => void;
   palette: AskPalette;
   project?: string;
+  readWait: string | null;
   saving: boolean;
 }): ReactNode {
   const tones = TONES[palette];
@@ -169,8 +175,12 @@ function DeclineDialog({
     open: true,
   });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
+  const refused = left < 0 ? NOTE_TOO_LONG : (readWait ?? undefined);
+  const [waitPressed, setWaitPressed] = useState(false);
   const send = () => {
-    if (!held && left >= 0) onSubmit(note.trim());
+    if (held) return;
+    if (refused === undefined) onSubmit(note.trim());
+    else if (refused === readWait) setWaitPressed(true);
   };
 
   return (
@@ -234,13 +244,19 @@ function DeclineDialog({
               look="primary"
               marks={marks}
               onPress={send}
+              onRefusedPress={send}
               palette={palette}
               pending={held}
-              refused={left < 0 ? NOTE_TOO_LONG : undefined}
+              refused={refused}
             >
               {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </DeclineAct>
           </div>
+          {waitPressed && readWait !== null ? (
+            <p aria-hidden="true" className={`text-xs ${tones.count}`} {...marks?.pageChrome}>
+              {readWait}
+            </p>
+          ) : null}
         </div>
       </div>
     </>
@@ -323,6 +339,7 @@ function DeclineView({
   write,
 }: DeclineDrawn & { write: OutstandingAnswerWrite<DeclinePress> }): ReactNode {
   const question = useQuestionLabel(ask);
+  const readWait = useReadWait(ask.id);
   const held = useHeldDecline(ask.id);
   const out = useDeclineOut(ask.id);
   return (
@@ -358,6 +375,7 @@ function DeclineView({
           }
           palette={palette}
           project={ask.anchor_artifact?.project}
+          readWait={readWait}
           saving={write.isPending || out !== undefined}
         />
       ) : null}

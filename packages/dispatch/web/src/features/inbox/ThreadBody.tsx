@@ -106,6 +106,7 @@ import { newestAskWrite, type RepliesOwner, useMarkThreadRead } from "../threads
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
+import { useReadWait } from "./ask-read-copy";
 import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
@@ -1000,6 +1001,7 @@ function AskThreadBody({
     thread.thread_id
   );
   const opening = firstRead(read);
+  const readWait = useReadWait(thread.thread_id);
   if (opening?.failed) {
     return (
       <ThreadTurns
@@ -1029,6 +1031,12 @@ function AskThreadBody({
       data-inbox-thread={thread.thread_id}
       ref={markNewest}
     >
+      {readWait !== null && read.isError ? (
+        <FirstReadNote
+          noun="thread"
+          read={{ failed: true, retry: read.refetch, retrying: read.isFetching }}
+        />
+      ) : null}
       <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
         {}
         <AskCard

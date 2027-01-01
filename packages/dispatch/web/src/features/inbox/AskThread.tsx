@@ -64,6 +64,7 @@ import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
+import { useReadWait } from "./ask-read-copy";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { heldPressWords } from "./held-press-words";
@@ -396,7 +397,8 @@ export function AskReplyComposer({
     kind: ask.kind === "approval" ? "request" : "question",
   });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
-  const refusal = emptyDraftRefusal(draft.text);
+  const readWait = useReadWait(ask.id);
+  const refusal = emptyDraftRefusal(draft.text) ?? readWait;
   const replySent = useReplySent(
     draft.text,
     submit.isSuccess ? submit.submittedAt : 0,

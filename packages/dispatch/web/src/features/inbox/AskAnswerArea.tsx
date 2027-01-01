@@ -6,6 +6,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import { useInHeldFoot } from "../ask-body/held-foot";
+import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import type { MentionField } from "../conversation/MentionField";
 
 interface Answered<Name extends string> {
@@ -108,6 +109,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 }): ReactNode {
   const uploading = upload.pending > 0;
   const below = !useInHeldFoot();
+  const tooltips = useTooltips();
   const reasonBase = useId();
   const names = Object.keys(refusals) as Name[];
   const [answered, setAnswered] = useState<Answered<Name>>(() => ({ draft, names: new Set() }));
@@ -126,13 +128,22 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   const reasonId = {} as Record<Name, string | undefined>;
   const refusedPress = {} as Record<Name, () => void>;
   const reasons: { id: string; words: string }[] = [];
+  let wait: { id: string; words: string } | undefined;
   for (const name of names) {
     const id = `${reasonBase}-${name}`;
     const words = refusals[name];
-    reasonId[name] = shown.has(name) ? id : undefined;
     refusedPress[name] = () => answer(name);
-    if (words !== null && shown.has(name)) reasons.push({ id, words });
+    if (words === null || !shown.has(name)) {
+      reasonId[name] = undefined;
+    } else if (words === THREAD_UNREAD_REFUSAL) {
+      wait ??= { id, words };
+      reasonId[name] = wait.id;
+    } else {
+      reasonId[name] = id;
+      reasons.push({ id, words });
+    }
   }
+  if (wait !== undefined && !below) reasons.push(wait);
 
   return (
     <div className="space-y-2">
@@ -163,6 +174,15 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
         reasonId,
         refusedPress,
       })}
+      {wait === undefined || !below ? null : (
+        <p
+          className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+          id={wait.id}
+          {...reasonMark}
+        >
+          {wait.words}
+        </p>
+      )}
       {below ? <HeldBelow words={heldPress} /> : null}
     </div>
   );

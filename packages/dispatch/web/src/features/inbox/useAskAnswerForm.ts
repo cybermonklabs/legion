@@ -79,6 +79,7 @@ import {
 import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
+import { useReadWait } from "./ask-read-copy";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { emptyDraftRefusal } from "./draft-store";
@@ -601,8 +602,10 @@ export function useAskAnswerForm({
   }, [formRefusal, setPick]);
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
-  const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
-  const boxHoldsWords = clarificationRefusal === null;
+  const readWait = useReadWait(ask.id);
+  const emptyRefusal = useWordsFact(words, emptyDraftRefusal);
+  const boxHoldsWords = emptyRefusal === null;
+  const clarificationRefusal = emptyRefusal ?? readWait;
   useLayoutEffect(() => {
     if (offeredOptions == null || offeredOptions.length === 0) return;
     const offered = new Set(offeredOptions.map((option) => option.label));
@@ -765,7 +768,10 @@ export function useAskAnswerForm({
       ? refused.question_back_no_retry
       : null;
   const answerRefusal =
-    questionBackRefusal ?? submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    questionBackRefusal ??
+    submitHint ??
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer) ??
+    readWait;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
