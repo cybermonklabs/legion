@@ -139,7 +139,7 @@ func (p Proof) computeStopped(ctx context.Context, worker actors.Worker) (bool, 
 	case errors.Is(err, ErrInstanceNotFound):
 		return true, nil
 	case err != nil:
-		return false, fmt.Errorf("read instance %s/%s/%s: %w", worker.Project, worker.Zone, worker.Instance, err)
+		return true, nil
 	case instance.ID != worker.InstanceID:
 		return instance.ID != 0, nil
 	}
