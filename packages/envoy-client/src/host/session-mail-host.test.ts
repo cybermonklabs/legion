@@ -2184,30 +2184,44 @@ describe("the order before the agent", () => {
     expect(world.posts).toEqual([{ id: POST, result: { body: COMMAND_NOT_RUN, followUp: true } }]);
   });
 
-  test("of sixteen waiting messages that another session handled, four wait as cards and the others are saved as lines, also for the next start", async () => {
-    const world = new World();
-    world.hasQueue = true;
-    world.isBusy = true;
-    const process = await world.start();
-    const ids = Array.from({ length: 16 }, (_, index) => `m-${index + 10}`);
-    const giveAll = (to: typeof process) =>
-      ids.map((id) => to.give(message(id, `words ${id}`, { mail: { handled_elsewhere: "yes" } })));
-    const words = (answer: HostWord) => ids.map((_, index) => (index < 4 ? undefined : answer));
-    const given = giveAll(process);
-    await world.settle();
-    expect(given.map((key) => process.answerTo(key))).toEqual(words("handled"));
+  test.each([
+    { what: "messages", isCommand: false },
+    { what: "commands of a person", isCommand: true },
+  ])(
+    "of sixteen waiting $what that another session handled, four wait as cards and the others are saved as lines, also for the next start",
+    async ({ isCommand }) => {
+      const world = new World();
+      world.hasQueue = true;
+      world.isBusy = true;
+      const process = await world.start();
+      const ids = Array.from({ length: 16 }, (_, index) => `m-${index + 10}`);
+      const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+      const mailOf = (id: string) => {
+        const elsewhere = { mail: { handled_elsewhere: "yes" } } as const;
+        return isCommand
+          ? personsMessage(id, `!deploy words ${id}`, elsewhere, { post: postOf(id) })
+          : message(id, `words ${id}`, elsewhere);
+      };
+      const giveAll = (to: typeof process) => ids.map((id) => to.give(mailOf(id)));
+      const words = (answer: HostWord) => ids.map((_, index) => (index < 4 ? undefined : answer));
+      const given = giveAll(process);
+      await world.settle();
+      expect(given.map((key) => process.answerTo(key))).toEqual(words("handled"));
 
-    const next = await world.start();
-    const again = giveAll(next);
-    await world.settle();
-    expect(again.map((key) => next.answerTo(key))).toEqual(words("handled-before"));
-    expect(world.read).toEqual([]);
-    await world.becomeFree();
-    for (const id of ids) {
-      const shown = world.read.filter((line) => line.includes(`words ${id}`));
-      expect(shown).toEqual([expect.stringContaining(HANDLED_ELSEWHERE)]);
+      const next = await world.start();
+      const again = giveAll(next);
+      await world.settle();
+      expect(again.map((key) => next.answerTo(key))).toEqual(words("handled-before"));
+      expect(world.read).toEqual([]);
+      await world.becomeFree();
+      for (const id of ids) {
+        const shown = world.read.filter((line) => line.includes(`words ${id}`));
+        expect(shown).toEqual([expect.stringContaining(HANDLED_ELSEWHERE)]);
+      }
+      expect(world.commands).toEqual([]);
+      expect(world.posts.map(({ id }) => id).sort()).toEqual(isCommand ? ids.map(postOf) : []);
     }
-  });
+  );
 
   test("mail of a replaced session says that it may be a repeat, unless this process ended that session", async () => {
     const world = new World();
