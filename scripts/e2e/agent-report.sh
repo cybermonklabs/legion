@@ -43,10 +43,6 @@ work_of() {
       facts: (.report | if . then [.summary, .body, .commit, .pull_request.number] | map(. // "") else null end)}]' "$1"
 }
 
-# judge CASE DIR reads before.json, during.json, after.json and later.json (the work), disk-before.json, disk-during.json,
-# disk-after.json and disk-end.json (the pod), seen.json (each report that any reading saw, with its answer),
-# matched.json (the requests that the fault met), held.json and told.json. It prints one line for each observation
-# that is missing, else one for each thing that is wrong.
 judge() {
   local file files=()
   for file in before during after later disk-before disk-during disk-after disk-end seen matched held told; do
@@ -120,10 +116,11 @@ judge() {
       (if $case == "refused" and ($reason == null or any($refusals[]; (.said | reason) == null)) then "UNKNOWN nobody saw why Dispatch refused the report" else empty end),
       (if $case == "refused" and ($t.worker | type) != "array" then "UNKNOWN what the worker was told is missing" else empty end)
     ] as $missing |
-    if $early != [] then $early[] elif $missing != [] then $missing[]
+    if $early != [] then $early[]
     elif any($history | group_by(.key)[]; (map({attempt, launch, facts}) | unique | length) > 1
         or (map(.answer | select(. != null)) | unique | length) > 1)
       then "the attempt, launch, facts or answer of a saved report changed on disk"
+    elif $missing != [] then $missing[]
     else
     (if any($answered.reports[]; .answer == null) then "a report still has no answer" else empty end),
     (if $case == "replaced" and $end.pod == $pod then "the pod was not replaced after its report had an answer" else empty end),
@@ -219,6 +216,11 @@ self_test() {
   local both
   both="[$(report k "$no"),$(report l "$no2")]"
   expect refused "$why" told.json "$(told "$first$no"$'\n'"dispatch report: refused (unknown): $no2")"
+  local changed during
+  for changed in '.facts = ["other"]' '.launch = 2' '.attempt = "b"'; do
+    during=$(jq -c "$changed" <<<"$waits")
+    expect killed "changed on disk" disk-during.json '{"pod":"p","agent":false,"reports":['"$during"']}' seen.json "[$waits,$during]"
+  done
   expect killed "changed on disk" seen.json "[$waits,$(report k "$taken" | jq -c '.launch = 2')]"
   expect killed "changed on disk" seen.json "[$waits,$(report k "$taken" | jq -c '.attempt = "b"')]"
   expect killed "changed on disk" seen.json "[$waits,$(report k "$taken" | jq -c '.facts = ["other"]')]"
