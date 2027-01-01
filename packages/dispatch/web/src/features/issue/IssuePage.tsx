@@ -671,6 +671,7 @@ function IssueDetail({
                 visible={activeTab === "conversation"}
               />
             </React.Suspense>
+                {...(isItemRoute(route) ? { turn: route } : {})}
           ) : (
             <ConversationTab
               issueArtifacts={issueArtifacts}
