@@ -437,7 +437,6 @@ var (
 	itemRef    = regexp.MustCompile(`\[\d+\]`)
 )
 
-// given is every text that the writer was given.
 func (a *answer) shown(text string) string {
 	titles := map[string]string{}
 	for _, cited := range a.cites {
@@ -448,6 +447,7 @@ func (a *answer) shown(text string) string {
 	return timeLinks(untitled(text, titles), a.given(), a.request.Now, a.look.history)
 }
 
+// given is every text that the writer was given.
 func (a *answer) given() []string {
 	sources := []string{a.request.Words}
 	for _, fact := range a.facts {
@@ -990,10 +990,6 @@ func shielded(text string) []bool {
 	return marks
 }
 
-// zoneTimes gives a clock time that the answer writes with no zone the zone that every source
-// writes it with, where they all write it with UTC or with one offset. A time no source writes,
-// one a source writes with no zone, with another zone or with a zone's name, one the answer writes
-// with any zone, and one inside a chip or a quote are left as written.
 var titleBeside = [][2]string{{" (", ")"}, {" \u201c", "\u201d"}, {` "`, `"`}, {": ", ""}, {" \u2014 ", ""}, {" - ", ""}}
 
 func untitled(text string, titles map[string]string) string {
@@ -1078,6 +1074,11 @@ func timeLinks(text string, sources []string, now time.Time, exact bool) string 
 	return b.String()
 }
 
+// zoneTimes adds a zone after each clock time that the answer writes without one, when every source
+// that writes the time gives it the same zone and that zone is UTC or an offset. It leaves a time
+// as written when no source writes it, when a source writes it with no zone, with a different zone
+// or with a zone's name, when the answer writes a zone after it, when am or pm follows it, when it
+// starts a span such as 09:00-10:00, and when it is inside a chip or a quote.
 func zoneTimes(text string, sources []string) string {
 	zones := map[string]string{}
 	for _, source := range sources {
