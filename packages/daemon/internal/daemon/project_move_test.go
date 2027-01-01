@@ -785,19 +785,41 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 func (m *projectMove) handDeletion(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "hand")
-	// Each release before ended the silent role's task, and a claim that holds no work is not started again
-	// when its pod goes. Dispatch gives the role work first, so its claim holds work when its pod is deleted.
-	_, text := m.giveTaskWork(t, m.silent)
-	m.publishTaskChange(m.silent)
-	moveEventually(t, "the silent role given the work Dispatch gave it before the hand deletion", func() bool {
-		return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), text) > 0
-	})
 	r.awaitReportsSinceLastTurn()
+	token, role := r.token(m.silent), string(m.silent.role)
+	plan := r.agents.planOf(m.silent.key, role)
+	holding := plan
+	holding.StayInTurn = true
+	r.agents.setPlan(m.silent.key, role, holding)
+	promptCount := len(r.agents.prompts(m.silent.key, role))
+	attempt, text := m.giveTaskWork(t, m.silent)
+	m.publishTaskChange(m.silent)
+	moveEventually(t, "the silent role in a turn on the newly given task", func() bool {
+		c := r.api.claim(token)
+		return c.InTurn && c.Pending != nil && c.Pending.ConfirmedAt != nil &&
+			slices.ContainsFunc(r.agents.prompts(m.silent.key, role)[promptCount:], func(prompt idleRigMessage) bool {
+				return prompt.Delivery == c.Pending.ID && strings.Contains(prompt.Text, text)
+			})
+	})
 	before := m.claimsNow()
 	r.stopDaemon()
-	if deleted := r.deleteEverySandboxByHand(r.kube); len(deleted) == 0 {
-		t.Fatal("the first cluster held no Sandbox to delete by hand")
+	var held bool
+	if err := r.pool.QueryRow(t.Context(), `select exists (
+		select 1 from claims c
+		join task_agent_launches l on l.claim_token = c.token and l.process_generation = c.generation
+		join pending_task_deliveries d on d.claim_token = c.token and d.delivery_id = l.binding_id::text
+		where c.token = $1 and c.state = 'working' and l.attempt = $2::uuid and l.ended_at is null
+	)`, token, attempt).Scan(&held); err != nil {
+		t.Fatalf("read the silent role's task at shutdown: %v", err)
 	}
+	if !held {
+		t.Fatalf("the silent role %s holds no open turn on task attempt %s at shutdown", token, attempt)
+	}
+	if deleted := r.deleteEverySandboxByHand(r.kube); !slices.Contains(deleted, m.silent.pod) {
+		t.Fatalf("the hand deletion deleted %v, want it to delete the silent role's Sandbox %s", deleted, m.silent.pod)
+	}
+	r.agents.setPlan(m.silent.key, role, plan)
+	promptCount = len(r.agents.prompts(m.silent.key, role))
 	r.aimAt(r.second)
 	r.restart()
 	charged := ""
@@ -811,11 +833,24 @@ func (m *projectMove) handDeletion(t *testing.T) {
 		return false
 	})
 	t.Logf("the hand deletion was charged: %s", charged)
-	token := r.token(m.silent)
-	moveEventually(t, "the claim of the pod with an unpushed commit running again in the second cluster", func() bool {
+	moveEventually(t, "the silent role running its task again in the second cluster", func() bool {
 		live, ok := r.work.running(m.silent.pod)
 		c := m.claimsNow()[token]
-		return ok && live.cluster == r.second.prefix && idleRigRunningWord(c.state) && strings.HasPrefix(c.pod, r.second.prefix)
+		if !ok || live.cluster != r.second.prefix || !idleRigRunningWord(c.state) ||
+			!strings.HasPrefix(c.pod, r.second.prefix) || c.generation <= before[token].generation {
+			return false
+		}
+		var binding string
+		if err := r.pool.QueryRow(t.Context(), `select coalesce((
+			select binding_id::text from task_agent_launches
+			where claim_token = $1 and attempt = $2::uuid and process_generation = $3 and ended_at is null
+			order by launch desc limit 1
+		), '')`, token, attempt, c.generation).Scan(&binding); err != nil {
+			t.Fatalf("read the replacement's launch of task attempt %s: %v", attempt, err)
+		}
+		return binding != "" && slices.ContainsFunc(r.agents.prompts(m.silent.key, role)[promptCount:], func(prompt idleRigMessage) bool {
+			return prompt.Delivery == binding
+		})
 	})
 	if r.work.holds(t, m.silent.pod, "silent-hand.txt") {
 		t.Errorf("the workspace of %s holds its unpushed commit after the hand deletion, which no move made so keeps", m.silent.name)
