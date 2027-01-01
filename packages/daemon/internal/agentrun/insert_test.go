@@ -983,8 +983,8 @@ func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 	}
 }
 
-// Claude Code runs a message that waits by itself when the turn fails, and its adapter can answer the failed prompt
-// before that, as after a login error.
+// Claude Code can run a message that waited in a turn of its own after a stopped or failed turn, and then writes it
+// after the answer to the prompt: 0.1 to 0.2 seconds after a stop.
 func TestASteeredResultThatTheProgramWritesAfterTheFailedEndGoesInOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
