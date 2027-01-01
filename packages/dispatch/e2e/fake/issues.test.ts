@@ -926,6 +926,34 @@ const SHELL_SPECS = [
   ["CORE-9", "019a2c01-0000-7000-8000-00000000d009"],
 ] as const;
 
+const SHELL_BLOCKS: Record<string, readonly (readonly [string, number, number])[]> = {
+  "CORE-12": [
+    ["heading", 0, 16],
+    ["bullet_list", 18, 68],
+    ["paragraph", 24, 54],
+    ["paragraph", 61, 68],
+  ],
+  "CORE-9": [
+    ["heading", 0, 23],
+    ["bullet_list", 25, 60],
+    ["paragraph", 31, 60],
+  ],
+  "INFRA-7": [
+    ["heading", 0, 16],
+    ["bullet_list", 18, 57],
+    ["paragraph", 24, 57],
+  ],
+};
+
+interface ListedBlock {
+  readonly from: number;
+  readonly id: string;
+  readonly references: unknown;
+  readonly to: number;
+  readonly token: string;
+  readonly type: string;
+}
+
 test("the Dashboard and Spec tab reads answer each issue of the shell that has a spec, from the world, on the contract", async () => {
   const { running, world: given } = shell();
 
@@ -938,7 +966,16 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
     const blocks = await call(running, "GET", `/api/v2/artifacts/${spec}?include=blocks`);
     expect(blocks).toMatchObject({
       body: {
-        blocks: [],
+        blocks: SHELL_BLOCKS[key]?.map(([type, from, to]) => ({
+          from,
+          id: expect.stringMatching(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+          ),
+          references: { asks: 0, comments: 0 },
+          to,
+          token: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u),
+          type,
+        })),
         id: spec,
         issue_key: key,
         latest_version: 1,
@@ -1062,42 +1099,80 @@ test("the Spec tab's reads refuse as Dispatch refuses a version and a view", asy
   expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
 });
 
-test("the Spec tab's part_of read answers each spec's node beside the blocks of its blocks read, and refuses as Dispatch refuses", async () => {
-  const { running } = shell();
-  const read = (query: string) => call(running, "GET", `/api/v1/references?${query}`);
+test("the Spec tab's part_of read answers each spec's node with one edge for each block its blocks read lists, and refuses as Dispatch refuses", async () => {
+  const { running, world: given } = shell();
+  const read = (query: string, headers?: Record<string, string>) =>
+    call(running, "GET", `/api/v1/references?${query}`, { headers });
   const invalid = (code: string, error: string) => ({ body: { code, error }, status: 400 });
 
   for (const [key, spec] of SHELL_SPECS) {
+    const text = given.issues.find((issue) => issue.key === key)?.spec?.text ?? "";
     const blocks = (await call(running, "GET", `/api/v2/artifacts/${spec}?include=blocks`))
       .body as {
-      blocks: unknown[];
+      blocks: ListedBlock[];
       created_at: string;
       created_by: unknown;
+      latest_version: number;
       latest_version_at: string;
       project: string;
     };
-    expect(await read(`kind=part_of&to=${encodeURIComponent(`dispatch://${key}/spec`)}`)).toEqual({
-      body: {
-        edges: blocks.blocks,
+    const document = `dispatch://${key}/spec`;
+    const node = {
+      changed_at: blocks.latest_version_at,
+      changed_by: [blocks.created_by],
+      id: spec,
+      issue_key: key,
+      kind: "artifact",
+      made_at: blocks.created_at,
+      made_by: [blocks.created_by],
+      parent: { id: key, kind: "issue", question_document: null, ref: `dispatch://${key}` },
+      parent_version: null,
+      project: blocks.project,
+      question_document: spec,
+      ref: document,
+      state: "live",
+      visibility: "project",
+    };
+    const edges = [...blocks.blocks]
+      .sort((left, right) => (left.id < right.id ? -1 : 1))
+      .map((block) => ({
+        created_at: blocks.latest_version_at,
+        direction: "in",
+        excerpt: { block_id: block.id, text: text.slice(block.from, block.to) },
+        kind: "part_of",
         node: {
+          block_id: block.id,
           changed_at: blocks.latest_version_at,
           changed_by: [blocks.created_by],
-          id: spec,
+          changed_version: blocks.latest_version,
+          document,
+          id: `${key}/spec#${block.id}`,
           issue_key: key,
-          kind: "artifact",
-          made_at: blocks.created_at,
+          kind: "block",
+          made_at: blocks.latest_version_at,
           made_by: [blocks.created_by],
-          parent: { id: key, kind: "issue", question_document: null, ref: `dispatch://${key}` },
-          parent_version: null,
+          parent: { id: spec, kind: "artifact", question_document: spec, ref: document },
+          parent_version: blocks.latest_version,
           project: blocks.project,
-          question_document: spec,
-          ref: `dispatch://${key}/spec`,
+          ref: `${document}#b-${block.id}`,
           state: "live",
           visibility: "project",
         },
-      },
-      status: 200,
-    });
+        source_seq: null,
+      }));
+    const to = `to=${encodeURIComponent(document)}`;
+    expect(edges).toHaveLength(SHELL_BLOCKS[key]?.length ?? -1);
+    expect(await read(`kind=part_of&${to}`)).toEqual({ body: { edges, node }, status: 200 });
+    const treed = (await read(`kind=part_of&${to}`, { "dispatch-trees": "1" })).body as {
+      edges: { excerpt: { text_tree?: { type: string } } }[];
+    };
+    expect(treed.edges.map((edge) => edge.excerpt.text_tree?.type)).toEqual(edges.map(() => "doc"));
+    for (const query of [`${to}&view=node`, `${to}&kind=part_of&view=node`]) {
+      expect({ query, read: await read(query) }).toEqual({
+        query,
+        read: { body: { edges: [], node }, status: 200 },
+      });
+    }
   }
   const to = `to=${encodeURIComponent("dispatch://CORE-12/spec")}`;
   for (const query of [
@@ -1126,7 +1201,7 @@ test("the Spec tab's part_of read answers each spec's node beside the blocks of 
     );
   }
   for (const query of [
-    `${to}&kind=part_of&view=node`,
+    `${to}&kind=mentions&view=node`,
     `${to}&kind=part_of&since=%C2%859223372036854775807`,
     `${to}&kind=part_of&dependency_kind=runtime`,
     to,

@@ -16,7 +16,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import { changeIssueState, isIssueClosed, issueState } from "../issue-state";
+import { changeIssueState, isIssueClosed, issueState, scenarioIssue } from "../issue-state";
 import type { World } from "../world";
 import { issueAsksRead } from "./issues";
 
@@ -657,6 +657,84 @@ export function conversationEndpoints(
     queries: ["ref"],
   };
 
+  const ROW_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[0-9]+)\/(comment|ask)\/([^/?#]+)$/u;
+  const WHOLE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+  function idPrefix(id: string): boolean {
+    return id.length >= 8 && /^[0-9a-f][0-9a-f-]*$/iu.test(id) && !WHOLE_ID.test(id);
+  }
+
+  function nodeReference(ask: Ask): { kind: "comment" | "ask"; id: string } | undefined {
+    const to = ask.query.getAll("to");
+    const view = ask.query.getAll("view");
+    if (to.length !== 1 || view.length !== 1 || view[0] !== "node") return undefined;
+    if ([...ask.query.keys()].some((name) => name !== "to" && name !== "view")) return undefined;
+    const found = ROW_REFERENCE.exec(to[0] ?? "");
+    if (found?.[1] !== key) return undefined;
+    const [, , kind, id] = found;
+    if ((kind !== "comment" && kind !== "ask") || id === undefined) return undefined;
+    return WHOLE_ID.test(id) || idPrefix(id) ? { id, kind } : undefined;
+  }
+
+  function parentOf(rows: readonly Held[], row: Held) {
+    const above = row.kind === "comment" ? byAddress(rows, row.under) : undefined;
+    if (above !== undefined && (above.kind === "comment" || above.kind === "ask")) {
+      return { id: above.id, kind: above.kind, question_document: null, ref: addressOf(above) };
+    }
+    if (row.under !== root && row.kind === "comment") {
+      throw new UnmodelledRequest(`${addressOf(row)} sits under ${row.under}`);
+    }
+    return { id: key, kind: "issue", question_document: null, ref: root };
+  }
+
+  const referenceNode: Endpoint = {
+    answer: (world, ask) => {
+      const named = nodeReference(ask);
+      if (named === undefined) throw new UnmodelledQuery("expected to=ROW and view=node");
+      const { rows } = conversation(world);
+      const whole = WHOLE_ID.test(named.id);
+      const matches = rows.filter(
+        (row) =>
+          row.kind === named.kind &&
+          (whole ? row.id === named.id.toLowerCase() : row.id.startsWith(named.id.toLowerCase()))
+      );
+      if (matches.length > 1) throw new UnmodelledRequest(`${named.id} names more than one row`);
+      const [row] = matches;
+      if (row === undefined) {
+        if (!whole) throw new UnmodelledRequest(`no ${named.kind} starts with ${named.id}`);
+        return refusal("NOT_FOUND", `no ${named.kind} at ${named.id}`, 404);
+      }
+      if (row.state !== "live") throw new UnmodelledRequest(`${addressOf(row)} is ${row.state}`);
+      const trees = ask.headers.get("dispatch-trees") === "1";
+      const changedAt = row.editedAt ?? row.madeAt;
+      return answers({
+        edges: [],
+        node: {
+          changed_at: changedAt,
+          changed_by: [actorOut(row.author)],
+          ...(row.kind === "comment" && row.editedAt !== null ? { edited_at: row.editedAt } : {}),
+          id: row.id,
+          issue_key: key,
+          kind: named.kind,
+          made_at: row.madeAt,
+          made_by: [actorOut(row.author)],
+          parent: parentOf(rows, row),
+          parent_version: null,
+          project: scenarioIssue(world, key)?.project ?? "",
+          question_document: null,
+          ref: addressOf(row),
+          state: "live",
+          ...(row.text === "" ? {} : { text: row.text }),
+          ...(trees ? { text_tree: tree(row.text) } : {}),
+          visibility: "project",
+        },
+      } satisfies Result<"/api/v1/references", "get">);
+    },
+    method: "GET",
+    path: "/api/v1/references",
+    queries: ["dependency_kind", "from", "kind", "since", "to", "view"],
+  };
+
   function applyOps(world: World, given: Conversation, ops: readonly NodeOperation[]) {
     const refuse = problem;
     const work: Conversation = { ...given, rows: given.rows.map((row) => ({ ...row })) };
@@ -1169,6 +1247,7 @@ export function conversationEndpoints(
         refs.length > 0 && refs.every((ref) => ref === root || byAddress(rows, ref) !== undefined)
       );
     }),
+    mine(referenceNode, (_world, ask) => nodeReference(ask) !== undefined),
     onRow(askRead, "ask"),
     onRow(answerWrite, "ask"),
     onRow(askEdit, "ask"),

@@ -13,7 +13,9 @@ import { type Fake, startFake } from "./server";
 import type { World } from "./world";
 
 interface Node {
+  readonly author: readonly object[];
   readonly id: string;
+  readonly made_at: string;
   readonly kind: string;
   readonly state: string;
   readonly text: string;
@@ -141,18 +143,33 @@ test("each read the issue's tabs make holds the contract", async () => {
   heldTheContract(running, paths.length);
 });
 
-test("the tab reads no endpoint of this branch answers stay unanswered and named in the report", async () => {
+test("the comment reads of the issue answer empty lists, while the plain decisions read and an unknown issue stay unanswered and named in the report", async () => {
   const running = launch();
-  const paths = [
-    `/api/v1/issues/${KEY}/comments?artifact=${CONVERSATION_SPEC}&limit=100&order=activity`,
-    `/api/v1/issues/${KEY}/decisions`,
-  ];
+  const comments = `/api/v1/issues/${KEY}/comments`;
+  const unknown = "/api/v1/issues/CORE-999999/comments";
 
-  for (const path of paths) expect((await read(running, path)).status).toBe(501);
+  for (const path of [comments, `${comments}?artifact=${CONVERSATION_SPEC}`]) {
+    const answer = await read(running, path);
+    expect({ body: await answer.json(), path, status: answer.status }).toEqual({
+      body: [],
+      path,
+      status: 200,
+    });
+  }
+  const page = await read(
+    running,
+    `${comments}?artifact=${CONVERSATION_SPEC}&limit=100&order=activity`
+  );
+  expect({ body: await page.json(), status: page.status }).toEqual({
+    body: { before: null, remaining: 0, threads: [] },
+    status: 200,
+  });
+  expect((await read(running, `/api/v1/issues/${KEY}/decisions`)).status).toBe(501);
+  expect((await read(running, unknown)).status).toBe(501);
 
-  expect(running.fake.unanswered.map((line) => line.split("?")[0]?.split(":")[0])).toEqual([
-    `GET /api/v1/issues/${KEY}/comments`,
-    `GET /api/v1/issues/${KEY}/decisions`,
+  expect(running.fake.unanswered).toEqual([
+    `GET /api/v1/issues/${KEY}/decisions: expected view=spec-marks`,
+    `GET ${unknown}: issue absent from the fixture`,
   ]);
 });
 
@@ -482,4 +499,117 @@ test("each world starts from the seed, also where two worlds share the endpoints
   expect((await node(one, IDS.proposed))?.state).toBe("settled");
   expect((await node(second, IDS.proposed))?.state).toBe("proposed");
   expect((await node(two, IDS.proposed))?.state).toBe("proposed");
+});
+
+async function nodeRead(running: Running, to: string, trees = false) {
+  const response = await fetch(
+    `${running.fake.url}/api/v1/references?to=${encodeURIComponent(to)}&view=node`,
+    { headers: trees ? { "dispatch-trees": "1" } : {} }
+  );
+  return { body: await response.json(), status: response.status };
+}
+
+test("a node read of a post, a reply and a question answers the row as Dispatch's node, with no edges", async () => {
+  const running = launch();
+  const seeded = await nodes(running);
+  const madeAt = (id: string) => seeded.find((each) => each.id === id)?.made_at;
+  const alice = { id: running.world.signedInAs.login, kind: "user", proven: true };
+  const issue = { id: KEY, kind: "issue", question_document: null, ref: `dispatch://${KEY}` };
+  const shape = (id: string, kind: string, text: string, parent: object, by: object) => ({
+    body: {
+      edges: [],
+      node: {
+        changed_at: madeAt(id),
+        changed_by: [by],
+        id,
+        issue_key: KEY,
+        kind,
+        made_at: madeAt(id),
+        made_by: [by],
+        parent,
+        parent_version: null,
+        project: "CORE",
+        question_document: null,
+        ref: `dispatch://${KEY}/${kind}/${id}`,
+        state: "live",
+        text,
+        visibility: "project",
+      },
+    },
+    status: 200,
+  });
+  const texts = Object.fromEntries(seeded.map((each) => [each.id, each.text]));
+  const agent = seeded.find((each) => each.id === IDS.agentReply)?.author[0];
+
+  expect(await nodeRead(running, comment(IDS.personPost))).toEqual(
+    shape(IDS.personPost, "comment", texts[IDS.personPost] ?? "", issue, alice)
+  );
+  expect(await nodeRead(running, comment(IDS.agentReply))).toEqual(
+    shape(
+      IDS.agentReply,
+      "comment",
+      texts[IDS.agentReply] ?? "",
+      {
+        id: IDS.personPost,
+        kind: "comment",
+        question_document: null,
+        ref: comment(IDS.personPost),
+      },
+      agent ?? {}
+    )
+  );
+  expect(await nodeRead(running, ask(IDS.open))).toMatchObject({
+    body: { edges: [], node: { id: IDS.open, kind: "ask", parent: issue } },
+    status: 200,
+  });
+  const treed = await nodeRead(running, comment(IDS.personPost), true);
+  expect(treed.body.node.text_tree).toEqual({
+    content: [{ content: [{ text: texts[IDS.personPost], type: "text" }], type: "paragraph" }],
+    type: "doc",
+  });
+  heldTheContract(running, 4);
+});
+
+test("a node read names a row by a prefix of its id, and answers an unknown id as Dispatch does", async () => {
+  const running = launch();
+  const post = await send(running, "POST", `/api/v2/issues/${KEY}/comments`, {
+    after: comment(IDS.personPost),
+    body: "Keep the colours the terminal uses.",
+    under: `dispatch://${KEY}`,
+  });
+  const { id } = (await post.json()) as { id: string };
+  const unknown = "019a2c02-0000-7000-8000-0000000000ff";
+
+  expect(await nodeRead(running, comment(id.slice(0, 8)))).toMatchObject({
+    body: { edges: [], node: { id, kind: "comment", text: "Keep the colours the terminal uses." } },
+    status: 200,
+  });
+  expect(await nodeRead(running, comment(unknown))).toEqual({
+    body: { code: "NOT_FOUND", error: `no comment at ${unknown}` },
+    status: 404,
+  });
+  expect(running.fake.unanswered).toEqual([]);
+  expect((await nodeRead(running, comment("019a2c02-0000-7000-8000-00000000000"))).status).toBe(
+    501
+  );
+  expect(running.fake.unanswered).toEqual([
+    `GET /api/v1/references?to=${encodeURIComponent(comment("019a2c02-0000-7000-8000-00000000000"))}&view=node: 019a2c02-0000-7000-8000-00000000000 names more than one row`,
+  ]);
+});
+
+test("a node read of the spec and a part_of read pass to the shared endpoint", async () => {
+  const running = launch();
+  const spec = `dispatch://${KEY}/spec`;
+
+  expect(await nodeRead(running, spec)).toMatchObject({
+    body: { edges: [], node: { id: CONVERSATION_SPEC, kind: "artifact", ref: spec } },
+    status: 200,
+  });
+  const partOf = await read(
+    running,
+    `/api/v1/references?to=${encodeURIComponent(spec)}&kind=part_of`
+  );
+  expect(partOf.status).toBe(200);
+  expect(((await partOf.json()) as { edges: unknown[] }).edges).toHaveLength(2);
+  heldTheContract(running, 2);
 });
