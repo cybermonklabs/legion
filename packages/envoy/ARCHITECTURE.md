@@ -4434,6 +4434,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Issuance checks the current account policy, that the account's entry names the stored issuer by the pod exchange's own rule (`identity.PodProvider.IssuerNamed`), the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.
   That transaction locks the permanent registration, refuses an account or issuer that changed meanwhile, and takes the ordinary claim on the subject's session name.
 
+- The `oidc` identity provider (`internal/cipher/identity/oidcissuer`) takes the workload tokens of the OIDC issuers that `BROKER_OIDC_ISSUERS` lists.
+  A workload's account is `oidc:<issuer name>:<account claim value>`, and its instance stands where a pod's uid stands: its registrar registers each session for an instance, bound to the key that the session proves.
+  The exchange mints a workload's token only under such a registration, and only where the registration verified the trade's own account, the issuer of its token and a key.
+  A registration that moves a session, from one instance to another or between a pod and a workload, takes the session name's binding first, so the writes of one session take turns.
+  A lower generation than another instance's live one refuses it (`409 GENERATION_SUPERSEDED`); otherwise it releases the other instances' registrations and ends every token that one of them admitted, with an `ended_rights` row of cause `session_moved`, in its own transaction (`oauthstore.Store.RegisterPodSession`).
+  A trade locks its registration `for share`, so a move waits for an open trade and then ends its token.
+  Dispatch refuses an instance's token while no session move assigns the session to that instance (`CheckBrokerSessionAssignment`).
+
 - `internal/ciphertoken` interprets the distinct delegated token shape and requires each service to opt in.
   Dispatch owns its route, body and project restrictions; the listener owns its direct-send restriction.
   A service that does not understand the shape refuses it rather than treating it as an ordinary session credential.
@@ -4541,13 +4549,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So does the read of a token's path in a copy that serves no hub, which has no pool of the login's own.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
-- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, and a token, a credential, a person's sign-in or an agent's binding that is revoked, a machine login that a new one replaces included.
-  A registration that is released leaves its connections until their logins end.
+- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
+  A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
-  A token, a credential and a binding get their row from the next look, since they stand in the broker's own database and the rows in the login's.
+  A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
   The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
   The look forgets a name only after it has written the row.
-  A credential's or a binding's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
+  A credential's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
   A sign-in has no name of its own: each of its tokens carries the sign-in's credential, which ends in the same transaction.
   The access token that a login's renewal replaces leaves no name, since no connection was made with it and the login goes on.
   A look finds a row's connections by its record, since the hub shows each connection's records as labels.

@@ -421,8 +421,9 @@ for ended pods and lets it in.
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
 new link of it, the operator's end of a pod or an account (below), the loss of a project, of which
-Dispatch tells the broker, or the revocation of a token, a machine login, a person's sign-in or an
-agent's binding. A machine login that a new one replaces ends in the same way: its sessions lose their
+Dispatch tells the broker, the revocation of a token, a machine login or a person's sign-in, or the
+move of a registered session to another instance ("Accept an OIDC workload issuer", below). A
+machine login that a new one replaces ends in the same way: its sessions lose their
 connections at once and come back with a new token. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
 A new link that an older broker gave is not among them, so the answer to a move within 12 minutes of it
@@ -436,7 +437,7 @@ either: its connections stay until their logins end, 10 minutes at most.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
   `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
-  `binding_ended`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  `session_moved`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
   brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
@@ -2516,16 +2517,43 @@ token names no session, so only that key tells two sessions of one instance apar
 an entry that fixes no session mints a token only for a session a registration names for that
 instance, and refuses every other `invalid_grant` with `pod_session_not_registered:`. Every
 instance of one account is one holder of a session name, so the registration is what keeps each
-instance to its own sessions. A registration of a session for a new instance, as on a move,
-releases in the same transaction the session's registrations for every other instance whose
-`generation` is not above its own, and revokes the access tokens issued to those instances for
-that session. So the instance the session left is refused before the new one can trade. A pod's
-registration releases nothing. Introspection of such a token names `instance`, and Dispatch holds
-the token to the session's current move as it holds a person's pod's token, with the instance in
-place of the Sandbox uid. Dispatch also refuses an instance's token while no move assigns its
-session (`401 BROKER_TOKEN_NOT_A_SESSION`). An entry that fixes a session needs no registration
-and its tokens name no instance. A workload's account and instance come from its verified token
-alone; the broker asks Google Workspace nothing about them.
+instance to its own sessions.
+
+A registration moves its session when the workload's account, or the account that the session's
+last registration verified, is an OIDC workload's: from one instance to another, and between a
+Kubernetes pod and a workload in either direction. Every registration of a session, and its
+release, first takes the session name's binding, so the writes of one session take turns. A move is
+refused `409 GENERATION_SUPERSEDED`, and writes nothing, while the registrar's live registration of
+the session for another instance has a higher `generation`, so a late registration of the instance
+the session left does not bring the session back. An equal generation is not refused. An applied
+move releases in the same transaction the session's registrations for every other instance whose
+`generation` is not above its own. It also ends every access token that a registration of the
+session for another instance admitted, a pod's or a workload's, whoever released that registration
+and when, and writes an `ended_rights` row for each, so their connections at the hub end within 10
+seconds (cause `session_moved`). A trade of the old instance that is still open at the move holds
+its registration, so the move waits for that trade and then ends its token. So the instance that the
+session left is refused before the new one can trade. The first trade of the new instance takes the
+session name from the account of the instance that it replaced, when one of the two is a Kubernetes
+account and the other an OIDC workload's account, and both map to the same person and projects. A
+registration of one Kubernetes pod after another, as a relaunch is, releases nothing.
+
+Where the trade or the registration is an OIDC workload's, the exchange also holds the trade to the
+registration's account: the registration must have verified the trade's own account, a workload's
+registration also the `iss` of its token and the key that it proves. The exchange refuses every
+other such trade `invalid_grant` with `pod_session_not_registered:`. An instance claim is its
+issuer's to sign, so this keeps a workload whose instance names a pod's uid from that pod's
+registration, and a pod from a workload's.
+
+Introspection of such a token names `instance`, and Dispatch holds the token to the session's
+current move as it holds a person's pod's token, with the instance in place of the Sandbox uid.
+Dispatch also refuses an instance's token while no move assigns its session
+(`401 BROKER_TOKEN_NOT_A_SESSION`). The broker takes any printable instance, but Dispatch compares
+it with the workload of the session's move, which it keeps in a `uuid` column, so Dispatch admits
+only an instance that is a UUID in its lowercase hyphenated form. Set `BROKER_OIDC_ISSUERS` only once every copy of the
+broker runs this release: a copy of an earlier release answers introspection without `instance`,
+and Dispatch then does not check the session's move. An entry that fixes a session needs no
+registration and its tokens name no instance. A workload's account and instance come from its
+verified token alone; the broker asks Google Workspace nothing about them.
 
 ## Registered-session delegation
 

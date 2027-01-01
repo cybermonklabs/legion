@@ -1,8 +1,8 @@
 # The Dispatch identity the broker can issue
 
 The secrets broker also serves an RFC 8693 token exchange at `POST /v1/oauth/token`, which every caller reaches with `client_id=dispatch-token-exchange` (`ExchangeClientID`, `packages/envoy/internal/cipher/oauthwire`).
-It takes five kinds of subject token, each under its own `subject_token_type`:
-a pod's projected Kubernetes service-account token, minted for the exchange's own audience (`SubjectTokenTypeKubernetes`), a GitHub Actions workflow run's token (`SubjectTokenTypeGitHub`), a machine's Google identity token (`SubjectTokenTypeGoogle`), a person's own Google identity token, carried with the machine's as the actor token (`SubjectTokenTypePerson`, with `ActorTokenTypeMachine`), and a machine login's own access token (`SubjectTokenTypeAccessToken`).
+It takes six kinds of subject token, each under its own `subject_token_type`:
+a pod's projected Kubernetes service-account token, minted for the exchange's own audience (`SubjectTokenTypeKubernetes`), a GitHub Actions workflow run's token (`SubjectTokenTypeGitHub`), a machine's Google identity token (`SubjectTokenTypeGoogle`), a person's own Google identity token, carried with the machine's as the actor token (`SubjectTokenTypePerson`, with `ActorTokenTypeMachine`), a machine login's own access token (`SubjectTokenTypeAccessToken`), and the workload token of an OIDC issuer that `BROKER_OIDC_ISSUERS` lists (`SubjectTokenTypeJWT`).
 
 The exchange answers with an opaque Dispatch access token, bound to the key the request's DPoP proof names (`exchangeGrant`, `packages/envoy/internal/cipher/oauth/exchange.go`), or, for a trade that asks for `read` and sends a second proof in the `DPoP-Holder` header, to the key that proof names.
 The token lives at most `BROKER_ACCESS_TOKEN_SECONDS`, 900 seconds by default (`packages/envoy/internal/cipher/config/config.go`).
@@ -65,7 +65,7 @@ An issued token carries these claims, among others:
 - `legion_owner` — `legion-<project token>` on the token of a session whose name a project's Legion daemon holds, where the project token is the project's key in lower case with every other character than a letter or a digit dropped.
   The broker writes it when it mints the token, from the exchange entry of whoever holds the name, which must fix the session `legion-daemon:<its own project>`: the account that registered the pod's session, the machine that registered the pane's, or the daemon that asks for a registered session's token.
   The project comes from that entry and never from the request, so a session that any other account or machine registered carries none.
-  It is a claim of its own beside an actor's `owner`, because a broker release that knows only `owner` refuses that claim without a binding generation.
+  It is a claim of its own beside `owner`, because a broker release that knows only `owner` refuses that claim without a binding generation.
   Introspection answers it inside `authority` alone.
 
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
@@ -75,8 +75,8 @@ An issued token carries these claims, among others:
   Every other kind of subject token carries none, and introspection answers `sign_in` for no other token.
 
 The subject token's own kind decides those claims, each kind in its own identity provider
-(`packages/envoy/internal/cipher/identity/kubernetes`, `/github` and `/google`, which the
-registry composes; the rules they share are `packages/envoy/internal/cipher/exchange`).
+(`packages/envoy/internal/cipher/identity/kubernetes`, `/github`, `/google` and `/oidcissuer`, which
+the registry composes; the rules they share are `packages/envoy/internal/cipher/exchange`).
 A pod's token needs an entry for its service account, which gives the person and the project, or no project for an entry that names none (`<service account>==<person>`), and may fix the session, and Kubernetes must have bound that token to a pod (the kubernetes provider's `pod`).
 A read entry for the account (`BROKER_EXCHANGE_READ_ACCOUNTS`, `<service account>=<service>=<session>`) gives a service and a fixed session in their place.
 The token it mints for a trade that asks for no scope holds the scope `read` and the project scope `none`, names that service and that session, and names no person and no project.
@@ -309,10 +309,10 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
 
 - `projects` — the token's projects, each once, in the order of their bytes, and `[]` for none.
 
-- `owner` — `legion_owner` where the token carries it, the binding's owner for an actor, and `theorem-session` for a person's pod.
+- `owner` — `legion_owner` where the token carries it, and `theorem-session` for a person's pod.
   It is left out for every other token, and never empty.
 
-- `binding_generation` — the generation of an actor's binding, and 0 for every other token.
+- `binding_generation` — 0 for every token this broker mints. The member stays in the object because Envoy's native contract (`native.TokenAnswer`) names it, and a reader refuses an object without it.
 
 - `on_behalf_of` — who stands behind the session, and nothing about its rights: `person:<person>`, `service:<service>` for a token that names no person, or `consented:<person>:<sign-in>` for a token of a Dispatch sign-in that the person approved (`oauthwire.OnBehalfOf`).
   It is always there, 1 to 512 bytes of visible ASCII (0x21 to 0x7e), and a reader compares it and reads nothing out of it.
@@ -335,7 +335,7 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
 
   - A machine that writes with the key that a person, or a person's machine, enrolled for the session has the word of that person, though its token does not name them.
 
-  - A request that asks gets no word in three cases: for an actor's token, for a person on a broker that has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain, and for a machine that writes with an enrolled key where the session's name belongs to a machine that no exchange entry lists and no pane registration names its person.
+  - A request that asks gets no word in two cases: for a person on a broker that has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain, and for a machine that writes with an enrolled key where the session's name belongs to a machine that no exchange entry lists and no pane registration names its person.
     The broker then logs the session's name and the reason.
 
   While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the last answer of Dispatch that the broker keeps about them is `full`, however old it is.

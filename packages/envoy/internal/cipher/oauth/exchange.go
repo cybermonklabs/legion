@@ -657,6 +657,9 @@ func logSessionClaim(name, principal, registrar, sandbox string, take oauthstore
 	case take.HandedOver:
 		slog.Info("broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares",
 			"session", name, "from", take.From, "to", principal, "registrar", registrar)
+	case take.Moved && oauthstore.HeldByOIDCAccount(take.From) != oauthstore.HeldByOIDCAccount(principal):
+		slog.Info("broker: a registered instance took its session name from the account its registrar moved the session from",
+			"session", name, "from", take.From, "to", principal, "registrar", registrar)
 	case take.Moved:
 		slog.Info("broker: an attested person's pod took a legacy session name",
 			"session", name, "from", take.From, "to", principal, "sandbox_uid", sandbox)
@@ -1198,6 +1201,11 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 		decided.Person != "" && session.Principal == exchange.PersonPrincipal(decided.Person) {
 		claim.MoveFrom = p.exchange.Registry.PodPrincipal(legacy)
 	}
+	if claim.MoveFrom == "" && session.Instance != "" && !fixed {
+		if claim.MoveFrom, err = p.instanceMoveFrom(ctx, session.Principal, name); err != nil {
+			return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+	}
 	take, err = p.store.BindExchangeSession(ctx, claim)
 	var held *oauthstore.SessionHeldError
 	if errors.As(err, &held) {
@@ -1215,6 +1223,35 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 		return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	return take, fixed, nil
+}
+
+// instanceMoveFrom is the holder of the session name that a trade of principal, admitted by the
+// registration of its instance (registeredPodSession), takes the name from: the account of a
+// Kubernetes pod where principal is an OIDC workload's account, or the other way round, of the
+// same person and the same projects (exchange.Set.MappedProjects). The name's registrar moved the
+// session between the two when it registered it for principal's instance, and the registration
+// fenced the instance it left (oauthstore.Store.RegisterPodSession). "" for every other holder:
+// two accounts of one kind, or of another person or project, share no name this way.
+func (p *Provider) instanceMoveFrom(ctx context.Context, principal, name string) (string, error) {
+	holding, err := p.store.SessionHolder(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	from := holding.Holder
+	heldKind, _ := oauthstore.KindOf(from)
+	ownKind, _ := oauthstore.KindOf(principal)
+	if heldKind != oauthstore.KindPod || ownKind != oauthstore.KindPod || oauthstore.HeldByOIDCAccount(from) == oauthstore.HeldByOIDCAccount(principal) {
+		return "", nil
+	}
+	policy := p.exchange.Registry.Policy()
+	heldFor, heldProjects, heldListed := policy.MappedProjects(from)
+	person, projects, listed := policy.MappedProjects(principal)
+	slices.Sort(heldProjects)
+	slices.Sort(projects)
+	if !heldListed || !listed || fold.Login(heldFor) != fold.Login(person) || !slices.Equal(heldProjects, projects) || person == "" && len(projects) == 0 {
+		return "", nil
+	}
+	return from, nil
 }
 
 func heldNameHint(held *oauthstore.SessionHeldError, claimant, refusedActor string) string {
@@ -1612,6 +1649,12 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // Each WARN line names the principal, the pod, the session and the registrar that wrote the
 // registration, and the line of a name another daemon holds names the holder too; the operator
 // reads them and the pod does not.
+//
+// A trade of an OIDC workload, and a trade under a workload's registration, is held to the
+// account as well (otherAccountsRegistration): the name's registration must have verified the
+// trade's own account, and a workload's also its issuer and a key, or the trade is refused as no
+// registration is. The read locks the registration's row FOR SHARE, so a registration that moves
+// the session away from the instance waits for this trade and then ends its token.
 func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, name string) error {
 	if session.Instance == "" {
 		return nil
@@ -1647,14 +1690,53 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	if registered == "" {
-		return refusedGrant(causePodNotRegistered, oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
-			WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
+		return podNotRegistered(name)
+	}
+	if refused := p.otherAccountsRegistration(ctx, session, name, registered, keyBound); refused != nil {
+		return refused
 	}
 	session.Registrar = registered
 	if keyBound && session.IssueCreateEligible {
 		request.GrantScope(oauthwire.ScopeIssueCreate)
 	}
 	return nil
+}
+
+func podNotRegistered(name string) error {
+	return refusedGrant(causePodNotRegistered, oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
+		WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
+}
+
+// otherAccountsRegistration refuses, as no registration (podNotRegistered), a trade under a
+// registration of another account, where the trade or the registration is an OIDC workload's: the
+// account the name's registration verified (oauthstore.PodEvidence) must be the trade's principal,
+// a workload's registration must have verified the issuer the trade's token names, and a
+// workload's trade needs a registration bound to its key. An instance claim is its issuer's to
+// sign, so without this a workload whose instance names a pod's uid would trade under that pod's
+// registration, and a pod under a workload's. A trade between two Kubernetes accounts is not
+// compared, as before OIDC issuers existed.
+func (p *Provider) otherAccountsRegistration(ctx context.Context, session *oauthstore.ExchangeSession, name, registrar string, keyBound bool) error {
+	evidence, _, err := p.store.ReadDelegationRegistration(ctx, name, registrar)
+	if err != nil {
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	workload := oauthstore.HeldByOIDCAccount(session.Principal)
+	if !workload && (evidence == nil || !oauthstore.OIDCWorkloadAccount(evidence.Account)) {
+		return nil
+	}
+	var account, verifiedIssuer string
+	if evidence != nil {
+		account, verifiedIssuer = evidence.Account, evidence.Issuer
+	}
+	issuer, _ := session.GetSubjectToken()["iss"].(string)
+	own := evidence != nil && p.exchange.Registry.PodPrincipal(account) == session.Principal
+	if own && (!workload || verifiedIssuer == issuer && keyBound) {
+		return nil
+	}
+	slog.Warn("broker: the token exchange refused a trade under a registration of another account, of another issuer or bound to no key",
+		"principal", session.Principal, "pod", session.Instance, "session", name, "registrar", registrar,
+		"registered_account", account, "registered_issuer", verifiedIssuer, "issuer", issuer, "key_bound", keyBound)
+	return podNotRegistered(name)
 }
 
 // audience refuses a subject token not minted for the audience its type takes from its issuer
