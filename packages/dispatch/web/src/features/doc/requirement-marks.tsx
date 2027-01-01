@@ -1,9 +1,9 @@
+import { ChipText } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import type { RequirementCoverage } from "../../api/types";
-import { Pill } from "../../components/Pill";
-import { inlineWarningText } from "../../theme/classes";
+import { PagePalette } from "../../components/tooltips";
 import { BlockReferences } from "../refs/ReferencedBy";
 import type { ItemReference } from "../refs/routes";
 import type { RequirementBlockHost } from "./ask-block";
@@ -30,13 +30,17 @@ export function RequirementMarks({
         ? null
         : createPortal(
             <span className="flex flex-wrap gap-x-2 gap-y-1">
-              {gaps.map((gap) => (
-                <Pill key={gap} tone="label">
-                  <span className={inlineWarningText} data-testid="requirement-gap">
-                    {gap}
-                  </span>
-                </Pill>
-              ))}
+              <PagePalette>
+                {gaps.map((gap) => (
+                  <ChipText
+                    key={gap}
+                    label={gap}
+                    marks={{ "data-testid": "requirement-gap" }}
+                    tone="waiting"
+                    wrap
+                  />
+                ))}
+              </PagePalette>
             </span>,
             host.marks,
             `${host.key}:marks`

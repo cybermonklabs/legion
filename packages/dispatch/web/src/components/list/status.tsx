@@ -1,4 +1,5 @@
 import { issueRing } from "@legion/design/forms";
+import { ChipText } from "@legion/design/ui";
 import type { HTMLAttributes, ReactNode } from "react";
 
 import { type IssueStatus, statusLabel, statusText } from "../../features/project/board-model";
@@ -10,7 +11,6 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
-import { Pill } from "../Pill";
 import { type PageWords, useTooltips } from "../tooltips";
 import {
   GLYPH_BOX,
@@ -62,15 +62,12 @@ export function StatusPill({
   status: string;
 }): ReactNode {
   return (
-    <Pill
-      className="gap-2 font-semibold"
-      data-list-part="status"
-      data-list-form="pill"
-      tone="status"
-    >
-      <TonedGlyph status={status} />
-      {children}
-    </Pill>
+    <ChipText marks={{ "data-list-form": "pill", "data-list-part": "status" }} tone="status">
+      <span className="flex items-center gap-2">
+        <TonedGlyph status={status} />
+        {children}
+      </span>
+    </ChipText>
   );
 }
 

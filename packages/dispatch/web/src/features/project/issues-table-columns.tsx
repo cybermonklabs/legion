@@ -208,7 +208,7 @@ const renderings = (
       const status = getValue<IssueStatus>();
       const label = statusLabel(status);
       return (
-        <span className="flex min-w-0 [&>span]:min-w-0 [&>span]:max-w-full">
+        <span className="flex min-w-0">
           <StatusPill status={status}>
             <TruncatedText className="min-w-0" title={label}>
               {label}
