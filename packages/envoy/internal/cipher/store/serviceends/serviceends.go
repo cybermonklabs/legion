@@ -6,8 +6,9 @@
 // Google issued by then. No row is ever deleted, and no process keeps an end in its memory.
 //
 // An end and each write that gives a right meet at an advisory lock on the pod or the account, since an end
-// has no row to lock before it is stored. The writer's transaction begins with Admit, and the end's with
-// StoreEnd. Both take that lock before each lock on a row, so that neither waits for the other in a circle.
+// has no row to lock before it is stored. The writer's transaction begins with Admit, the one that
+// stores the end with StoreEnd, and the one that retires its logins with LockEnd. Each takes that lock before
+// each lock on a row, so that none waits for another in a circle.
 package serviceends
 
 import (

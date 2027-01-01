@@ -102,8 +102,9 @@ type Ended struct {
 	PanesThatGoOn []string
 }
 
-// endedBatch is how many enrollments of an end finish in one transaction.
-const endedBatch = 100
+// endedBatch is how many enrollments of an end finish in one transaction. A transaction that endingLimit cuts off
+// ends none of its own, so the whole of it has to fit in there on a slow database too, or no call would get further.
+const endedBatch = 25
 
 // endedAtATime is how many transactions of an end run side by side, since each enrollment takes several trips to
 // the database. Half the pool stays free, so that an end keeps no other call from a connection.
