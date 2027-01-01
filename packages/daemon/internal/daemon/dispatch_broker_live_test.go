@@ -2188,7 +2188,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			return err
 		})
 		call("EndTaskWait", false, func() error {
-			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, waitProof)
+			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitEnd{TaskWaitProof: waitProof})
 			return err
 		})
 	}

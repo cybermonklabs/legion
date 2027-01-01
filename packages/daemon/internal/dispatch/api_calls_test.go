@@ -526,7 +526,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"EndTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.EndTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitProof](d, "TaskWaitProof")))
+			return errorOf(c.EndTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitEnd](d, "TaskWaitEnd")))
 		},
 		answer: map[string]any{"task_wait.id": "wait"},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
