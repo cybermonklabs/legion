@@ -14,11 +14,8 @@ bash scripts/e2e/host-records-relay.sh --host claude --case upgrade --schedule c
 ```
 
 1. Another session's message and a topic post come while the base release's agent is in a turn, and both are handled.
-
 2. The host stops, and the build under test starts on the same session.
-
 3. Each message comes again as a copy of the same delivery, and as a new message with the same event.
-
 4. The host restarts, and both copies come once more.
 
 Each message has to stand in the conversation once.
