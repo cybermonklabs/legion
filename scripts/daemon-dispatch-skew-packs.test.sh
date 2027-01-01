@@ -335,8 +335,6 @@ skipped=$(record_has skip "$work/events-skip" 0 "RESULT $event_name SKIP")
 printf 'SUMMARY UNKNOWN: no test reported a result\nSKEW FAIL\n' >"$work/script-binary.log"
 record_has binary "$work/events-start" 2 "FAILED package $event_package: exit 2, no terminal event"
 
-# The launcher's Go side, daemon-dispatch-skew-live-go.sh, through the functions the launcher calls:
-# the import of each pack, and the arm's go-failures.txt, test-binary-stderr.txt and test-binary.exit.
 live_go=$root/scripts/e2e/daemon-dispatch-skew-live-go.sh
 live=$work/live
 mkdir -p "$live"

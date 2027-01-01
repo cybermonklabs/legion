@@ -84,6 +84,7 @@ case $name in
     echo unix:///fixture/docker.sock ;;
   skew-postgres)
     printf '%s\n' "${TESTCONTAINERS_RYUK_DISABLED-unset}" >"$FIXTURE_CASE/reaper.$1"
+    printf '%s\n' "${DOCKER_HOST-unset}" >"$FIXTURE_CASE/docker-host.$1"
     case $1 in
       start)
         shift
@@ -370,7 +371,7 @@ check "$case_name: uses only the two exact names" "$(is "$(cat "$case_dir/out/ve
 check "$case_name: passes the anchored pattern" "$(is "$(grep -Fx '^(TestAlpha|TestBeta)$' "$case_dir/go.args")" '^(TestAlpha|TestBeta)$')"
 check "$case_name: uses the two selected commits" "$(is "$(cat "$case_dir/refs")" $'historical\ncurrent')"
 check "$case_name: runs the pinned image by its digest when SKEW_PG_TAG is unset" "$(is "$(arg_after --image):$(arg_after --pin)" "$pin:$pin")"
-check "$case_name: names its container under the prefix" "$(contains "$(arg_after --prefix) $(arg_after --name)" '^daemon-dispatch-skew daemon-dispatch-skew-[0-9a-f]\{8\}$')"
+check "$case_name: names its container under a prefix of its own" "$(contains "$(arg_after --prefix) $(arg_after --name)" '^\(daemon-dispatch-skew-[0-9a-f]\{8\}\) \1-[0-9a-f]\{8\}$')"
 check "$case_name: gives its Postgres the six server settings, 1039 connections among them" "$(server_args_kept)"
 check "$case_name: puts no Postgres password in the arguments of skew-postgres" "$(is "$(grep -c POSTGRES_PASSWORD "$case_dir/skew-postgres.args" || true)" 0)"
 check "$case_name: gives the Postgres password in the file postgres.env, which only its user reads" "$(is "$(cat "$case_dir/env-file.mode" 2>/dev/null || true):$(cat "$case_dir/env-file.keys" 2>/dev/null || true):$(cat "$case_dir/env-file.name" 2>/dev/null || true)" 600:POSTGRES_PASSWORD:postgres.env)"
@@ -398,6 +399,12 @@ docker_host=tcp://fixture.invalid:2375 DOCKER_CONTEXT=local run --daemon-ref his
 expect_status 3
 check "$case_name: names the daemon" "$(contains "$output" 'tcp://fixture.invalid:2375, not a local socket')"
 check "$case_name: starts no Postgres" "$(is "$(test -e "$case_dir/skew-postgres.args" && echo called || echo none)" none)"
+
+case_name='a local Docker named by the current context'
+docker_host=none run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 0
+check "$case_name: gives skew-postgres the context's endpoint for the start and the removal" "$(is "$(cat "$case_dir/docker-host.start" "$case_dir/docker-host.remove" 2>/dev/null | paste -sd ' ')" 'unix:///fixture/docker.sock unix:///fixture/docker.sock')"
+docker_host=''
 
 case_name='a local image tag in SKEW_PG_TAG'
 SKEW_PG_TAG=fixture/postgres:pinned run --daemon-ref historical --dispatch-ref current --group 2
@@ -557,7 +564,7 @@ for mode in pg-start-hang psql-hang context-hang pg-remove-hang; do
   case $mode in
     pg-start-hang)
       expect_status 3
-      check "$case_name: names the timed-out start" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f]* (skew-postgres start exited 124)$')"
+      check "$case_name: names the timed-out start" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f-]* (skew-postgres start exited 124)$')"
       check "$case_name: runs no go test" "$(is "$(grep -cx go "$case_dir/calls" || true)" 0)"
       check "$case_name: still removes the container" "$(is "$(bounded "--foreground -k 5 90 $bin/skew-postgres remove ")" 1)" ;;
     psql-hang)
@@ -570,7 +577,7 @@ for mode in pg-start-hang psql-hang context-hang pg-remove-hang; do
       check "$case_name: starts no container" "$(is "$(grep -cx go "$case_dir/calls" || true):$(test -e "$case_dir/skew-postgres.args" && echo started || echo none)" 0:none)" ;;
     pg-remove-hang)
       expect_status 3
-      check "$case_name: names the container it could not remove" "$(contains "$output" 'could not remove the container daemon-dispatch-skew-[0-9a-f]*$')"
+      check "$case_name: names the container it could not remove" "$(contains "$output" 'could not remove the container daemon-dispatch-skew-[0-9a-f-]*$')"
       check "$case_name: ends with SKEW FAIL" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 3)')" ;;
   esac
   check "$case_name: runs every skew-postgres and psql call under timeout" "$(contains "$(unbounded)" '^\([0-9]*\) skew-postgres and psql calls, \1 under timeout$')"
@@ -581,7 +588,7 @@ mode=pg-start-fail
 case_name='a Postgres start that fails its checks'
 run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 3
-check "$case_name: names the failed start" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f]* (skew-postgres start exited 1)$')"
+check "$case_name: names the failed start" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f-]* (skew-postgres start exited 1)$')"
 check "$case_name: keeps the reason skew-postgres gave" "$(is "$(said 'skew-postgres: verification failed: fixture Memory')" 1)"
 check "$case_name: runs no go test" "$(is "$(grep -cx go "$case_dir/calls" || true)" 0)"
 check "$case_name: still removes the container" "$(is "$(bounded "--foreground -k 5 90 $bin/skew-postgres remove ")" 1)"
@@ -590,7 +597,7 @@ mode=pg-start-garbage
 case_name='a Postgres start that prints no address'
 run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 3
-check "$case_name: names what it printed" "$(contains "$output" 'skew-postgres start of daemon-dispatch-skew-[0-9a-f]* printed other than one id=<64 hexadecimal digits> line and one address= line$')"
+check "$case_name: names what it printed" "$(contains "$output" 'skew-postgres start of daemon-dispatch-skew-[0-9a-f-]* printed other than one id=<64 hexadecimal digits> line and one address= line$')"
 check "$case_name: runs no psql and no go test" "$(is "$(grep -cxE 'psql|go' "$case_dir/calls" || true)" 0)"
 check "$case_name: still removes the container" "$(is "$(bounded "--foreground -k 5 90 $bin/skew-postgres remove ")" 1)"
 
@@ -599,7 +606,7 @@ case_name='a removal that fails'
 run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 3
 check "$case_name: keeps the reason skew-postgres gave" "$(is "$(said "skew-postgres: could not remove $(arg_after --name): fixture refusal")" 1)"
-check "$case_name: names the container it could not remove" "$(contains "$output" 'could not remove the container daemon-dispatch-skew-[0-9a-f]*$')"
+check "$case_name: names the container it could not remove" "$(contains "$output" 'could not remove the container daemon-dispatch-skew-[0-9a-f-]*$')"
 check "$case_name: ends with SKEW FAIL" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 3)')"
 mode=pass container_left=false
 

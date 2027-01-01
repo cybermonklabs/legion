@@ -193,7 +193,7 @@ A failed step makes a run that had not failed exit 1, and a run that had already
    a name of another form, or one it cannot read, is UNKNOWN and fails the run.
    `final-census.txt` starts with `intended containers: <names>`, or `intended containers: none` when no arm reached its start.
    The launcher then lists every container whose name starts with the run's prefix `skew-live-<random>-`, stopped ones included, and removes each one whose name has the form of an arm's container by that exact name.
-   It lists again every second, so a container whose create was still in flight when the run stopped is found too.
+   It lists again every second, so a container whose create was still in flight when the run stopped, and that Docker finishes within the census, is found too.
    Each listing has 2 s and each removal 3 s, less when the census deadline is nearer:
    a call gets the time left before that deadline less 1.1 s, which covers the 1 s between its SIGTERM and its SIGKILL, so no call runs past the deadline.
    A removal that would get less than 0.2 s is not tried.
@@ -256,16 +256,27 @@ A run that stopped early lacks the files of the steps it did not reach.
   The test-net cgroup has no memory controller, and the cgroup root is shared with every concurrent test, so the launcher records both with no verdict.
   Only the Postgres container's limit and peak are this test's, and `skew-postgres` checks and records them.
   The builds' memory is the `SkewGoBuild` actions', which a remote executor bounds at 4 CPUs and 12 GiB and a local scheduler counts by their `resource_set`.
+
 - That `go test` itself, rather than the same compiled binary under `go tool test2json`, passes at the pins.
   The compile and vet are `go test -c`'s; the run is the test binary's result under test2json, which matches `go test -json` for the named and the empty selector only.
   The pinned `testbuild` package no longer compiles Dispatch in the test: it takes the prebuilt Dispatch from `LEGION_E2E_PREBUILT_ENVOY`, with its check of the build tag `testhooks`.
+
 - That today's executors can still build the binaries, when the test takes them from the remote cache: the actions run again only when an input of their key changes.
+
 - The network isolation of the test Docker.
   The launcher checks the form of the socket and of `LEGION_TEST_NET_CGROUP`, and records its own `/proc/self/cgroup` with no verdict; it reads no firewall rule.
+
 - That the empty-selector arm rejects go test's own "no tests to run" path: it rejects a zero-test stream of the test binary.
+
 - GitHub's availability: when `SkewPack` runs, a GitHub outage makes the target `FAILED TO BUILD` for no code reason.
   A failed action leaves only the target's label in the full run's failure record; the build log holds the script's or go's message.
+
 - That the daemon commit stays fetchable: GitHub serves it only from `refs/pull/18706/head`.
+
 - Until a full run at the branch head shows them: the test-net cgroup's path there, that a sandboxed `requires-network` action on the runner reaches GitHub and the Go module hosts, and the test's wall time under a full run's load.
+
 - That an executor that builds the binaries again writes the same bytes: two uncached builds in output bases at different paths gave different sizes and sha256, as [the build script's page](daemon-dispatch-skew-build.md) records, so the launcher checks each binary against the record of the action that wrote it.
+
 - The WAL threshold, 1 MiB and ten times the empty arm's, comes from one run, 23.7 MB against 0.1 MB; a test change that writes much less would need it set again.
+
+- That no container is left when Docker finishes a create after the census's last listing.

@@ -220,6 +220,7 @@ case ${docker_daemon:-unix://} in
   unix://*) ;;
   *) die "the Docker daemon is at $docker_daemon, not a local socket: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context), or run in a build Job with --job" ;;
 esac
+[ -z "$docker_daemon" ] || export DOCKER_HOST=$docker_daemon
 skew_postgres=${SKEW_POSTGRES:-}
 if [ -n "$skew_postgres" ]; then
   [[ $skew_postgres == /* && -f $skew_postgres && -x $skew_postgres ]] ||
@@ -257,7 +258,7 @@ log_dir=${out:-$work}
 pg_evidence=${SKEW_ARM_EVIDENCE:-$log_dir/postgres}
 pg_private=${SKEW_ARM_PRIVATE:-$work/postgres-private}
 (umask 077 && mkdir -p "$pg_evidence" "$pg_private") || die "could not make the Postgres evidence directory $pg_evidence and private directory $pg_private"
-prefix=${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}
+prefix=${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')}
 pg="$prefix-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 [[ $password =~ ^[0-9a-f]{32}$ ]] || die 'could not generate the database password'

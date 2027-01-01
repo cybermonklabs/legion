@@ -20,16 +20,16 @@ It writes these files of that commit at their paths under `<output-directory>`:
 
 These are the files that `//:go_work` names on main, so a `go.mod` outside the workspace, such as a fixture under `testdata`, is not among them.
 A `use` path that is absolute, leaves the tree, or holds a `\` or a `"` fails.
-The script prints `<commit> <tree>`, and the repository rule fails unless that is the pin it passed.
+The script prints `<commit> <tree>`, and the fetch script fails unless that is the pin it passed.
 A failure prints `skew pack modules:` and the reason, and exits 1.
 
-The fetch script then downloads the modules they name with `bazel/go/module-proxy.sh` in its workspace mode and archives them, and the target `//scripts/skew-live:<pack>-modules` unpacks them as a `GOPROXY=file://` tree.
+The fetch script then downloads the modules they name with `bazel/go/module-proxy.sh` in its workspace mode and archives them as the pack's `files.tar`, which each [`SkewGoBuild`](daemon-dispatch-skew-build.md) action unpacks as a `GOPROXY=file://` tree.
 go checks each download against the commit's `go.sum` and `go.work.sum` files, and module-proxy.sh fails on a zip that those files do not pin.
 So each module zip in the tree is one that the commit pins, with the bytes it pins.
 A `.mod` file that those files do not pin, go checks against the public checksum database during the fetch, and the tree keeps it.
-The rule writes `<commit> <tree>` to `modules/<pack>/commit`, and [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) checks it against the commit and tree it imports from the same pack.
+The fetch script writes `<commit> <tree>` to the pack's `commit` file, and [the build script](daemon-dispatch-skew-build.md) checks it against the commit and tree it imports from the same pack.
 The pack stays as staged:
-the rule reads it, and the import checks its bytes.
+the build actions and the launcher read it, and the import checks its bytes.
 
 ## Regression test
 

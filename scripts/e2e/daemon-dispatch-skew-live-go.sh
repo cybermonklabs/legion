@@ -1,7 +1,4 @@
 # shellcheck shell=bash
-# The Go side of daemon-dispatch-skew-live.sh: the pack imports, the build records of the two binaries,
-# and the record of what the test run failed. The launcher sources this file, and so does
-# //scripts:daemon_dispatch_skew_packs_test. Each function calls fail, which the sourcing file defines.
 
 skew_live_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
@@ -41,7 +38,6 @@ check_build_record() {
     tee -a "$sources" || fail "cannot keep the build record of the $kind binary in $sources"
 }
 
-# keep_go_output <script-log> <stderr> <evidence-directory> <events> <status-file> <package>
 keep_go_output() {
   local log=$1 stderr=$2 kept=$3 events=$4 status_file=$5 package=$6 status
   if ! read -r status 2>/dev/null <"$status_file" || [[ ! $status =~ ^[0-9]+$ ]]; then status=UNKNOWN; fi

@@ -53,6 +53,7 @@ It passes `--evidence`, which is the arm's `SKEW_ARM_EVIDENCE` or else `postgres
 The container publishes no host port, so Docker chooses none:
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
+The script exports the endpoint it checked as `DOCKER_HOST`, so `skew-postgres` starts and removes the container on that Docker.
 Once the server answers, the script prints `postgres <name> on <address>:5432, max_connections 1039`
 and `test DSN postgres://postgres@<address>:5432/postgres?sslmode=disable`, the URL it gives the tests without the password.
 Just before go test it prints `wal_lsn_before_go_test=<LSN>`, the server's `pg_current_wal_lsn()`.
@@ -61,7 +62,7 @@ The WAL position covers every database of the server, so it also counts the writ
 A reading that fails, that is no LSN, or after go test that is not one LSN, one space and a whole number, is `UNKNOWN (<reason>)` on its line.
 The script does not judge these readings itself:
 the pass arm of the Bazel test requires a positive count ([the launcher's pass decision](daemon-dispatch-skew-live.md#the-pass-decision)).
-The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, the script passes the prefix as `--prefix`, and the default prefix is `daemon-dispatch-skew`.
+The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, the script passes the prefix as `--prefix`, and the default prefix is `daemon-dispatch-skew-<8 hexadecimal digits>`, new for each run, so two runs on one Docker do not see each other's container under their prefix.
 For the current daemon fixture, tests that take a pooled NATS server need client and monitoring URLs, which the script passes on from the caller's environment.
 `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name comma-separated servers in the same order.
 When both plural settings are empty, the fixture reads `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` instead.
@@ -92,7 +93,7 @@ The binary's environment is that of go test above, with `GOROOT/bin` first on `P
 In command mode the converter marks the package `fail` when the process fails, also after a framed `PASS`, as `go test -json` does.
 The script writes the wrapper's status to `test-binary.exit`, or `UNKNOWN` when the wrapper wrote none, and prints `test binary exited <status>; go tool test2json exited <n>`.
 The converter exits 1 for any failed child, so the script requires it to exit 0 exactly when the status is 0, and exits 3 otherwise.
-The verdict takes the status from `test-binary.exit`, never from the converter.
+The verdict takes the status that the wrapper wrote, the value it writes to `test-binary.exit`, never the converter's.
 This is the test binary's result under test2json, not a go test verdict.
 
 ## A run in a build Job
@@ -175,7 +176,7 @@ So a second signal that comes before the cleanup starts does not run a second `e
 
 `bash scripts/daemon-dispatch-skew.test.sh` runs the real script against historical and current refs in a scratch Git repository.
 It controls Go, service, Oh My Pi and Job execution boundaries without building packages, starting services or submitting Jobs.
-It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, explicit regex selection and missing, skipped, failed and incomplete results.
+It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, that `skew-postgres` gets the current Docker context's endpoint as `DOCKER_HOST` for the start and the removal when none is set, explicit regex selection and missing, skipped, failed and incomplete results.
 It checks that `go-test.exit` holds go test's exit status: 0 for a passing run and for a run with no test, 1 for a go that exits 1 after passing test events, and 1 for a go that prints the text line `go test exited 0` and then exits 1 with no event.
 It runs `failure_arm_rejected` of [`daemon-dispatch-skew-live-go.sh`](daemon-dispatch-skew-live.md#the-pass-decision) on the files of three runs whose selector matches no test: it accepts the run in which go reported no test and exited 0, and refuses the go that printed `go test exited 0` and exited 1, and a go whose one test skipped, whose package output printed `SUMMARY UNKNOWN: no test reported a result` and `SKEW FAIL`, and which exited 0.
 It runs the prebuilt form with a stand-in test binary that writes test2json's framing and its own environment, under the real `go tool test2json`.
