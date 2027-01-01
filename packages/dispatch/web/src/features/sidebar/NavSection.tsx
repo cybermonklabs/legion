@@ -1,7 +1,7 @@
 import { Button, Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 import { NAV_ROWS } from "./nav-look";
 
 const asStored = (text: string | null) => text ?? "";
