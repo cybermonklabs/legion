@@ -228,7 +228,11 @@ export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";
 export {
   type ListboxKeys,
+  type ListboxReach,
+  type ListboxRowsState,
   type ListboxState,
   type UseListboxOptions,
+  type UseListboxRowsOptions,
   useListbox,
+  useListboxRows,
 } from "./use-listbox";
