@@ -37,6 +37,7 @@ var (
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
 	ScriptContext                    = scriptContext
 	UntilTheTestDeadline             = untilTheTestDeadline
+	NewDispatchMigrateJob            = newDispatchMigrateJob
 )
 
 func ResolveNatsHub(args *NatsHubArgs) error {

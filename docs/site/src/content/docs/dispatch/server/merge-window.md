@@ -73,7 +73,8 @@ A force push whose event Dispatch received but could not record within its deliv
 Each pass and each refresh tries that when it starts, for every repository of the window that owes one, before it reads GitHub, so a failed read, or a pass whose time ends before a repository's turn, does not leave the old lists in use.
 A pass tries again at each repository's turn, before the queue read and, where the queue read and comparison succeed, after them.
 A try records each owed branch on its own, so a branch whose record fails stays owed and keeps no other branch owed.
-A try waits at most two seconds for the repository's base lock, so a lock that another session holds keeps no other repository from its reads.
+A try waits at most two seconds for the repository's base lock and for each owed branch's row, which the intake holds for a moment while it owes that branch a newer force push; a row held longer keeps only its own branch owed.
+Where the comparison finds that the tip does not contain the stored one, the record of that also waits at most two seconds for the base lock; where it gives up, the read fails and keeps the stored tip, so the next pass asks again.
 A force push parked after the last try at its repository in a pass or refresh, or whose try failed, waits for the next pass or refresh, even where every read succeeds.
 After invalidation, Dispatch can restore a complete list from the open pull request scan when the returned head matches the held head.
 The conflict worker checks its cached Git history for an ancestor base and the same unique merge base with the pull request head.
