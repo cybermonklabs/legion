@@ -35,7 +35,7 @@ func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 	}
 
 	var remaining int64
-	batch := objectRead(`select count(*) from (`+messages.read+`) as remaining`, []any{messages.start, nil}, func(rows pgx.Rows) error {
+	batch := objectRead(`select count(*) from (`+messages.read+`) as remaining`, []any{messages.start, nil, lastUUID}, func(rows pgx.Rows) error {
 		var err error
 		remaining, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
 		return err
@@ -61,6 +61,8 @@ func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 			timeout, readOnly, store.RoleStatementTimeout)
 	}
 }
+
+const lastUUID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 
 const objectReadSettingsSQL = `select (select setting::bigint from pg_settings where name = 'statement_timeout'), current_setting('transaction_read_only') = 'on'`
 

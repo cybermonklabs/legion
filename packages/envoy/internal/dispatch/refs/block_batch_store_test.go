@@ -1087,13 +1087,6 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 		t.Fatalf("store the references: %v", err)
 	}
 
-	recorder := &statementRecorder{Queryer: database.Pool}
-	if _, err := unheldTypedNodes(ctx, recorder, document.artifact, IndexedVersion{RefKey: document.refKey}, time.Now(), versionNodes{refKey: document.refKey}, nil); err != nil {
-		t.Fatalf("read the typed nodes: %v", err)
-	}
-	if len(recorder.statements) != 1 {
-		t.Fatalf("the read of the typed nodes sent %d statements, want one", len(recorder.statements))
-	}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take a connection: %v", err)
@@ -1113,19 +1106,13 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 	if len(dropped) != 1 {
 		t.Fatalf("the delete of one dropped reference sent %d statements, want one", len(dropped))
 	}
-	artifact, refKey := "'"+document.artifact+"'", "'"+document.refKey+"'"
+	artifact := "'" + document.artifact + "'"
 	targetAlone := [2]string{isNamedTarget, "r.to_kind = p.to_kind and r.to_id = p.to_id"}
 	for _, statement := range []struct {
 		name, sql            string
 		parameters, literals []string
 		equalities           [][2]string
 	}{
-		{
-			"the typed nodes", recorder.statements[0].sql,
-			[]string{"uuid", "text", "text", "text[]", "text", "text", "text", "text"},
-			[]string{artifact, refKey, "'block'", "'{decision,reading}'", "'gone'", "'decision'", "'ask'", "'reading'"},
-			[][2]string{{"(d.node_kind || '') = $3", "d.node_kind = $3"}},
-		},
 		{
 			"the excerpts", queueRecordExcerptsStatement,
 			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]"},

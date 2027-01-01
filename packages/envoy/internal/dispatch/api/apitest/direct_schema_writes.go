@@ -32,10 +32,10 @@ func InstallAtSchemaRun(t *testing.T, schemas ...pmdoc.BlockSchema) *atomic.Int3
 func installAtChecks(t *testing.T, onCheck func(func()), at string, schemas []pmdoc.BlockSchema) *atomic.Int32 {
 	t.Helper()
 	checks := new(atomic.Int32)
-	var counting sync.Mutex
+	var oneAtATime sync.Mutex
 	onCheck(func() {
-		counting.Lock()
-		defer counting.Unlock()
+		oneAtATime.Lock()
+		defer oneAtATime.Unlock()
 		if check := int(checks.Add(1)); check <= len(schemas) {
 			if err := pmdoc.Install(schemas[check-1]); err != nil {
 				t.Errorf("install schema at %s: %v", at, err)
