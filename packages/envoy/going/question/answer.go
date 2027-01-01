@@ -170,6 +170,7 @@ type answer struct {
 	missed       bool
 	missedReads  []string
 	searchMissed bool
+	webHeld      bool
 	partial      bool
 	degraded     bool
 	notes        []string
@@ -315,18 +316,24 @@ func (a *answer) gather(ctx context.Context) error {
 		if err := a.run.Release(ctx, false); err != nil || !look.web {
 			return err
 		}
-		return a.searchWeb(ctx, a.chosenSearchWords())
+		if err := a.readProjects(ctx, projectPages); err != nil {
+			return err
+		}
+		if a.webFirst() {
+			return a.searchWeb(ctx, a.chosenSearchWords())
+		}
+		return a.readOutside(ctx)
 	}
 	if err := a.run.Release(ctx, true); err != nil {
 		return err
 	}
-	if a.look.web {
+	if err := a.readProjects(ctx, projectPages); err != nil {
+		return err
+	}
+	if a.look.web && a.webFirst() {
 		if err := a.searchWeb(ctx, a.chosenSearchWords()); err != nil {
 			return err
 		}
-	}
-	if err := a.readProjects(ctx, projectPages); err != nil {
-		return err
 	}
 	if err := a.readMe(ctx); err != nil {
 		return err

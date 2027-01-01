@@ -464,10 +464,49 @@ func (a *answer) searchWordsOffered() []searchWords {
 	for at, quoted := range quotedWords.FindAllStringSubmatch(a.request.Words, quotesOffered) {
 		add("quoted"+strconv.Itoa(at+1), quoted[1]+quoted[2])
 	}
-	if earlier := a.request.Earlier; len(earlier) > 0 {
+	if earlier := a.request.Earlier; len(earlier) > 0 && !a.bringsIn(earlier[len(earlier)-1].Words) {
 		add("earlier", earlier[len(earlier)-1].Words+" "+a.request.Words)
 	}
 	return offered
+}
+
+func (a *answer) webFirst() bool {
+	if a.namesDispatch(a.request.Words) || a.namesDispatch(a.chosenSearchWords()) {
+		a.webHeld = true
+		return false
+	}
+	return true
+}
+
+func (a *answer) namesDispatch(text string) bool {
+	return slices.ContainsFunc(a.projectNames(), func(name *regexp.Regexp) bool { return name.MatchString(text) })
+}
+
+func (a *answer) bringsIn(words string) bool {
+	for _, key := range issueKey.FindAllString(words, -1) {
+		if !wholeWords(key).MatchString(a.request.Words) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(a.projectNames(), func(name *regexp.Regexp) bool {
+		return name.MatchString(words) && !name.MatchString(a.request.Words)
+	})
+}
+
+func (a *answer) projectNames() []*regexp.Regexp {
+	var names []*regexp.Regexp
+	for _, project := range a.projects {
+		for _, name := range []string{project.Key, project.Name} {
+			if strings.TrimSpace(name) != "" {
+				names = append(names, wholeWords(strings.TrimSpace(name)))
+			}
+		}
+	}
+	return names
+}
+
+func wholeWords(words string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + regexp.QuoteMeta(words) + `(?:$|[^\pL\pN])`)
 }
 
 func searchOptions(words []searchWords) map[string]string {
@@ -568,7 +607,7 @@ func (a *answer) readOutside(ctx context.Context) error {
 		return nil
 	}
 	things, pages, words := a.githubThings(), a.webPages(), a.searchWordsOffered()
-	if a.look.web {
+	if a.look.web && !a.webHeld {
 		words = nil
 	}
 	if len(things) == 0 && len(pages) == 0 && len(words) == 0 {

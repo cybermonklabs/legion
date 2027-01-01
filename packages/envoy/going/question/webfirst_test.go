@@ -29,6 +29,10 @@ func heldAskedOf(run *fakeRun) bool {
 	return slices.ContainsFunc(run.decided, func(asked []string) bool { return slices.Contains(asked, askHeld) })
 }
 
+func recordsJudged(run *fakeRun) bool {
+	return slices.ContainsFunc(run.decided, func(asked []string) bool { return slices.Contains(asked, aspectDiscussion) })
+}
+
 func stepAt(run *fakeRun, label string) int {
 	return slices.IndexFunc(stepsShown(run), func(step string) bool { return strings.HasPrefix(step, label) })
 }
@@ -37,6 +41,7 @@ func stepAt(run *fakeRun, label string) int {
 // question about FERRY-7, asked on its page, and that the first decision reads as one for the web
 // and general knowledge and for nothing in Dispatch, searches the web with its own words at each
 // level, with the calls the level leaves after the run's first line, and looks at none of its hits.
+// The earlier question's words, which name FERRY-7, are no words offered for the search.
 func TestAFollowUpThatAsksForTheWebSearchesTheWebAtEachLevel(t *testing.T) {
 	const words = "search the web: what is the latest major release of PostgreSQL?"
 	for _, level := range levels {
@@ -44,7 +49,7 @@ func TestAFollowUpThatAsksForTheWebSearchesTheWebAtEachLevel(t *testing.T) {
 			run := ferryRun(releaseWeb)
 			onLevel(run, level)
 			run.yes = map[string]bool{aspectGeneral: true, aspectWeb: true}
-			run.picks = map[string]string{pickSearch: "request"}
+			run.picks = map[string]string{pickSearch: "earlier"}
 			run.reads[searchFor(words)] = ferryTurnHits
 			run.outside = map[string]string{"web_search " + words: releaseResults}
 			askOn(t, run, Request{Words: words, Issue: "FERRY-7", Level: level, Earlier: []Turn{{Words: ferryTurn, Answer: ferryAnswer}}})
@@ -63,7 +68,7 @@ func TestAFollowUpThatAsksForTheWebSearchesTheWebAtEachLevel(t *testing.T) {
 
 // TestAGeneralQuestionForTheWebWhoseWordsATitleHoldsSearchesTheWeb: a title that holds most of the
 // words of a question that asks for the web and for nothing in Dispatch does not keep it from the
-// web: it searches the web, reads no more of Dispatch, and writes as a general answer.
+// web: it searches the web, reads no more of Dispatch than its projects, and writes as a general answer.
 func TestAGeneralQuestionForTheWebWhoseWordsATitleHoldsSearchesTheWeb(t *testing.T) {
 	const words = "what is the latest major release of PostgreSQL"
 	for _, level := range levels {
@@ -77,19 +82,20 @@ func TestAGeneralQuestionForTheWebWhoseWordsATitleHoldsSearchesTheWeb(t *testing
 			if want := []OutsideRead{{Kind: OutsideWebSearch, Query: words}}; !slices.Equal(run.went, want) {
 				t.Fatalf("the outside reads were %+v, want one web search with the question's words", run.went)
 			}
-			if at := stepAt(run, "Read the projects"); at >= 0 || heldAskedOf(run) {
-				t.Errorf("the answer read the records (step %d of %q) or looked at its hits (%v)", at, stepsShown(run), run.decided)
+			if recordsJudged(run) || heldAskedOf(run) {
+				t.Errorf("the answer judged what to read of the records or looked at its hits: %v", run.decided)
 			}
 		})
 	}
 }
 
 // TestARecordsQuestionForTheWebSearchesTheWebBeforeItReadsTheRecords: a question that the first
-// decision reads as one for the web and for Dispatch's records searches the web at each level, before
-// the reads of the records spend the level's calls, and does not ask again whether it needs the web.
-// Where the server makes no web search, the answer says so.
+// decision reads as one for the web and for Dispatch's records, and that names no project, searches
+// the web at each level right after it reads the projects, before the reads of the records spend the
+// level's calls, and does not ask again whether it needs the web. Where the server makes no web
+// search, the answer says so.
 func TestARecordsQuestionForTheWebSearchesTheWebBeforeItReadsTheRecords(t *testing.T) {
-	const words = "does FERRY-7 plan for the latest major release of PostgreSQL"
+	const words = "does our winter timetable plan for the latest major release of PostgreSQL"
 	label := "Searched the web for “" + words + "”"
 	for _, level := range levels {
 		t.Run(level, func(t *testing.T) {
@@ -102,15 +108,15 @@ func TestARecordsQuestionForTheWebSearchesTheWebBeforeItReadsTheRecords(t *testi
 				t.Fatalf("the outside reads were %+v, want one web search with the question's words", run.went)
 			}
 			searched, projects := stepAt(run, label), stepAt(run, "Read the projects")
-			if projects < 0 || searched > projects {
-				t.Errorf("the steps are %q, want the web search before the records' reads, and those read", stepsShown(run))
+			if projects < 0 || searched != projects+1 {
+				t.Errorf("the steps are %q, want the projects read and the web search right after it, before the other reads of the records", stepsShown(run))
 			}
 			if _, asked := run.asked[askWebSearch]; asked {
 				t.Errorf("the answer asked again whether the question needs the web: %v", run.decided)
 			}
 		})
 	}
-	run := ferryRun("[FERRY-7](1) plans for a new release of PostgreSQL.")
+	run := ferryRun("The winter timetable plans for a new release of PostgreSQL.")
 	onLevel(run, levelFast)
 	run.yes = map[string]bool{aspectRecords: true, aspectWeb: true}
 	run.unread = map[string]error{"web_search " + words: OutsideUnread{Reason: "this server has no web search", Unset: true}}
