@@ -3,6 +3,7 @@ import {
   Chip,
   ChipText,
   type ChipTone,
+  ChoiceChips,
   CONTROL_ROW,
   CONTROL_WRAP,
   PaletteScope,
@@ -42,7 +43,7 @@ const STATES = [
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 
 function PageChips({ name, onPress }: { readonly name: string; readonly onPress: () => void }) {
-  const [choice, setChoice] = useState<string>("Failing");
+  const [choice, setChoice] = useState<(typeof CHOICES)[number]>("Failing");
   return (
     <section aria-label={name} className="flex flex-col gap-6">
       <h2 className="font-semibold">{name}</h2>
@@ -57,6 +58,24 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
             value={index === 0 ? undefined : { value: String(index) }}
           />
         ))}
+      </div>
+      <ChoiceChips
+        choices={CHOICES.map((value) => ({ label: value, value }))}
+        data-row="small choices"
+        onChange={setChoice}
+        smallOnPhone
+        value={choice}
+      />
+      <div className="w-28">
+        <ChoiceChips
+          choices={CHOICES.map((value) => ({ label: value, value }))}
+          data-row="wrapped choices"
+          onChange={setChoice}
+          value={choice}
+        />
+      </div>
+      <div className="grid w-48" data-row="wide">
+        <Chip label="Wide" onClick={onPress} selected={false} size="page" />
       </div>
       <div className={CONTROL_WRAP} data-row="stated">
         <Chip label="3 new replies" onClick={onPress} size="page" />

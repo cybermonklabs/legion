@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { buttonLook, PLAIN_LOOK } from "./button-look";
+import { buttonLook } from "./button-look";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -125,11 +125,7 @@ export function MenuTrigger<Payload = unknown>({
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={
-        render
-          ? className
-          : `${variant === "plain" ? PLAIN_LOOK : buttonLook("ghost", false)} ${className ?? ""}`
-      }
+      className={render ? className : `${buttonLook(variant, false)} ${className ?? ""}`}
       aria-disabled={held || props["aria-disabled"] || undefined}
       onKeyDown={(event) => {
         if (event.repeat && isPressKey(event.key)) {

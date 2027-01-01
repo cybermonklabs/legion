@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -177,7 +178,7 @@ func TestEachCommittedDocumentChangeSendsItsSignals(t *testing.T) {
 			name: "a joined retirement", seed: written, changes: []roombus.Change{roombus.ChangeRetired},
 			write: func(t *testing.T, artifactID string) {
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, writer, "The test retires it.")
+					_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, events.NewBroker(), artifactID, writer, "The test retires it.")
 					return err
 				}); err != nil {
 					t.Fatalf("the joined retirement: %v", err)

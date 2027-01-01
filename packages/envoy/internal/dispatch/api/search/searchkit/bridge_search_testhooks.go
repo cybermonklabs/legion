@@ -5,6 +5,7 @@ package searchkit
 import (
 	"context"
 	apicontext "context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -184,8 +185,6 @@ var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
-var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
-
 var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
 
 var SearchAsOfLiteralForTest = searchAsOfLiteral
@@ -203,8 +202,6 @@ var SearchAsOfTextsForTest = searchAsOfTexts
 var SearchAsOfVersionAtForTest = searchAsOfVersionAt
 
 var SearchAsOfVersionThenForTest = searchAsOfVersionThen
-
-var SearchAsOfVersionsForTest = searchAsOfVersions
 
 var SearchAsOfVisibleItemForTest = searchAsOfVisibleItem
 
@@ -566,6 +563,14 @@ var SearchTraceStartForTest = (*SearchTrace).start
 
 var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
 
+// SearchAsOfHeldWordsForTest is what a page's statement gets of the words that sql ranks: sql is
+// SearchAsOfWordsQueryForTest's text.
+func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
+	var words core.RankedWords
+	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
+	return words.Encoded(), err
+}
+
 func SearchTraceStatementForTest(v *SearchTrace) *searchStepClock { return &v.statement }
 
 func SearchTraceStepsForTest(v *SearchTrace) []SearchStep { return v.steps }
@@ -830,13 +835,16 @@ func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
 }
 
 type MeaningItemAnswerFieldsForTest struct {
-	Flag bool
-	Rows string
-	Held bool
+	Flag       bool
+	Rows       string
+	Held       bool
+	Timeout    time.Duration
+	Left       time.Duration
+	RolledBack bool
 }
 
 func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemAnswer {
-	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held}
+	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held, timeout: f.Timeout, left: f.Left, rolledBack: f.RolledBack}
 }
 
 type MeaningItemArmFieldsForTest struct {
@@ -977,6 +985,8 @@ var MeaningArmColumnNamesForTest = meaningArmColumnNames
 var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
+
+const MeaningArmsExportFailedLineForTest = meaningArmsExportFailedLine
 
 const MeaningArmsLockWaitForTest = meaningArmsLockWait
 
