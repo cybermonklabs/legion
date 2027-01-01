@@ -575,6 +575,42 @@ test.each(CARD_PATHS)(
   },
 )
 
+test.each(
+  MAIL_ON_PATHS.flatMap((mail) =>
+    (["at once", "once it is free"] as const).map((answers) => ({ ...mail, answers })),
+  ),
+)("REVIEW on $path, $what that waits in Claude Code's queue for longer than the limits shows once, where its submit answers $answers", async ({
+  on,
+  mail,
+  words,
+  answers,
+}) => {
+  const machine = await new Machine().create()
+  const raw = mail()
+  machine.dispatch.stores(raw)
+  const run = await on.start(machine, { lateRowMs: 50 })
+  const { process } = run
+  await process.endTurn()
+  const isFree = process.holdPrompts(answers)
+  for (const time of [1, 2, 3]) {
+    void on.give(run, raw, time)().catch(() => undefined)
+    await Bun.sleep(200)
+    process.passModTime()
+    process.reachOpenLimits()
+    await Bun.sleep(200)
+  }
+  const waiting = process.prompts.length
+  isFree()
+  await until("the line to come", async () => (await machine.shown(words)) > 0)
+  await Bun.sleep(300)
+  const shown = (await machine.texts()).filter((text) => text.includes(words))
+  expect({ waiting, shown: shown.length, said: shown.filter((text) => text.includes(MAY_BE_A_REPEAT)).length }).toEqual({
+    waiting: 1,
+    shown: 1,
+    said: 0,
+  })
+})
+
 test("a card that Claude Code gave back before a /clear shows in the new session with no word of a repeat", async () => {
   const { envoy, machine, process } = await startNative()
   const raw = agentMail("card-1")

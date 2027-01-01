@@ -317,6 +317,7 @@ interface Claude {
   readonly changeMod?: () => void
   readonly passModTime?: () => void
   readonly reachLimit?: () => void
+  readonly reachOpenLimits?: () => void
   readonly writeLostRow: () => Promise<void>
   readonly nextPlugin?: (around: Around) => Claude
   readonly refreshStopState?: () => void
@@ -324,6 +325,11 @@ interface Claude {
   readonly entered?: () => Promise<Entered>
   readonly asksToWrite?: (door: "before-write" | "before-next") => Promise<ModRowAttributionAnswer>
   readonly end: (part: Part) => void
+}
+
+interface HeldPrompts {
+  readonly answers: "at once" | "once it is free"
+  readonly isFree: Promise<void>
 }
 
 interface Around {
@@ -336,6 +342,7 @@ interface Around {
   readonly lineHeld: (text: string) => Promise<void>
   readonly losesTakeBack: () => boolean
   readonly savesPrompts: () => boolean
+  readonly heldPrompts: () => HeldPrompts | undefined
   readonly claudeVersion: string
   readonly lateRowMs: number | undefined
   readonly dispatch: NonNullable<ChannelSessionOptions["dispatch"]>
@@ -577,6 +584,10 @@ function terminal(around: Around): Claude {
   const savePrompt = async (text: string): Promise<void> => {
     const content = [{ type: "text", text }]
     const claim = writer.claimRow(content)
+    if (claim === undefined && around.heldPrompts() !== undefined) {
+      await machine.row(identity.id, crypto.randomUUID(), content)
+      return
+    }
     if (claim === undefined) throw new Error("the mod waits for no row with these words")
     const uuid = crypto.randomUUID()
     const row = { uuid, door: "prompt" } as const
@@ -595,6 +606,7 @@ function terminal(around: Around): Claude {
       ...claim.stamp,
     })
   }
+  let queue: Promise<void> = Promise.resolve()
   const engine: WriterHost = {
     async append({ message }) {
       if (around.refusesStopNote() && claudeRowText(message.content).startsWith(STOP_NOTE)) {
@@ -617,6 +629,12 @@ function terminal(around: Around): Claude {
     async submit({ text }) {
       around.prompts.push(text)
       prompted.resolve("a prompt that waits")
+      const held = around.heldPrompts()
+      if (held !== undefined) {
+        queue = Promise.all([queue, held.isFree]).then(() => savePrompt(text))
+        if (held.answers === "once it is free") await queue
+        return { text }
+      }
       if (around.savesPrompts()) await savePrompt(text)
       return { text }
     },
@@ -815,6 +833,9 @@ function terminal(around: Around): Claude {
     passModTime() {
       for (const wake of sleeping.splice(0)) wake()
     },
+    reachOpenLimits() {
+      for (const reach of limits) reach()
+    },
     reachLimit() {
       const [oldest] = limits
       if (oldest === undefined) throw new Error("the mod has no open message request")
@@ -850,6 +871,7 @@ export async function claudeProcess(
   let handOver: PromiseWithResolvers<void> | undefined
   let losesTakeBack = false
   let savesPrompts = false
+  let heldPrompts: HeldPrompts | undefined
   let lineHeld: (text: string) => Promise<void> = async () => undefined
   const { dispatch } = machine
   const token = fixtureSecret("dsp")
@@ -885,6 +907,7 @@ export async function claudeProcess(
     lineHeld: (text) => lineHeld(text),
     losesTakeBack: () => losesTakeBack,
     savesPrompts: () => savesPrompts,
+    heldPrompts: () => heldPrompts,
     claudeVersion: options.claudeVersion ?? MOD_MIN_CLAUDE_VERSION,
     lateRowMs: options.lateRowMs,
     dispatch: (ms) =>
@@ -1014,6 +1037,14 @@ export async function claudeProcess(
     reachLimit(): void {
       if (claude.reachLimit === undefined) throw new Error("only a terminal has a mod")
       claude.reachLimit()
+    },
+    holdPrompts(answers: HeldPrompts["answers"]): () => void {
+      const free = Promise.withResolvers<void>()
+      heldPrompts = { answers, isFree: free.promise }
+      return free.resolve
+    },
+    reachOpenLimits(): void {
+      claude.reachOpenLimits?.()
     },
     savePrompts(): void {
       savesPrompts = true
