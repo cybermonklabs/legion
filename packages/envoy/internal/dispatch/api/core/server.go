@@ -257,7 +257,7 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
-	// waits before it reads where the change log or the event log stands again (untilRead). The
+	// waits before it reads where the event log stands again (untilSeeded). The
 	// event stream relay's waits run on the relay's own clock
 	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
@@ -1726,10 +1726,10 @@ func encodeJSONLine(out io.Writer, body any) error {
 type ErrorBody = refusalform.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code in the refusal form of the
-// request's route (requestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
-// ones on a /api/v2 route, as {code, error} or as the problem the route declares. A code the
-// version does not answer - the zero Code, a code of the other version alone, or AnswerNotKept,
-// whose status is the call's (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL
+// request's route (RequestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
+// ones on a /api/v2 route, as {code, error} or as a problem. A code the
+// version does not answer - the zero Code, a code of the other version alone, or a code whose
+// status is the call's (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL
 // with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
 // /api/v1 route answers 500: a handler or helper both versions share must never return or write a
 // v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
@@ -1742,7 +1742,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
-// writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
+// writeErrorAt is writeError for a code whose status is the call's (apicode.AnswerNotKept takes
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
