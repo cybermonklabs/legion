@@ -229,21 +229,20 @@ func TestTornWordsAreWholeAgainAfterAWriteThatLeftTheirQuoteAlone(t *testing.T) 
 	const asking = "\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	for _, row := range []struct {
 		name, asking string
-		kinds        []onePlaceKind
 		together     tornWrite
 	}{
-		{"the comment is resolved meanwhile", "", []onePlaceKind{onePlaceOpenComment, onePlaceReplace}, func(t *testing.T, d *onePlaceDocument) {
+		{"the comment is resolved meanwhile", "", func(t *testing.T, d *onePlaceDocument) {
 			setResolved(t, d, true)
 			deleteBlockAt(2)(t, d)
 			d.settle(t)
 			d.require(t, tornWhole)
 			setResolved(t, d, false)
 		}},
-		{"the copy lock is busy", asking, tornAnchors, func(t *testing.T, d *onePlaceDocument) {
+		{"the copy lock is busy", asking, func(t *testing.T, d *onePlaceDocument) {
 			d.peerEdits(t, cutBlock(6, new(*pmdoc.Node)), cutBlock(2, new(*pmdoc.Node)))
 			settleWhileTheCopyLockIsBusy(t, d.service, d.artifactID)
 		}},
-		{"a release that does not know the part writes the quote", "", tornAnchors, func(t *testing.T, d *onePlaceDocument) {
+		{"a release that does not know the part writes the quote", "", func(t *testing.T, d *onePlaceDocument) {
 			onPage(changeWords(1, "blue", "azure"))(t, d)
 			d.storeQuote(t, "azure")
 			onPage(changeWords(1, "azure", "blue"), cutBlock(2, new(*pmdoc.Node)))(t, d)
@@ -255,7 +254,7 @@ func TestTornWordsAreWholeAgainAfterAWriteThatLeftTheirQuoteAlone(t *testing.T) 
 			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# First")}
 			seedServiceText(t, service, d.artifactID, onePlaceText+row.asking)
-			for _, kind := range row.kinds {
+			for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceOpenComment} {
 				d.anchorOn(t, "blue sky", kind)
 			}
 			d.settle(t)
