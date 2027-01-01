@@ -1527,10 +1527,24 @@ type discoveryRig struct {
 	names  map[string]string
 }
 
+func discoveryPhase(t *testing.T, name string) func() {
+	t.Helper()
+	started := time.Now()
+	return func() {
+		t.Helper()
+		t.Logf("discovery phase %s: %s", name, time.Since(started))
+	}
+}
+
 func newDiscoveryRig(t *testing.T, appKey, project, verification string) *discoveryRig {
 	t.Helper()
 	identity := newParityIdentity(t, appKey)
-	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, storetest.OpenFilled(t, discoveryIssueFilled(t, appKey, project, verification)))
+	cloneDone := discoveryPhase(t, "open-filled")
+	database := storetest.OpenFilled(t, discoveryIssueFilled(t, appKey, project, verification))
+	cloneDone()
+	stackDone := discoveryPhase(t, "start-stack")
+	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, database)
+	stackDone()
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]apitest.DiscoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
 	return &discoveryRig{
@@ -1549,6 +1563,7 @@ func discoveryIssueFilled(t *testing.T, appKey, project, verification string) st
 		Key: fmt.Sprintf("issue %s of %s whose verification.md has the sha256 %x (discoveryIssueFilled)",
 			discoveryIssueKey(project), parityRepo, sha256.Sum256([]byte(verification))),
 		Fill: func(_ context.Context, database *store.Store) error {
+			defer discoveryPhase(t, "fill-template")()
 			counter := parityStandIn(t, &parityGitHub{}, &parityCalls{counts: map[string]int{}})
 			documentClock := clocktest.New(time.Now())
 			handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
@@ -1571,6 +1586,7 @@ func discoveryIssueFilled(t *testing.T, appKey, project, verification string) st
 
 func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
 	t.Helper()
+	defer discoveryPhase(t, "new-shared-head-fixture")()
 	rig := newDiscoveryRig(t, appKey, "FDQ", siblingChecks)
 	head := fmt.Sprintf("pull request 41 at %.7s", apitest.HeadCommit)
 	if merged {
@@ -1599,6 +1615,7 @@ func (r *discoveryRig) Upload(t *testing.T, verification string) {
 
 func (r *discoveryRig) Record(t *testing.T, name, check, verdict, commit string) {
 	t.Helper()
+	defer discoveryPhase(t, "record-result "+name)()
 	var fields map[string]any
 	if verdict == "fail" {
 		fields = map[string]any{"failed": 1}
@@ -1672,6 +1689,7 @@ func (r *discoveryRig) Read(t *testing.T, caller discoveryCaller, what string) (
 
 func (r *discoveryRig) ReadAt(t *testing.T, caller discoveryCaller, at, what string) (apitest.IssueResults, map[string]int) {
 	t.Helper()
+	defer discoveryPhase(t, "read-to-answer")()
 	before := r.github.Snapshot()
 	response := testwait.Receive(t, what, r.startAt(t, t.Context(), caller, at))
 	read := r.Finish(t, response, caller, what)
@@ -1687,7 +1705,9 @@ func (r *discoveryRig) start(t *testing.T, ctx context.Context, caller discovery
 
 func (r *discoveryRig) startAt(t *testing.T, ctx context.Context, caller discoveryCaller, at string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
+	settleDone := discoveryPhase(t, "settle-before-read")
 	settleAndQuiesce(t, r.stack.rig, r.stack.documentClock)
+	settleDone()
 	path := "/api/v1/issues/" + r.issue + "/results"
 	if at != checkkit.NoCommitNamedForTest {
 		path += "?at=" + at
