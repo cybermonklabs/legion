@@ -484,7 +484,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	}
 	visible := VisibleKind(a.fromKind, a.fromID, backlinkSeen)
 	if a.named != "" {
-		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen) + ` end`
+		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
 	if a.tupleKind == "" {
