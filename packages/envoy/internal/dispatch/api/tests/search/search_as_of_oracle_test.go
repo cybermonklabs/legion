@@ -300,12 +300,25 @@ func (check *nearestReadCheck) holds(t *testing.T, database *store.Store, label 
 	live, main := check.live, check.main
 	kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	cutWalksHold(t, database, check.raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-	headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
+	measured := live
+	if t.Name() == "TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail/changed_1_in_20/all" {
+		for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
+			window := "'" + searchMeaningArmKinds[kind] + "'"
+			walk := apitest.SearchTextsNearest + "(" + window
+			if count := strings.Count(measured.SQL, walk); count != 1 {
+				t.Fatalf("plant nearest extra reads: found %d %s arm walks, want one", count, kind)
+			}
+			probe := "(" + cutReadsPlantedScan + ") >= 0"
+			measured.SQL = strings.Replace(measured.SQL, walk, apitest.SearchTextsNearest+"(case when "+probe+" then "+window+" end", 1)
+		}
+		t.Log("planted extra embedding reads in the three nearest arms")
+	}
+	headReads, mainReads := cutReadsHold(t, sampler, measured, main, label)
 	if controls {
 		cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
 		cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
 	}
-	cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
+	cutControlReadsDoubledCheck(t, sampler, measured, headReads, label)
 }
 
 func checkNearestCutCase(t *testing.T, database *store.Store, c cutReadsCase) {
