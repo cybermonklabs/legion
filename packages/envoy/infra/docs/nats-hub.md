@@ -2911,6 +2911,7 @@ Two errors are about the list of the stores to come:
 
 A server that takes a new account in at a reload does not learn what clients on the other servers follow in it, and then loses messages that no store keeps.
 So on a hub with a layout step (`accountLayout`) no server reloads a changed file: each change of `auth.conf` or `nats.conf` restarts the servers one after another.
+Start a planned change only while every server is ready: Kubernetes 1.36 restarts the server with the highest number first, also where another one is down.
 
 - `auth.conf` stands alone in an immutable ConfigMap, `<name>-config-<hash>`.
   The hash is the SHA-256 of the file without its entry `envoy-file`, so one text always has one name.
@@ -2968,13 +2969,13 @@ Without it, Pulumi waits until every server has the new pod template, and the de
 With it, a deploy passes before the servers have restarted, so take both out together when the hold ends.
 [`AccountGate`](#the-comparison-in-a-deploy) still makes the deploy wait for each server that nothing holds, 100 minutes at most.
 
-**Taking a roll back while a server is not ready.** This is for a roll that has not finished, where one server is not ready and another one already has the new file or login level.
+**Taking a roll back while a server is not ready.** After a finished roll, first get that server ready on the file that it has, and then go back.
+While a roll has not finished, `status.currentRevision` and `status.updateRevision` of the StatefulSet differ, so read them before the apply.
+
+The rest of this is for a roll that has not finished, where one server is not ready and another one already has the new file or login level.
 Kubernetes 1.36 restarts the server with the highest number first, also where that one is healthy and another is not.
 Then two of three servers can be down.
-While a roll has not finished, `status.currentRevision` and `status.updateRevision` of the StatefulSet differ, so read them before the apply.
-After a finished roll, first get that server ready on the file that it has, and then go back.
-
-In the apply that takes the roll back, set the partition to the number of servers, with `pulumi.com/skipAwait` beside it, and the StatefulSet restarts none by itself.
+So in the apply that takes the roll back, set the partition to the number of servers, with `pulumi.com/skipAwait` beside it, and the StatefulSet restarts none by itself.
 Where the hub has [`AccountGate`](#the-comparison-in-a-deploy), give its `rollPartition` the same number.
 Then restart the servers by hand:
 
@@ -2989,7 +2990,7 @@ Then restart the servers by hand:
 Where every server is ready, or no other server has the new file or level, the StatefulSet may restart the servers by itself.
 
 **Going back.** Apply the earlier configuration.
-Where a server is not ready in a roll that has not finished, first read "Taking a roll back while a server is not ready", above.
+Where a server is not ready, first read "Taking a roll back while a server is not ready", above.
 The earlier text has the earlier name, and the component takes over the ConfigMap that still has it, or makes it again.
 A server that still runs that file does not restart.
 To go back to a file without a step, unset `accountLayout` and `dropSharedAuthConf` in one deploy.
@@ -3007,7 +3008,8 @@ So always go back in three steps:
    A killed process leaves a state in a bucket locked.
 2. Run `pulumi refresh --target <URN of the StatefulSet>`; `pulumi stack --show-urns` lists it.
    A refresh of the whole stack also takes in every other difference, in the middle of a repair.
-3. Deploy the earlier file.
+3. Where a server is not ready and another one has the later file, deploy the earlier file by "Taking a roll back while a server is not ready", above.
+   Otherwise deploy the earlier file.
 
 A deploy that timed out needs neither: Pulumi has recorded what it wrote.
 A deploy whose `partition` differs from the one in Pulumi's record needs no refresh either, because it writes the whole StatefulSet.
@@ -3015,7 +3017,6 @@ A deploy whose `partition` differs from the one in Pulumi's record needs no refr
 A server that never got ready on the later file goes back the same way.
 In a held roll it stays on that file, also when its container restarts, while its number is below the partition.
 Where no server with a higher number has the later file, lower the partition to its number, and the StatefulSet replaces its pod.
-Where one has it, follow "Taking a roll back while a server is not ready", above.
 If Kubernetes leaves that pod in place, delete it: the next one starts with the earlier file.
 
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
@@ -3097,7 +3098,8 @@ On each new connection it asks for the queue of each level that it offers, and k
    A copy with a list of addresses connects to the first that answers, so put that server first in the list of one copy.
    Otherwise all copies can end up on servers with the level, and a fault at that level then locks out every new sign-in.
 
-2. On a first raise, hold the roll before its last server in the apply that sets the level ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)), and follow the steps below.
+2. Go on only while every server is ready, since a raise restarts the servers ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+   On a first raise, hold the roll before its last server in the apply that sets the level ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)), and follow the steps below.
    Once the last server has restarted, a first raise cannot be taken back.
    Set `loginLevel` to the new level and apply.
    The servers restart one after another.
@@ -3154,9 +3156,9 @@ Take a step down from level 6 only while no fan-out service runs, since a client
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
 Where the check passes, look at the servers before you apply.
-Where a server is not ready and another one has the higher level, in a roll that has not finished, lower the level by "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
+Where a server is not ready and another one has the higher level, lower the level by "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
 Otherwise set `loginLevel` to the lower level, `0` at the lowest, and apply.
-Where a roll is held, take the partition and `pulumi.com/skipAwait` out in this same apply.
+In that apply, where a roll is held, take the partition and `pulumi.com/skipAwait` out too.
 Do not end the hold before it: that restarts the last server at the higher level, and a fault of the auth service at that level then locks out every new sign-in.
 Wait until each server from the old partition on is ready and reports the lower level.
 A server below it still reports the higher level if it restarted by itself during the hold.
@@ -3177,10 +3179,10 @@ Until no server reports the level, move no auth service to a release that does n
    The partition of a held roll is no evidence, since a server below it that restarted by itself can have the level ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
    Where every server reports the level, this way is closed.
 
-2. Where a server is not ready and another one has the level, take `loginLevel` out by "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart), in place of this step and the steps below.
-   Otherwise take `loginLevel` out, leave the partition as it is, and apply.
-   Do not set `loginLevel` to 0: a server without a level refuses that file until it restarts.
-   If you did, take the line out now: such a server accepts the file without it at once.
+2. Take `loginLevel` out of the configuration, and do not set it to 0: a server without a level refuses that file until it restarts.
+   If you did set it to 0, take the line out now: such a server accepts the file without it at once.
+   Where a server is not ready and another one has the level, apply by "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart), in place of the rest of this step and the steps below.
+   Otherwise leave the partition as it is, and apply.
 
 3. Wait until that apply has restarted its servers.
    It changes the pod template, so the StatefulSet restarts each server from the partition on by itself, one after another.
