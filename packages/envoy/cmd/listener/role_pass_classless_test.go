@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func custodyAskCount(asks *custodyAsks) int {
@@ -25,8 +26,8 @@ func custodyAskCount(asks *custodyAsks) int {
 // rule cannot class is kept on the controller's lane, where the drain gives it to Dispatch's custody.
 // A copy for a role that is no controller goes to its live holder as a deliberate copy, as Envoy
 // delivered it before the class. None is answered 503, which the role service would retry until its
-// message ends. A live send of Dispatch's with no class is still answered 503, so that Dispatch's
-// outbox sends it again with a class.
+// message ends. A live send of Dispatch's with no class is still answered 503, with the code
+// listenerwire.CodeControllerDeliveryClassMissing, so that Dispatch's outbox sends it again with a class.
 func TestAClasslessEnvelopeOfDispatchsThatTheRoleServiceHandsOverTakesTheHistoricalRule(t *testing.T) {
 	t.Parallel()
 	t.Run("an event that the legacy rule classes is kept as routine", func(t *testing.T) {
@@ -69,7 +70,9 @@ func TestAClasslessEnvelopeOfDispatchsThatTheRoleServiceHandsOverTakesTheHistori
 		rig := newPassRig(t)
 		post := passPost(passRole)
 		post.ControllerDelivery = ""
-		if answer := rig.routeAsDispatch(t, post).require(t, "the live classless post", http.StatusServiceUnavailable); answer.retryAfterMS != 1000 {
+		answer := rig.routeAsDispatch(t, post)
+		answer.requireCode(t, "the live classless post", listenerwire.CodeControllerDeliveryClassMissing)
+		if answer.retryAfterMS != 1000 {
 			t.Fatalf("the live classless post was answered %s with a retry after %d ms, want 1000", answer.body, answer.retryAfterMS)
 		}
 	})

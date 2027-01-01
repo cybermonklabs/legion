@@ -68,7 +68,8 @@ func TestTheRoutineRoutesTakeOnlyRoutineDispatchCopies(t *testing.T) {
 		code                     string
 	}{
 		{name: "a classless Dispatch send", method: http.MethodPost, path: routineSendPath,
-			body: dispatchSendBody(t, target, "routine-route-classless", nil), status: http.StatusServiceUnavailable},
+			body:   dispatchSendBody(t, target, "routine-route-classless", nil),
+			status: http.StatusServiceUnavailable, code: listenerwire.CodeControllerDeliveryClassMissing},
 		{name: "a deliberate Dispatch send", method: http.MethodPost, path: routineSendPath,
 			body:   dispatchSendBody(t, target, "routine-route-deliberate", map[string]any{"controller_delivery": contracts.ControllerDeliveryDeliberate}),
 			status: http.StatusBadRequest},
@@ -83,7 +84,8 @@ func TestTheRoutineRoutesTakeOnlyRoutineDispatchCopies(t *testing.T) {
 			status: http.StatusServiceUnavailable, code: listenerwire.CodeControllerDeliveryUnavailable},
 		{name: "a GET of the routine send route", method: http.MethodGet, path: routineSendPath, status: http.StatusMethodNotAllowed},
 		{name: "a classless Dispatch role publish", method: http.MethodPost, path: routinePublishPath,
-			body: dispatchRolePublishBody(t, role, "", nil), status: http.StatusServiceUnavailable},
+			body:   dispatchRolePublishBody(t, role, "", nil),
+			status: http.StatusServiceUnavailable, code: listenerwire.CodeControllerDeliveryClassMissing},
 		{name: "a deliberate Dispatch role publish", method: http.MethodPost, path: routinePublishPath,
 			body: dispatchRolePublishBody(t, role, contracts.ControllerDeliveryDeliberate, nil), status: http.StatusBadRequest},
 		{name: "a Search Dispatch role publish", method: http.MethodPost, path: routinePublishPath,
@@ -105,7 +107,7 @@ func TestTheRoutineRoutesTakeOnlyRoutineDispatchCopies(t *testing.T) {
 		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Error == "" || refusal.Code != row.code {
 			t.Fatalf("%s on %s: body %s (%v), want a refusal with code %q", row.name, row.path, strings.TrimSpace(answer.Body.String()), err, row.code)
 		}
-		if row.status == http.StatusServiceUnavailable && row.code == "" {
+		if row.code == listenerwire.CodeControllerDeliveryClassMissing {
 			if answer.Header().Get("Retry-After") != "1" || !slices.Equal(refusal.Expected, []string{controllerDeliveryField}) {
 				t.Fatalf("%s on %s: Retry-After %q expected %v, want the classless answer: Retry-After 1 naming %s",
 					row.name, row.path, answer.Header().Get("Retry-After"), refusal.Expected, controllerDeliveryField)
@@ -156,6 +158,10 @@ func classlessAnswer(t *testing.T, routes http.Handler, path, body string) class
 	event := refusedEventID.FindString(refusal.Error)
 	if event == "" || event == `event ""` {
 		t.Fatalf("the classless Dispatch answer on %s names the event as %q in %q, want the refused copy's event id", path, event, refusal.Error)
+	}
+	if refusal.Code != listenerwire.CodeControllerDeliveryClassMissing {
+		t.Errorf("the classless Dispatch answer on %s: %d %s, want the code %s", path, answer.Code, strings.TrimSpace(answer.Body.String()),
+			listenerwire.CodeControllerDeliveryClassMissing)
 	}
 	return classlessRefusal{
 		status: answer.Code, retryAfter: answer.Header().Get("Retry-After"), code: refusal.Code,
