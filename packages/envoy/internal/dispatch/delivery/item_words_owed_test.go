@@ -319,6 +319,62 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 	}
 }
 
+// TestAnEventWithoutAReaderAddsItsKeysAndTakesNone: where Dispatch has no GitHub reader, it stores a pull request from its
+// event alone. A key in the event's body counts from then on, and the keys that a reader found before stay. That also holds
+// where a repository was made again under its name, and its new pull request has the number of the older one. An event whose
+// commits are read shows the pull request again.
+func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
+	t.Parallel()
+	const named = "The work follows " + hiddenIssue + "."
+	for _, tc := range []struct {
+		name         string
+		read, stated string
+		madeAgain    bool
+	}{
+		{name: "the event names the issue", stated: named},
+		{name: "a reader found the issue", read: named},
+		{name: "the event names the issue in a repository made again", stated: named, madeAgain: true},
+		{name: "a reader found the issue before the repository was made again", read: named, madeAgain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", body: tc.read, commits: []string{"feat: work"}})
+			p.event(t, "opened")
+			p.recordRun(t, unreadRemovalNumber)
+			p.requireHidden(t, "once a reader read it", tc.read != "")
+
+			repositoryID, pullID := testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, unreadRemovalNumber)
+			if tc.madeAgain {
+				repositoryID, pullID = repositoryID+1, pullID+1
+				claimMarkExec(t, p.pool, `update project_repository_ids set repository_id = $1 where lower(repo) = $2`, repositoryID, gadgetsRepo)
+			}
+			later := func(in *Intake, action, body string, after time.Duration) {
+				t.Helper()
+				p.body, p.updated = body, firstSourceMerged.Add(after).Format(time.RFC3339)
+				pull := p.json()
+				pull["id"] = pullID
+				pull["base"].(map[string]any)["repo"].(map[string]any)["id"] = repositoryID
+				payload := envelopePayload(t, map[string]any{
+					"action": action, "repository": map[string]any{"full_name": gadgetsRepo}, "pull_request": pull,
+				})
+				if _, err := in.recordPullRequestHead(p.ctx, payload, unreadRemovalNumber); err != nil {
+					t.Fatalf("record the %s event: %v", action, err)
+				}
+				requirePullProviderIDs(t, p.ctx, p.pool, gadgetsRepo, unreadRemovalNumber, repositoryID, pullID)
+			}
+			asked := p.reads.Load()
+			later(newPullIntake(tuningFor(t), nil, IntakeDeps{Pool: p.pool, Attributor: NewAttributor()}), "edited", tc.stated, time.Hour)
+			if reads := p.reads.Load(); reads != asked {
+				t.Errorf("the event without a reader asked GitHub %d times", reads-asked)
+			}
+			p.requireHidden(t, "after an event without a reader", true)
+
+			later(p.intake, "edited", "", 2*time.Hour)
+			p.requireHidden(t, "once every word was read without the issue", false)
+		})
+	}
+}
+
 // TestAnEventWhoseCommitsAreNotReadKeepsWhatItsBodyLeadsTo sends an event while GitHub gives no commits. A reader without
 // HIDE does not see the pull request whose body names an issue of HIDE, or cites a GitHub issue that one links later. The event of
 // a body without either, whose commits are read, shows it again.
