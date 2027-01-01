@@ -214,9 +214,9 @@ type nativeBuilder struct {
 	todays []string
 }
 
-// OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: the reads
-// that it has outside a stop. A store of the role service is deleted there by the operator's user of the
-// account that holds it.
+// OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: what it has
+// outside a stop, which is reads and the calls of natsgrant.FanoutSignCalls. A store of the role service is
+// deleted there by the operator's user of the account that holds it.
 func OperatorAtNative() natsgrant.Permissions { return natsgrant.Operator("") }
 
 func (n *nativeBuilder) right(to string, publish []string) {
