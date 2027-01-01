@@ -1,7 +1,9 @@
-/** @stack real the live agent composer displays the refusal from a Send press. */
+/** @stack real the live agent composer displays the refusal from a Send press, and draws Stop for
+ *  the running turn that the live relay carries. */
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
+import { readPresses } from "./press-areas";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -24,7 +26,7 @@ function session(sessionID: string, title: string): FakeSession {
   };
 }
 
-function replayOf(sessionID: string): Record<string, unknown> {
+function replayOf(sessionID: string): { frames: unknown[] } & Record<string, unknown> {
   return {
     frames: [
       {
@@ -95,5 +97,62 @@ test("the line under the box reads nothing at rest and carries a refused press's
     await expect(hint).toHaveText("");
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): two sign-ins, and a live view with a running turn drawn once with a mouse and at four
+// widths by touch.
+test("Attach file, Send and Stop stand in the middle of the box's last line, and by touch each takes a 44 px press that reaches over no neighbour", async ({
+  browser,
+}) => {
+  const replay = replayOf(HINT_ID);
+  const running = { kind: "turn", running: true, seq: 5, stoppable: true, turnId: "turn-1", v: 1 };
+  await setLiveSessions([session(HINT_ID, "Scribe")]);
+  await publishAgentStreamFrame(
+    HINT_ID,
+    { ...replay, frames: [...replay.frames, running] },
+    "replay"
+  );
+  const names = ["Attach file", "Send", "Stop"];
+
+  const mouse = await asUser(browser, "alice");
+  try {
+    const page = await mouse.newPage();
+    await page.goto(livePath(HINT_ID));
+    const composer = frontLiveView(page).getByTestId("agent-composer");
+    await expect(composer.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
+    const box = await composer.locator("textarea").boundingBox();
+    for (const name of names) {
+      const face = await composer.getByRole("button", { exact: true, name }).boundingBox();
+      if (box === null || face === null) throw new Error(`"${name}" or the box is not drawn`);
+      expect.soft(face.height, `the height of "${name}"`).toBe(28);
+      expect
+        .soft(face.y + face.height / 2, `the middle of "${name}"`)
+        .toBeCloseTo(box.y + box.height / 2, 0);
+    }
+  } finally {
+    await mouse.close();
+  }
+
+  const touch = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await touch.newPage();
+    for (const width of [390, 820, 1024, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(livePath(HINT_ID));
+      const composer = frontLiveView(page).getByTestId("agent-composer");
+      await expect(composer.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
+      const read = await readPresses(composer.getByRole("button"));
+      expect(read.map(({ name }) => name)).toEqual(names);
+      for (const { faults, name, press } of read) {
+        const where = `"${name}" at ${width} px`;
+        expect
+          .soft(Math.min(press.height, press.width), `the press of ${where}`)
+          .toBeGreaterThanOrEqual(44);
+        expect.soft(faults, `what the press of ${where} lies over`).toEqual([]);
+      }
+    }
+  } finally {
+    await touch.close();
   }
 });

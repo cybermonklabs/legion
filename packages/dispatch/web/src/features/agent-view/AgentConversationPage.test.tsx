@@ -2177,7 +2177,7 @@ test("the live thread keeps the transcript's order when it merges stored message
   ).toEqual(["Context first", "Card written after the context", "Stored earlier", "Stored later"]);
 });
 
-test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
+test("the first live turn shows an earlier-turn control that waits, out of the Tab order, until the replay settles it", async () => {
   const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
     new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
   );
@@ -2194,7 +2194,9 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   const live = userFrame(3, 3, "A turn before the replay");
   view.frame(live);
   const control = await thread.findByRole("button", { name: "Load earlier turns" });
-  expect(control).toHaveProperty("disabled", true);
+  expect(control).toHaveAttribute("aria-disabled", "true");
+  expect(control).toHaveAttribute("tabindex", "-1");
+  await userEvent.setup().click(control);
   expect(read).not.toHaveBeenCalled();
 
   answer(sockets.latest(), [live]);
