@@ -222,14 +222,12 @@ func (d *LiveDelivery) Heard(payload string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	overdue := d.clock.Now().Add(-stampWait)
 	for _, stamp := range stamps {
 		event := d.eventLocked(eventKey{id: stamp[1], created: stamp[2]})
 		if !event.committed.IsZero() {
 			continue
 		}
 		event.committed = time.UnixMicro(stamp[0])
-		d.giveUpWaitingLocked(event, overdue)
 		for _, delivery := range event.waiting {
 			d.observe(delivery, event.committed)
 		}
