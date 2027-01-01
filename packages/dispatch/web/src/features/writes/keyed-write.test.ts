@@ -348,7 +348,7 @@ test("a write whose route is gone after an attempt with no answer ends not confi
   });
 });
 
-test("a repeated unkeyed DELETE completes on an untyped 404 after a lost reply", async () => {
+test("a repeated DELETE after a lost reply ends on an untyped 404, which is not its route's gone answer", async () => {
   jest.useFakeTimers();
   try {
     const requests: string[] = [];
@@ -369,7 +369,8 @@ test("a repeated unkeyed DELETE completes on an untyped 404 after a lost reply",
       "DELETE /api/v1/asks/ask-1/followers/session-1",
       "DELETE /api/v1/asks/ask-1/followers/session-1",
     ]);
-    expect(answer).toBeNull();
+    expect(answer).toBeInstanceOf(ApiError);
+    expect(answer).toMatchObject({ status: 404, code: undefined });
   } finally {
     jest.useRealTimers();
   }

@@ -295,7 +295,7 @@ test.each(["deleted", "removed"] as const)(
       remaining.delete(JSON.stringify(key));
       await user.click(within(row).getByRole("button", { name: "Discard" }));
       await waitFor(async () => {
-        const kept = (await listKeptDocuments("alice")).find(
+        const kept = (await listKeptForInbox("alice")).documents.find(
           (doc) => doc.artifactId === artifactId
         );
         const keys = kept?.rows.map((item) => JSON.stringify(item.key)) ?? [];
@@ -387,7 +387,9 @@ test("startup discards a malformed Delete without sending or losing the document
     expect(tab.storage.getItem(name)).toBeNull();
     expect(writes.rows()).toEqual([]);
     expect(requests).toEqual([]);
-    const kept = (await listKeptDocuments("alice")).find((doc) => doc.artifactId === artifactId);
+    const kept = (await listKeptForInbox("alice")).documents.find(
+      (doc) => doc.artifactId === artifactId
+    );
     expect(kept?.rows).toHaveLength(1);
     expect(kept?.rows[0]).toMatchObject({ key: source.key, update: source.update });
     const restored = new Y.Doc();

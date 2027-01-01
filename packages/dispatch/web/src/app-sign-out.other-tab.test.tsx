@@ -30,6 +30,8 @@ import { writesOf } from "./features/writes/write-store";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/margin/Margin";
 
+const signedInAsAlice = wholeText("Signed in as alice");
+
 beforeAll(async () => {
   await warmMarkdownRenderer();
   await preloadRoute(routeAt("/"));
@@ -58,7 +60,7 @@ test.each(managedIdentityRoutes)(
     const signer = otherTab("managed-delete-holder");
     try {
       try {
-        await screen.findByRole("link", { name: /^alice$/u });
+        await screen.findByText(signedInAsAlice);
         await expectSavedDeleteVisible(app.queryClient, alice);
         expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
         expect(deleteBytes(bob.key)).toBe(bob.raw);
@@ -162,7 +164,7 @@ test.each([
     const checks = () => http.requests.filter(({ path }) => path === "/auth/whoami").length;
     try {
       try {
-        await screen.findByRole("link", { name: /^alice$/u });
+        await screen.findByText(signedInAsAlice);
         await expectSavedDeleteVisible(app.queryClient, alice);
         expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
         expect(deleteBytes(bob.key)).toBe(bob.raw);
@@ -274,7 +276,7 @@ test.each([false, true])(
     const app = renderApp();
     const signer = otherTab("sign-out-during-delete");
     try {
-      await screen.findByRole("link", { name: /^alice$/u });
+      await screen.findByText(signedInAsAlice);
       const writes = writesOf(app.queryClient);
       const press = confirmDelete(app.queryClient, id, "Delete notes during sign-out");
       void press.settled.catch(() => {});
@@ -342,7 +344,7 @@ test("an older gone-holder 401 still discards an ordinary issue write under a ne
     expect(keptWrites()).toEqual([]);
     const afterRead = {
       identity: app.queryClient.getQueryState(["whoami"])?.status,
-      aliceVisible: screen.queryByRole("link", { name: /^alice$/u }) !== null,
+      aliceVisible: screen.queryByText(signedInAsAlice) !== null,
     };
     void aliceWrite(app.queryClient, attempts, "A different ordinary write");
     await tick(500);

@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 
 import { onRealTurns } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
+import { pressEachControlAtItsOwnPlace } from "./__tests__/press-places";
+import { wholeText } from "./__tests__/whole-text";
 import { whoAmIQuery } from "./api/queries";
 import {
   assertDeleteWire,
@@ -27,6 +29,10 @@ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { writesOf } from "./features/writes/write-store";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
+
+const signedInAsAlice = wholeText("Signed in as alice");
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -54,7 +60,7 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
     const app = renderApp();
     try {
       try {
-        await screen.findByRole("link", { name: /^alice$/u });
+        await screen.findByText(signedInAsAlice);
         await expectSavedDeleteVisible(app.queryClient, alice);
         expect(screen.queryByText(new RegExp(bob.label))).not.toBeInTheDocument();
         expect(deleteBytes(bob.key)).toBe(bob.raw);
@@ -162,7 +168,7 @@ test("a second whoami observer cannot leave the former login's Delete saved", as
   });
   const app = renderApp();
   try {
-    await screen.findByRole("link", { name: /^alice$/u });
+    await screen.findByText(signedInAsAlice);
     await expectSavedDeleteVisible(app.queryClient, alice);
     const other = renderHook(() =>
       useQuery({ ...whoAmIQuery(), staleTime: Infinity }, app.queryClient)
@@ -171,7 +177,7 @@ test("a second whoami observer cannot leave the former login's Delete saved", as
       expect(other.result.current.data?.login).toBe("alice");
       login = "bob";
       await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-      await screen.findByRole("link", { name: /^bob$/u });
+      await screen.findByText(wholeText("Signed in as bob"));
       expect(other.result.current.data?.login).toBe("bob");
       await expectSavedDeleteVisible(app.queryClient, bob);
       expect(screen.queryByText(new RegExp(alice.label))).not.toBeInTheDocument();
@@ -216,7 +222,7 @@ test.each([
     });
     const app = renderApp();
     try {
-      await screen.findByRole("link", { name: /^alice$/u });
+      await screen.findByText(signedInAsAlice);
       const pressed = confirmDelete(app.queryClient, id, "Delete expired-session notes");
       const writes = writesOf(app.queryClient);
       if (earlier) {
@@ -290,7 +296,7 @@ test.each([
       expect(pressed.raw()).toBe(ended);
       who = () => identityAnswer("alice");
       await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-      await screen.findByRole("link", { name: /^alice$/u });
+      await screen.findByText(signedInAsAlice);
       await waitFor(() => expect(pendingDeleteRow(pressed.id)).toHaveTextContent("Sign in again."));
       await afterFrameAndTasks();
       expect(pressed.raw()).toBe(ended);

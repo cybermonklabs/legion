@@ -293,9 +293,10 @@ test("a stopped press the store's Retry lands after its kind made another write 
   }
 });
 
-test("Retry from the surface replaces a stopped fallback under its original press", async () => {
+test("Retry from the surface sends a stopped fallback again under its own key and clears its saved copy", async () => {
   jest.useFakeTimers();
   const tab = keptTab();
+  const keys: string[] = [];
   let answer = (request: WriteRequest): Promise<unknown> =>
     request === overList
       ? Promise.reject(new ApiError(400, { code: "INVALID_JSON", error: "wrong JSON" }))
@@ -304,6 +305,7 @@ test("Retry from the surface replaces a stopped fallback under its original pres
     request: WriteRequest,
     bounds: WriteBounds
   ) => {
+    keys.push(bounds.key);
     bounds.sent?.(request);
     return answer(request);
   }) as typeof api.send);
@@ -327,7 +329,8 @@ test("Retry from the surface replaces a stopped fallback under its original pres
     answer = () => Promise.resolve({ id: "p1" });
     act(() => hook.result.current.retry());
     await tick(0);
-    expect(send.mock.calls.slice(tries).map(([request]) => request)).toEqual([overList]);
+    expect(send.mock.calls.slice(tries).map(([request]) => request)).toEqual([overOne]);
+    expect(keys.at(-1)).toBe(row?.key);
     expect(writes.rows()).toEqual([]);
     expect(window.sessionStorage.getItem(`dispatch.write:${row?.key}`)).toBeNull();
   } finally {

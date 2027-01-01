@@ -7,6 +7,7 @@ import { issue } from "./__tests__/issue-picks";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { TEST_ORIGIN } from "./__tests__/register-dom";
 import { resetRouteAnswers } from "./__tests__/send-answers";
+import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, issuePatchRequest, priorityPatchRequest } from "./api/client";
 import type { Priority } from "./api/types";
 import { renderApp, whoAmIReadWhenAsked } from "./app-sign-out-fixture";
@@ -26,7 +27,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const aliceLink = { name: /^alice$/u };
+const signedInAsAlice = wholeText("Signed in as alice");
 
 interface WireRequest {
   readonly origin: string;
@@ -170,7 +171,7 @@ function recordParity(
       requests,
       attempts: requests.length,
       rows: rows(writes),
-      aliceVisible: screen.queryByRole("link", aliceLink) !== null,
+      aliceVisible: screen.queryByText(signedInAsAlice) !== null,
     })}`
   );
 }
@@ -280,7 +281,7 @@ async function asAlice(
   resetRouteAnswers();
   const writes = writesOf(app.queryClient);
   try {
-    await screen.findByRole("link", aliceLink);
+    await screen.findByText(signedInAsAlice);
     await tick(0);
     const initialReads = [...wire.requests];
     expect(initialReads).toEqual([identityRead]);
@@ -345,10 +346,10 @@ test.each([...completionCases])("sign-out start $start: $first comes first", ({ 
         expect(rows(writes)).toEqual(inFlight);
       }
       expect(wire.requests).toEqual([...writesOnWire, identityRead]);
-      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+      expect(screen.getByText(signedInAsAlice)).toBeInTheDocument();
       await act(async () => read.resolve(noIdentity()));
       await tick(0);
-      expect(screen.queryByRole("link", aliceLink)).toBeNull();
+      expect(screen.queryByText(signedInAsAlice)).toBeNull();
 
       if (first === "identity read") {
         expect(rows(writes)).toEqual(start === "seen" ? [] : inFlight);
@@ -370,7 +371,7 @@ test.each([...completionCases])("sign-out start $start: $first comes first", ({ 
         ...(first === "identity read" ? [identityRead] : []),
       ]);
       expect(rows(writes)).toEqual([]);
-      expect(screen.queryByRole("link", aliceLink)).toBeNull();
+      expect(screen.queryByText(signedInAsAlice)).toBeNull();
       recordParity(`${start}:${first}`, wire, writes);
     } finally {
       read.resolve(noIdentity());
@@ -409,7 +410,7 @@ test("older gone-holder 401 under a newer hold hides Alice and prevents a new or
       const newHold = writes.heldSignOut("alice");
       expect(newHold).toBeDefined();
       expect(newHold).not.toBe(oldHold);
-      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+      expect(screen.getByText(signedInAsAlice)).toBeInTheDocument();
 
       wire.signedOut();
       await act(async () => read.resolve(noIdentity()));
@@ -418,7 +419,7 @@ test("older gone-holder 401 under a newer hold hides Alice and prevents a new or
       expect(keptWrites()).toEqual([]);
       expect(old).toEqual([expect.any(SendStoppedError)]);
 
-      const aliceStillVisible = screen.queryByRole("link", aliceLink) !== null;
+      const aliceStillVisible = screen.queryByText(signedInAsAlice) !== null;
       const fresh = await pressIssue(writes, "in_progress");
       await tick(1_000);
       expect({ aliceStillVisible, requests: wire.requests }).toEqual({
@@ -427,7 +428,7 @@ test("older gone-holder 401 under a newer hold hides Alice and prevents a new or
       });
       expect(rows(writes)).toEqual([{ label: "Start CORE-1", status: "queued", sent: false }]);
       expect(fresh).toEqual([]);
-      expect(screen.queryByRole("link", aliceLink)).toBeNull();
+      expect(screen.queryByText(signedInAsAlice)).toBeNull();
       recordParity("older-401", wire, writes);
     } finally {
       read.resolve(noIdentity());
@@ -499,7 +500,7 @@ test("Stop leaves late issue PATCH and subscriber DELETE replies in force", () =
       expect(unsubscribeOutcome).toEqual([undefined]);
       expect(rows(writes)).toEqual([]);
       expect(keptWrites()).toEqual([]);
-      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+      expect(screen.getByText(signedInAsAlice)).toBeInTheDocument();
       recordParity("ordinary-stop", wire, writes);
     } finally {
       await act(async () => {
@@ -613,7 +614,7 @@ test.each(transientCases)(
             expect(keptWrites()).toEqual([]);
           }
         }
-        expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+        expect(screen.getByText(signedInAsAlice)).toBeInTheDocument();
         recordParity(
           `${kind}-${stop ? "stop" : "no-stop"}-late-503`,
           wire,
@@ -713,7 +714,7 @@ test.each([...priorityCases])("$name", ({ stop }) =>
         expect(rows(writes)).toEqual([]);
         expect(keptWrites()).toEqual([]);
       }
-      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+      expect(screen.getByText(signedInAsAlice)).toBeInTheDocument();
       recordParity(
         stop ? "priority-stop" : "priority-fallback",
         wire,
