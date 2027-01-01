@@ -46,9 +46,10 @@ func TestAMessageSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 			registry := metrics.New()
 			api.ServerDepsForTest(rig.server).Events.TimeDeliveries(events.NewLiveDelivery(registry, clock.Real()))
 			publisher := acknowledgingOutboxPublisher{&apitest.RecordingOutboxPublisher{}}
-			var stop func()
-			testserver.RunRelayBesideUntil(rig.server, publisher, func(end func()) {
-				stop = sync.OnceFunc(end)
+			var stops []func()
+			testserver.RunRelayBesideUntil(t, rig.server, publisher, func(end func()) {
+				stop := sync.OnceFunc(end)
+				stops = append(stops, stop)
 				testcleanup.Add(t, stop)
 			})
 
@@ -67,7 +68,9 @@ func TestAMessageSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 				}
 				return owed, owed == 0
 			})
-			stop()
+			for _, stop := range slices.Backward(stops) {
+				stop()
+			}
 
 			if asked, copies := len(rig.sender.requests()), publisher.CopiesOf(t, "message.created", message.ID); asked != 1 || len(copies) == 0 {
 				t.Fatalf("the role service got %d sends of the message and the bus acknowledged it on the topics %v, want one and at least one topic", asked, slices.Sorted(maps.Keys(copies)))

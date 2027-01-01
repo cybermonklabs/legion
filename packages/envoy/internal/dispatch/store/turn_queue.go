@@ -32,14 +32,16 @@ const (
 
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
 // long one request waits in all, over each of its transactions, before its first commit that holds a
-// write, and Requests is how many requests wait for one owner. Zero is no limit for either. Places is
-// how many writers, for all locks together, wait at a lock in Postgres, each with a connection: eight,
-// or one less than the pool has. The others are of a step of the server (Pool.InBackground): GiveWay
-// is how long it lets each write go before it, Round is how long it waits for several locks before it
-// begins again with fewer, Partial is how long it waits in Postgres with some of its locks, and Hold
-// is how long it keeps its locks where it states no time.
+// write, and Requests is how many requests wait for one owner. Release is how long a write waits in
+// all before it holds up no write of something free (Pool.BeginInTurn). Zero is no limit for each of
+// the three. Places is how many writers, for all locks together, wait at a lock in Postgres, each with
+// a connection: eight, or one less than the pool has. The others are of a step of the server
+// (Pool.InBackground): GiveWay is how long it lets each write go before it, Round is how long it waits
+// for several locks before it begins again with fewer, Partial is how long it waits in Postgres with
+// some of its locks, and Hold is how long it keeps its locks where it states no time.
 type TurnLimits struct {
 	Wait     time.Duration
+	Release  time.Duration
 	Requests int
 	Places   int
 	GiveWay  time.Duration
@@ -49,7 +51,7 @@ type TurnLimits struct {
 }
 
 var defaultTurnLimits = TurnLimits{
-	Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
+	Release: 10 * time.Second, Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
 }
 
 func turnLimitsOf(connections int32) TurnLimits {
@@ -91,6 +93,10 @@ type turn struct {
 	step    bool
 	kept    bool
 	found   map[turnLock]bool
+
+	aged     bool
+	sharedAt turnLock
+	released map[turnLock]turnMode
 
 	gaveBack    uint64
 	waitedRound bool
@@ -183,10 +189,26 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	return true
 }
 
+func (q *turnQueue) mayGo(t *turn, inLine bool) bool {
+	return (len(t.known) == 0 || q.order().mayGo(t)) && (!inLine || t.outside || q.places < q.limits.Places)
+}
+
+func (q *turnQueue) mayTry(t *turn, inLine bool) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.mayGo(t, inLine)
+}
+
+func (q *turnQueue) mayStand(t *turn) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(t.known) > 0 && !t.yields() && q.mayGo(t, true)
+}
+
 func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.order().mayGo(t) || inLine && !t.outside && q.places >= q.limits.Places {
+	if !q.mayGo(t, inLine) {
 		return false
 	}
 	t.state = turnTrying
@@ -219,8 +241,68 @@ func (q *turnQueue) giveBack(t *turn) (gave bool) {
 	}
 	t.state = turnWaiting
 	clear(t.claims)
+	if t.aged {
+		q.keepBusyAlone(t)
+	}
 	q.wakeAll()
 	return gave
+}
+
+func (q *turnQueue) age(t *turn) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if t.aged || t.ended {
+		return
+	}
+	t.aged, t.released = true, map[turnLock]turnMode{}
+	if t.state == turnWaiting {
+		q.keepBusyAlone(t)
+		q.wakeAll()
+	}
+}
+
+func (q *turnQueue) keepBusyAlone(t *turn) {
+	busy := q.busyNow(t)
+	if busy == (turnLock{}) && !t.found[turnLock{rows: true}] && len(t.order) > 0 {
+		busy = t.order[0]
+	}
+	var kept, left []turnLock
+	for _, lock := range t.order {
+		if lock.isOf(busy) {
+			kept = append(kept, lock)
+		} else {
+			left = append(left, lock)
+			t.released[lock] = max(t.released[lock], t.known[lock])
+		}
+	}
+	t.order = kept
+	q.leave(t, left)
+	if len(kept) == 0 {
+		q.turns = slices.DeleteFunc(q.turns, func(other *turn) bool { return other == t })
+	}
+	if busy.owner == (Owner{}) && t.known[busy] == turnExclusive {
+		t.known[busy], t.sharedAt = turnShared, busy
+	}
+}
+
+func (l turnLock) isOf(busy turnLock) bool {
+	return l == busy || l.owner != (Owner{}) && l.owner == busy.owner
+}
+
+func (t *turn) yields() bool { return t.aged && t.known[t.sharedAt] == turnShared }
+
+func (q *turnQueue) yields(t *turn) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return t.yields()
+}
+
+func (q *turnQueue) hasToRelease(t *turn) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	first := t.order[0]
+	return first.owner == (Owner{}) && t.known[first] == turnExclusive ||
+		slices.ContainsFunc(t.order, func(lock turnLock) bool { return !lock.isOf(first) })
 }
 
 func (q *turnQueue) endRound(t *turn) {
@@ -316,7 +398,9 @@ func (q *turnQueue) leaveEnded(t *turn) {
 func (q *turnQueue) leave(t *turn, locks []turnLock) {
 	q.noteWork(t)
 	for _, lock := range locks {
+		delete(t.known, lock)
 		delete(t.claims, lock)
+		delete(t.waits, lock)
 		if q.loads[lock] == t {
 			delete(q.loads, lock)
 		}
@@ -394,10 +478,14 @@ func (q *turnQueue) wait(ctx context.Context, t *turn, expired <-chan time.Time)
 func (q *turnQueue) busiest(t *turn) turnLock {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.busyNow(t)
+}
+
+func (q *turnQueue) busyNow(t *turn) turnLock {
 	order := q.order()
 	for _, busy := range []func(turnLock) bool{
 		func(lock turnLock) bool { return t.found[lock] },
-		func(lock turnLock) bool { return slices.Contains(order.waits[t].locks, lock) },
+		func(lock turnLock) bool { return slices.Contains(order.waits[t].locks, lock) && order.stopsAt(t, lock) },
 		func(lock turnLock) bool { return order.stopsAt(t, lock) },
 	} {
 		if at := slices.IndexFunc(t.order, busy); at >= 0 {
@@ -413,7 +501,7 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 	wants := make([]turnWant, 0, len(t.order))
 	firsts, places := map[turnWant]int{}, map[turnLock]int{}
 	for place, lock := range t.order {
-		if lock.load != "" {
+		if lock.load != "" || t.yields() {
 			continue
 		}
 		want := turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]}
