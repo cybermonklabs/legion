@@ -3036,9 +3036,6 @@
         "port": {
           "type": "integer"
         },
-        "private_name_rules_file": {
-          "type": "string"
-        },
         "probe_interval_seconds": {
           "type": "integer"
         },

@@ -286,8 +286,6 @@ var ServerGoingBodiesForTest = func(s *server, arg0 string, arg1 apimodel.Actor)
 	return (&apigoing.Server{Server: s.Server}).GoingBodies(arg0, arg1)
 }
 
-func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
-
 var ServerGoingSearchForTest = func(s *server, arg0 searchorigin.Origin, arg1 string, arg2 apimodel.Actor, arg3 apimodel.Actor) func(apicontext.Context, string) (going.Found, error) {
 	return (&apigoing.Server{Server: s.Server}).GoingSearch(arg0, arg1, arg2, arg3)
 }
