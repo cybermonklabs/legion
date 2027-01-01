@@ -160,3 +160,21 @@ func TestHistoricalMailQuarantineStaysUnsettledWithoutAListener(t *testing.T) {
 	require.True(t, quarantined, "the candidate's check did not find the copy pending once a listener answered")
 	require.False(t, settled)
 }
+
+// TestTheHistoricalMailFloorProbeAnswersOnlyForTheServedStream holds that, under Dispatch's grant,
+// the floor probe ends ErrHistoricalMailFloorUnanswered while no listener serves the floor queue.
+// Once a listener under the Listener grant serves it, the probe for the served notification stream
+// is answered, and a probe for another stream is refused with a reply that names that stream.
+func TestTheHistoricalMailFloorProbeAnswersOnlyForTheServedStream(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := startQuarantineGrantRig(t, false)
+
+	require.ErrorIs(t, rig.client.ProbeHistoricalMailFloor(ctx, rig.request.StreamID), bus.ErrHistoricalMailFloorUnanswered)
+
+	rig.serveFloor(t)
+	require.NoError(t, rig.client.ProbeHistoricalMailFloor(ctx, rig.request.StreamID))
+	err := rig.client.ProbeHistoricalMailFloor(ctx, "another-stream")
+	require.ErrorIs(t, err, bus.ErrHistoricalMailFloorRefused)
+	require.ErrorContains(t, err, `the probe names stream "another-stream"`)
+}
