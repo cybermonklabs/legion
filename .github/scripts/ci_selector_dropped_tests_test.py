@@ -198,12 +198,12 @@ class DroppedRequiredTest(RequiredFixture):
 
     def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
         api = 'packages/envoy/internal/dispatch/api'
-        names = ('conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
+        names = ('closes', 'conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
         rules = {f'{api}/tests/{name}': [['go_test', f'{name}_test', []]] for name in names}
         rules[f'{api}/tests/issues'].append(['go_test', 'issue_key_census_test', []])
         rules[f'{api}/tests/routes'].append(['go_test', 'no_database_test', []])
         cases = {'conversations': ['conversations'], 'core': ['routes'],
-                 'issues/issuekit': ['issuelists', 'issues', 'issuestate', 'projects']}
+                 'issues/issuekit': ['closes', 'issuelists', 'issues', 'issuestate', 'projects']}
         for package in (*rules, *(f'{api}/{package}' for package in cases)):
             self.write(package + '/BUILD.bazel')
         self.query_bazel(rules)
