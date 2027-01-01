@@ -170,7 +170,7 @@ func TestTheTextOfAControllerByCommandNamesCommandsAndNoOperation(t *testing.T) 
 		if i > 0 {
 			continue
 		}
-		for _, command := range []string{"`legion controller state`", "`legion controller state --json`", "`legion controller stop`, `retry`, `compact` and `fresh-session`"} {
+		for _, command := range []string{"`legion controller state`", "`legion controller state --json`", "`legion controller stop`", "`legion controller retry`", "`legion controller compact`", "`legion controller new-conversation`"} {
 			if !strings.Contains(text, command) {
 				t.Errorf("the text of a controller by command does not name %s", command)
 			}
