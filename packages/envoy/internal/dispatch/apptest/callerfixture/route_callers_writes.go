@@ -19,31 +19,94 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-type callerWrite func(t *testing.T, tour *testserver.RouteTour) CallerSend
+type CallerWrite func(t *testing.T, tour *testserver.RouteTour) CallerSend
 
 func callerWrites() map[string]CallerRequest {
 	requests := map[string]CallerRequest{}
-	add := func(mount string, write callerWrite) {
-		method, _, _ := strings.Cut(mount, " ")
-		if _, twice := requests[mount]; twice {
-			panic("callerWrites names " + mount + " twice")
-		}
+	for mount, write := range CallerWriteSends() {
 		requests[mount] = func(_ *testing.T, w *CallerWorld, m CallerMount) func(t *testing.T) CallerBuilt {
 			return w.WritesBuild(m, func(t *testing.T) CallerSend {
 				t.Helper()
-				send := write(t, w.Tour)
-				send.Method = method
-				return send
+				return write(t, w.Tour)
 			})
 		}
 	}
-	issue := func(path string, body func(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue) any) callerWrite {
+	return requests
+}
+
+const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
+
+const callerPremortem = `# Pre-mortem
+
+## Verdict (confidence: high)
+
+The writes queue behind the read.
+
+## The ten ways it goes wrong
+
+### 1. The writes queue
+
+- **Early warning:** The queue grows.
+- **Prevention:** Bound it.
+
+## What a world-class implementation looks like
+
+Every write is bounded.
+
+## The smallest first slice that proves the model
+
+One bounded queue.
+`
+
+func callerAsk(t *testing.T, tour *testserver.RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
+
+func callerHook(mount string, write func(t *testing.T, tour *testserver.RouteTour, pattern string) CallerSend) map[string]CallerWrite {
+	writes := map[string]CallerWrite{}
+	method, pattern, _ := strings.Cut(mount, " ")
+	for _, at := range []string{pattern, core.TestHookV2PatternForTest(pattern)} {
+		writes[method+" "+at] = func(t *testing.T, tour *testserver.RouteTour) CallerSend { return write(t, tour, at) }
+	}
+	return writes
+}
+
+// A spec check's result is taken only for the project's default repository, at a commit whose check
+// run Dispatch holds a record of.
+func callerPassingResult(t *testing.T, tour *testserver.RouteTour, key string) any {
+	t.Helper()
+	testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
+	cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
+	return apitest.PassOf(apitest.ProbeCheck)
+}
+
+func callerPlainHook(mount string, body any) map[string]CallerWrite {
+	return callerHook(mount, func(_ *testing.T, _ *testserver.RouteTour, pattern string) CallerSend {
+		return CallerSend{Target: pattern, Body: body}
+	})
+}
+
+var callerWriteRows apitest.ModuleRows[CallerWrite]
+
+func CallerWriteSends() map[string]CallerWrite {
+	writes := map[string]CallerWrite{}
+	add := func(mount string, write CallerWrite) {
+		method, _, _ := strings.Cut(mount, " ")
+		if _, twice := writes[mount]; twice {
+			panic("callerWriteSends names " + mount + " twice")
+		}
+		writes[mount] = func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+			t.Helper()
+			send := write(t, tour)
+			send.Method = method
+			return send
+		}
+	}
+	issue := func(path string, body func(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue) any) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			made := tour.Issue(t)
 			return CallerSend{Target: "/api/v1/issues/" + made.Key + path, Body: body(t, tour, made)}
 		}
 	}
-	byID := func(prefix, suffix string, object func(t *testing.T, tour *testserver.RouteTour) string, body any) callerWrite {
+	byID := func(prefix, suffix string, object func(t *testing.T, tour *testserver.RouteTour) string, body any) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			return CallerSend{Target: prefix + object(t, tour) + suffix, Body: body}
 		}
@@ -130,7 +193,7 @@ func callerWrites() map[string]CallerRequest {
 	add("POST /api/v1/artifacts/{id}/versions/{number}/reviews", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v1/artifacts/" + tour.Issue(t).Document + "/versions/1/reviews", Body: map[string]any{"state": "approved"}}
 	})
-	slugged := func(suffix string, body func() any) callerWrite {
+	slugged := func(suffix string, body func() any) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			made := tour.Issue(t)
 			return CallerSend{Target: "/api/v1/issues/" + made.Key + "/artifacts/" + tour.SlugOf(t, made.Document) + suffix, Body: body()}
@@ -142,7 +205,7 @@ func callerWrites() map[string]CallerRequest {
 	named := func() any { return map[string]any{"summary": "The version the tour names."} }
 	add("POST /api/v1/issues/{key}/artifacts/{slug}/edits", slugged("/edits", insertLine))
 	add("POST /api/v1/issues/{key}/artifacts/{slug}/versions", slugged("/versions", named))
-	projectSlugged := func(suffix string, body func() any) callerWrite {
+	projectSlugged := func(suffix string, body func() any) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			project := tour.ProjectOf(t, tour.Issue(t))
 			document := testserver.CreateProjectDocument(t, tour.Handler, project, "notes-"+uuid.NewString()[:8]+".md", "# Notes\n\nA passage the tour reads.\n")
@@ -185,7 +248,7 @@ func callerWrites() map[string]CallerRequest {
 		return map[string]any{"lens": lens(t, tour, made, graphstore.LensKindPreMortem).Address, "heading": "Writes queue.",
 			"early_warning": "The queue grows.", "prevention": "Bound it."}
 	}))
-	onLens := func(route string, proposed bool, body any) callerWrite {
+	onLens := func(route string, proposed bool, body any) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			made := tour.Issue(t)
 			address := "lens/" + lens(t, tour, made, "botec").ID
@@ -239,7 +302,7 @@ func callerWrites() map[string]CallerRequest {
 	add("PUT /api/v1/me/threads/{id}/read", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v1/me/threads/" + comment(t, tour) + "/read", Body: map[string]any{"read_through": now()}}
 	})
-	inbox := func(path, through string) callerWrite {
+	inbox := func(path, through string) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			project := tour.ProjectOf(t, tour.Issue(t))
 			return CallerSend{Target: path, Body: map[string]any{"project": []string{project}, through: now()}}
@@ -247,7 +310,7 @@ func callerWrites() map[string]CallerRequest {
 	}
 	add("POST /api/v1/me/inbox/dismiss", inbox("/api/v1/me/inbox/dismiss", "dismiss_through"))
 	add("POST /api/v1/me/inbox/read", inbox("/api/v1/me/inbox/read", "read_through"))
-	byType := func(path, through string) callerWrite {
+	byType := func(path, through string) CallerWrite {
 		return func(*testing.T, *testserver.RouteTour) CallerSend {
 			return CallerSend{Target: path, Body: map[string]any{"type": []string{"decision"}, through: now()}}
 		}
@@ -255,7 +318,7 @@ func callerWrites() map[string]CallerRequest {
 	add("POST /api/v1/me/inbox/dismiss-by-type", byType("/api/v1/me/inbox/dismiss-by-type", "dismiss_through"))
 	add("POST /api/v1/me/inbox/read-by-type", byType("/api/v1/me/inbox/read-by-type", "read_through"))
 
-	project := func(path string, body func(t *testing.T, tour *testserver.RouteTour, project string) any) callerWrite {
+	project := func(path string, body func(t *testing.T, tour *testserver.RouteTour, project string) any) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			key := tour.ProjectOf(t, tour.Issue(t))
 			return CallerSend{Target: "/api/v1/projects/" + key + path, Body: body(t, tour, key)}
@@ -303,7 +366,7 @@ func callerWrites() map[string]CallerRequest {
 	})
 	add("POST /api/v1/projects/{key}/results", project("/results", callerPassingResult))
 
-	broker := func(path, action string, body any, answer func(record string) any) callerWrite {
+	broker := func(path, action string, body any, answer func(record string) any) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			record := "caller-" + uuid.NewString()
 			tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+action, http.StatusOK, answer(record))
@@ -339,57 +402,5 @@ func callerWrites() map[string]CallerRequest {
 	for mount, write := range callerWriteRows.All() {
 		add(mount, write)
 	}
-	return requests
-}
-
-const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
-
-const callerPremortem = `# Pre-mortem
-
-## Verdict (confidence: high)
-
-The writes queue behind the read.
-
-## The ten ways it goes wrong
-
-### 1. The writes queue
-
-- **Early warning:** The queue grows.
-- **Prevention:** Bound it.
-
-## What a world-class implementation looks like
-
-Every write is bounded.
-
-## The smallest first slice that proves the model
-
-One bounded queue.
-`
-
-func callerAsk(t *testing.T, tour *testserver.RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
-
-func callerHook(mount string, write func(t *testing.T, tour *testserver.RouteTour, pattern string) CallerSend) map[string]callerWrite {
-	writes := map[string]callerWrite{}
-	method, pattern, _ := strings.Cut(mount, " ")
-	for _, at := range []string{pattern, core.TestHookV2PatternForTest(pattern)} {
-		writes[method+" "+at] = func(t *testing.T, tour *testserver.RouteTour) CallerSend { return write(t, tour, at) }
-	}
 	return writes
 }
-
-// A spec check's result is taken only for the project's default repository, at a commit whose check
-// run Dispatch holds a record of.
-func callerPassingResult(t *testing.T, tour *testserver.RouteTour, key string) any {
-	t.Helper()
-	testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
-	cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
-	return apitest.PassOf(apitest.ProbeCheck)
-}
-
-func callerPlainHook(mount string, body any) map[string]callerWrite {
-	return callerHook(mount, func(_ *testing.T, _ *testserver.RouteTour, pattern string) CallerSend {
-		return CallerSend{Target: pattern, Body: body}
-	})
-}
-
-var callerWriteRows apitest.ModuleRows[callerWrite]

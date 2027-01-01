@@ -173,7 +173,7 @@ func (run *callerRun) Take(got callerAnswer) (callerfixture.CallerReply, bool) {
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit and its parts, the tests callerParts lists,
 // hold every mount to the answer the base gives the kinds of caller it is sent. The mounts are read
 // from the code (callerfixture.CallerMounts): each row of the route table that a deployment mounts, and the two
-// sockets. Each is sent its valid request (callerfixture.CallerRequests) as each caller sentTo names of
+// sockets. Each is sent its valid request (callerfixture.CallerRequests) as each caller callerSentTo names of
 // callerfixture.CapturedCallers, on a server whose projects are private and on one whose projects are public; the
 // two issue-create mounts and the outage join also on one with Deps.IssueCreateScope on.
 //
@@ -199,8 +199,8 @@ func (run *callerRun) Take(got callerAnswer) (callerfixture.CallerReply, bool) {
 //
 // For each kind of rule, callerKindMounts chooses one mount that is sent every caller. The choice is
 // written down, so a route that comes or goes asks for no row of another one. Only when the chosen
-// mount goes is another one named, a route of routes/v2/final where the kind has one, and the failure
-// says which (callerKindProblems). No test judges the rows of a route that is gone.
+// mount goes is another one named, a route of /api/v2 that is not in routes/v2/going where the kind has
+// one, and the failure says which (callerKindProblems). No test judges the rows of a route that is gone.
 //
 // Such a tree also holds each request to one observation (passObserved). A route that takes no
 // credential still resolves the tokens it may have to refuse there, a personal, a broker-issued and

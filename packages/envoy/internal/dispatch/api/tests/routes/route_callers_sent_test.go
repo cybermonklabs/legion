@@ -120,19 +120,19 @@ func callerMountChosen(mount callerfixture.CallerMount) bool {
 	return callerKindMounts[callerMountKind(mount)] == mount.Name()
 }
 
-func callerKindProblems(chosen map[string]string, mounts []callerfixture.CallerMount, final []string) []string {
+func callerKindProblems(chosen map[string]string, mounts []callerfixture.CallerMount, going []string) []string {
 	byKind := map[string][]callerfixture.CallerMount{}
 	for _, mount := range mounts {
 		byKind[callerMountKind(mount)] = append(byKind[callerMountKind(mount)], mount)
 	}
 	rank := func(mount callerfixture.CallerMount) int {
 		switch {
-		case slices.Contains(final, mount.Name()):
-			return 0
-		case strings.HasPrefix(mount.Pattern, "/api/v2"):
+		case !strings.HasPrefix(mount.Pattern, "/api/v2"):
+			return 2
+		case slices.Contains(going, mount.Name()):
 			return 1
 		}
-		return 2
+		return 0
 	}
 	var problems []string
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {

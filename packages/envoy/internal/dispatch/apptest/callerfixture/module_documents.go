@@ -39,6 +39,7 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerPlainHook("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/room-faults", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/version-pass", nil),
+	callerPlainHook("POST /api/v1/artifacts/_test/recovery-holds", map[string]any{"artifact_id": "00000000-0000-4000-8000-000000000000", "delay_ms": 0}),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/newer-content", nil),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/outside-schema", nil),
 	callerHook("POST /api/v1/artifacts/{id}/_test/block-cut", func(t *testing.T, tour *testserver.RouteTour, pattern string) CallerSend {
@@ -63,7 +64,7 @@ var _ = callerRequestRows.Add("callerRequestRows", map[string]CallerRequest{
 	},
 })
 
-func callerDocumentHook(mount string, body any) map[string]callerWrite {
+func callerDocumentHook(mount string, body any) map[string]CallerWrite {
 	return callerHook(mount, func(t *testing.T, tour *testserver.RouteTour, pattern string) CallerSend {
 		return callerDocumentSend(t, tour, pattern, body)
 	})
@@ -74,7 +75,7 @@ func callerDocumentSend(t *testing.T, tour *testserver.RouteTour, pattern string
 	return CallerSend{Target: strings.ReplaceAll(target, "{point}", "after-commit"), Body: body}
 }
 
-func callerPauseHook(mount, point string, armed bool) map[string]callerWrite {
+func callerPauseHook(mount, point string, armed bool) map[string]CallerWrite {
 	return callerHook(mount, func(t *testing.T, tour *testserver.RouteTour, pattern string) CallerSend {
 		fresh := tour.IssueDocument(t, tour.Issue(t).Key, "pause-"+uuid.NewString()+".md", "A document the tour pauses.\n").ID
 		target := strings.ReplaceAll(strings.ReplaceAll(pattern, "{id}", fresh), "{point}", point)
@@ -87,7 +88,7 @@ func callerPauseHook(mount, point string, armed bool) map[string]callerWrite {
 	})
 }
 
-func callerWorkerPauseHook(mount, first string, settled int) map[string]callerWrite {
+func callerWorkerPauseHook(mount, first string, settled int) map[string]CallerWrite {
 	return callerHook(mount, func(t *testing.T, tour *testserver.RouteTour, pattern string) CallerSend {
 		if answer := apitest.DispatchRequest(t, tour.Handler, first, pattern, nil, "alice"); answer.Code != http.StatusOK && answer.Code != settled {
 			t.Fatalf("%s %s first: status=%d body=%s", first, pattern, answer.Code, apitest.CutBody(answer.Body.String()))

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
+var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 	"POST /api/v2/issues/{key}/notice-comments": func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		made := tour.Issue(t)
 		return CallerSend{Target: "/api/v2/issues/" + made.Key + "/notice-comments", Body: map[string]any{

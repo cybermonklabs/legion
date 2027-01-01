@@ -10,7 +10,7 @@ import (
 )
 
 var _ = callerWriteRows.Add("callerWriteRows",
-	map[string]callerWrite{
+	map[string]CallerWrite{
 		"POST /api/v2/issues/{key}/check-in/reminders": func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 			issueKey, id := testserver.TourDueCheckInOf(t, tour, apitest.TourSession)
 			return CallerSend{Target: "/api/v2/issues/" + issueKey + "/check-in/reminders", Body: map[string]any{"check_in_id": id}}

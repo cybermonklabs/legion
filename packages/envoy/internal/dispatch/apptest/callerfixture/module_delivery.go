@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
+var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 	"PUT /api/v2/settings/delivery": func(*testing.T, *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v2/settings/delivery", Body: callerDeliveryBody()}
 	},

@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var _ = apitest.AppendRows(&CallerDaemonMounts, "callerDaemonMounts", apitest.Itself, []string{
@@ -24,7 +27,7 @@ var _ = apitest.AppendRows(&CallerIssuePlanMounts, "callerIssuePlanMounts", apit
 	"PUT /api/v2/issues/{key}/plans/{id}",
 })
 
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
+var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 	ReportWriteRow: func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		t.Helper()
 		made := CallerTourWrites(testserver.TourSteps())[ReportWriteRow].Setup(t, tour)
@@ -83,4 +86,36 @@ var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(CallerR
 
 func callerDaemonBody() map[string]any {
 	return map[string]any{"state_url": "http://legion-tour.example:13370"}
+}
+
+func TaskImportBody() map[string]any {
+	return map[string]any{
+		"import_id": uuid.NewString(),
+		"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}}},
+		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "check", "team_run": uuid.NewString(), "current": true}},
+	}
+}
+
+func TaskImportContinuationBody(t *testing.T, rig testserver.TaskWorkflowRig) map[string]any {
+	t.Helper()
+	team, plan, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": imported,
+		"plan": map[string]any{"id": plan, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
+				{"id": "default", "role": "tester", "type": "testing", "merges": false}}},
+		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
+	}), imported, plan, 1)
+	worker := rig.Worker(t, "session-0123456789abcdef")
+	const agent = "legion-leg-leg-1-tester"
+	run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(rig.Issue.Key+"/1/default/step/2/1"))
+	rig.WriteStep(t, rig.Issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key))),
+		map[string]any{"role": "tester", "type": "testing", "agent": agent}))
+	launch := map[string]any{"number": 1, "session": worker.Token, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
+		"agent_key": agent, "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + rig.Issue.Key, "revision": apitest.TaskWorkflowHead}}
+	return map[string]any{"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": map[string]any{
+		"id": run.String(), "task": "default", "team_run": team, "current": true, "role": "tester", "type": "testing",
+		"legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart, "launches": []map[string]any{launch},
+	}}
 }
