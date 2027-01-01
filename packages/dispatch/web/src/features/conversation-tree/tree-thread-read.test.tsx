@@ -128,11 +128,14 @@ interface DrawnTree {
   readonly marks: () => readonly unknown[];
 }
 
-async function withTree(body: (tree: DrawnTree) => Promise<void>): Promise<void> {
+async function withTree(
+  body: (tree: DrawnTree) => Promise<void>,
+  nodes: readonly ConversationNode[] = NODES
+): Promise<void> {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const asks = sampleAsks(NODES);
+  const asks = sampleAsks(nodes);
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks)),
     http.get("/api/v1/asks/:id", ({ params }) => Response.json(askReadOf(asks, String(params.id)))),
@@ -142,7 +145,7 @@ async function withTree(body: (tree: DrawnTree) => Promise<void>): Promise<void>
   client.setQueryData(myRepliesOwnerQuery({ issue: KEY }).queryKey, UNREAD);
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
-    return conversationPage(NODES);
+    return conversationPage(nodes);
   }) as never);
   const mark = answerThreadReads().mockResolvedValue(undefined);
   const viewport = installIntersectionObserver();
@@ -189,4 +192,37 @@ test("a question under a post is a thread of its own: its comment after the answ
     await onFakeClock(() => dwellOn(viewport, words(`comment/${afterAnswer.id}`)));
     expect(marks()).toEqual([[question.id, { read_through: afterAnswer.made_at }, keyedAttempt]]);
   });
+});
+
+test("a deleted reply that the tree keeps for the reply under it marks nothing, and the newest reply that still has words marks the thread", async () => {
+  const removed = treeNode(
+    {
+      author: [AGENT],
+      id: "c-removed",
+      kind: "comment",
+      made_at: "2026-12-21T10:25:00Z",
+      state: "deleted",
+      text: "",
+    },
+    readerReply
+  );
+  const under = treeNode(
+    {
+      author: [READER],
+      id: "c-under-removed",
+      kind: "comment",
+      made_at: "2026-12-21T10:15:00Z",
+      text: "I read that one.",
+    },
+    removed
+  );
+  await withTree(
+    async ({ marks, viewport, words }) => {
+      await onFakeClock(() => dwellOn(viewport, words(`comment/${removed.id}`)));
+      expect(marks(), "the row of a deleted reply sent a read mark").toEqual([]);
+      await onFakeClock(() => dwellOn(viewport, words(`comment/${newestReply.id}`)));
+      expect(marks()).toEqual([[post.id, { read_through: newestReply.made_at }, keyedAttempt]]);
+    },
+    [...NODES, removed, under]
+  );
 });

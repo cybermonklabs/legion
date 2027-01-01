@@ -3,7 +3,7 @@ import { type RefObject, useEffect } from "react";
 import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { type AssembledTree, rowIdOf } from "./assemble";
+import { type AssembledTree, isRemoved, rowIdOf } from "./assemble";
 
 export interface ThreadMark {
   readonly at: string;
@@ -28,7 +28,7 @@ export function treeThreadMarks(tree: AssembledTree): ReadonlyMap<string, Thread
   const newest = new Map<string, { readonly at: string; readonly row: string }>();
   for (const id of tree.order) {
     const row = tree.rows.get(id);
-    if (row === undefined || row.at === null) continue;
+    if (row === undefined || row.at === null || isRemoved(row.state)) continue;
     const answer = row.kind === "answer";
     const thread = answer ? row.node.id : threadOf(id);
     if (thread === undefined || (!answer && thread === row.node.id)) continue;
