@@ -43,6 +43,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
+	"merge_bot_build_journal.payload",
 	"merge_bot_stagings.first_failure",
 	"messages.send_request_key",
 	"passkey_links.token_sha256",
@@ -90,7 +91,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"merge_bot_build_journal.payload", "passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
 
 // readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
 // only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order
@@ -356,6 +357,10 @@ func readableCredentials(columns map[string]bool) []string {
 	return readable
 }
 
+const ensureReaderRoleSQL = `do $$ begin
+  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
+exception when duplicate_object or unique_violation then null; end $$;`
+
 func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), sql); err != nil {
@@ -556,6 +561,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			execScript(t, t.Context(), st, "create the read role", ensureReaderRoleSQL)
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
@@ -675,6 +681,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			continue
 		}
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
 			tx := readerTx(t, history.open(t))
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {
@@ -944,10 +951,7 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-	execScript(t, ctx, st, "grant the read role what it held before", `
-		do $$ begin
-		  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
-		exception when duplicate_object or unique_violation then null; end $$;
+	execScript(t, ctx, st, "grant the read role what it held before", ensureReaderRoleSQL+`
 		grant select on all tables in schema public to dispatch_reader;
 		alter default privileges grant select on tables to dispatch_reader;
 		alter default privileges grant usage on schemas to dispatch_reader;
@@ -1013,6 +1017,9 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select pg_database_size(current_database())",
 		"select max(version), max(applied_at) from public.schema_migrations",
 		"select type, count(*) from public.events group by type limit 1",
+		"select * from public.event_delivery limit 1",
+		"select * from public.event_delivery_outstanding limit 1",
+		"select * from public.event_delivery_published limit 1",
 		"select * from public.issues limit 1",
 		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by from public.agent_tokens limit 1",
 		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by from public.agent_read_tokens limit 1",
@@ -1032,6 +1039,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select status from public.request_keys limit 1",
 		"explain select ctid, kind, id from public.search_items limit 1",
+		"select xmin, ctid from public.events limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
