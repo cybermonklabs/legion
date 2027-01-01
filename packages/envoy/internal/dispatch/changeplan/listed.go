@@ -220,7 +220,7 @@ func describedEntry(id string, item map[string]any, list goingapi.Operation, par
 	e := entry{id: id, slug: slug, called: goingapi.Called(list, item, ""), shownAs: goingapi.Called(list, item, parent)}
 	switch {
 	case e.called == "" && opening != "":
-		e.called = "“" + cut(opening, calledRunes) + "”"
+		e.called = "“" + goingapi.Cut(opening, calledRunes) + "”"
 	case e.called == "":
 		e.called = "an untitled one"
 	}
@@ -232,8 +232,8 @@ func describedEntry(id string, item map[string]any, list goingapi.Operation, par
 		e.names = append(e.names, strings.TrimSuffix(label, path.Ext(label)))
 	}
 	about := []string{e.called}
-	if label != "" && "“"+cut(label, calledRunes)+"”" != e.called {
-		about = append(about, "named "+cut(label, calledRunes))
+	if label != "" && "“"+goingapi.Cut(label, calledRunes)+"”" != e.called {
+		about = append(about, "named "+goingapi.Cut(label, calledRunes))
 	}
 	if kind := firstText(item, []string{"kind", "type"}); kind != "" {
 		about = append(about, "a "+kind)
@@ -244,10 +244,10 @@ func describedEntry(id string, item map[string]any, list goingapi.Operation, par
 	if author := authorOf(item); author != "" {
 		about = append(about, "by "+author)
 	}
-	if opening != "" && "“"+cut(opening, calledRunes)+"”" != e.called {
-		about = append(about, "beginning “"+cut(opening, calledRunes)+"”")
+	if opening != "" && "“"+goingapi.Cut(opening, calledRunes)+"”" != e.called {
+		about = append(about, "beginning “"+goingapi.Cut(opening, calledRunes)+"”")
 	}
-	e.about = cut(strings.Join(about, ", "), recordRunes)
+	e.about = goingapi.Cut(strings.Join(about, ", "), recordRunes)
 	return e
 }
 
@@ -263,14 +263,6 @@ func authorOf(item map[string]any) string {
 		}
 	}
 	return ""
-}
-
-func cut(words string, runes int) string {
-	words = strings.Join(strings.Fields(words), " ")
-	if held := []rune(words); len(held) > runes {
-		return strings.TrimRightFunc(string(held[:runes]), unicode.IsSpace) + "…"
-	}
-	return words
 }
 
 func (e entry) shown() string { return e.shownAs }

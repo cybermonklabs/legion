@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar row that answers an ask no longer shows the revision it copies from the ask: expected_edited_at and expected_answer_at go to the server only, and the person cannot edit them at review. A name that the bar cuts, such as the question of an ask in a plan's summary, is cut after its last whole word.
+time: 2027-01-01T00:00:25.000000000Z
+custom:
+  Issue: INFRA-1588

@@ -45,12 +45,13 @@ func (o Operation) Says() string {
 }
 
 // Values are the values the call gives the operation: its path parameters, which the person
-// never changes at review, then its body members by name, then each query key the call sends, its
-// own value or the route's default, in the order the route declares them. A body member is editable
-// where the route's schema gives it a type a value of the row can take, a string, a number, a
-// boolean or a list of them, and it fills neither the member that picks the operation nor an
-// earlier row's result; a query value where its schema gives it a type and no body member has its
-// name.
+// never changes at review, then its body members by name but those the operation copies from the
+// record its path names (Copied.Members), which only the server reads, then each query key the
+// call sends, its own value or the route's default, in the order the route declares them. A body
+// member is editable where the route's schema gives it a type a value of the row can take, a
+// string, a number, a boolean or a list of them, and it fills neither the member that picks the
+// operation nor an earlier row's result; a query value where its schema gives it a type and no
+// body member has its name.
 func (c Catalogue) Values(operation Operation, call Call, path map[string]string) []Value {
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
@@ -63,6 +64,9 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 		properties, _ = c.Schema(schema)["properties"].(map[string]any)
 	}
 	for _, name := range slices.Sorted(maps.Keys(call.Body)) {
+		if _, copied := operation.Copied.Members[name]; copied {
+			continue
+		}
 		raw, _ := json.Marshal(call.Body[name])
 		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: raw, Head: operation.heads(name)}
 		if operation.Edits == EditOps && name == "ops" {
