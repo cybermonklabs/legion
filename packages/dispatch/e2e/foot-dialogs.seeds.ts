@@ -89,6 +89,34 @@ export const versionDialogSeed: BlockSeed<{ readonly issue: string; readonly ref
   },
 };
 
+const WATCHER = "01a04731-0c07-7000-8000-000000000601";
+export const RECIPIENT = "Mirror and replay window watcher";
+
+export const newMessageDialogSeed: DialogSeed = {
+  fakes: () => setLiveSessions([listedSession(WATCHER, RECIPIENT)]),
+  name: "foot-dialogs new message",
+  params: {},
+  run: async () => {
+    const move = await seedRefusedMove();
+    return { moves: [move.key], path: "/" };
+  },
+};
+
+export const SEARCH_WORDS = "replay window";
+const SEARCH_HITS = 16;
+
+export const searchDialogSeed: DialogSeed = {
+  name: "foot-dialogs search",
+  params: {},
+  run: async () => {
+    const moves = await seedRefusedMoves(3);
+    for (let index = 1; index <= SEARCH_HITS; index += 1) {
+      await createIssue({ project: "CORE", title: `The ${SEARCH_WORDS} of mirror ${index}` });
+    }
+    return { moves: moves.map(({ key }) => key), path: "/projects/CORE/issues" };
+  },
+};
+
 const SUBSCRIBER = "01a04731-0c07-7000-8000-000000000600";
 
 export const unsubscribeDialogSeed: BlockSeed<{ readonly ask: string; readonly issue: string }> = {
