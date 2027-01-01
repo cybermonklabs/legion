@@ -42,7 +42,7 @@ type envoyLongPoll struct {
 // the listener's reply arrives later or stops partway.
 func (poll envoyLongPoll) run(ctx context.Context, stderr io.Writer) int {
 	endpoint, err := url.Parse(os.Getenv("ENVOY_URL"))
-	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+	if err != nil || endpoint.Hostname() == "" || /* PLANTED FAULT (tester r2b): user info accepted */ (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 		fmt.Fprintf(stderr, "%s: ENVOY_URL must name the Envoy listener\n", poll.command)
 		return 1
 	}
