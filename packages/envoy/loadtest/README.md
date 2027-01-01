@@ -93,6 +93,7 @@ A step of a series skips steps 1 to 3.
 Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
 Each build must serve the `/api/v2` routes that the run sends, since `loadgen` calls an old address only for the issue list's `/api/v1` forms, for the event stream of a build with no `GET /ws/live`, and in `replay-seed`.
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
+`loadgen replay-check-seed` and `loadgen replay-logical-dump` read the answers of questions from the view `ask_answers`, so on the database of a build without it they end with an error.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
 A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.

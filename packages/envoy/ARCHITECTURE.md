@@ -1115,6 +1115,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Its joins start from conditions that cast no column of the table they look in, each behind an `offset 0`.
   Under a row policy PostgreSQL takes no condition that casts a column of the protected table as an index condition, so a cast there would read every follow for one question.
   The cast of a fact's id to `uuid` checks the id first, so that a fact with an id of another form leaves the list and does not fail the read.
+
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.
   Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that asserts a link of an empty kind, or a node of an empty type, is refused.
