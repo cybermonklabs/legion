@@ -1022,8 +1022,6 @@ func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 	const part = "\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n"
 	for _, row := range []struct {
 		name string
-		// form has @ where a delimiter names the boundary, # where a file holds it, ~ where a line that
-		// is no delimiter begins with it, and ! where a file holds what the mask writes for it.
 		form string
 	}{
 		{"two parts", "--@" + part + "one\r\n--@" + part + "two\r\n--@--\r\n"},

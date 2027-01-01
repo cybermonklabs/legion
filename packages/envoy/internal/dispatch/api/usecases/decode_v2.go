@@ -300,6 +300,14 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}
 	form, err := reader.ReadForm(1 << 20)
+	if err == nil {
+		defer func() {
+			if err := form.RemoveAll(); err != nil {
+				slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
+			}
+		}()
+		err = core.ReadPastForm(r.Body)
+	}
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
@@ -313,17 +321,6 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 			return fmt.Errorf("spool a multipart upload: %w", err)
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
-		}
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
-	}
-	defer func() {
-		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
-		}
-	}()
-	if err := core.ReadPastForm(r.Body); err != nil {
-		if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
-			return core.BodyLimitRefusal(limit)
 		}
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}

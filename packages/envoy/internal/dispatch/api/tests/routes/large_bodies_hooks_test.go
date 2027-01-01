@@ -25,16 +25,19 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -372,7 +375,7 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 		{"too many bytes after a part was kept", "/api/v2/issues/" + issue + "/comments", "application/json", fmt.Sprintf("%-*s", 8*core.LargeBodyBytes, comment), "", 3 * core.LargeBodyBytes, []string{" kept=", " operation="}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			written := logged.Len()
+			written, registry := logged.Len(), metrics.New()
 			bodies.MostKept = row.most
 			sending := httptest.NewRequest(http.MethodPost, row.target, strings.NewReader(row.body))
 			sending.Header.Set("Content-Type", row.contentType)
@@ -380,10 +383,14 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 			if row.key != "" {
 				sending.Header.Set(contracts.IdempotencyKeyHeader, row.key)
 			}
+			sending = sending.WithContext(accesslog.WithObserver(sending.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
 			refused := httptest.NewRecorder()
 			handler.ServeHTTP(refused, sending)
 			if refused.Code != http.StatusServiceUnavailable {
 				t.Fatalf("answered %d %s, want 503", refused.Code, refused.Body.String())
+			}
+			if counted := string(registry.Text(accesslog.OverloadRefusalsMetric)); strings.Count(counted, `error="REQUEST_BODIES_BUSY"} 1`+"\n") != 1 {
+				t.Errorf("the count of refused answers is not one REQUEST_BODIES_BUSY:\n%s", counted)
 			}
 			settleWrites(t, served)
 			apitest.AssertUnchanged(t, "the refused write", before, apitest.DatabaseFingerprint(t, database))
@@ -477,6 +484,25 @@ func TestARefusedBodyIsNotKeptWhileItsRestArrives(t *testing.T) {
 	}
 	if err != nil || keptAtTheEnd != 0 || len(files) != 0 {
 		t.Errorf("while the rest of the refused body arrives, %d bytes count and the files %v are on disk (%v), want none", keptAtTheEnd, files, err)
+	}
+}
+
+func TestARefusedFormKeepsNoneOfItsFields(t *testing.T) {
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	form, formType, err := apitest.MultipartUpload(map[string]string{"name": strings.Repeat("n", core.LargeBodyBytes)}, "scan.bin", "application/octet-stream", []byte("scanned"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := core.RefusedBodyError{Refusal: core.ErrRequestBodiesBusy}
+	sending := httptest.NewRequest(http.MethodPost, "/api/v1/issues/ANY-1/artifacts", io.MultiReader(form, iotest.ErrReader(refused)))
+	sending.Header.Set("Content-Type", formType)
+	var prepared documentkit.ArtifactUploadPreparation
+	documentkit.Of(served.Server).PrepareArtifactUpload(httptest.NewRecorder(), sending, &prepared, documentkit.ArtifactUploadMediaType(sending))
+	if prepared.Err == nil {
+		t.Fatal("the form was taken, though the end of its body was refused")
+	}
+	if sending.Form != nil || sending.PostForm != nil || sending.MultipartForm != nil {
+		t.Errorf("the request still holds %d values and the form %v, want none", len(sending.Form), sending.MultipartForm)
 	}
 }
 

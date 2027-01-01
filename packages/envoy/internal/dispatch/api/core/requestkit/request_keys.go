@@ -53,13 +53,8 @@ const (
 
 var (
 	maskedBoundary = []byte("\x00boundary\x00")
-	// A line of a file can begin as a masked delimiter does. The digest then has notDelimiter after
-	// that beginning, which never follows a delimiter's.
-	notDelimiter = []byte{1}
-	// A line that is no delimiter of its form can begin with the form's own boundary. The digest then
-	// has ownBoundary before it, so that another form that holds the same bytes, and has another
-	// boundary, has another digest.
-	ownBoundary = append(bytes.Clone(maskedBoundary), 2)
+	notDelimiter   = []byte{1}
+	ownBoundary    = append(bytes.Clone(maskedBoundary), 2)
 )
 
 func KeyedAnswerPost(stored []byte) string {
@@ -416,22 +411,13 @@ func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush f
 	return mask, mask.flush
 }
 
-// boundaryMask replaces a form's boundary, which a client makes anew for each attempt, in the lines
-// that mime/multipart takes for delimiters. A file can hold the same bytes elsewhere, and its content
-// counts.
 type boundaryMask struct {
-	w        io.Writer
-	boundary []byte
-	// crlf is whether the form's first delimiter line ends in crlf. Each later one then begins after
-	// crlf, and a line of a file can begin as a delimiter after a bare line feed.
-	crlf bool
-	// first is whether no delimiter line has ended yet, and ending whether pending is in the blanks at
-	// the end of what can be the first one.
+	w             io.Writer
+	boundary      []byte
+	crlf          bool
 	first, ending bool
-	// pending begins with a line feed that the form does not have, since a form can begin with a
-	// delimiter. unsent is how many such bytes it still holds.
-	pending []byte
-	unsent  int
+	pending       []byte
+	unsent        int
 }
 
 var (
@@ -492,12 +478,10 @@ func (m *boundaryMask) passLine() bool {
 	return true
 }
 
-// endsDelimiter is whether mime/multipart takes a boundary with rest after it for the end of a part.
 func endsDelimiter(rest []byte) bool {
 	return len(rest) > 0 && bytes.IndexByte([]byte(" \t\r\n"), rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("--"))
 }
 
-// goesOn is whether the bytes that follow line can make it begin with whole.
 func goesOn(line, whole []byte) bool {
 	return len(line) < len(whole) && bytes.HasPrefix(whole, line)
 }

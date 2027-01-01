@@ -5,7 +5,6 @@ import (
 	"context"
 
 	"encoding/json"
-	"errors"
 
 	"fmt"
 
@@ -483,7 +482,7 @@ func OutlivingTheClient(r *http.Request) context.Context {
 	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
 		return r.Context()
 	}
-	if _, refused := errors.AsType[RefusedBodyError](context.Cause(r.Context())); refused {
+	if BodyRefused(context.Cause(r.Context())) {
 		return r.Context()
 	}
 	return context.WithoutCancel(r.Context())

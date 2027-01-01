@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -69,12 +70,14 @@ func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			req:            r,
 			form:           form,
 			body:           body,
-			limit:          limit,
 			tooLarge:       tooLarge,
 			askedContinue:  ExpectsContinue(r),
 			staleEpoch:     staleEpoch,
-			readFor:        s.ReadFor,
 			refuse: func(refusal error) {
+				code, _, _, _ := apirefusal.RenderCode(form, apicode.RequestBodiesBusy, 0)
+				if busy, ok := errors.AsType[*apicode.Refused](refusal); ok && busy.Code == apicode.RequestBodiesBusy {
+					accesslog.NoteOverloadRefusal(r.Context(), code)
+				}
 				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
 				s.WriteAuthenticationError(w, r, refusal)
 			},
@@ -100,8 +103,6 @@ func bodyBoundKeepsStatus(status int) bool {
 
 type arrivingBodyKey struct{}
 
-// countsNoBody is for a request whose body is read and thrown away, so a full count does not refuse
-// what the request asks about.
 func countsNoBody(r *http.Request) {
 	if body, ok := r.Context().Value(arrivingBodyKey{}).(*drainedBody); ok {
 		body.uncounted = true
@@ -110,15 +111,14 @@ func countsNoBody(r *http.Request) {
 
 type drainedBody struct {
 	io.ReadCloser
-	limit   int64
-	ask     func() error
-	readFor func() (lift func())
-	stopped func(size int64) error
-	keep    func(more, read int64) error
-	kept    int64
-	enter   func(size int64) (leave func(), err error)
-	leave   func()
-	// giveBack takes what keep counted.
+	limit    int64
+	ask      func() error
+	readFor  func() (lift func())
+	stopped  func(size int64) error
+	keep     func(more, read int64) error
+	kept     int64
+	enter    func(size int64) (leave func(), err error)
+	leave    func()
 	giveBack func(size int64)
 	end      context.CancelCauseFunc
 	refusal  error
@@ -139,7 +139,7 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	if b.refusal != nil {
 		return 0, core.RefusedBodyError{Refusal: b.refusal}
 	}
-	ended := b.ended
+	ended := b.ended || b.failed
 	lift := func() {}
 	if b.kept > 0 && !ended {
 		lift = b.readFor()
@@ -222,9 +222,6 @@ func (s *Server) largeBodyStopped(r *http.Request) func(size int64) error {
 	}
 }
 
-// largeBodyEntry counts a form as the longest JSON body, since its files are not decoded. All of its
-// bytes count toward LargeBodies.Keep. A write that a person approved in the command bar takes no room:
-// its transaction holds a connection and a lock, and the bodies that have room may need them.
 func (s *Server) largeBodyEntry(r *http.Request) func(size int64) (leave func(), err error) {
 	if core.GoingMutation(r.Context()) != nil {
 		return func(int64) (func(), error) { return func() {}, nil }
@@ -289,11 +286,9 @@ type drainingWriter struct {
 	req           *http.Request
 	form          apirefusal.Form
 	body          *drainedBody
-	limit         int64
 	tooLarge      *apicode.Refused
 	askedContinue bool
 	staleEpoch    *atomic.Bool
-	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
 	replaced      bool
 }
@@ -305,10 +300,10 @@ func (w *drainingWriter) begin(status int) {
 	w.begun = true
 	body := w.body
 	var err error
-	unread := !body.ended && !body.failed && body.read <= w.limit && (!w.askedContinue || body.touched)
+	unread := !body.ended && !body.failed && body.read <= body.limit && (!w.askedContinue || body.touched)
 	if unread {
-		lift := w.readFor(w.ResponseWriter)
-		_, err = io.CopyN(io.Discard, drainedRest{body}, w.limit-body.read+1)
+		lift := body.readFor()
+		_, err = io.CopyN(io.Discard, drainedRest{body}, body.limit-body.read+1)
 		if errors.Is(err, io.EOF) {
 			lift()
 		}

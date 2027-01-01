@@ -62,7 +62,11 @@ func TestALargeBodyLongerThanTheRoomTakesAllOfIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var bodies LargeBodies
-		enterLargeBody(t, &bodies, 2*LargeBodyRoom)()
+		leave := enterLargeBody(t, &bodies, 2*LargeBodyRoom)
+		if _, err := bodies.Enter(t.Context(), 1); !errors.Is(err, ErrRequestBodiesBusy) {
+			t.Errorf("one byte beside a body that is longer than the room: %v, want %v", err, ErrRequestBodiesBusy)
+		}
+		leave()
 		enterLargeBody(t, &bodies, LargeBodyRoom)()
 	})
 }

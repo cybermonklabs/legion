@@ -67,6 +67,7 @@ func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, p
 	}
 	if prepared.Err != nil {
 		prepared.Close()
+		r.Form, r.PostForm, r.MultipartForm = nil, nil, nil
 	}
 }
 
