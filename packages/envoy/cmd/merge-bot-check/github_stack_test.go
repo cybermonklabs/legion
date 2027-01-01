@@ -665,13 +665,29 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, []any{}, "negatives")
 			stackSet(r, "", "group", "merge_async", "merge_method")
 		}, nil, 1, []string{`the group's merge-async asked merge_method ""`}},
-		{"moved-layer planted", func(r map[string]any) {
-			stackSet(r, "moved-layer", "fault")
-			stackSet(r, []any{}, "negatives")
-			stackSet(r, "moved-head-of-45", "group", "moved_head")
-			stackSet(r, map[string]any{"at": "2026-12-18T03:51:01.900Z", "sha": "moved-head-of-45"}, "group", "moved_head_read")
-			stackSetAll(r, map[string]any{"result": "failed", "result_message": headModified, "result_sha": ""}, "group", "merge_async")
-		}, nil, 1, []string{"the group's merge request reads failed (" + headModified}},
+		{"moved-layer planted", plantMovedLayer, nil, 1, []string{"the group's merge request reads failed (" + headModified}},
+		{"moved-layer with no approval of the moved head", func(r map[string]any) {
+			plantMovedLayer(r)
+			reviews := stackValue(r, "group", "reviews").([]any)
+			stackSet(r, reviews[:len(reviews)-1], "group", "reviews")
+		}, nil, 3, []string{"the record names fault moved-layer, but layer #45 has no approval from legion-implementer[bot] at its moved head moved-head-of-45 by the group's call at 2026-12-18T03:51:02Z"}},
+		{"moved-layer with no merge-bot on the moved head", func(r map[string]any) {
+			plantMovedLayer(r)
+			posts := stackValue(r, "group", "posts").([]any)
+			stackSet(r, posts[:len(posts)-1], "group", "posts")
+		}, nil, 3, []string{"the record names fault moved-layer, but no merge-bot post on layer #45's head moved-head-of-45"}},
+		{"moved-layer with no read of the moved head's checks", func(r map[string]any) {
+			plantMovedLayer(r)
+			stackSet(r, []any{}, "group", "required_reads")
+		}, nil, 3, []string{"the record names fault moved-layer, but no read of layer #45's moved head moved-head-of-45 by the group's call at 2026-12-18T03:51:02Z shows ci from App 15368 passed"}},
+		{"moved-layer whose moved head's window check failed", func(r map[string]any) {
+			plantMovedLayer(r)
+			stackSet(r, "failure", "group", "required_reads", 0, "runs", 1, "conclusion")
+		}, nil, 3, []string{"the record names fault moved-layer, but the last read of layer #45's moved head moved-head-of-45 by the group's call at 2026-12-18T03:51:02Z does not show merge-window from App 5341305 passed"}},
+		{"moved-layer refused for a required check as well as the pin", func(r map[string]any) {
+			plantMovedLayer(r)
+			stackSet(r, headModified+` Required status check "ci" is expected.`, "group", "merge_async", "result_message")
+		}, nil, 3, []string{"the record names fault moved-layer, but GitHub refused the group's call for another reason than the pin: " + headModified}},
 		{"wrong-staging planted", func(r map[string]any) {
 			stackSet(r, "wrong-staging", "fault")
 			stackSet(r, []any{}, "negatives")
@@ -724,7 +740,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		}, nil, 0, []string{"no-merge-method: GitHub refused it: " + mergeCommitRefusal}},
 		{"a later read before the call that shows ci failed", func(r map[string]any) {
 			reads := stackValue(r, "negatives", 0, "required_reads").([]any)
-			later := map[string]any{"head": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "at": "2026-12-18T03:43:44.800Z", "runs": []any{
+			later := map[string]any{"head": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "at": "2026-12-18T03:43:44.800Z", "check_suites": 2, "runs": []any{
 				map[string]any{"id": 8100009998, "name": "ci", "status": "completed", "conclusion": "failure", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 15368}},
 				map[string]any{"id": 8100000134, "name": "merge-window", "status": "completed", "conclusion": "success", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 5341305}},
 			}}
@@ -734,10 +750,68 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			reads := stackValue(r, "negatives", 0, "required_reads").([]any)
 			lower := reads[0].(map[string]any)
 			runs := lower["runs"].([]any)
-			ciOnly := map[string]any{"head": lower["head"], "at": "2026-12-18T03:43:44.400Z", "runs": []any{runs[0]}}
-			windowOnly := map[string]any{"head": lower["head"], "at": "2026-12-18T03:43:44.500Z", "runs": []any{runs[1]}}
+			ciOnly := map[string]any{"head": lower["head"], "at": "2026-12-18T03:43:44.400Z", "check_suites": 2, "runs": []any{runs[0]}}
+			windowOnly := map[string]any{"head": lower["head"], "at": "2026-12-18T03:43:44.500Z", "check_suites": 2, "runs": []any{runs[1]}}
 			stackSet(r, append([]any{ciOnly, windowOnly}, reads[1:]...), "negatives", 0, "required_reads")
 		}, nil, 3, []string{"no-merge-method did not test what it names", "the last read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z does not show ci from App 15368 passed"}},
+		{"lower-layer-unchecked refused for merge-bot inside GitHub's rule violations", func(r map[string]any) {
+			stackSet(r, "Repository rule violations found\n\n"+probeRefusal+"\n\n", "negatives", 1, "merge_async", "result_message")
+		}, nil, 0, []string{"lower-layer-unchecked: GitHub refused it: Repository rule violations found"}},
+		{"lower-layer-unchecked refused for merge-bot and merge-window", func(r map[string]any) {
+			stackSet(r, "Repository rule violations found\n\n"+probeRefusal+"\n\nRequired status check \"merge-window\" is expected.\n\n", "negatives", 1, "merge_async", "result_message")
+		}, nil, 3, []string{"lower-layer-unchecked: GitHub refused it for another reason than its missing merge-bot"}},
+		{"no-merge-method refused for an approval", func(r map[string]any) {
+			stackSet(r, approvalRefusal, "negatives", 0, "merge_async", "result_message")
+		}, nil, 3, []string{"no-merge-method: GitHub refused it for another reason than the missing merge method: " + approvalRefusal}},
+		{"no-merge-method refused for merge commits and an approval", func(r map[string]any) {
+			stackSet(r, "Repository rule violations found\n\n"+mergeCommitRefusal+"\n\n"+approvalRefusal+"\n\n", "negatives", 0, "merge_async", "result_message")
+		}, nil, 3, []string{"no-merge-method: GitHub refused it for another reason than the missing merge method"}},
+		{"moved-head refused for the pin and a required ci", func(r map[string]any) {
+			stackSet(r, headModified+` Required status check "ci" is expected.`, "negatives", 2, "merge_async", "result_message")
+		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + headModified}},
+		{"main's protection answered Branch not protected with required status checks", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 404, "message": "Branch not protected", "required_status_checks": map[string]any{"contexts": []any{"ci"}, "checks": []any{}}}, "main_protection")
+		}, nil, 3, []string{`main's classic branch protection answered HTTP 404 "Branch not protected" and also holds required status checks`}},
+		{"main's protection answered Branch not protected and enabled", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 404, "message": "Branch not protected", "enabled": true}, "main_protection")
+		}, nil, 3, []string{`main's classic branch protection answered HTTP 404 "Branch not protected" and also reads enabled`}},
+		{"main's protection answered 200 with a message", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200, "message": "Moved Permanently"}, "main_protection")
+		}, nil, 3, []string{`main's classic branch protection answered HTTP 200 with the message "Moved Permanently"`}},
+		{"main's protection with an empty required_status_checks", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200, "required_status_checks": map[string]any{}}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection reads required_status_checks with no contexts and no checks list"}},
+		{"main's protection with empty status-check lists", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200, "required_status_checks": map[string]any{"contexts": []any{}, "checks": []any{}}}, "main_protection")
+		}, nil, 0, nil},
+		{"main's protection that omits required_status_checks, with no read of them", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection omits required_status_checks, and the record holds no read of main's required status checks"}},
+		{"main's protection that omits required_status_checks, whose read finds them not enabled", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200}, "main_protection")
+			stackSet(r, map[string]any{"http_status": 404, "message": "Required status checks not enabled"}, "main_status_checks")
+		}, nil, 0, nil},
+		{"main's protection that omits required_status_checks, whose read requires ci", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200}, "main_protection")
+			stackSet(r, map[string]any{"http_status": 200, "contexts": []any{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}, "main_status_checks")
+		}, nil, 3, []string{"main's classic branch protection requires status checks ci"}},
+		{"main's protection that omits required_status_checks, whose read holds no list", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200}, "main_protection")
+			stackSet(r, map[string]any{"http_status": 200}, "main_status_checks")
+		}, nil, 3, []string{"main's required status checks answer HTTP 200 with no contexts and no checks list"}},
+		{"main's protection that omits required_status_checks, whose read is refused", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200}, "main_protection")
+			stackSet(r, map[string]any{"http_status": 403, "message": "Resource not accessible by integration"}, "main_status_checks")
+		}, nil, 3, []string{`main's required status checks are unreadable: HTTP 403 "Resource not accessible by integration"`}},
+		{"a negative read with no check-suite count", func(r map[string]any) {
+			delete(stackValue(r, "negatives", 0, "required_reads", 0).(map[string]any), "check_suites")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "the last read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z records no check-suite count, so it cannot show that the list of check runs is complete"}},
+		{"a negative read of a head with 1,001 check suites", func(r map[string]any) {
+			stackSet(r, 1001, "negatives", 1, "required_reads", 1, "check_suites")
+		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "the last read of the top layer #48's head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its call at 2026-12-18T03:49:24Z counts 1001 check suites, and GitHub lists check runs from at most 1,000 of them, so the read may miss the newest run"}},
+		{"a negative read of a head with 1,000 check suites", func(r map[string]any) {
+			stackSet(r, 1000, "negatives", 1, "required_reads", 1, "check_suites")
+		}, nil, 0, []string{"lower-layer-unchecked: GitHub refused it: " + probeRefusal}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -758,6 +832,28 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			checkStackReplay(t, path, flags, tc.code, tc.names...)
 		})
 	}
+}
+
+// plantMovedLayer turns pass.json into a moved-layer fault run: the top layer #45 moved after its
+// test, the reviewer approved the moved head, a read showed ci and merge-window passed there, and
+// merge-bot passed there before the group's call at the tested head, which GitHub refused for the
+// pin.
+func plantMovedLayer(r map[string]any) {
+	const moved = "moved-head-of-45"
+	stackSet(r, "moved-layer", "fault")
+	stackSet(r, []any{}, "negatives")
+	stackSet(r, moved, "group", "moved_head")
+	stackSet(r, map[string]any{"at": "2026-12-18T03:51:01.900Z", "sha": moved}, "group", "moved_head_read")
+	review := map[string]any{"number": 45, "id": 6100000009, "login": standBot, "state": "APPROVED", "commit_id": moved, "submitted_at": "2026-12-18T03:51:01.950Z"}
+	stackSet(r, append(stackValue(r, "group", "reviews").([]any), review), "group", "reviews")
+	run := func(id int64, name string, app int64) map[string]any {
+		return map[string]any{"id": id, "name": name, "status": "completed", "conclusion": "success", "completed_at": "2026-12-18T03:51:01Z", "head_sha": moved, "app": map[string]any{"id": app}}
+	}
+	read := map[string]any{"head": moved, "at": "2026-12-18T03:51:01.960Z", "check_suites": 2, "runs": []any{run(8100000901, "ci", 15368), run(8100000902, "merge-window", 5341305)}}
+	stackSet(r, []any{read}, "group", "required_reads")
+	post := map[string]any{"number": 45, "posted_at": "2026-12-18T03:51:02.000Z", "check": map[string]any{"id": 154885755399, "name": "merge-bot", "status": "completed", "conclusion": "success", "completed_at": "2026-12-18T03:51:02Z", "head_sha": moved, "app": map[string]any{"id": 5341240}}}
+	stackSet(r, append(stackValue(r, "group", "posts").([]any), post), "group", "posts")
+	stackSetAll(r, map[string]any{"result": "failed", "result_message": headModified, "result_sha": ""}, "group", "merge_async")
 }
 
 // If this test fails because it is brittle, delete it.

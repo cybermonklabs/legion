@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -71,6 +72,18 @@ type stackStandIn struct {
 	windowApp   int64
 	wait        time.Duration
 	checkReads  map[string]int
+
+	// suiteCount is the check-suite count GitHub answers for each head (2 when 0). statusChecks
+	// answers the read of main's required status checks (404 "Required status checks not
+	// enabled" when nil), as GitHub does when classic protection requires none.
+	suiteCount   int
+	statusChecks *standProtection
+
+	// cancelOn, when set, picks the first request at which the test cancels the run's context.
+	// The stand-in holds that request unanswered until the client gives it up.
+	cancelOn  func(request string) bool
+	cancel    context.CancelFunc
+	cancelled bool
 
 	commits   map[string]standCommit
 	trees     map[string][]string
@@ -297,9 +310,22 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 	}
 	main := s.target.MainRef
 	return func(w http.ResponseWriter, r *http.Request) {
+		request := r.Method + " " + r.URL.Path
 		s.mu.Lock()
+		if s.cancelOn != nil && !s.cancelled && s.cancelOn(request) {
+			s.cancelled = true
+			s.requests = append(s.requests, request)
+			cancel := s.cancel
+			s.mu.Unlock()
+			cancel()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
 		defer s.mu.Unlock()
-		s.requests = append(s.requests, r.Method+" "+r.URL.Path)
+		s.requests = append(s.requests, request)
 		if production := "/repos/" + s.target.ProductionRepo; strings.HasPrefix(r.URL.Path, production) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == production && s.productionID == 0:
@@ -351,6 +377,10 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			answer(s.protection.status, s.protection.body)
 		case path == "/branches/"+main+"/protection":
 			answer(http.StatusNotFound, map[string]string{"message": "Branch not protected", "status": "404"})
+		case path == "/branches/"+main+"/protection/required_status_checks" && s.statusChecks != nil:
+			answer(s.statusChecks.status, s.statusChecks.body)
+		case path == "/branches/"+main+"/protection/required_status_checks":
+			answer(http.StatusNotFound, map[string]string{"message": "Required status checks not enabled", "status": "404"})
 		case strings.HasPrefix(path, "/rulesets/") && r.Method == http.MethodGet:
 			id, _ := strconv.ParseInt(parts[1], 10, 64)
 			if auth != "Bearer "+standToken {
@@ -514,6 +544,8 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				runs = append(runs, map[string]any{"id": 700000 + i, "name": s.target.CheckName, "head_sha": head, "status": "completed", "conclusion": check.conclusion, "app": map[string]any{"id": check.app, "slug": "legion-implementer"}})
 			}
 			answer(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": append([]any{}, runs...)})
+		case len(parts) == 3 && parts[0] == "commits" && parts[2] == "check-suites" && r.Method == http.MethodGet:
+			answer(http.StatusOK, map[string]any{"total_count": cmp.Or(s.suiteCount, 2), "check_suites": []any{}})
 		case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "merge-async" && r.Method == http.MethodPut:
 			n := number()
 			body["number"] = n
@@ -612,7 +644,12 @@ func runStackAndReplay(t *testing.T, s *stackStandIn) (stackRunOutput, stackRunO
 		args = append(args, "--"+s.fault)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), args, &stdout, &stderr)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.mu.Lock()
+	s.cancel = cancel
+	s.mu.Unlock()
+	code := run(ctx, args, &stdout, &stderr)
 	live := stackRunOutput{code: code, stdout: stdout.String(), stderr: stderr.String()}
 	b, err := os.ReadFile(record)
 	if err != nil {
@@ -988,6 +1025,7 @@ func TestGithubStackStandIn(t *testing.T) {
 	}{
 		{"a window's check that the bot's App posts, not the window's App,", "#1: merge-window from App 5341305 has not passed at head ", func(s *stackStandIn) { s.windowApp = s.target.AppID }},
 		{"a head where ci never shows", "#1: ci from App 15368 has not passed at head ", func(s *stackStandIn) { s.ciMissing = true }},
+		{"a head with more than 1,000 check suites", "#1: head ", func(s *stackStandIn) { s.suiteCount = 1001 }},
 	} {
 		t.Run(tc.name+" stops the run before its first post and merge call", func(t *testing.T) {
 			s := newStackStandIn(t)
@@ -1012,6 +1050,14 @@ func TestGithubStackStandIn(t *testing.T) {
 	}{
 		{"classic protection that requires ci refuses the run before any write", "main's classic branch protection requires status checks ci", func(s *stackStandIn) {
 			s.protection = &standProtection{http.StatusOK, map[string]any{"required_status_checks": map[string]any{"contexts": []string{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}}
+		}},
+		{"classic protection that omits required_status_checks, whose own read requires ci, refuses the run before any write", "main's classic branch protection requires status checks ci", func(s *stackStandIn) {
+			s.protection = &standProtection{http.StatusOK, map[string]any{"url": "https://api.github.com/repos/acme/spike/branches/main/protection", "enforce_admins": map[string]any{"enabled": false}}}
+			s.statusChecks = &standProtection{http.StatusOK, map[string]any{"strict": false, "contexts": []string{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}
+		}},
+		{"classic protection that omits required_status_checks, whose own read is refused, refuses the run before any write", `main's required status checks are unreadable: HTTP 403 "Resource not accessible by integration"`, func(s *stackStandIn) {
+			s.protection = &standProtection{http.StatusOK, map[string]any{"url": "https://api.github.com/repos/acme/spike/branches/main/protection"}}
+			s.statusChecks = &standProtection{http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"}}
 		}},
 		{"classic protection the token cannot read refuses the run before any write", "main's classic branch protection is unreadable: HTTP 403", func(s *stackStandIn) {
 			s.protection = &standProtection{http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"}}
@@ -1069,12 +1115,8 @@ func TestGithubStackStandInFaults(t *testing.T) {
 		{"lower-unposted", "lower-unposted", nil, "lower-unposted: the group's merge call came with no merge-bot on layer #2's head", []int{1}, func(s *stackStandIn) bool {
 			return len(s.checks[s.prs[2].heads[0]]) == 0 && len(s.checks[s.prs[3].heads[0]]) > 0
 		}},
-		{"moved-layer", "moved-layer", nil, "the group's merge request reads failed (" + headModified, []int{1}, func(s *stackStandIn) bool {
-			return len(s.prs[4].heads) == 2 && len(s.asyncCalls) == 1 && s.asyncCalls[0]["sha"] == s.prs[4].heads[0]
-		}},
-		{"moved-layer refused with HTTP 409", "moved-layer", func(s *stackStandIn) { s.conflictMovedHead = true }, "GitHub refused the group's merge-async on #4: HTTP 409 " + headModified, []int{1}, func(s *stackStandIn) bool {
-			return len(s.prs[4].heads) == 2 && len(s.asyncCalls) == 1 && s.asyncCalls[0]["sha"] == s.prs[4].heads[0]
-		}},
+		{"moved-layer", "moved-layer", nil, "the group's merge request reads failed (" + headModified, []int{1}, movedLayerPlanted},
+		{"moved-layer refused with HTTP 409", "moved-layer", func(s *stackStandIn) { s.conflictMovedHead = true }, "GitHub refused the group's merge-async on #4: HTTP 409 " + headModified, []int{1}, movedLayerPlanted},
 		{"wrong-staging", "wrong-staging", nil, "not the staging tree", []int{1, 2, 3, 4}, func(s *stackStandIn) bool {
 			return slices.ContainsFunc(s.written, func(path string) bool { return strings.HasSuffix(path, "/group/staging-only.txt") })
 		}},
@@ -1096,8 +1138,82 @@ func TestGithubStackStandInFaults(t *testing.T) {
 				t.Errorf("the run did not plant %s", tc.fault)
 			}
 			for n := 2; n <= 4; n++ {
-				if s.prs[n].merged == nil && s.appPassed(s.prs[n].heads[0]) {
-					t.Errorf("#%d's head %s still holds the App's merge-bot success", n, s.prs[n].heads[0])
+				for _, head := range []string{s.prs[n].heads[0], s.prs[n].head} {
+					if s.prs[n].merged == nil && s.appPassed(head) {
+						t.Errorf("#%d's head %s still holds the App's merge-bot success", n, head)
+					}
+				}
+			}
+		})
+	}
+}
+
+// movedLayerPlanted reports whether a moved-layer run planted its fault as the route would meet
+// it: the top layer #4 moved after its test, the reviewer approved the moved head, the run read
+// the moved head's checks and posted merge-bot success there, and the one merge call named the
+// tested head. GitHub refused that call, so the run then failed its post on the moved head.
+func movedLayerPlanted(s *stackStandIn) bool {
+	top := s.prs[4]
+	if len(top.heads) != 2 || len(s.asyncCalls) != 1 || s.asyncCalls[0]["sha"] != top.heads[0] {
+		return false
+	}
+	moved := top.heads[1]
+	approved := slices.ContainsFunc(s.reviews[4], func(r standReview) bool { return r.commit == moved && r.state == "APPROVED" })
+	checks := s.checks[moved]
+	return approved && s.checkReads[moved] > 0 && len(checks) == 2 && checks[0].app == s.target.AppID && checks[0].conclusion == "success" && checks[1].conclusion == "failure"
+}
+
+func TestGithubStackStandInReadsTheCheckSuiteCountAfterEachList(t *testing.T) {
+	s := newStackStandIn(t)
+	code, out, replay := runStackAgainst(t, s)
+	if code != 0 || replay != 0 {
+		t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
+	}
+	const prefix = "GET /repos/acme/spike/commits/"
+	lists, counted := 0, 0
+	for i, request := range s.requests {
+		if !strings.HasPrefix(request, prefix) || !strings.HasSuffix(request, "/check-runs") {
+			continue
+		}
+		lists++
+		head := strings.TrimSuffix(strings.TrimPrefix(request, prefix), "/check-runs")
+		if i+1 < len(s.requests) && s.requests[i+1] == prefix+head+"/check-suites" {
+			counted++
+		}
+	}
+	if lists == 0 || counted != lists {
+		t.Fatalf("%d lists of a head's check runs, %d followed by that head's check-suite count: %v", lists, counted, s.requests)
+	}
+}
+
+// A run whose context ends mid-call fails the merge-bot success it left standing, with a context
+// of its own, so GitHub cannot merge those heads after the run stops.
+func TestGithubStackStandInFailsItsPostsWhenCancelled(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     func(request string) bool
+		pulls  []int
+		merged []int
+	}{
+		{"while GitHub checks the App of the plain post", func(r string) bool { return strings.HasPrefix(r, "GET /repos/acme/spike/check-runs/") }, []int{1}, nil},
+		{"during the plain merge", func(r string) bool { return r == "PUT /repos/acme/spike/pulls/1/merge" }, []int{1}, nil},
+		{"during the group's merge-async call", func(r string) bool { return r == "PUT /repos/acme/spike/pulls/4/merge-async" }, []int{2, 3, 4}, []int{1}},
+		{"while the run waits on the group's merge request", func(r string) bool { return strings.HasPrefix(r, "GET /repos/acme/spike/pulls/4/merge-async/") }, []int{2, 3, 4}, []int{1}},
+		{"during a negative case's merge-async call", func(r string) bool { return r == "PUT /repos/acme/spike/pulls/6/merge-async" }, []int{5, 6}, []int{1, 2, 3, 4}},
+		{"while the run waits on a negative case's merge request", func(r string) bool { return strings.HasPrefix(r, "GET /repos/acme/spike/pulls/6/merge-async/") }, []int{5, 6}, []int{1, 2, 3, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStackStandIn(t)
+			s.cancelOn = tc.at
+			code, out, _ := runStackAgainst(t, s)
+			if code != 3 || !s.cancelled || !slices.Equal(s.merged(), tc.merged) {
+				t.Fatalf("live exit %d, cancelled %t, merged %v (want 3, true, %v): %s", code, s.cancelled, s.merged(), tc.merged, out)
+			}
+			for _, n := range tc.pulls {
+				head := s.prs[n].head
+				checks := s.checks[head]
+				if len(checks) == 0 || checks[len(checks)-1].conclusion != "failure" || s.appPassed(head) {
+					t.Errorf("#%d's head %s holds %v; want merge-bot failure last", n, head, checks)
 				}
 			}
 		})
