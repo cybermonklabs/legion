@@ -464,7 +464,7 @@ Keep Dispatch stopped after the multiply, then run `loadgen copy-fills -dsn-file
 The command drops the secondary indexes of `search_items` and turns off the two insert triggers that write its words, then runs the harness's compiled search fill in bounded transactions, with its cursor in `loadtest_fills`, and prints each committed batch.
 Each batch commits its rows, cursor and removal of those items from `search_items_queue` together.
 It leaves other queued work and entries for items it did not write for the server's workers.
-After the last batch it writes the word counts, then the stored words of long texts, each by one statement over all rows, turns the triggers on, and builds the indexes one after the other.
+After the last batch it writes the word counts, then the stored words of long texts, each by one statement over all rows, turns the triggers on, and builds the indexes: `search_items_bm25` and `search_items_bm25_document` side by side, then the others one after the other.
 `-index-memory-gib` and `-index-workers` give each build's memory and parallel workers; their defaults are those of the multiply's builds.
 Each of these steps is recorded as it commits, so the same command goes on after the last one where a fill was stopped.
 The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.

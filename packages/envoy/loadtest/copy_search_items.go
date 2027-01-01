@@ -19,6 +19,10 @@ import (
 
 const copySearchItemWorkers = 16
 
+// copySearchServerWorkers holds the 7 workers that PostgreSQL plans for each of two keyword index builds at six
+// times today's rows, and room for those of other sessions.
+const copySearchServerWorkers = 24
+
 const copySearchWordsTable = "select to_regclass('public.search_word_projects') is not null"
 
 // copySearchFilesTable says whether the schema is one whose server can search uploaded files. The
@@ -243,7 +247,7 @@ func copySearchIndexSet(opts copyOptions) copyIndexSet {
 	tuples, _ := copyIndexSets(opts)
 	return copyIndexSet{
 		table: "search_items", step: copyStepDropIndex + " search_items", kept: copyScratchSchema + ".search_items_indexes", where: "not x.indisprimary",
-		memoryGiB: tuples.memoryGiB, workers: tuples.workers,
+		memoryGiB: tuples.memoryGiB, workers: tuples.workers, serverWorkers: copySearchServerWorkers,
 	}
 }
 

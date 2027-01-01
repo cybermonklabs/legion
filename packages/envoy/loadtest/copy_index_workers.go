@@ -23,6 +23,7 @@ const (
 	copyWorkerPause     = time.Minute
 
 	copyIndexWorkersKey = "loadtest.index_workers"
+	copyIndexNameKey    = "loadtest.index_name"
 )
 
 // copyIndexWorkers says with how many parallel workers a keyword index was built. Workers is what the
@@ -37,12 +38,13 @@ type copyIndexWorkers struct {
 var copyWorkersLaunched = regexp.MustCompile(`^parallel index build: launched (\d+ of \d+) requested workers$`)
 
 // noteIndexWorkers keeps what a keyword index's build says of its parallel workers with the connection
-// that it runs on.
+// that it runs on, and logs it at once: the build says it when it starts, hours before it ends.
 func noteIndexWorkers(config *pgx.ConnConfig) {
 	onNotice := config.OnNotice
 	config.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
 		if launched := copyWorkersLaunched.FindStringSubmatch(notice.Message); launched != nil {
 			conn.CustomData()[copyIndexWorkersKey] = launched[1]
+			newLogger("copy").Printf("parallel workers that began the index %v, started of those it asked for: %s", conn.CustomData()[copyIndexNameKey], launched[1])
 		}
 		if onNotice != nil {
 			onNotice(conn, notice)
@@ -60,6 +62,7 @@ func (mp *copyMultiplier) runIndexBuild(ctx context.Context, logger *log.Logger,
 		return err
 	}
 	said := tx.Conn().PgConn().CustomData()
+	said[copyIndexNameKey] = build.name
 	record := copyIndexWorkers{Index: build.name, Workers: "none"}
 	for {
 		delete(said, copyIndexWorkersKey)

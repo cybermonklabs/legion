@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -24,7 +25,10 @@ type copyIndexSet struct {
 	table, step, kept, where string
 	partitions               bool
 	memoryGiB, workers       int
-	workerPause              time.Duration
+	// serverWorkers is the session's max_parallel_workers, the most that the whole server may run while this
+	// session starts its own; 0 leaves the server's.
+	serverWorkers int
+	workerPause   time.Duration
 }
 
 func copyIndexSets(opts copyOptions) (tuples, vectors copyIndexSet) {
@@ -144,24 +148,57 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 		if err := copyIndexEndCheck(builds, took, began, endBy); err != nil {
 			return err
 		}
-		if _, err := mp.runStep(ctx, copyStepBuildIndex+" "+build.name, "", 0, func(tx pgx.Tx) error {
-			memory, workers, err := build.set.useLimits(ctx, tx)
-			if err != nil {
-				return err
-			}
-			logger.Printf("building the index %s of %s from %s with maintenance_work_mem %s and max_parallel_maintenance_workers %s; %d index builds left after it",
-				build.name, build.set.table, began.UTC().Format(time.RFC3339), memory, workers, len(builds)-i-1)
-			return mp.runIndexBuild(ctx, logger, tx, build)
-		}); err != nil {
-			return fmt.Errorf("build the index %s of %s: %w", build.name, build.set.table, err)
+		if err := mp.buildIndex(ctx, logger, build, began, len(builds)-i-1); err != nil {
+			return err
 		}
 		took = append(took, time.Since(began))
-		logger.Printf("built the index %s of %s in %s, from %s", build.name, build.set.table, took[i].Round(time.Millisecond), began.UTC().Format(time.RFC3339))
 		if err := mp.stopper.step(); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (mp *copyMultiplier) buildIndex(ctx context.Context, logger *log.Logger, build copyIndexBuild, began time.Time, left int) error {
+	if _, err := mp.runStep(ctx, copyStepBuildIndex+" "+build.name, "", 0, func(tx pgx.Tx) error {
+		memory, workers, err := build.set.useLimits(ctx, tx)
+		if err != nil {
+			return err
+		}
+		logger.Printf("building the index %s of %s from %s with maintenance_work_mem %s and max_parallel_maintenance_workers %s; %d index builds left after it",
+			build.name, build.set.table, began.UTC().Format(time.RFC3339), memory, workers, left)
+		return mp.runIndexBuild(ctx, logger, tx, build)
+	}); err != nil {
+		return fmt.Errorf("build the index %s of %s: %w", build.name, build.set.table, err)
+	}
+	logger.Printf("built the index %s of %s in %s, from %s", build.name, build.set.table, time.Since(began).Round(time.Millisecond), began.UTC().Format(time.RFC3339))
+	return nil
+}
+
+// buildLargeWordIndexes builds the two indexes of search_items that take longest beside each other: each waits
+// for the one worker whose piece of the table holds the long texts, while most of the machine's processors rest.
+func (mp *copyMultiplier) buildLargeWordIndexes(ctx context.Context, logger *log.Logger, set copyIndexSet) error {
+	builds, err := mp.indexesLeft(ctx, set)
+	if err != nil {
+		return err
+	}
+	var held int
+	var places, parallel string
+	if err := mp.db.Pool.QueryRow(ctx, `select count(*), current_setting('max_worker_processes'), current_setting('max_parallel_workers')
+		from pg_stat_activity where backend_type = 'parallel worker'`).Scan(&held, &places, &parallel); err != nil {
+		return fmt.Errorf("read the server's parallel workers before the large word indexes are built: %w", err)
+	}
+	logger.Printf("before the large word indexes are built the server has max_worker_processes %s and max_parallel_workers %s (%d in the sessions that build), and other sessions hold %d parallel workers",
+		places, parallel, set.serverWorkers, held)
+	all := len(builds)
+	builds = slices.DeleteFunc(builds, func(b copyIndexBuild) bool {
+		return b.name != "search_items_bm25" && b.name != "search_items_bm25_document"
+	})
+	builders, ctx := errgroup.WithContext(ctx)
+	for _, build := range builds {
+		builders.Go(func() error { return mp.buildIndex(ctx, logger, build, time.Now(), all-len(builds)) })
+	}
+	return builders.Wait()
 }
 
 // useLimits sets a build's memory and workers for its transaction. The build also reads its table from the first
@@ -174,6 +211,11 @@ func (s copyIndexSet) useLimits(ctx context.Context, tx pgx.Tx) (memory, workers
 	if err := tx.QueryRow(ctx, `select set_config('maintenance_work_mem', $1, true), set_config('max_parallel_maintenance_workers', $2, true)`,
 		fmt.Sprintf("%dGB", s.memoryGiB), strconv.Itoa(s.workers)).Scan(&memory, &workers); err != nil {
 		return "", "", fmt.Errorf("set the session's memory and workers: %w", err)
+	}
+	if s.serverWorkers > 0 {
+		if _, err := tx.Exec(ctx, `select set_config('max_parallel_workers', $1, true)`, strconv.Itoa(s.serverWorkers)); err != nil {
+			return "", "", fmt.Errorf("allow the session as many parallel workers as two builds start: %w", err)
+		}
 	}
 	return memory, workers, nil
 }

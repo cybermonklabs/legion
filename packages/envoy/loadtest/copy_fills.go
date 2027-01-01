@@ -320,6 +320,9 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 		}
 		record.RowsInPlace = &inPlace
 		logger.Printf("no row of search_items was updated in place, of %d rows, read in %.0f s", inPlace.Rows, inPlace.Seconds)
+		if err := mp.buildLargeWordIndexes(ctx, logger, indexes); err != nil {
+			return err
+		}
 		if err := mp.buildIndexesLeft(ctx, logger, time.Time{}, indexes); err != nil {
 			return err
 		}
