@@ -59,8 +59,6 @@ It takes no machine ID and only the scope `*`, and its account must be a Kuberne
 A deployment lists one entry: two readers of the one durable would each take a share of the wakes.
 The durable is a protected consumer, so no other grant that the auth service issues,
 and no static user a hub builds from `natsgrant`, can take it over.
-The watch signs in only in `CLIENTS`, where each account-layout step places it.
-A hub with no layout step would place it in the shared account, so there the auth service refuses it as `session_watch_unplaced`.
 
 The watch reads the private projects bucket with two raw requests, and makes no consumer of it:
 
@@ -81,13 +79,12 @@ nats.go's key-value `Get`, `Keys`, `ListKeys` and `Watch` send a direct get or c
 The watch goes live in this order:
 
 1. Deploy an auth service that knows this kind on every deployment that answers the hub's sign-ins, since an older one refuses the entry.
-2. Move the hub to an account-layout step (`infra/docs/nats-hub.md`), so that the watch has `CLIENTS` to sign in to.
-3. Raise the hub's login level to the session watch's level (`infra/docs/nats-hub.md`, "To raise the level").
+2. Raise the hub's login level to the session watch's level (`infra/docs/nats-hub.md`, "To raise the level").
    The denies need no entry, so with the level raised first no listener can take the durable from the watch's first day.
-4. Check once whether ENVOY_NOTIFICATIONS holds a consumer named `theorem-session-watch-wake`.
+3. Check once whether ENVOY_NOTIFICATIONS holds a consumer named `theorem-session-watch-wake`.
    If it holds one that the watch did not make, such as one that another client made before the raise, delete it as below.
-5. Add the `session-watch` entry.
-6. Start the watch.
+4. Add the `session-watch` entry.
+5. Start the watch.
 
 The way back is the other order.
 Stop the watch and remove the `session-watch` entry before you lower the hub's login level below the session watch's level, where the durable loses its protection (`infra/docs/nats-hub.md`, "To lower the level"),
