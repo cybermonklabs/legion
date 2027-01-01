@@ -38,9 +38,7 @@ func RegisterGoingAgentReads(s *apicore.Server) *http.ServeMux {
 }
 
 func RegisterGoingAgentRead(agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && GoingAgentReadRoute(route.Pattern) {
-		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
+	GoingAgentReadRoutes.Mount(agentReads, route, handler)
 }
 
 func RegisterGoingWrites(s *apicore.Server) *http.ServeMux {
@@ -52,7 +50,5 @@ func RegisterGoingWrites(s *apicore.Server) *http.ServeMux {
 }
 
 func RegisterGoingWrite(goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if GoingWriteRoute(route.Method, route.Pattern) {
-		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
+	GoingWriteRoutes.Mount(goingWrites, route, handler)
 }

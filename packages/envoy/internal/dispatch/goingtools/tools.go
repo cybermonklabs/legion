@@ -13,12 +13,26 @@ import (
 // CallerSession binds a route placeholder to the caller's session, not a tool argument.
 const CallerSession = "@session"
 
+// Address names one call of the API by its method and pattern and, at a route with cases, by the
+// case that the request is for.
+type Address struct {
+	Method, Pattern, Case string
+}
+
+func (address Address) String() string {
+	if address.Case == "" {
+		return address.Method + " " + address.Pattern
+	}
+	return address.Method + " " + address.Pattern + " (case " + address.Case + ")"
+}
+
 // Route describes one installed API route a tool can call. API owns translation and admission.
 // A row with BodyArguments stays out of the /api/v2 table, since a caller that sends blocked_by
 // under its own name replaces the issue's whole list of blockers.
 type Route struct {
 	Method       string
 	Pattern      string
+	Case         string
 	Path         map[string]string
 	WhenArgument string
 	WhenValue    Guard
@@ -27,7 +41,12 @@ type Route struct {
 	Members      map[string]Member
 	// BodyArguments maps a tool argument to a differently named JSON member.
 	BodyArguments map[string]string
-	UndoRoutes    []string
+	UndoRoutes    []Address
+}
+
+// Address is the call that the row makes.
+func (route Route) Address() Address {
+	return Address{Method: route.Method, Pattern: route.Pattern, Case: route.Case}
 }
 
 // Guard is the value that an argument must have to pick a route: GuardTrue, GuardResolved or

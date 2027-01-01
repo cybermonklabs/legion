@@ -42,6 +42,7 @@ go_test(
         "metrics_test.go",
         "refusal_code_test.go",
         "request_start_hooks_test.go",
+        "route_case_test.go",
         "sample_line_test.go",
         "shares_hooks_test.go",
         "shares_test.go",

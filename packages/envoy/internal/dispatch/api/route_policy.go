@@ -64,7 +64,7 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 }
 
 func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
-	if policy == nil || !apigoing.GoingWriteRoute(route.Method, route.Pattern) {
+	if policy == nil || !apigoing.GoingWriteRoutes.Holds(route) {
 		return policy
 	}
 	planned := *policy

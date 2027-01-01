@@ -879,6 +879,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
+  A route with cases has its answers for each case, with `case` beside the address, in the file of the subject whose entry answers the case.
+  While the entry's own address is served too, a caller gets the same answer at both, but for a code that `callerCodeChanges` (`internal/dispatch/api/tests/routes/route_callers_codes_test.go`) renames.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   `internal/dispatch/api/testdata/v2-routes/` holds one empty file for each `/api/v2` route, so a pull request that adds a route shows it as a new file.
   `internal/dispatch/api/testdata/v2-address-faults/` names in the same form the routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
@@ -1337,6 +1339,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A token's list names private projects, so a request that the person does not make at their own sign-in lists, changes and revokes only its own token and those whose listed projects it all sees, and gets the stored answer of a repeated write only for these.
   In the person's own history such a request can still read the name of another of their tokens, or the scopes that an old answer lacks, but no list of projects and nothing of another person's token.
   The person's own sign-in reaches every token, so that they can revoke one that lists a project they have lost.
+
+- A run of the command bar calls only what its two lists hold, `GoingAgentReadRoutes` and `GoingWriteRoutes` (`internal/dispatch/api/going`).
+  At a route with cases it reaches a case only where the list names that case or the case's entry, and every other case answers it as an address outside the list does.
+  The server does not start with a list that names a call which no route serves.
 
 - A run of the command bar reads with the rights of the credential that started it, and nothing holds it to the project that it was asked in.
   So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names.

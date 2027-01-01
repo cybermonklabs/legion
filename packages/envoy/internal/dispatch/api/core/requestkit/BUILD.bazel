@@ -86,6 +86,7 @@ go_library(
         "route_callers.go",
         "route_declarations.go",
         "route_layers.go",
+        "route_names.go",
         "route_owner_rules.go",
         "routes_shapes.go",
         "routes_table.go",

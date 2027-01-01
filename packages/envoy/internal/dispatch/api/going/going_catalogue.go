@@ -2,6 +2,7 @@ package going
 
 import (
 	"fmt"
+	"maps"
 
 	"net/http"
 
@@ -76,15 +77,24 @@ func goingToolsLeftOutReasons() string {
 	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
 }
 
-func mutatingRoutes(routes []core.ApiRoute, version core.ApiVersion) map[string]bool {
-	mutating := make(map[string]bool, len(routes))
+func callableRoutes(routes []core.ApiRoute, version core.ApiVersion) (CallList, map[goingtools.Address][]string) {
+	callable, cases := CallList{}, map[goingtools.Address][]string{}
 	for _, route := range routes {
-		if route.Method == http.MethodGet || route.Version != version {
+		if route.Version != version {
 			continue
 		}
-		mutating[route.Method+" "+route.Pattern] = true
+		if !route.HasCases() {
+			callable[addressOf(route)] = true
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(route.Cases)) {
+			address := addressOf(route)
+			cases[address] = append(cases[address], name)
+			address.Case = name
+			callable[address] = true
+		}
 	}
-	return mutating
+	return callable, cases
 }
 
 func edgeFamilies() []string {
@@ -109,13 +119,7 @@ func goingPlaceholders(pattern string) []string {
 }
 
 func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, table map[string][]goingtools.Route, refusals []string) (core.GoingCatalogue, error) {
-	mutating := mutatingRoutes(routes, version)
-	served := make(map[string]bool, len(routes))
-	for _, route := range routes {
-		if route.Version == version {
-			served[route.Method+" "+route.Pattern] = true
-		}
-	}
+	callable, cases := callableRoutes(routes, version)
 	families := edgeFamilies()
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
@@ -143,11 +147,13 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 			Example:     tool.Example,
 		}
 		for _, row := range rows {
-			name := row.Method + " " + row.Pattern
-			switch {
-			case !served[name]:
+			name := row.Address().String()
+			switch names := cases[row.Address()]; {
+			case len(names) > 0:
+				refusals = append(refusals, fmt.Sprintf("%s: %s is a route with cases (%s), and the row names none", tool.Name, name, strings.Join(names, ", ")))
+			case !callable[row.Address()]:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no row of the route table", tool.Name, name))
-			case !mutating[name]:
+			case row.Method == http.MethodGet:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no write of the route table", tool.Name, name))
 			}
 			for _, placeholder := range goingPlaceholders(row.Pattern) {

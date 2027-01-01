@@ -152,6 +152,7 @@ func (s *server) switchHandler(route core.ApiRoute) http.HandlerFunc {
 // no byte of its body is read. Of a body no more is read than the largest limit among the cases
 // that admit the credential.
 func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
+	served.noteOnlyCase(w)
 	admitted := served.admission(r)
 	if admitted.refused != nil {
 		served.refuseBy(w, admitted, admitted.refused.answer)
@@ -165,7 +166,7 @@ func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 	var chosen *switchCase
 	var entryRequest *http.Request
 	if err == nil {
-		chosen, entryRequest, err = served.choose(admitted.request, body)
+		chosen, entryRequest, err = served.choose(w, admitted.request, body)
 	}
 	if err != nil {
 		served.refuseBy(w, admitted, func(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +239,7 @@ func (served *routeSwitch) admission(r *http.Request) admission {
 
 // choose finds the case of a request and the request that its entry reads. Each refusal here names
 // the field, and no entry has run.
-func (served *routeSwitch) choose(r *http.Request, body []byte) (*switchCase, *http.Request, error) {
+func (served *routeSwitch) choose(w http.ResponseWriter, r *http.Request, body []byte) (*switchCase, *http.Request, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
@@ -257,6 +258,11 @@ func (served *routeSwitch) choose(r *http.Request, body []byte) (*switchCase, *h
 	name, err := served.caseName(r, sent)
 	if err != nil {
 		return nil, nil, err
+	}
+	held := served.entryOf(name, dry)
+	accesslog.NoteCase(w, held.name)
+	if !core.ReachesEntry(r.Context(), held.entry) {
+		return notListed, r, nil
 	}
 	chosen := served.cases[name]
 	if dry {

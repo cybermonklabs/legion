@@ -240,6 +240,7 @@ go_library(
         "project_scope.go",
         "pull_request_sight.go",
         "question_map_etag.go",
+        "reached_entries.go",
         "read_classes.go",
         "read_shape.go",
         "reasoning_routes.go",

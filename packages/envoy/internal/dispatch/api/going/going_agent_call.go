@@ -23,16 +23,22 @@ import (
 	"time"
 )
 
-func GoingAgentReadRoute(pattern string) bool {
-	switch pattern {
-	case "/api/v2/me", "/api/v2/limit-set", "/api/v2/priorities", "/api/v2/agents",
-		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
-		"/api/v2/projects/{key}/architecture",
-		"/api/v2/users", "/api/v2/projects", "/api/v2/projects/{key}/labels",
-		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results":
-		return true
-	}
-	return false
+// GoingAgentReadRoutes are the reads that a run of the command bar may make.
+var GoingAgentReadRoutes = CallList{
+	{Method: http.MethodGet, Pattern: "/api/v2/me"}:                          true,
+	{Method: http.MethodGet, Pattern: "/api/v2/limit-set"}:                   true,
+	{Method: http.MethodGet, Pattern: "/api/v2/priorities"}:                  true,
+	{Method: http.MethodGet, Pattern: "/api/v2/agents"}:                      true,
+	{Method: http.MethodGet, Pattern: "/api/v2/issues"}:                      true,
+	{Method: http.MethodGet, Pattern: "/api/v2/issues/{key}"}:                true,
+	{Method: http.MethodGet, Pattern: "/api/v2/projects/{key}/issues"}:       true,
+	{Method: http.MethodGet, Pattern: "/api/v2/projects/{key}/architecture"}: true,
+	{Method: http.MethodGet, Pattern: "/api/v2/users"}:                       true,
+	{Method: http.MethodGet, Pattern: "/api/v2/projects"}:                    true,
+	{Method: http.MethodGet, Pattern: "/api/v2/projects/{key}/labels"}:       true,
+	{Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/comments"}:       true,
+	{Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}"}:              true,
+	{Method: http.MethodGet, Pattern: "/api/v2/search-results"}:              true,
 }
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

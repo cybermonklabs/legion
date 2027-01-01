@@ -9,6 +9,7 @@ go_library(
         "bridge_rest_testhooks.go",
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
+        "call_lists.go",
         "deps_going.go",
         "envoy_resolve.go",
         "going.go",

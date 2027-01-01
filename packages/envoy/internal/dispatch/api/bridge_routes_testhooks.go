@@ -41,6 +41,10 @@ type LayerJudgeForTest = layerJudge
 
 var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
 
+var ReadOnlyRefusalForForTest = readOnlyRefusalFor
+
+var ResultsOnlyRefusalForTest = resultsOnlyRefusal
+
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
 
 func NewRouteLayerForTest(f RouteLayerFieldsForTest) *routeLayer {

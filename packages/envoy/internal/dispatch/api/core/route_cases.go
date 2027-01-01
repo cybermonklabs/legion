@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -193,6 +194,9 @@ func (route *ApiRoute) MountCases() {
 			entry.Route.ProjectOf = ProjectPathOf(held.Entry.ProjectOf, held.Entry.Pattern)
 			entry.Route.Pattern = VersionPrefix(ApiV2) + held.Entry.Pattern
 			entry.Route.BodyLimit = held.Entry.BodyLimitForAPI()
+			if !entry.DryRun {
+				entry.Route.CaseOf = goingtools.Address{Method: route.Method, Pattern: route.Pattern, Case: name}
+			}
 			for _, wildcard := range PatternWildcards(held.Entry.Pattern) {
 				entry.Path[wildcard] = cmp.Or(held.Path[wildcard], wildcard)
 			}

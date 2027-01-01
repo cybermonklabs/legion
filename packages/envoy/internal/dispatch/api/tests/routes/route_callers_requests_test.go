@@ -269,8 +269,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	var missing []string
 	for _, mount := range mounts {
 		mounted[mount.Name()] = true
-		if _, ok := requests[mount.Name()]; !ok {
+		request, ok := requests[mount.Name()]
+		if !ok {
 			missing = append(missing, mount.Name())
+		} else if mount.at != nil {
+			requests[mount.Name()] = request.toItsCase()
 		}
 	}
 	var stray []string

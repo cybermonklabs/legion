@@ -504,10 +504,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 			if len(route.UndoRoutes) == 0 {
 				continue
 			}
-			method, path, ok := strings.Cut(route.UndoRoutes[0], " ")
-			if !ok {
-				return goingplan.Call{}, nil, core.ErrGoingMutation
-			}
+			undo := route.UndoRoutes[0]
 			m.Reject = effect
 			m.MarkRejection = func(kept bool) {
 				field := undoneGoingField("suggestion")
@@ -517,7 +514,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 				line.Fields = []goingplan.UndoField{field}
 			}
 			m.MarkRejection(false)
-			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
+			return goingplan.Call{Method: undo.Method, Path: strings.ReplaceAll(undo.Pattern, "{id}", url.PathEscape(effect.Comment)),
 				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
 		}
 		return goingplan.Call{}, nil, core.ErrGoingMutation

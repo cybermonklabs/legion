@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -306,6 +307,8 @@ type ApiRoute struct {
 	Successor Successor
 	TestHook  TestHookMark
 	Entries   []CaseEntry `json:"-" dispatch:"private"`
+
+	CaseOf goingtools.Address `json:"-" dispatch:"private"`
 
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`

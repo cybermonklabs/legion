@@ -155,6 +155,7 @@ type startCallerKey struct{}
 type recorder struct {
 	http.ResponseWriter
 	route                  string
+	routeCase              string
 	mu                     sync.Mutex
 	caller                 callerFacts
 	logID                  string
@@ -1315,6 +1316,27 @@ func NoteRefusal(w http.ResponseWriter, name string) {
 	}
 }
 
+// NoteCase records name, the case of a route with cases that the request w answers is for, on the
+// request's line, beside the route. name is the route table's word for it and never what the
+// request sent. The note reaches the line as NoteRefusal's does, and a Part names none.
+func NoteCase(w http.ResponseWriter, name string) {
+	for {
+		switch layer := w.(type) {
+		case *recorder:
+			layer.mu.Lock()
+			layer.routeCase = name
+			layer.mu.Unlock()
+			return
+		case Part:
+			return
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return
+		}
+	}
+}
+
 // NoteAdvancesForm records on ctx's request's line the form of an issue list's advances filter, as
 // advances_form, from what the listing read of it (api's parseAdvancesFilter): priorities, how many
 // distinct priority ids it names, and keyword, whether it names none or any. One id alone is one,
@@ -1770,6 +1792,8 @@ const (
 
 	fieldRoute = "route"
 
+	fieldCase = "case"
+
 	fieldPath = "path"
 
 	fieldCallerKind = "caller_kind"
@@ -1915,7 +1939,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
 	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
-	cut, refusal := rec.cut, rec.refusal
+	cut, refusal, routeCase := rec.cut, rec.refusal, rec.routeCase
 	inboxDismissed, inboxDismissedSet := rec.inboxDismissed, rec.inboxDismissedSet
 	inboxState, inboxPage := rec.inboxState, rec.inboxPage
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
@@ -1979,6 +2003,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	attrs = append(attrs,
 		slog.String(fieldMethod, ClipShown(r.Method)),
 		slog.String(fieldRoute, rec.route),
+	)
+	if routeCase != "" {
+		attrs = append(attrs, slog.String(fieldCase, routeCase))
+	}
+	attrs = append(attrs,
 		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
 		slog.String(fieldCallerKind, lineKind),
 		slog.String(fieldCaller, shownID(lineID)),

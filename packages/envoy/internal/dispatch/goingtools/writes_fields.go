@@ -20,12 +20,16 @@ const (
 
 const (
 	issueClaim      = Issue + "/claim"
-	issuePatch      = http.MethodPatch + " " + Issue
-	claimIssue      = http.MethodPut + " " + issueClaim
-	releaseIssue    = http.MethodDelete + " " + issueClaim
 	askFollower     = "/api/v2/asks/{id}/followers/{session_id}"
 	commentFollower = "/api/v2/comments/{id}/followers/{session_id}"
 	suggestionState = "/api/v2/comments/{id}/state"
+)
+
+var (
+	issuePatch      = Address{Method: http.MethodPatch, Pattern: Issue}
+	claimIssue      = Address{Method: http.MethodPut, Pattern: issueClaim}
+	releaseIssue    = Address{Method: http.MethodDelete, Pattern: issueClaim}
+	stateSuggestion = Address{Method: http.MethodPut, Pattern: suggestionState}
 )
 
 type fieldWrite struct {
@@ -55,14 +59,14 @@ var fieldWrites = map[string]fieldWrite{
 		class: CreatePlain,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/issues",
-			Relations: []string{"child_of", "blocked_by", "affects", "mentions"}, UndoRoutes: []string{issuePatch},
+			Relations: []string{"child_of", "blocked_by", "affects", "mentions"}, UndoRoutes: []Address{issuePatch},
 		}},
 	},
 	"dispatch_issue_update": {
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
+			Relations: []string{"child_of", "affects"}, UndoRoutes: []Address{issuePatch},
 			Members: map[string]Member{
 				"before": {To: "rank.before"},
 				"after":  {To: "rank.after"},
@@ -74,7 +78,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
+			Relations: []string{"blocked_by"}, UndoRoutes: []Address{issuePatch},
 			BodyArguments: map[string]string{"blocked_by": "needs_add"},
 		}},
 	},
@@ -82,7 +86,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
+			Relations: []string{"blocked_by"}, UndoRoutes: []Address{issuePatch},
 			BodyArguments: map[string]string{"blocked_by": "needs_remove"},
 		}},
 	},
@@ -92,11 +96,11 @@ var fieldWrites = map[string]fieldWrite{
 			{
 				Method: http.MethodDelete, Pattern: issueClaim,
 				Path: map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: GuardTrue{},
-				UndoRoutes: []string{claimIssue},
+				UndoRoutes: []Address{claimIssue},
 			},
 			{
 				Method: http.MethodPut, Pattern: issueClaim, Path: map[string]string{"key": "issue"},
-				UndoRoutes: []string{releaseIssue},
+				UndoRoutes: []Address{releaseIssue},
 			},
 		},
 	},
@@ -130,7 +134,7 @@ var fieldWrites = map[string]fieldWrite{
 				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
 				Relations:  []string{"owned_by", "anchored_to", "mentions"},
 				Members:    suggestMembers,
-				UndoRoutes: []string{http.MethodPut + " " + suggestionState},
+				UndoRoutes: []Address{stateSuggestion},
 			},
 			{
 				Method: http.MethodPost, Pattern: Document + "/comments", Path: map[string]string{"id": "artifact"},

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 // caseFaults are what keeps the server from starting in the routes that give a request to one of
@@ -40,9 +39,6 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	refuse := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
 	for _, column := range columnsOfEntries(route.RouteRow) {
 		refuse("it states Cases and %s, which only an entry reads, so there it would hold nobody", column)
-	}
-	if route.Method == http.MethodGet && going.GoingAgentReadRoute(route.Pattern) || going.GoingWriteRoute(route.Method, route.Pattern) {
-		refuse("it states Cases and stands in the lists of a run of the command bar, which would reach each of them")
 	}
 	if route.Version != core.ApiV2 {
 		refuse("it states Cases and is served at /api/v1, where only the addresses of the entries are")
