@@ -45,7 +45,6 @@ type sameSubjectRig struct {
 	gate         chan struct{}
 	repeats      map[string]int
 	askedRepeats int
-	dials        int
 	held         map[string]*heldRepeat
 	repeatConns  []uint64
 }
@@ -77,7 +76,6 @@ func newSameSubjectRig(t *testing.T, grant *testnats.NkeyGrant, client *Client, 
 		asker, _ := ctx.Value(sameSubjectAsker{}).(string)
 		r.mu.Lock()
 		r.repeats[asker]++
-		r.dials++
 		if asker != "" {
 			r.askedRepeats++
 		}
@@ -225,23 +223,24 @@ func (r *sameSubjectRig) requireDeniedByItsRepeat(t *testing.T, round int, asker
 
 func (r *sameSubjectRig) requireConnections(t *testing.T, round, shared int) {
 	t.Helper()
-	type closed struct {
-		conns []uint64
-		asked int
+	type seen struct {
+		repeats      []uint64
+		asked        int
+		byConnection map[uint64]int
 	}
-	seen := testwait.Until(t, fmt.Sprintf("round %d: each repeat's connection of its own to close", round), func() (closed, bool) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return closed{conns: slices.Clone(r.repeatConns), asked: r.askedRepeats}, len(r.repeatConns) == r.dials
-	})
-	repeats, asked := seen.conns, seen.asked
-	byConnection := testwait.Until(t, fmt.Sprintf("round %d: the server to log each refused publish to %s", round, r.subject), func() (map[uint64]int, bool) {
+	closed := testwait.Until(t, fmt.Sprintf("round %d: the server to log each refused publish to %s, and each connection of its own that carried one to close", round, r.subject), func() (seen, bool) {
 		byConnection, total := r.refusalsByConnection(t), 0
-		for _, n := range byConnection {
+		r.mu.Lock()
+		now := seen{repeats: slices.Clone(r.repeatConns), asked: r.askedRepeats, byConnection: byConnection}
+		r.mu.Unlock()
+		ownClosed := true
+		for id, n := range byConnection {
 			total += n
+			ownClosed = ownClosed && (id == r.shared || slices.Contains(now.repeats, id))
 		}
-		return byConnection, total >= shared+asked
+		return now, total >= shared+now.asked && ownClosed
 	})
+	repeats, asked, byConnection := closed.repeats, closed.asked, closed.byConnection
 	if got := byConnection[r.shared]; got != shared {
 		t.Fatalf("by round %d the shared connection %d carried %d refused publishes to %s, want %d: one from each request, and no repeat", round, r.shared, got, r.subject, shared)
 	}

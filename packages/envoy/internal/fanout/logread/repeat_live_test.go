@@ -726,12 +726,26 @@ func TestLiveAReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheReadersConnectionLoc
 // of the create's repeat reports a server of 2.9.25. Such a server reads no action, so a second copy of
 // the create could update the consumer. Open must send no create on a connection of its own, and fail
 // with the create's loss. It catches a reader whose repeat of its create goes through a check that reads
-// the create only from a subject under $JS.API.
+// the create only from a subject under $JS.API., and it requires that each connection of the reader's own
+// opened and reported 2.9.25, so a repeat whose dial failed does not pass it.
 func TestLiveACreateGoesNoSecondTimeToAServerThatReadsNoAction(t *testing.T) {
 	t.Parallel()
-	rig, dial := newRepeatRig(t, nats.SetCustomDialer(oldServerDialer{}))
+	rig, dialOld := newRepeatRig(t, nats.SetCustomDialer(oldServerDialer{}))
 	rig.publish(t, 1)
 	var lost, again atomic.Int32
+	var versions struct {
+		sync.Mutex
+		seen []string
+	}
+	dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+		nc, err := dialOld(ctx, settings)
+		if err == nil {
+			versions.Lock()
+			versions.seen = append(versions.seen, nc.ConnectedServerVersion())
+			versions.Unlock()
+		}
+		return nc, err
+	}
 	conn := rig.conn
 	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
 		switch {
@@ -753,6 +767,11 @@ func TestLiveACreateGoesNoSecondTimeToAServerThatReadsNoAction(t *testing.T) {
 	}
 	if again.Load() != 0 || lost.Load() != 1 {
 		t.Fatalf("the create went out %d times on a connection of its own and %d times on the reader's, want none and once: Open ended %v", again.Load(), lost.Load(), err)
+	}
+	versions.Lock()
+	defer versions.Unlock()
+	if len(versions.seen) == 0 || slices.ContainsFunc(versions.seen, func(version string) bool { return version != "2.9.25" }) {
+		t.Fatalf("the connections of the reader's own reported the server versions %q, want at least one and each 2.9.25, so the test reached a check of the server's version: Open ended %v", versions.seen, err)
 	}
 }
 

@@ -1,11 +1,9 @@
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -338,7 +338,7 @@
- 		if info == nil {
- 			return Info{}, jetstream.ErrInvalidJetStreamResponse
- 		}
--		if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
-+		if err := bus.RefuseOtherStream(r.stream, r.stream); err != nil {
- 			return Info{}, err
- 		}
- 		id := info.Config.Metadata[bus.StreamIDMetadataKey]
+@@ -350,5 +350,5 @@
+ func (r *Reader) infoOf(info *jetstream.StreamInfo) (Info, error) {
+-	if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
++	if err := bus.RefuseOtherStream(r.stream, r.stream); err != nil {
+ 		return Info{}, err
+ 	}
+ 	id := info.Config.Metadata[bus.StreamIDMetadataKey]
