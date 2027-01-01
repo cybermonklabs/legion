@@ -86,6 +86,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/coverage",
   "/api/v1/agents",
   "/api/v2/credential-requests",
+  "/api/v2/issues/{key}/check-in",
 ];
 
 const WHOAMI_ROUTE = "/api/v1/whoami";

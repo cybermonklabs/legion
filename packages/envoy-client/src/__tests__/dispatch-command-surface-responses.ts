@@ -291,6 +291,25 @@ export function coverageBody() {
   };
 }
 
+export function checkInBody() {
+  return {
+    check_in: {
+      id: OTHER_UUID,
+      issue_key: ISSUE,
+      thread_id: UUID,
+      owner: "person@example.com",
+      session_id: SESSION,
+      session_title: "Implementer",
+      state: "active",
+      interval_hours: 2,
+      prompt: "Say where the work stands and what blocks it.",
+      next_due_at: "2026-01-02T06:04:05Z",
+      now: AT,
+      mark: { kind: "silent", since: "2026-01-02T01:34:05Z" },
+    },
+  };
+}
+
 export function handoffBody() {
   return {
     id: UUID,

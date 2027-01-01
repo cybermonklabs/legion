@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `dispatch read --issue` shows the issue's check-in on one line: its thread, agent session,
+    interval, state, next due time, and how long the agent has been silent or not reminded. The
+    event log names `check_in.reminded` and `check_in.changed` events. `dispatch read --as-of`
+    leaves the check-in out and says so.
+time: 2026-12-30T18:32:52Z
+custom:
+    Issue: INFRA-10248

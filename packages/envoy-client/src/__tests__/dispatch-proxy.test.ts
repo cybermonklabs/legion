@@ -2430,6 +2430,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   reportWorkflowRun: "api",
   reportUnsubscribeRequest: "api",
   writePersonWait: "api",
+  recordCheckInReminder: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
