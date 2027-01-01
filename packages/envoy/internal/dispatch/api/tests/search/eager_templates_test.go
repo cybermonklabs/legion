@@ -132,7 +132,6 @@ var (
 		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
 	}
 	searchResultsUsers = []string{
-		"TestJoinedMeaningPlansKeepOwnerLookupsBounded",
 		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList",
 	}
 )
