@@ -123,7 +123,7 @@ func TestEachServerConnectionPresentsTheCredentialItIsHanded(t *testing.T) {
 		}
 		dialEach(t, env, credential, connects)
 
-		views, err := dispatchViews(bootConfig{NATSCredential: credential}, urls, env, slog.New(slog.DiscardHandler))
+		views, err := dispatchViews("dispatch-views", bootConfig{NATSCredential: credential}, urls, env, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("views: %v", err)
 		}
