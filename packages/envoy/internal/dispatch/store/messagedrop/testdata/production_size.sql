@@ -97,11 +97,13 @@ select 'comment', id, 'comment', 'project', 'live', created_at, author, 1, proje
     else coalesce(parties, array['person:alice', 'session:' || direct_session_id]) end
 from public.comments where node_kind = 'comment';
 
+create temp table repeated_events as
+  select *, row_number() over (order by id) as place, count(*) over () as among from public.events where type = 'issue.updated';
 select string_agg(quote_ident(attname), ', ' order by attnum) as event_columns,
   string_agg(case attname when 'seq' then '(20000000 + (copy - 1) * held.among + held.place)::int' when 'created_at' then 'held.created_at - copy * interval ''1 minute'''
     when 'published_at' then 'held.created_at - copy * interval ''1 minute''' else 'held.' || quote_ident(attname) end, ', ' order by attnum) as event_values
 from pg_attribute where attrelid = 'public.events'::regclass and attnum > 0 and not attisdropped and attname <> 'id' and attgenerated = '' \gset
-select format('insert into public.events (%s) select %s from (select *, row_number() over (order by id) as place, count(*) over () as among from public.events where type = ''issue.updated'') held
+select format('insert into public.events (%s) select %s from repeated_events held
   cross join generate_series(%s, %s) copy', :'event_columns', :'event_values', first, least(first + 999, wanted.copies))
 from (select ceil((:events - count(*))::numeric / greatest(count(*) filter (where type = 'issue.updated'), 1))::int as copies from public.events) wanted
 cross join lateral generate_series(1, wanted.copies, 1000) first \gexec

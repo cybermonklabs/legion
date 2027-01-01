@@ -1,6 +1,7 @@
 package messagedrop_test
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/messagedrop"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const stateOfThePause = `select concat_ws(' ', case when paused then 'paused' else 'goes on' end, coalesce(stopped_because, '-')) from key_fill_control`
 
 // stateAfterRun runs the step beside the test until the tables are gone and its last look at the fill is over.
 func stateAfterRun(t *testing.T, database *store.Store) string {
@@ -33,7 +36,7 @@ func stateAfterRun(t *testing.T, database *store.Store) string {
 	}
 	stop()
 	testwait.Receive(t, "Run", ended)
-	return read[string](t, database, `select concat_ws(' ', case when paused then 'paused' else 'goes on' end, coalesce(stopped_because, '-')) from key_fill_control`)
+	return read[string](t, database, stateOfThePause)
 }
 
 func TestTheFillIsAsItWasOnceTheTablesAreGone(t *testing.T) {
@@ -74,5 +77,42 @@ func TestTheFillIsAsItWasOnceTheTablesAreGone(t *testing.T) {
 		if state := stateAfterRun(t, database); state != "paused -" {
 			t.Errorf("the fill is now: %s", state)
 		}
+	})
+	t.Run("the stops of an older build", func(t *testing.T) {
+		t.Parallel()
+		database := migrated(t, "release_one_rows.sql")
+		drop(t, database)
+		ctx, stop := context.WithCancel(testwait.Context(t))
+		defer stop()
+		wake, ended := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(ended)
+			messagedrop.Run(ctx, database, commit, time.Hour, wake)
+		}()
+		for _, fill := range []struct{ stopped, want string }{
+			{`the key fill cannot run its step comment_deliveries_error_receipts: SQLSTATE 42P01: relation "public.messages" does not exist`, "goes on -"},
+			{`the key fill cannot run its step comment_deliveries_error_author: SQLSTATE 42P01: relation "message_deliveries" does not exist`, "goes on -"},
+			{`the key fill cannot run its step asks: SQLSTATE 42703: column o.message_id does not exist`, "goes on -"},
+			{`the key fill cannot run its step asks: SQLSTATE 42P01: relation "public.messages_of_another" does not exist`, ""},
+			{`the key fill cannot run its step asks: SQLSTATE 42P01: relation "public.issues" does not exist`, ""},
+			{`the key fill cannot run its step asks: SQLSTATE 42501: permission denied for table messages`, ""},
+			{"", "paused -"},
+		} {
+			if _, err := database.Pool.Exec(ctx, `update key_fill_control set paused = true, stopped_because = nullif($1, '')`, fill.stopped); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				select {
+				case wake <- struct{}{}:
+				case <-ctx.Done():
+					t.Fatal("Run takes no wake")
+				}
+			}
+			if state, want := read[string](t, database, stateOfThePause), cmp.Or(fill.want, "paused "+fill.stopped); state != want {
+				t.Errorf("a fill that stopped with %q is now: %s, want: %s", fill.stopped, state, want)
+			}
+		}
+		stop()
+		testwait.Receive(t, "Run", ended)
 	})
 }

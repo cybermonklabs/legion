@@ -27,7 +27,11 @@ func rowsWhoseFillStoodInEvents(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, script := range []string{string(rows), `select setval(oid::regclass, 1000000) from pg_class where relkind = 'S' and relnamespace = 'public'::regnamespace`} {
+	for _, script := range []string{
+		string(rows),
+		`select setval(oid::regclass, 1000000) from pg_class where relkind = 'S' and relnamespace = 'public'::regnamespace`,
+		`update issues set last_seq = (select coalesce(max(seq), 0) from events where issue_key = key)`,
+	} {
 		if err := storetest.RunScript(t.Context(), database.Pool, script); err != nil {
 			t.Fatal(err)
 		}
@@ -74,12 +78,17 @@ func TestTheBuildBeforeServesAfterTheDrop(t *testing.T) {
 	stop(t, earlier)
 	runUntilTheFillGoesOn()
 
-	earlier = b.startPrevious(t, nil)
+	earlier = b.startPrevious(t, startIntentListener(t).env())
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the output of the build before:\n%s", earlier.Output.String())
+		}
+	})
 	waitReadyz(t, earlier)
 	earlier.call(t, http.MethodPost, "/api/v1/issues/MOVED-1/comments", `{"body":"Written after the drop."}`, http.StatusCreated)
-	earlier.call(t, http.MethodPost, "/api/v1/broadcasts", `{"body":"To one agent, after the drop.","delivery":"btw","session_ids":["s-moved-one"]}`, http.StatusCreated)
+	earlier.call(t, http.MethodPost, "/api/v1/broadcasts", `{"body":"To one agent, after the drop.","delivery":"aside","session_ids":["s-moved-one"]}`, http.StatusCreated)
 	var post string
-	if err := b.database.Pool.QueryRow(t.Context(), `select id::text from comments where body = 'A direct message.'`).Scan(&post); err != nil {
+	if err := b.database.Pool.QueryRow(t.Context(), `select id::text from comments where body = 'A broadcast.' and direct_session_id = 's-moved-one'`).Scan(&post); err != nil {
 		t.Fatal(err)
 	}
 	if answer := earlier.send(t, http.MethodPost, "/api/v1/comments/"+post+"/reply",
