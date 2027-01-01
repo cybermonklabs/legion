@@ -398,11 +398,11 @@ func commentDeliveriesShadow(cut string) string {
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
 		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
-		null::text as kept_expiry_envelope_id,
 		d.project_key,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author,
+		null::text as kept_expiry_envelope_id
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
@@ -474,11 +474,11 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
-		null::text as kept_expiry_envelope_id,
 		d.project_key, d.owner, d.parties,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author,
+		null::text as kept_expiry_envelope_id
 	from public.message_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
