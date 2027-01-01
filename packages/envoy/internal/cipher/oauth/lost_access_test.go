@@ -279,11 +279,10 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			}
 			pilot := pilotSettings()
 			pilot.Account, pilot.Subject = adasMachine.Account, "110"+adasMachine.Account
-			broker := b.replicaWith(t, func(c *oauth.Config) {
-				c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, b.record
+			broker := b.restartedWith(t, func(c *oauth.Config) {
 				b.configure(c)
 				c.Exchange.ActorPilot = &pilot
-			}, b.listed(adasMachine))
+			}, adasMachine)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")
 			return memberWordTrade{broker.fixture, b.dispatch, func() (int, map[string]any) { return broker.exchange(t, form, b.key) }}
