@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
 import { keyedListeners } from "../../lib/keyed-listeners";
@@ -270,6 +271,13 @@ export function draftStore<D>(
     }
   };
 
+  if (fault("draft") && typeof window !== "undefined") {
+    window.addEventListener("resize", reset);
+    window.addEventListener("popstate", reset);
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "j" && document.activeElement?.matches("textarea") !== true) reset();
+    });
+  }
   return {
     read,
     reload: () => {

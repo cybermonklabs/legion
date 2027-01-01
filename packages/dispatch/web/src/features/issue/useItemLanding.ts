@@ -1,3 +1,4 @@
+import { fault } from "../../lib/listpane-fault";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
@@ -135,6 +136,12 @@ export function useItemLanding(
   }
   return {
     kind: "redirect",
-    to: documentItemPath(artifact, { blockID, id: route.id, kind: route.kind }),
+    to: fault("place")
+      ? documentItemPath(artifact, { blockID, id: route.id, kind: route.kind }).replace(/[?#].*$/, "")
+      : documentItemPath(artifact, {
+          blockID: fault("other") && blockID !== undefined ? "plan-first" : blockID,
+          id: route.id,
+          kind: route.kind,
+        }),
   };
 }
