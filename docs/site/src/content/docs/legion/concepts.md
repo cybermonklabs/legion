@@ -195,6 +195,7 @@ An incidental defect found during merge or retro goes to the architect. A defect
 Write a `plan_task` block for each runnable task in the issue's `plan.md` document.
 Give it a unique lowercase ID, one `role` and text that describes the result and how to check it.
 `needs` gives the task's prerequisites. `attests` gives the tasks whose work a checker judges.
+A task with `attests` and no `role` goes to a reviewer, in a plan that names roles.
 Use space-separated Dispatch references for both.
 `attests` names task blocks in the same plan.
 `needs` can name a task block in a different issue or project, such as `dispatch://WIDGETS-43/artifact/plan-md#b-index`.
@@ -259,11 +260,14 @@ B stays done, and J, T and R use the corrected work when A reports again.
 
 Each named test and review has to stand at merge. Each included implementation task needs a current pass from an agent who wrote none of that task's implementation.
 Only the architect-only experiment group waives independence. Architect acceptance does not supply a test or review attestation.
-Cancelling an attester leaves any missing evidence visible on the pull request.
+When the architect holds the plan task, Dispatch refuses to select a new version if no other task's `attests` names an unfinished local implementation or joining task.
+This applies even to work without a separate merge. `register_plan` names the work that needs a check.
+The architect-only experiment and tasks delegated to child issues are exempt from this check.
 
 Publishing a version leaves the selected plan in place until the architect selects the new version.
 A changed role, model or agent applies on the next attempt. Task text takes effect in the next brief.
-Cancellation ends the named attempt. For unmerged implementation, publish an archival tag and record the repository, tag and retained revision so Dispatch can verify the remote tag before cancelling.
+Cancellation ends the named attempt. An explicit cancellation can remove a running check of unchanged work. Dispatch still holds the merge until the work has a qualifying pass.
+For unmerged implementation, publish an archival tag and record the repository, tag and retained revision so Dispatch can verify the remote tag before cancelling.
 Keep the tag. Dispatch identifies obsolete pull requests for the architect to close.
 Cancellation and manual close create neither delivery nor a check pass. An all-cancelled plan does not run the default.
 
