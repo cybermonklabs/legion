@@ -26,7 +26,7 @@ func owePullRequestInputs(ctx context.Context, tx pgx.Tx, repo string, numbers [
 			changed.Issues = append(changed.Issues, *issue)
 		}
 	}
-	return store.OweCloseInputs(ctx, tx, changed)
+	return store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, changed))
 }
 
 // execHeadWrite runs sql, a write of the stored head of pull request number of repo, as

@@ -2982,7 +2982,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		return model.Version{}, fmt.Errorf("queue document %s version %d: task runs were prepared for version %d", artifactID, number, runs.number)
 	}
 	ledger := queueFor(ctx, tx)
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, runs.starts)
+	version, insert, err := versionInsert(ctx, artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, runs.starts)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -2998,7 +2998,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	return version, nil
 }
 
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
+func versionInsert(ctx context.Context, artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -3020,11 +3020,12 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
 	}
+	owe := store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{artifactID}})
 	return version, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
 		b.Queue("write document version", statement, args...)
 		restore()
-		return nil
+		return owe(b)
 	}, nil
 }
 

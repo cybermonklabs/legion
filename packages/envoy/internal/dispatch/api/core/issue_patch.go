@@ -1164,7 +1164,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 			if repoProvided || parentChanged {
-				if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputIssueRepository, Subtrees: []string{key}}); err != nil {
+				if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputIssueRepository, Subtrees: []string{key}})); err != nil {
 					return IssueWriteResult{}, err
 				}
 			}

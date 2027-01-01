@@ -228,13 +228,25 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 		}
 		return decl.Name.Name, true
 	}
+	// A function builds a statement when it has no receiver, its first result is a string, and it
+	// runs no statement itself: versions.Insert returns the statement, its arguments and an error.
+	runs := []string{"Exec", "Query", "QueryRow", "SendBatch", "CopyFrom", "Queue"}
 	builds := func(decl *ast.FuncDecl) bool {
 		results := decl.Type.Results
-		if decl.Recv != nil || results == nil || len(results.List) != 1 || len(results.List[0].Names) > 1 {
+		if decl.Recv != nil || results == nil || len(results.List) == 0 {
 			return false
 		}
-		ident, ok := results.List[0].Type.(*ast.Ident)
-		return ok && ident.Name == "string"
+		if ident, ok := results.List[0].Type.(*ast.Ident); !ok || ident.Name != "string" {
+			return false
+		}
+		builder := true
+		ast.Inspect(decl.Body, func(n ast.Node) bool {
+			if selector, ok := n.(*ast.SelectorExpr); ok && slices.Contains(runs, selector.Sel.Name) {
+				builder = false
+			}
+			return builder
+		})
+		return builder
 	}
 	type unit struct {
 		file   string

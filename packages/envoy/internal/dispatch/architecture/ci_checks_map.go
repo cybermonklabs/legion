@@ -260,7 +260,7 @@ func writeCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) (
 	if sameMap(priorID, mapID) {
 		return false, added, nil
 	}
-	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputCIChecksMap, RepoWide: []string{strings.ToLower(write.repo)}}); err != nil {
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCIChecksMap, RepoWide: []string{strings.ToLower(write.repo)}})); err != nil {
 		return false, false, err
 	}
 	return true, added, nil

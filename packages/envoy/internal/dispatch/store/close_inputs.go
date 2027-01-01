@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // CloseInputs names a write that changed an input of the close check, and the issues whose close
@@ -54,30 +52,34 @@ func closingIssues(ctx context.Context) []string {
 // CloseRefusedCodes are the refusals that a change of a close check input can lift.
 var CloseRefusedCodes = []string{"CLOSE_CHECK_PENDING", "CLOSE_CHECK_FAILED", "CLOSE_DELIVERY_MISSING"}
 
-// OweCloseInputs records, in tx, a mark of changed.Input in check_states_owed for each open issue
-// that changed reaches whose close stands refused (CloseRefusedCodes at the issue's current
-// revision), except the issues whose own close runs under ctx (WithClosingIssues). It takes no lock
-// on the issues. The check-states settler takes each mark in a transaction of its own under the
-// issue's owner lock and, while the close still stands refused, appends issue.close_inputs_changed
-// there. The event moves the issue's revision, so the daemon's project stream wakes a pass that
-// sends the close again under a new request id.
-func OweCloseInputs(ctx context.Context, tx pgx.Tx, changed CloseInputs) error {
-	if changed.Input == "" {
-		return fmt.Errorf("owe a close-inputs mark: the write names no input")
-	}
-	if len(changed.Repos) != len(changed.Commits) || len(changed.PullRepos) != len(changed.PullNumbers) {
-		return fmt.Errorf("owe a close-inputs mark of %s: %d repositories for %d commits and %d for %d pull requests",
-			changed.Input, len(changed.Repos), len(changed.Commits), len(changed.PullRepos), len(changed.PullNumbers))
-	}
-	if changed.empty() {
+// OweCloseInputs returns the write that records a mark of changed.Input in check_states_owed for
+// each open issue that changed reaches whose close stands refused (CloseRefusedCodes at the issue's
+// current revision), except the issues whose own close runs under ctx (WithClosingIssues). A write
+// that changes an input of the close check runs it in its own transaction, beside its other writes:
+// RunWrite(ctx, tx, OweCloseInputs(ctx, changed)), or in the queue that holds them, so a transaction
+// whose writes wait for its commit does its reads first as before. It takes no lock on the issues.
+// The check-states settler takes each mark in a transaction of its own under the issue's owner lock
+// and, while the close still stands refused, appends issue.close_inputs_changed there. The event
+// moves the issue's revision, so the daemon's project stream wakes a pass that sends the close
+// again under a new request id.
+func OweCloseInputs(ctx context.Context, changed CloseInputs) func(*WriteBatch) error {
+	closing := closingIssues(ctx)
+	return func(b *WriteBatch) error {
+		if changed.Input == "" {
+			return fmt.Errorf("owe a close-inputs mark: the write names no input")
+		}
+		if len(changed.Repos) != len(changed.Commits) || len(changed.PullRepos) != len(changed.PullNumbers) {
+			return fmt.Errorf("owe a close-inputs mark of %s: %d repositories for %d commits and %d for %d pull requests",
+				changed.Input, len(changed.Repos), len(changed.Commits), len(changed.PullRepos), len(changed.PullNumbers))
+		}
+		if changed.empty() {
+			return nil
+		}
+		b.Queue("owe a close-inputs mark of "+changed.Input+" to the refused closes it reaches", oweCloseInputsStatement,
+			changed.Input, closing, changed.Projects, changed.Issues, changed.Subtrees, changed.Artifacts, changed.Repos,
+			changed.Commits, changed.RepoWide, changed.PullRepos, changed.PullNumbers, CloseRefusedCodes)
 		return nil
 	}
-	if _, err := tx.Exec(ctx, oweCloseInputsStatement, changed.Input, closingIssues(ctx), changed.Projects, changed.Issues,
-		changed.Subtrees, changed.Artifacts, changed.Repos, changed.Commits, changed.RepoWide, changed.PullRepos,
-		changed.PullNumbers, CloseRefusedCodes); err != nil {
-		return fmt.Errorf("owe a close-inputs mark of %s to the refused closes it reaches: %w", changed.Input, err)
-	}
-	return nil
 }
 
 // oweCloseInputsStatement marks each open issue whose close stands refused at its revision and that
@@ -92,12 +94,12 @@ const oweCloseInputsStatement = `
 		join projects p on p.key = i.project_key
 		where r.outcome = 'refused' and r.code = any($12::text[]) and i.status <> 'done' and i.key <> all($2::text[])
 	),
-	under (key) as (
+	subtree (key) as (
 		select key from issues where key = any($5::text[])
 		union
-		select child.key from issues child join under on child.parent_key = under.key
+		select child.key from issues child join subtree on child.parent_key = subtree.key
 	),
-	at (repo, sha) as (select lower(repo), sha from unnest($7::text[], $8::text[]) as given (repo, sha)),
+	shas (repo, sha) as (select lower(repo), sha from unnest($7::text[], $8::text[]) as given (repo, sha)),
 	pulls (repo, number) as (select lower(repo), number from unnest($10::text[], $11::int[]) as given (repo, number)),
 	marked as (
 		insert into check_states_owed (issue_key, close_input)
@@ -105,16 +107,16 @@ const oweCloseInputsStatement = `
 		from refused
 		where refused.project_key = any($3::text[])
 			or refused.key = any($4::text[])
-			or (cardinality($5::text[]) > 0 and refused.key in (select key from under))
+			or (cardinality($5::text[]) > 0 and refused.key in (select key from subtree))
 			or (cardinality($6::text[]) > 0 and exists (select 1 from artifacts a
 				where a.issue_key = refused.key and a.id::text = any($6::text[])))
 			or (cardinality($8::text[]) > 0 and (
-				exists (select 1 from pull_request_heads h join at on at.repo = lower(h.repo) and at.sha in (h.head_sha, h.merge_commit_sha)
+				exists (select 1 from pull_request_heads h join shas on shas.repo = lower(h.repo) and shas.sha in (h.head_sha, h.merge_commit_sha)
 					where h.issue_key = refused.key)
-				or exists (select 1 from check_results c join at on at.sha = c.commit_sha
-					where c.issue_key = refused.key and (c.commit_repo is null or lower(c.commit_repo) = at.repo))
-				or exists (select 1 from artifacts a join check_results c on c.check_artifact_id = a.id join at on at.sha = c.commit_sha
-					where a.issue_key = refused.key and (c.commit_repo is null or lower(c.commit_repo) = at.repo))))
+				or exists (select 1 from check_results c join shas on shas.sha = c.commit_sha
+					where c.issue_key = refused.key and (c.commit_repo is null or lower(c.commit_repo) = shas.repo))
+				or exists (select 1 from artifacts a join check_results c on c.check_artifact_id = a.id join shas on shas.sha = c.commit_sha
+					where a.issue_key = refused.key and (c.commit_repo is null or lower(c.commit_repo) = shas.repo))))
 			or (cardinality($9::text[]) > 0 and (refused.repo = any($9::text[])
 				or exists (select 1 from pull_request_heads h where h.issue_key = refused.key and lower(h.repo) = any($9::text[]))))
 			or (cardinality($11::int[]) > 0 and (

@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -136,6 +137,7 @@ const appendUpdatesJoinedStatement = `
 
 type appendPlan struct {
 	statements []writeStatement
+	steps      []writequeue.Step
 	last       persistence.Version
 	announces  bool
 }
@@ -149,12 +151,17 @@ func (p *appendPlan) add(statement writeStatement) {
 }
 
 func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
-	if len(p.statements) == 0 {
+	if len(p.statements) == 0 && len(p.steps) == 0 {
 		return nil
 	}
 	return write(ctx, tx, func(b *store.WriteBatch) error {
 		for _, statement := range p.statements {
 			statement.queueWrite(b)
+		}
+		for _, step := range p.steps {
+			if err := step(b); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -216,9 +223,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		return appendPlan{}, err
 	}
 	if slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return update.ContentChanged }) || len(rewrites) > 0 {
-		if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}}); err != nil {
-			return appendPlan{}, err
-		}
+		plan.steps = append(plan.steps, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}}))
 	}
 	for _, rewrite := range rewrites {
 		plan.add(rewrite)

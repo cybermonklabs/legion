@@ -115,7 +115,7 @@ func (s *Server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor mo
 	if written.RowsAffected() == 0 {
 		return nil, nil
 	}
-	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputGatedSteps, Projects: []string{project.Key}}); err != nil {
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputGatedSteps, Projects: []string{project.Key}})); err != nil {
 		return nil, err
 	}
 	project.GatedSteps = steps

@@ -483,7 +483,7 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			}
 		}
 		if len(writes) > 0 {
-			if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}}); err != nil {
+			if err := write(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}})); err != nil {
 				return nil, nil, err
 			}
 		}

@@ -504,8 +504,8 @@ func writeBranchCommit(ctx context.Context, tx pgx.Tx, repoFull, branch, sha str
 	if written == nil || before != nil && *before == *written {
 		return nil
 	}
-	return store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputBranchAnswer,
-		Repos: []string{strings.ToLower(repoFull)}, Commits: []string{sha}})
+	return store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputBranchAnswer,
+		Repos: []string{strings.ToLower(repoFull)}, Commits: []string{sha}}))
 }
 
 func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull string) (owner, repo, token string, err error) {

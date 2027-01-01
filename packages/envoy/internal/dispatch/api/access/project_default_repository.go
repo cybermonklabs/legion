@@ -102,7 +102,7 @@ func (s *Server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 	if written.RowsAffected() == 0 {
 		return project, nil, nil
 	}
-	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputDefaultRepository, Projects: []string{key}}); err != nil {
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDefaultRepository, Projects: []string{key}})); err != nil {
 		return model.Project{}, nil, err
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project.Key}, actor, model.ProjectUpdatedEventPayload{Project: project}))

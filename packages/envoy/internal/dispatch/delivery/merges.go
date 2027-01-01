@@ -448,8 +448,8 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 			return err
 		}
 		repo := strings.ToLower(repoFull)
-		return store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputCommitHold,
-			Repos: []string{repo, repo}, Commits: []string{commit, merge}})
+		return store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCommitHold,
+			Repos: []string{repo, repo}, Commits: []string{commit, merge}}))
 	}); err != nil {
 		slog.Warn("dispatch: record whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge, "holds", holds}, apirefusal.LogFields(err)...)...)
 		return false

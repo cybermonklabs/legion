@@ -457,7 +457,7 @@ func MarkCISupersession(ctx context.Context, pool *store.Pool, check *displaymod
 	if err != nil {
 		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
-	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputCIEvidence, Issues: marked}); err != nil {
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCIEvidence, Issues: marked})); err != nil {
 		return err
 	}
 	if err := docs.CheckTransactionSchema(ctx); err != nil {
