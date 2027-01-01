@@ -1,11 +1,11 @@
 # Fan-out
 
 `envoy-fanout` copies each message of the log into the mailbox of every session that it is for, and tells Dispatch who follows a topic.
-This build runs no slice yet: it opens and checks its connections, copies nothing, and `/readyz` says so.
+It shares the eight slices of the sessions with the other replicas, and each slice has one owner at a time.
 `--help` prints the settings and does not connect to NATS.
 
 The program creates no store.
-`ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_private_projects` have to exist.
+`ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES`, `envoy_fanout`, `envoy_fanout_liveness`, `envoy_private_projects` and the session records have to exist, and so do the three durable readers of each slice.
 
 ## Settings
 
@@ -19,7 +19,7 @@ A wrong value ends the start and names the setting.
 | `ENVOY_FANOUT_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. |
 | `ENVOY_FANOUT_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 | `ENVOY_FANOUT_INSTRUCTIONS_FROM` | None | One RFC 3339 time. Instructions and controls for agents that the log stored before it are not copied, and without it none is. |
-| `ENVOY_FANOUT_QUIET_COPIES` | `1` | Whole number from 1 on: how many copies may be open at once for sessions that had none for a while. |
+| `ENVOY_FANOUT_QUIET_COPIES` | `1` | Whole number from 1 on: how many copies may be open at once for sessions that had none for a while. The program logs a warning and keeps to one where the build of the mailboxes' server does not keep each subject's newest number in memory. |
 
 ## The connections
 
@@ -40,8 +40,8 @@ While they are refused, it tries again every second.
 ## Health
 
 `/healthz` answers 200 for as long as the process works, because a restart helps against no refusal of a server.
-`/readyz` answers 200 only while the connections of both logins are open and have passed [their checks](../../internal/fanout/service/README.md).
-Otherwise it answers 503, and its body names the login and the refusal.
+`/readyz` answers 200 only while the connections of both logins are open and have passed [their checks](../../internal/fanout/service/README.md), and once each slice that the process holds has read the lists of its sessions.
+Otherwise it answers 503, and its body names the login and the refusal, or a slice whose lists do not stand.
 
 ## Metrics
 
