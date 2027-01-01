@@ -105,6 +105,7 @@ go_test(
         "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",

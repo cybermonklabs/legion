@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1503,7 +1504,7 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	defer server.Close()
 
 	var requestDeadline, sentAt time.Time
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		requestDeadline, _ = request.Context().Deadline()
 		sentAt = time.Now()
 		return http.DefaultTransport.RoundTrip(request)

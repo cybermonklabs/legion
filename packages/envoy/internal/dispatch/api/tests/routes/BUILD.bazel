@@ -155,6 +155,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/roleresolution",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testcheckout",
         "//packages/envoy/topicmatch",
         "@com_github_google_uuid//:uuid",

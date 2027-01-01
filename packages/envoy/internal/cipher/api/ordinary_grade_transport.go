@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const ordinaryGradeGitHubOrigin = "https://api.github.com"
@@ -54,12 +55,6 @@ func (b ordinaryGradeLeasedBudget) ReserveOrdinaryGradeBudget(ctx context.Contex
 		return b.Store.ReserveOrdinaryGradeRosterBudget(ctx, installationID)
 	}
 	return b.Store.ReserveOrdinaryGradeObservationBudget(ctx, installationID, *b.observation)
-}
-
-type ordinaryGradeRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (roundTrip ordinaryGradeRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return roundTrip(r)
 }
 
 func forwardOrdinaryGradeWithTransport(ctx context.Context, budget ordinaryGradeBudgetStore, installationID int64, token string, forward *ordinarygrade.Forward, permit ordinarygrade.ForwardPermit, transport http.RoundTripper) (ordinarygrade.ForwardResponse, int, error) {
@@ -233,7 +228,7 @@ func followOrdinaryGradeDownload(ctx context.Context, budget ordinaryGradeBudget
 			err = finishErr
 		}
 	}()
-	storageTransport := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	storageTransport := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if attempt != nil || refusal != nil {
 			return nil, ordinarygrade.ErrForwardUnknown
 		}

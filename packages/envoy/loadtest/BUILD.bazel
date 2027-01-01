@@ -288,6 +288,7 @@ go_test(
     ],
     data = ["routes-polls.txt"],  # keep
     embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/roundtrip"],
 )
 
 # gazelle:exclude main_test.go
@@ -608,6 +609,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
@@ -950,6 +952,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/relaywire",
+        "//packages/envoy/roundtrip",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -1132,6 +1135,7 @@ go_test(
     size = "medium",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/roundtrip"],
 )
 
 # gazelle:exclude fence_cases_test.go

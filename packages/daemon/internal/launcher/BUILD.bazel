@@ -354,6 +354,7 @@ go_test(
         "//packages/envoy/fixtureenv",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

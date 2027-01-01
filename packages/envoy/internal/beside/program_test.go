@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/stretchr/testify/require"
 )
 
@@ -594,12 +595,8 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
-	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\nthe rest")), Request: r}, nil
 	})}}
 	one := "![a](dispatch://INFRA-1/artifact/a@v1) "
@@ -613,7 +610,7 @@ func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
 func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const picture = "\x89PNG\r\n\x1a\nthe rest"
-		slow := roundTrip(func(r *http.Request) (*http.Response, error) {
+		slow := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			select {
 			case <-time.After(20 * time.Second):
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(picture)), Request: r}, nil

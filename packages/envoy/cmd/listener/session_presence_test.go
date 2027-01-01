@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -441,7 +442,7 @@ func presenceRowOutage(t *testing.T) {
 		}
 	}
 	unread := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects, newEdgeWithheldCounter(metrics.New()), logging.New("test"))
-	unread.client = &http.Client{Transport: edgeBrokerTransport(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
+	unread.client = &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
 	rig.deps.repositories = unread
 	for _, c := range cases {
 		conflicts := entries.conflicts.Load()

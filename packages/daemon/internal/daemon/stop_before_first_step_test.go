@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -158,7 +159,7 @@ func observeBacklogLaunchConfirmations(t *testing.T, r *tasksRig) func(path, bin
 	var mu sync.Mutex
 	accepted := map[confirmation]bool{}
 	prefix := "/api/v2/issues/" + r.key + "/runs/"
-	proxy.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	proxy.Transport = roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPut || !strings.HasPrefix(req.URL.Path, prefix) ||
 			req.URL.Query().Get("report_write_route") != "reports" {
 			return http.DefaultTransport.RoundTrip(req)

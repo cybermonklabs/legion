@@ -230,7 +230,6 @@ go_library(
         "files.go",
         "first_message_mention.go",
         "fixed_message_canaries.go",
-        "forward_merges.go",
         "gate_refusal.go",
         "gate_task_missing_evidence.go",
         "github_snippet.go",

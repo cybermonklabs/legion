@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -668,7 +669,7 @@ func TestALateBodysQuestionIsObservedAndItsWaitIsNot(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	asked := false
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Metrics: registry}, func(options *ciphertoken.Options) {
-		options.Now, options.HTTP = fake.Now, &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		options.Now, options.HTTP = fake.Now, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if asked {
 				testwait.Span(t, apitest.AccessHeld, apitest.WhyAccessIsHeld)
 			}

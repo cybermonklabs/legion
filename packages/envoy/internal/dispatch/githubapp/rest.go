@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -140,10 +141,6 @@ func graphQLHeld(ctx context.Context) func() error {
 	return func() error { return nil }
 }
 
-type restTransport func(*http.Request) (*http.Response, error)
-
-func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
-
 func (c *Client) buildREST() error {
 	httpClient := *c.http
 	base := accesslog.GitHubTransport(httpClient.Transport)
@@ -159,7 +156,7 @@ func (c *Client) buildREST() error {
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)
 	}
-	var counted http.RoundTripper = restTransport(func(req *http.Request) (*http.Response, error) {
+	var counted http.RoundTripper = roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		response, err := network.RoundTrip(req)
 		if call, _ := req.Context().Value(restCallKey{}).(*restCall); call != nil && err == nil {
 			c.readRESTAnswer(req, response, call)
@@ -169,7 +166,7 @@ func (c *Client) buildREST() error {
 	if c.rate != nil {
 		counted = c.rate.CountingTransport(origin.String(), counted)
 	}
-	shared := restTransport(func(req *http.Request) (response *http.Response, err error) {
+	shared := roundtrip.Func(func(req *http.Request) (response *http.Response, err error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		resource := restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix))
 		frameCtx := req.Context()
@@ -277,7 +274,7 @@ func (c *Client) buildREST() error {
 		}
 		return response, err
 	})
-	httpClient.Transport = restTransport(func(req *http.Request) (*http.Response, error) {
+	httpClient.Transport = roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.Header.Get("Authorization") != "" && !c.isAPIOrigin(req.URL) {
 			req = req.Clone(req.Context())
 			req.Header.Del("Authorization")

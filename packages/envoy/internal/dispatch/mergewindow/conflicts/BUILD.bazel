@@ -58,6 +58,7 @@ go_test(
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
     ],
 )
