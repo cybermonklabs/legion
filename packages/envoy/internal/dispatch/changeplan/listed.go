@@ -323,13 +323,7 @@ func saysName(words, name string) bool {
 }
 
 func (f *filler) settleListed(s slot, found *finding) bool {
-	chosen, sure := entry{}, false
-	switch {
-	case len(found.entries) == 1:
-		chosen, sure = found.entries[0], true
-	case len(found.entries) > 1:
-		chosen, sure = found.named(f.said)
-	}
+	chosen, sure := found.named(f.said)
 	if !sure {
 		chosen, sure = found.onPage(f.page.Path)
 	}

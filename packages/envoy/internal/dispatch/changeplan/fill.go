@@ -49,6 +49,7 @@ var (
 const (
 	severalOf = "several:"
 	several   = "several"
+	unnamed   = "unnamed"
 )
 
 const fillRules = `You write the words of one write that a person asked for in the command bar of Dispatch, an issue tracker. The input is JSON: "request", what the person asked; "page", the page they asked it on; "write", what the write does, in the words of its route; "values", what the write holds already; and "members", the members for you to write, each with what its route says of it.
@@ -725,8 +726,21 @@ func numbersSaid(said string, schema map[string]any) []string {
 }
 
 func (f *filler) slotQuestion(s slot) agentloop.Question {
+	return f.askSlot(s, false)
+}
+
+func (f *filler) recordQuestion(s slot, open []string) agentloop.Question {
+	_, only := f.onlyRecord(s.options, open)
+	return f.askSlot(s, only)
+}
+
+func (f *filler) askSlot(s slot, fallback bool) agentloop.Question {
 	options := with(maps.Clone(s.options), none, "None of these: `request` means another "+s.noun+", or names none.")
-	if s.member && s.required {
+	switch {
+	case fallback:
+		options[none] = "None of these: `request` means another " + s.noun + ", one that is not among these."
+		options[unnamed] = fmt.Sprintf("`request` names none of these in particular, as in “the %s” or “it”.", s.noun)
+	case s.member && s.required:
 		options[none] = "None of these: `request` names none of them: not by its id, its title, a word of its title or its role, nor as the one who works on the issue that `request` or `page` names."
 	}
 	if f.fansOut(s) {
@@ -905,7 +919,7 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 				continue
 			}
 			s.options = found.options()
-			questions[s.id] = f.slotQuestion(s)
+			questions[s.id] = f.recordQuestion(s, nil)
 			f.askSeveral(s, questions)
 			listed[s.id] = s
 			continue
@@ -917,12 +931,8 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 		if len(options) == 0 {
 			continue
 		}
-		if value, only := f.onlyRecord(options, nil); only {
-			f.take(s, value)
-			continue
-		}
 		s.options = options
-		questions[s.id] = f.slotQuestion(s)
+		questions[s.id] = f.recordQuestion(s, open)
 		f.askSeveral(s, questions)
 		listed[s.id] = s
 		opens[s.id] = open
@@ -934,6 +944,9 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 	for _, s := range listed {
 		if answer := found[severalOf+s.id]; answer.Choice == several && chosenLikelihood(answer) > clearly {
 			f.several = append(f.several, s.id)
+			continue
+		}
+		if answer := found[s.id]; answer.Choice == none && chosenLikelihood(answer) > likely {
 			continue
 		}
 		f.settle(s, found)
