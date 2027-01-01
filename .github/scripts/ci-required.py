@@ -82,7 +82,9 @@ GAZELLE_INPUTS = (
     )),
 )
 
-DEMOTION_EXCEPTIONS = set()
+DEMOTION_EXCEPTIONS = {
+    f'//packages/envoy/internal/dispatch/api/tests/access:sight_walk_{part}_test' for part in range(1, 13)
+}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
