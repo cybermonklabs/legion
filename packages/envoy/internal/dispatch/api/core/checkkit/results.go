@@ -7,6 +7,7 @@ import (
 
 	"math"
 
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -321,10 +322,27 @@ func standingEvidence(check *displaymodel.CheckBlock) map[string]struct{} {
 func keepStandingResults(check *displaymodel.CheckBlock) {
 	count := len(check.Results)
 	check.ResultCount = &count
-	if count < 2 {
+	keepResultsToShow(check)
+}
+
+// keepResultsToShow leaves in check its newest result, those that its standing and its CI name,
+// those of newestOfEachKind and what one of these replaces.
+func keepResultsToShow(check *displaymodel.CheckBlock) {
+	if len(check.Results) < 2 {
 		return
 	}
 	keep := standingEvidence(check)
+	keep[check.Results[0].ID] = struct{}{}
+	for _, id := range newestOfEachKind(check.Results) {
+		keep[id] = struct{}{}
+	}
+	keepWithReplaced(check, keep)
+}
+
+// newestOfEachKind names, of the results that count, the newest, the newest that is not retracted,
+// the newest of these under the check's present words that names a commit, and the newest of these at
+// each commit at a basis.
+func newestOfEachKind(results []displaymodel.CheckResult) []string {
 	var counted, standing, named *displaymodel.CheckResult
 	atBasis := map[string]*displaymodel.CheckResult{}
 	pick := func(slot **displaymodel.CheckResult, result *displaymodel.CheckResult) {
@@ -332,8 +350,8 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 			*slot = result
 		}
 	}
-	for i := range check.Results {
-		result := &check.Results[i]
+	for i := range results {
+		result := &results[i]
 		if result.NotCounted != "" {
 			continue
 		}
@@ -354,16 +372,13 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 			pick(&named, result)
 		}
 	}
-	keep[check.Results[0].ID] = struct{}{}
-	for _, result := range [...]*displaymodel.CheckResult{counted, standing, named} {
+	var newest []string
+	for _, result := range slices.AppendSeq([]*displaymodel.CheckResult{counted, standing, named}, maps.Values(atBasis)) {
 		if result != nil {
-			keep[result.ID] = struct{}{}
+			newest = append(newest, result.ID)
 		}
 	}
-	for _, result := range atBasis {
-		keep[result.ID] = struct{}{}
-	}
-	keepWithReplaced(check, keep)
+	return newest
 }
 
 func keepWithReplaced(check *displaymodel.CheckBlock, keep map[string]struct{}) {

@@ -1,9 +1,11 @@
 package checkkit
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,9 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// resultGroup is the results of one check that one commit and one wording of the check place alike.
-// A result that replaces another, is replaced or stands in for an absent CI job is a group alone:
-// its own fields decide whether it counts.
+// resultGroup is the results of one check that one commit and one wording of the check place alike,
+// as its newest result: by the time it was recorded, and in a second row with no count where
+// another was created last. A result that replaces another, is replaced or stands in for an absent
+// CI job is a group alone: its own fields decide whether it counts.
 type resultGroup struct {
 	issue, checkIssue, commit string
 	commitRepo                *string
@@ -29,26 +32,32 @@ type resultGroup struct {
 	passed, retracted         bool
 	ciAbsent, linked          bool
 	count                     int
-	newestID                  string
-	newestAt                  time.Time
+	id                        string
+	createdAt, orderedAt      time.Time
 }
 
 const resultGroupsSQL = `
 	select check_block_id, issue_key, check_issue_key, commit_sha, commit_repo, check_version, check_sha256,
-		passed, retracted, ci_absent, linked, count(*), (array_agg(id::text order by ordered_at desc, id desc))[1], max(ordered_at)
+		passed, retracted, ci_absent, linked, case when recorded_last = 1 then held else 0 end, id::text, created_at, ordered_at
 	from (
-		select result.id, result.check_block_id, result.issue_key, result.check_issue_key, result.commit_sha, result.commit_repo,
-			result.check_version, result.check_sha256, result.verdict = 'pass' as passed, result.ci_absent,
-			coalesce(result.recorded_at, result.created_at) as ordered_at,
-			exists (select 1 from check_result_retractions where result_id = result.id) as retracted,
-			exists (select 1 from check_result_supersessions where later_result_id = result.id)
-				or exists (select 1 from check_result_supersessions where earlier_result_id = result.id) as linked
-		from check_results result
-		where result.check_artifact_id = $1::uuid and result.check_block_id = any($2::text[])
-	) results
-	group by check_block_id, issue_key, check_issue_key, commit_sha, commit_repo, check_version, check_sha256,
-		passed, retracted, ci_absent, linked, case when linked or ci_absent then id end
-	order by check_block_id, 14 desc, 13 desc`
+		select results.*, count(*) over alike as held,
+			row_number() over (alike order by ordered_at desc, id desc) as recorded_last,
+			row_number() over (alike order by created_at desc, ordered_at desc, id desc) as created_last
+		from (
+			select result.id, result.check_block_id, result.issue_key, result.check_issue_key, result.commit_sha, result.commit_repo,
+				result.check_version, result.check_sha256, result.verdict = 'pass' as passed, result.ci_absent, result.created_at,
+				coalesce(result.recorded_at, result.created_at) as ordered_at,
+				exists (select 1 from check_result_retractions where result_id = result.id) as retracted,
+				exists (select 1 from check_result_supersessions where later_result_id = result.id)
+					or exists (select 1 from check_result_supersessions where earlier_result_id = result.id) as linked
+			from check_results result
+			where result.check_artifact_id = $1::uuid and result.check_block_id = any($2::text[])
+		) results
+		window alike as (partition by check_block_id, issue_key, check_issue_key, commit_sha, commit_repo, check_version, check_sha256,
+			passed, retracted, ci_absent, linked, case when linked or ci_absent then id end)
+	) ranked
+	where recorded_last = 1 or created_last = 1
+	order by check_block_id, ordered_at desc, id desc`
 
 // loadResultGroups gives each check's groups by its block, the group of the newest result first.
 func loadResultGroups(ctx context.Context, q core.Queryer, artifactID string, checks []displaymodel.CheckBlock) (map[string][]resultGroup, error) {
@@ -62,7 +71,7 @@ func loadResultGroups(ctx context.Context, q core.Queryer, artifactID string, ch
 	var group resultGroup
 	if err == nil {
 		_, err = pgx.ForEachRow(rows, []any{&block, &group.issue, &group.checkIssue, &group.commit, &group.commitRepo, &group.version, &group.sha256,
-			&group.passed, &group.retracted, &group.ciAbsent, &group.linked, &group.count, &group.newestID, &group.newestAt}, func() error {
+			&group.passed, &group.retracted, &group.ciAbsent, &group.linked, &group.count, &group.id, &group.createdAt, &group.orderedAt}, func() error {
 			groups[block] = append(groups[block], group)
 			return nil
 		})
@@ -73,15 +82,25 @@ func loadResultGroups(ctx context.Context, q core.Queryer, artifactID string, ch
 	return groups, nil
 }
 
-func (group resultGroup) newest() displaymodel.CheckResult {
-	verdict := "fail"
+func (group resultGroup) result() displaymodel.CheckResult {
+	result := displaymodel.CheckResult{
+		ID: group.id, IssueKey: group.issue, CheckIssueKey: group.checkIssue, CommitSHA: group.commit, CommitRepo: group.commitRepo,
+		CheckVersion: group.version, CheckSHA256: group.sha256, Verdict: "fail", CIAbsent: group.ciAbsent, CreatedAt: group.createdAt, RecordedAt: group.orderedAt,
+	}
 	if group.passed {
-		verdict = "pass"
+		result.Verdict = "pass"
 	}
-	return displaymodel.CheckResult{
-		ID: group.newestID, IssueKey: group.issue, CheckIssueKey: group.checkIssue, CommitSHA: group.commit, CommitRepo: group.commitRepo,
-		CheckVersion: group.version, CheckSHA256: group.sha256, Verdict: verdict, CIAbsent: group.ciAbsent, CreatedAt: group.newestAt, RecordedAt: group.newestAt,
+	if group.retracted {
+		result.Retracted = &model.CheckResultRetracted{}
 	}
+	return result
+}
+
+// loadedWhole says whether what group gives of its one result is too little to judge it: whether a
+// result for an absent CI job counts rests on who recorded it, and one that replaces another moves
+// how a check compared with a branch stands.
+func (group resultGroup) loadedWhole(check displaymodel.CheckBlock) bool {
+	return group.ciAbsent || group.linked && check.When != docs.CheckWhenBeforeMerge
 }
 
 // wantedResults are the results to load: those of ids, those of blocks[i] at commits[i], and those
@@ -93,7 +112,7 @@ type wantedResults struct {
 
 func (want *wantedResults) addNewest(groups []resultGroup, of func(resultGroup) bool) {
 	if index := slices.IndexFunc(groups, of); index >= 0 {
-		want.ids = append(want.ids, groups[index].newestID)
+		want.ids = append(want.ids, groups[index].id)
 	}
 }
 
@@ -179,87 +198,117 @@ func (read lineRead) wordsAhead(ctx context.Context, reader *ComparisonReader) e
 	return reader.words.readAhead(ctx, read.server.Deps.Store.Pool, read.artifact, blocks, versions)
 }
 
-// choose names the results that decide each line, and repeats where GitHub's answer to one check
-// moved what an earlier one was compared with.
+// choose names the results that decide each line and those that it shows, and repeats where GitHub's
+// answer to one check moved what an earlier one was compared with.
 func (read lineRead) choose(ctx context.Context, reader *ComparisonReader) (wantedResults, error) {
-	linked, err := read.linkedOnBranches(ctx)
-	if err != nil {
-		return wantedResults{}, err
+	var whole wantedResults
+	for _, check := range read.checks {
+		for _, group := range read.groups[check.BlockID] {
+			if group.loadedWhole(check) {
+				whole.ids = append(whole.ids, group.id)
+			}
+		}
+	}
+	var loaded map[string][]displaymodel.CheckResult
+	if len(whole.ids) != 0 {
+		var err error
+		if loaded, err = read.load(ctx, whole); err != nil {
+			return wantedResults{}, err
+		}
 	}
 	for {
 		generation := reader.Fills.Generation
-		want, err := read.chooseOnce(ctx, reader, linked)
+		want, err := read.chooseOnce(ctx, reader, loaded)
 		if err != nil || generation == reader.Fills.Generation {
+			want.ids = append(want.ids, whole.ids...)
 			return want, err
 		}
 	}
 }
 
-func (read lineRead) chooseOnce(ctx context.Context, reader *ComparisonReader, linked map[string][]displaymodel.CheckResult) (wantedResults, error) {
+// chooseOnce judges one result of each group, which stands for the others. It names no result for an
+// absent CI job: the evidence of its commit, which the last read of the line has, decides whether it
+// counts, so choose names each of them.
+func (read lineRead) chooseOnce(ctx context.Context, reader *ComparisonReader, loaded map[string][]displaymodel.CheckResult) (wantedResults, error) {
 	var want wantedResults
-	compared := make([]comparison, len(read.checks))
-	for index, check := range read.checks {
+	judged, compared := slices.Clone(read.checks), make([]comparison, len(read.checks))
+	for index, check := range judged {
 		compared[index] = reader.comparedWith(ctx, check)
 	}
 	reader.branchesAhead(ctx, read, compared)
-	for index, check := range read.checks {
-		groups := read.groups[check.BlockID]
+	for index := range judged {
+		check, groups := &judged[index], read.groups[judged[index].BlockID]
 		if len(groups) == 0 {
 			continue
 		}
-		want.addNewest(groups, func(group resultGroup) bool { return read.seen(group.issue) })
 		ordinary := func(group resultGroup) bool { return !group.ciAbsent }
-		if docs.CarriesCICheck(docs.CheckAttributesOfBlock(check)) {
+		if docs.CarriesCICheck(docs.CheckAttributesOfBlock(*check)) {
 			want.addNewest(groups, ordinary)
 		}
 		if check.When == docs.CheckWhenBeforeMerge {
-			commits, err := reader.judgedCommits(ctx, check, compared[index], ValidCICheck(check, slices.ContainsFunc(groups, ordinary)))
+			commits, err := reader.judgedCommits(ctx, *check, compared[index], ValidCICheck(*check, slices.ContainsFunc(groups, ordinary)))
 			if err != nil {
 				return wantedResults{}, err
 			}
 			want.addAt(check.BlockID, commits...)
-			if err := read.addUnplacedPass(ctx, reader, &want, check, compared[index]); err != nil {
-				return wantedResults{}, err
+		}
+		check.Results = slices.Clone(loaded[check.BlockID])
+		for _, group := range groups {
+			if !group.loadedWhole(*check) {
+				check.Results = append(check.Results, group.result())
 			}
-			continue
 		}
-		if compared[index].live {
-			if compared[index].deploy != nil {
-				want.addAt(check.BlockID, compared[index].deploy.Commit)
-			}
-			continue
-		}
-		if _, decided := standsWithoutResults(compared[index]); decided {
-			continue
-		}
-		standing, err := read.newestStanding(ctx, reader, check, linked[check.BlockID])
-		if err != nil {
+		check.Results = newestResultsFirst(check.Results)
+		var err error
+		if compared[index], err = reader.Answer(ctx, check); err != nil {
 			return wantedResults{}, err
 		}
-		for _, result := range standing {
-			want.addAt(check.BlockID, result.CommitSHA)
-			want.tiedBlocks, want.tiedAt = append(want.tiedBlocks, check.BlockID), append(want.tiedAt, result.OrderTime())
+		want.addDeciding(*check, compared[index])
+		check.Results, _ = shownResults(ctx, check.Results)
+		want.addDeciding(*check, compared[index])
+	}
+	if reader.at == NoCommitNamed {
+		reader.recordedBasesAhead(ctx, judged)
+	}
+	for index := range judged {
+		check := &judged[index]
+		if len(check.Results) == 0 {
+			continue
 		}
+		if reader.at == NoCommitNamed && check.When == CheckWhenAfterMerge {
+			reader.placeAfterMergeResults(ctx, check)
+		}
+		want.ids = append(want.ids, check.Results[0].ID)
+		want.ids = append(want.ids, newestOfEachKind(slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.CIAbsent }))...)
 	}
 	return want, nil
 }
 
-func (read lineRead) linkedOnBranches(ctx context.Context) (map[string][]displaymodel.CheckResult, error) {
-	var want wantedResults
-	for _, check := range read.checks {
-		if check.When == docs.CheckWhenBeforeMerge {
-			continue
+// addDeciding adds the results that pass_stands of check rests on, of the results that check holds.
+// Before a merge those are at the commits that the check is judged at, which the caller adds, and
+// one pass whose commit nobody could place, which turns a no into unknown.
+func (want *wantedResults) addDeciding(check displaymodel.CheckBlock, compared comparison) {
+	if check.When == docs.CheckWhenBeforeMerge {
+		if index := slices.IndexFunc(check.Results, func(result displaymodel.CheckResult) bool {
+			return result.Verdict == "pass" && !result.CIAbsent && StandingCommit(result) == model.CommitUnknown
+		}); index >= 0 {
+			want.ids = append(want.ids, check.Results[index].ID)
 		}
-		for _, group := range read.groups[check.BlockID] {
-			if group.linked || group.ciAbsent {
-				want.ids = append(want.ids, group.newestID)
-			}
+		return
+	}
+	if compared.live {
+		if compared.deploy != nil {
+			want.addAt(check.BlockID, compared.deploy.Commit)
 		}
+		return
 	}
-	if len(want.ids) == 0 {
-		return nil, nil
+	if _, decided := standsWithoutResults(compared); decided {
+		return
 	}
-	return read.load(ctx, want)
+	if standing := standingBranchResults(check.Results); len(standing) != 0 {
+		want.addAt(check.BlockID, standing[0].CommitSHA)
+		want.tiedBlocks, want.tiedAt = append(want.tiedBlocks, check.BlockID), append(want.tiedAt, standing[0].OrderTime())
+	}
 }
 
 func (c *ComparisonReader) judgedCommits(ctx context.Context, check displaymodel.CheckBlock, compared comparison, ofCI bool) ([]string, error) {
@@ -283,89 +332,96 @@ func (c *ComparisonReader) judgedCommits(ctx context.Context, check displaymodel
 	return slices.Compact(commits), nil
 }
 
-// addUnplacedPass adds one pass whose commit nobody could place: one turns a check's no into unknown.
-func (read lineRead) addUnplacedPass(ctx context.Context, reader *ComparisonReader, want *wantedResults, check displaymodel.CheckBlock, compared comparison) error {
-	for _, group := range read.groups[check.BlockID] {
-		if !group.passed || group.ciAbsent || group.retracted {
-			continue
-		}
-		result := group.newest()
-		if reader.commitStands(ctx, check, compared, result).Answer != model.CommitUnknown {
-			continue
-		}
-		moved, err := reader.words.checkWordsMoved(ctx, read.server.Deps.Store.Pool, &check, &result)
-		if err != nil {
-			return err
-		}
-		if !moved {
-			want.ids = append(want.ids, group.newestID)
-			return nil
-		}
-	}
-	return nil
-}
-
-// newestStanding gives the newest result of a check compared with a branch that stands or that
-// nobody could place: of every result, and of those that the reader sees. It judges the groups from
-// the newest on, twice as many each time, and no group older than the one that decides.
-func (read lineRead) newestStanding(ctx context.Context, reader *ComparisonReader, check displaymodel.CheckBlock, linked []displaymodel.CheckResult) ([]displaymodel.CheckResult, error) {
-	var plain []displaymodel.CheckResult
-	for _, group := range read.groups[check.BlockID] {
-		if !group.retracted && !group.linked && !group.ciAbsent {
-			plain = append(plain, group.newest())
-		}
-	}
-	for span := 1; ; span *= 2 {
-		judged := min(span, len(plain))
-		check.Results = newestResultsFirst(slices.Concat(linked, plain[:judged]))
-		if _, err := reader.Answer(ctx, &check); err != nil {
-			return nil, err
-		}
-		shown, _ := shownResults(ctx, check.Results)
-		var standing []displaymodel.CheckResult
-		decided := true
-		for _, results := range [][]displaymodel.CheckResult{check.Results, shown} {
-			first := standingBranchResults(results)
-			if len(first) != 0 {
-				standing = append(standing, first[0])
-			}
-			if judged < len(plain) && (len(first) == 0 || newerResultFirst(first[0], plain[judged-1]) > 0) {
-				decided = false
-			}
-		}
-		if decided {
-			return standing, nil
-		}
-	}
-}
-
 // branchesAhead reads in two statements what the store holds of each commit that a check compared
-// with its repository's branch has results at: whether the branch carries it, and whether it holds
-// the merge.
+// with a branch has results at: whether the branch carries it, and whether it holds the merge.
 func (c *ComparisonReader) branchesAhead(ctx context.Context, read lineRead, compared []comparison) {
-	var places, pairs [][3]string
+	if c.at != NoCommitNamed {
+		return
+	}
+	var ahead storedAhead
 	for index, check := range read.checks {
-		own, at := c.repos[check.IssueKey], compared[index]
-		if c.at != NoCommitNamed || check.When == docs.CheckWhenBeforeMerge || at.live || own.Repo == nil || len(at.bases) != 1 || at.bases[0].Repo != "" {
+		at := compared[index]
+		if check.When == docs.CheckWhenBeforeMerge || at.reason != "" || at.mergeUnread != "" {
 			continue
 		}
 		for _, group := range read.groups[check.BlockID] {
-			if group.commitRepo != nil || group.retracted {
-				continue
-			}
-			place := [3]string{*own.Repo, at.bases[0].Branch, group.commit}
-			if _, held := c.Commits[place]; !held && !slices.Contains(places, place) {
-				places = append(places, place)
-			}
-			pair := [3]string{strings.ToLower(*own.Repo), group.commit, at.branchMerge.commit}
-			if _, held := c.HoldAnswers[pair]; !held && at.branchMerge.state == mergeHeld && !slices.Contains(pairs, pair) {
-				pairs = append(pairs, pair)
+			repo, on := c.branchOfResult(ctx, check, at, group.commitRepo)
+			if repo != "" && len(on.bases) != 0 {
+				merge := ""
+				if on.branchMerge.state == mergeHeld {
+					merge = on.branchMerge.commit
+				}
+				ahead.add(repo, on.bases[0].Branch, group.commit, merge)
 			}
 		}
 	}
+	c.readStored(ctx, ahead)
+}
+
+// branchOfResult gives the repository and the comparison by which onNamedBranch places a result of
+// check whose row names commitRepo.
+func (c *ComparisonReader) branchOfResult(ctx context.Context, check displaymodel.CheckBlock, compared comparison, commitRepo *string) (string, comparison) {
+	if owner := c.commitRepositoryOf(ctx, check.IssueKey, commitRepo); owner.linked != "" {
+		return owner.linked, c.linkedBranchBases(ctx, check, owner.linked)
+	}
+	if own, answered := c.RepositoryOf(ctx, check.IssueKey); answered && own != nil {
+		return *own, compared
+	}
+	return "", compared
+}
+
+// recordedBasesAhead reads in two statements what the store holds of each result after a merge that
+// placeAfterMergeResults asks about, at the branches that the issue's pull requests merged into.
+func (c *ComparisonReader) recordedBasesAhead(ctx context.Context, checks []displaymodel.CheckBlock) {
+	var ahead storedAhead
+	for _, check := range checks {
+		if check.When != CheckWhenAfterMerge {
+			continue
+		}
+		for _, result := range check.Results {
+			if result.CommitStands.Answer == model.CommitAtBasis {
+				continue
+			}
+			owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
+			repo := cmp.Or(owner.linked, check.Repo)
+			selection := c.afterMerges[[2]string{check.IssueKey, mergeRepoKey(repo, owner.linked != "")}]
+			for _, base := range selection.recorded {
+				if base.ExactOnly {
+					continue
+				}
+				ahead.add(repo, base.Branch, result.CommitSHA, base.Commit)
+				if selection.merge.state == mergeAbsent {
+					ahead.add(repo, selection.branch, result.CommitSHA, "")
+				}
+			}
+		}
+	}
+	c.readStored(ctx, ahead)
+}
+
+// storedAhead is what to read of the store before the results are placed one by one: of each
+// {repository, branch, commit} of places whether the branch carries the commit, and of each
+// {repository, commit, merge} of pairs whether the commit holds the merge.
+type storedAhead struct {
+	places, pairs map[[3]string]struct{}
+}
+
+func (ahead *storedAhead) add(repo, branch, commit, merge string) {
+	if ahead.places == nil {
+		ahead.places, ahead.pairs = map[[3]string]struct{}{}, map[[3]string]struct{}{}
+	}
+	ahead.places[[3]string{repo, branch, commit}] = struct{}{}
+	if merge != "" {
+		ahead.pairs[[3]string{strings.ToLower(repo), commit, merge}] = struct{}{}
+	}
+}
+
+func (c *ComparisonReader) readStored(ctx context.Context, ahead storedAhead) {
+	maps.DeleteFunc(ahead.places, func(place [3]string, _ struct{}) bool { _, held := c.Commits[place]; return held })
+	maps.DeleteFunc(ahead.pairs, func(pair [3]string, _ struct{}) bool { _, held := c.HoldAnswers[pair]; return held })
 	pool := c.server.Deps.Store.Pool
-	if len(places) != 0 {
-		standing, err := delivery.StandingBranchCommits(ctx, pool, places, c.Answers, Of(c.server).ResultsNow())
+	if len(ahead.places) != 0 {
+		standing, err := delivery.StandingBranchCommits(ctx, pool, slices.Collect(maps.Keys(ahead.places)), c.Answers, Of(c.server).ResultsNow())
 		if err != nil {
 			slog.Warn("dispatch: read the stored branches of the results' commits", apirefusal.LogFields(err)...)
 		}
@@ -373,8 +429,8 @@ func (c *ComparisonReader) branchesAhead(ctx context.Context, read lineRead, com
 			c.Commits[place] = core.ComparedBranchCommit{Answer: commit.Answer, Stored: commit.Stored}
 		}
 	}
-	if len(pairs) != 0 {
-		stored, err := delivery.StoredHolds(ctx, pool, pairs)
+	if len(ahead.pairs) != 0 {
+		stored, err := delivery.StoredHolds(ctx, pool, slices.Collect(maps.Keys(ahead.pairs)))
 		if err != nil {
 			slog.Warn("dispatch: read which of the results' commits hold the merge", apirefusal.LogFields(err)...)
 		}

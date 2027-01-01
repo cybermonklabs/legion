@@ -34,9 +34,12 @@ type CheckLinesAsk struct {
 	Place    string       `json:"-" dispatch:"private"`
 }
 
-// CheckLine is where one check stands. Its results are the newest that the reader sees, the ones
-// that pass_stands and ci name, and the ones that these replace. Its result_count counts every
-// result that the reader sees.
+// CheckLine is where one check stands. In a read of now its results are those of today's form
+// results=standing (keepResultsToShow): the newest that the reader sees, the ones that pass_stands
+// and ci name, and, of those that count, the newest, the newest that is not retracted, the newest
+// under the present words and the newest under these at each commit at a basis, each with what it
+// replaces. At a past time they are the newest result and what that one replaces. Its result_count
+// counts every result that the reader sees.
 type CheckLine struct {
 	displaymodel.CheckBlock
 	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,no_github_reader,read_failed,not_merged,no_pull_request_on_branches"`
@@ -178,10 +181,10 @@ func (read lineRead) now(ctx context.Context, ask CheckLinesAsk, repo core.Repos
 			return nil, err
 		}
 		withholdUnseenResults(ctx, check, compared)
-		read.keep(check)
 		if !named && check.When == CheckWhenAfterMerge {
 			reader.placeAfterMergeResults(ctx, check)
 		}
+		read.keep(check)
 		if !ask.Heads {
 			check.ComparedWith, check.PassStands.Subjects = check.ComparedWith[:0], nil
 		}
@@ -193,7 +196,7 @@ func (read lineRead) grouped() []displaymodel.CheckBlock {
 	checks := slices.Clone(read.checks)
 	for index := range checks {
 		for _, group := range read.groups[checks[index].BlockID] {
-			checks[index].Results = append(checks[index].Results, group.newest())
+			checks[index].Results = append(checks[index].Results, group.result())
 		}
 	}
 	return checks
@@ -216,7 +219,5 @@ func (read lineRead) keep(check *displaymodel.CheckBlock) {
 		check.Results = []displaymodel.CheckResult{}
 		return
 	}
-	named := standingEvidence(check)
-	named[check.Results[0].ID] = struct{}{}
-	keepWithReplaced(check, named)
+	keepResultsToShow(check)
 }

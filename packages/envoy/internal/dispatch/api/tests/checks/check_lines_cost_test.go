@@ -103,21 +103,14 @@ func TestTheStatementsOfCheckLinesDoNotGrowWithTheChecks(t *testing.T) {
 		{name: "a hundred checks", before: 60, job: 10, live: 10, landed: 10, trunk: 10, results: 900, commits: 12, wordings: 3, reworded: 50},
 	} {
 		issue := seedLinesShape(t, r, number, shape)
-		lines, _ := r.beside(t, issue, "", true, false, nil)
+		lines := r.beside(t, issue, "", true, false, nil)
 		for id, line := range lines {
 			if line.PassStands.Answer != model.PassStandsYes {
 				t.Errorf("check %s of %s stands %+v, want a seed whose every check passed", id, shape.name, line.PassStands)
 			}
 		}
-		cut := asof.CutAt(time.Now())
-		for form, ask := range map[string]checkkit.CheckLinesAsk{"now": {}, "with heads": {Heads: true}, "at a commit": {At: linesLanded}, "at a past time": {AsOf: &cut}} {
-			ask.Issue, ask.Reader = issue, model.Viewer{All: true}
-			trace.Take()
-			read, err := checkkit.Of(r.Served.Server).ReadCheckLines(context.WithValue(t.Context(), apitest.CountedRead{}, true), ask)
-			if err != nil || len(read) != shape.checks() {
-				t.Fatalf("%d lines of %s %s (%v), want %d", len(read), shape.name, form, err, shape.checks())
-			}
-			counts[form] = append(counts[form], len(trace.Take()))
+		for form, count := range lineStatements(t, r, trace, issue, shape.checks()) {
+			counts[form] = append(counts[form], count)
 		}
 	}
 	t.Logf("the statements for ten checks and for a hundred: %v", counts)
@@ -126,4 +119,52 @@ func TestTheStatementsOfCheckLinesDoNotGrowWithTheChecks(t *testing.T) {
 			t.Errorf("the lines %s of ten checks take %d statements and those of a hundred %d, want as many", form, count[0], count[1])
 		}
 	}
+}
+
+// A check that is rerun at every push must not make the read of its line slower each time.
+func TestTheStatementsOfCheckLinesDoNotGrowWithTheResults(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.ListReadStatements{}
+	r := newLinesRig(t, trace)
+	r.Github.Carry("side", linesSideHead)
+	testserver.IssueInRepository(t, r.Handler, apitest.AfterMergeProject, linesRepo, "The first issue")
+	apitest.PostDeploy(t, r.Handler, apitest.DeployBody("gateway", linesLanded), http.StatusCreated)
+	number := 10
+	for _, base := range []string{"main", "side"} {
+		counts := map[string][]int{}
+		for _, results := range []int{10, 100} {
+			shape := linesShape{name: fmt.Sprintf("%d results of each check after a merge on %s", results, base), before: 1, live: 1, landed: 1, trunk: 1, results: 4 * results, commits: 4*results + 2}
+			issue := seedLinesShape(t, r, number, shape)
+			apitest.SeedExec(t, r.Database, "merge it on "+base, `update pull_request_heads set base_ref = $1 where number = $2`, base, 200+number)
+			number++
+			r.beside(t, issue, "", true, false, nil)
+			for form, count := range lineStatements(t, r, trace, issue, shape.checks()) {
+				counts[form] = append(counts[form], count)
+			}
+		}
+		t.Logf("the statements for ten results of each check and for a hundred, after a merge on %s: %v", base, counts)
+		for form, count := range counts {
+			if count[0] == 0 || count[0] != count[1] {
+				t.Errorf("after a merge on %s the lines %s of ten results take %d statements and those of a hundred %d, want as many", base, form, count[0], count[1])
+			}
+		}
+	}
+}
+
+// lineStatements gives how many statements each form of the lines takes once the store holds what
+// GitHub answered.
+func lineStatements(t *testing.T, r linesRig, trace *apitest.ListReadStatements, issue string, checks int) map[string]int {
+	t.Helper()
+	cut := asof.CutAt(time.Now())
+	counts := map[string]int{}
+	for form, ask := range map[string]checkkit.CheckLinesAsk{"now": {}, "with heads": {Heads: true}, "at a commit": {At: linesLanded}, "at a past time": {AsOf: &cut}} {
+		ask.Issue, ask.Reader = issue, model.Viewer{All: true}
+		trace.Take()
+		read, err := checkkit.Of(r.Served.Server).ReadCheckLines(context.WithValue(t.Context(), apitest.CountedRead{}, true), ask)
+		if err != nil || len(read) != checks {
+			t.Fatalf("%d lines of %s %s (%v), want %d", len(read), issue, form, err, checks)
+		}
+		counts[form] = len(trace.Take())
+	}
+	return counts
 }

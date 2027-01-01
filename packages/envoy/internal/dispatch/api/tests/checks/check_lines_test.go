@@ -20,12 +20,13 @@ import (
 )
 
 const (
-	linesRepo     = "acme/widgets"
-	linesMerge    = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
-	linesLanded   = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-	linesLater    = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
-	linesUnread   = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
-	linesSideHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+	linesRepo      = "acme/widgets"
+	linesMerge     = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
+	linesLanded    = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+	linesLater     = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+	linesUnread    = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
+	linesSideHead  = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+	linesUnreadToo = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
 )
 
 type linesRig struct {
@@ -68,15 +69,15 @@ func (r linesRig) retract(t *testing.T, result string) {
 	}
 }
 
-func (r linesRig) beside(t *testing.T, issue, at string, heads, trees bool, asOf *time.Time) (map[string]displaymodel.CheckBlock, map[string][]string) {
+func (r linesRig) beside(t *testing.T, issue, at string, heads, trees bool, asOf *time.Time) map[string]displaymodel.CheckBlock {
 	t.Helper()
-	lines, left := testserver.CheckLinesBesideToday(t, testserver.CheckLinesRead{Handler: r.Handler, Served: r.Served, Issue: issue,
+	lines := testserver.CheckLinesBesideToday(t, testserver.CheckLinesRead{Handler: r.Handler, Served: r.Served, Issue: issue,
 		Login: "alice", At: at, Heads: heads, Trees: trees, AsOf: asOf})
 	checks := make(map[string]displaymodel.CheckBlock, len(lines))
 	for block, line := range lines {
 		checks[block] = line.CheckBlock
 	}
-	return checks, left
+	return checks
 }
 
 func pastNow() *time.Time {
@@ -131,7 +132,7 @@ func linesMergedIssue(t *testing.T, r linesRig) (string, *time.Time) {
 	const landed, trunk = `when="after_merge"`, `when="default_branch"`
 	issue := apitest.IssueOfProject(t, r.Handler, apitest.AfterMergeProject, "Merged work", linesDocument(
 		[2]string{"landed", landed}, [2]string{"broke", landed}, [2]string{"unread", landed}, [2]string{"unlanded", landed}, [2]string{"unrun", landed},
-		[2]string{"trunk", trunk}, [2]string{"behind", landed}, [2]string{"repaired", landed}, [2]string{"tied", trunk}, [2]string{"changed", landed},
+		[2]string{"trunk", trunk}, [2]string{"behind", landed}, [2]string{"repaired", landed}, [2]string{"tied", trunk}, [2]string{"tied-unplaced", trunk}, [2]string{"changed", landed},
 		[2]string{"live", landed + ` subject="production" program="gateway"`}, [2]string{"stale", landed + ` subject="production" program="gateway"`},
 		[2]string{"undeployed", landed + ` subject="production" program="renderer"`}))
 	apitest.WriteKnownMergeOnBase(t, r.Database, linesRepo, 71, linesSideHead, issue, "main", linesMerge)
@@ -154,9 +155,13 @@ func linesMergedIssue(t *testing.T, r linesRig) (string, *time.Time) {
 	broken := r.result(t, issue, "bob", "repaired", "fail", linesLater, nil)
 	annotateTestResult(t, r.Handler, r.result(t, issue, "bob", "repaired", "pass", linesLater, nil), broken)
 	r.result(t, issue, "bob", "repaired", "fail", strings.Repeat("6", 40), nil)
-	tied := []string{r.result(t, issue, "alice", "tied", "pass", linesLanded, nil), r.result(t, issue, "bob", "tied", "pass", linesLater, nil)}
-	apitest.SeedExec(t, r.Database, "record both at one time",
-		`update check_results set recorded_at = (select recorded_at from check_results where id = $1) where id = $2`, tied[0], tied[1])
+	r.Github.Fail(linesUnreadToo)
+	for check, commits := range map[string][2]string{"tied": {linesLanded, linesLater}, "tied-unplaced": {linesUnread, linesUnreadToo}} {
+		apitest.SeedExec(t, r.Database, "record both at one time",
+			`update check_results set recorded_at = (select recorded_at from check_results where id = $1) where id = $2`,
+			r.result(t, issue, "alice", check, "pass", commits[0], nil), r.result(t, issue, "bob", check, "pass", commits[1], nil))
+	}
+	r.result(t, issue, "alice", "tied-unplaced", "pass", strings.Repeat("6", 40), nil)
 	r.result(t, issue, "alice", "changed", "pass", linesLanded, nil)
 	testserver.AwaitSettledDocuments(t, r.Database)
 	document := apitest.DispatchRequest(t, r.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks?check=changed", nil, "alice")
@@ -178,21 +183,20 @@ func TestTheLineOfACheckIsTodaysReadOfIt(t *testing.T) {
 		at     []string
 		past   []*time.Time
 		stands map[string]string
-		leaves []string
 	}{
 		{open, []string{"", apitest.FormerB, apitest.FormerA, linesLanded}, openPast, map[string]string{
 			"never": "no", "passed": "yes", "failed": "no", "blocked": "no", "disputed": "unknown pass_and_fail", "elsewhere": "no no_pull_request_on_branches",
 			"carried": "yes", "withdrawn": "no", "job": "yes", "reworded": "no", "later": "no no_result",
-		}, nil},
+		}},
 		{merged, []string{"", linesLanded, linesLater}, []*time.Time{mergedPast}, map[string]string{
 			"landed": "yes", "broke": "no fail", "unread": "unknown not_placed", "unlanded": "no no_result", "unrun": "no no_result", "trunk": "yes",
-			"behind": "yes", "repaired": "yes", "tied": "unknown same_recorded_time", "changed": "no no_result",
+			"behind": "yes", "repaired": "yes", "tied": "unknown same_recorded_time", "tied-unplaced": "unknown same_recorded_time", "changed": "no no_result",
 			"live": "yes", "stale": "unknown no_result_from_deploy", "undeployed": "unknown no_deploy",
-		}, []string{"broke"}},
+		}},
 	} {
 		for _, heads := range []bool{true, false} {
 			for _, at := range issue.at {
-				lines, left := r.beside(t, issue.key, at, heads, heads, nil)
+				lines := r.beside(t, issue.key, at, heads, heads, nil)
 				if at != "" {
 					continue
 				}
@@ -201,9 +205,6 @@ func TestTheLineOfACheckIsTodaysReadOfIt(t *testing.T) {
 					got := strings.TrimSpace(line.PassStands.Answer + " " + line.PassStands.Reason)
 					if !held || got != want {
 						t.Errorf("check %s stands %q (line held: %t), want %q", check, got, held, want)
-					}
-					if leaves := slices.Contains(issue.leaves, check); leaves != (len(left[check]) != 0) {
-						t.Errorf("the line of check %s leaves out %v of today's results, want some: %t", check, left[check], leaves)
 					}
 				}
 				if len(lines) != len(issue.stands) {
@@ -217,27 +218,59 @@ func TestTheLineOfACheckIsTodaysReadOfIt(t *testing.T) {
 	}
 }
 
-// Today's read also gives the newest result at each other basis commit, the newest that is not
-// withdrawn and the newest under the check's present words. A line names none of them, since the
-// check's standing rests on none.
-func TestALineLeavesOutTheResultsThatNoStandingRestsOn(t *testing.T) {
+// Each check has a result that one rule alone keeps: no standing names it, and no other rule picks it.
+// The commit of landed-late reached its branch after the store learned that it was not there, and a
+// result that replaces another is placed by what GitHub says now.
+func TestALineKeepsTheResultsThatThePageShowsBesideItsStanding(t *testing.T) {
 	t.Parallel()
 	r := newLinesRig(t, nil)
-	issue := testserver.IssueInRepository(t, r.Handler, apitest.AfterMergeProject, linesRepo, "Two pull requests").Key
-	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md", linesDocument([2]string{"merged"}, [2]string{"withdrawn"}))
-	apitest.WriteKnownMergeOnBase(t, r.Database, linesRepo, 72, linesSideHead, issue, "main", linesMerge)
-	apitest.WriteHeadOf(t, r.Database, linesRepo, 73, issue, apitest.PrEventOf("opened", apitest.FormerB, 0))
-	atMerged := r.result(t, issue, "alice", "merged", "pass", linesSideHead, nil)
-	newest := r.result(t, issue, "alice", "merged", "pass", apitest.FormerB, nil)
-	standing := r.result(t, issue, "alice", "withdrawn", "pass", apitest.FormerA, nil)
-	withdrawn := r.result(t, issue, "alice", "withdrawn", "pass", apitest.FormerB, nil)
-	r.retract(t, withdrawn)
-	for _, asOf := range []*time.Time{nil, pastNow()} {
-		lines, left := r.beside(t, issue, "", true, false, asOf)
-		for check, want := range map[string][2]string{"merged": {newest, atMerged}, "withdrawn": {withdrawn, standing}} {
-			results := lines[check].Results
-			if len(results) != 1 || results[0].ID != want[0] || !slices.Equal(left[check], []string{want[1]}) || lines[check].ResultCount == nil || *lines[check].ResultCount != 2 {
-				t.Errorf("as of %v the line of %s keeps %+v and leaves out %v, want %s kept, %s left out and 2 counted", asOf, check, results, left[check], want[0], want[1])
+	issue := testserver.IssueInRepository(t, r.Handler, apitest.AfterMergeProject, linesRepo, "Two merged pull requests").Key
+	words := func(retracted, olderWords string) {
+		document := linesDocument([2]string{"uncounted"}, [2]string{"older-head"}, [2]string{"landed-late", `when="default_branch"`})
+		document += apitest.CheckStatesBlock("retracted", apitest.CiCheckOrdinary, retracted) + "\n"
+		document += apitest.CheckStatesBlock("older-words", apitest.CiCheckOrdinary, olderWords) + "\n"
+		apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md", document)
+		testserver.AwaitSettledDocuments(t, r.Database)
+	}
+	olderHead := strings.Repeat("d5", 20)
+	words("The server showed it.", "The server shows it.")
+	apitest.WriteKnownMergeOnBase(t, r.Database, linesRepo, 72, olderHead, issue, "main", strings.Repeat("d6", 20))
+	apitest.WriteKnownMergeOnBase(t, r.Database, linesRepo, 73, linesSideHead, issue, "main", linesMerge)
+	apitest.SeedExec(t, r.Database, "merge one a day before the other", `update pull_request_heads set merged_at = merged_at - interval '1 day' where number = 72`)
+	want := map[string][]string{}
+	record := func(check, commit string) string {
+		id := r.result(t, issue, "alice", check, "pass", commit, nil)
+		want[check] = append([]string{id}, want[check]...)
+		return id
+	}
+	record("retracted", apitest.FormerA)
+	record("older-words", apitest.FormerA)
+	words("The server shows it.", "The server showed it.")
+	record("older-words", apitest.FormerA)
+	words("The server shows it.", "The server shows it.")
+	r.retract(t, record("retracted", apitest.FormerA))
+	record("older-head", olderHead)
+	record("older-head", linesSideHead)
+	record("uncounted", apitest.FormerA)
+	r.retract(t, record("uncounted", apitest.FormerB))
+	apitest.SeedExec(t, r.Database, "a result for an absent CI job that no evidence verifies",
+		`update check_results set ci_absent = true, commit_repo = $1 where id = $2::uuid`, linesRepo, record("uncounted", apitest.FormerA))
+	landedLate := strings.Repeat("d7", 20)
+	broken := r.result(t, issue, "bob", "landed-late", "fail", landedLate, nil)
+	r.beside(t, issue, "", false, false, nil)
+	r.Github.Carry("main", landedLate)
+	repaired := r.result(t, issue, "bob", "landed-late", "pass", landedLate, nil)
+	annotateTestResult(t, r.Handler, repaired, broken)
+	want["landed-late"] = []string{r.result(t, issue, "bob", "landed-late", "pass", linesLanded, nil), repaired, broken}
+	for _, heads := range []bool{true, false} {
+		lines := r.beside(t, issue, "", heads, false, nil)
+		for check, ids := range want {
+			var kept []string
+			for _, result := range lines[check].Results {
+				kept = append(kept, result.ID)
+			}
+			if !slices.Equal(kept, ids) {
+				t.Errorf("the line of %s (heads %t) keeps %v, want %v", check, heads, kept, ids)
 			}
 		}
 	}
@@ -280,7 +313,7 @@ func TestALineIsDecidedByResultsAtOtherCommits(t *testing.T) {
 		`, issue, check.ArtifactID, row.check, check.Version, check.SHA256, row.commit, row.absent, linesRepo)
 	}
 	for _, at := range []string{"", apitest.FormerB} {
-		lines, _ := r.beside(t, issue, at, true, false, nil)
+		lines := r.beside(t, issue, at, true, false, nil)
 		if at == "" && lines["unplaced"].PassStands.Answer != model.PassStandsUnknown {
 			t.Errorf("unplaced stands %+v, want unknown", lines["unplaced"].PassStands)
 		}
@@ -301,7 +334,7 @@ func TestALineKeepsThePassOfACheckWhoseBranchesAloneChanged(t *testing.T) {
 	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md",
 		strings.Replace(document, `branches="legion/work"`, `branches="legion/work legion/next"`, 1))
 	testserver.AwaitSettledDocuments(t, r.Database)
-	lines, _ := r.beside(t, issue, "", true, false, nil)
+	lines := r.beside(t, issue, "", true, false, nil)
 	if stands := lines["rebranched"].PassStands; stands.Answer != model.PassStandsYes {
 		t.Errorf("rebranched stands %+v, want yes", stands)
 	}
