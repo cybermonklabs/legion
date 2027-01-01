@@ -51,5 +51,6 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
     ],
 )
