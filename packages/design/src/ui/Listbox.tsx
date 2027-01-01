@@ -2,19 +2,34 @@ import type { ComponentPropsWithRef, ReactNode } from "react";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
+const TOUCH_ROOM =
+  "any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2";
+
 export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-multiselectable"> & {
+  readonly grouped?: boolean;
   readonly multiple?: boolean;
 };
 
-export function Listbox({ multiple = false, className = "", ...props }: ListboxProps) {
+export function Listbox({
+  className = "",
+  grouped = false,
+  multiple = false,
+  ...props
+}: ListboxProps) {
   return (
     <div
       {...props}
       aria-multiselectable={multiple ? "true" : undefined}
-      className={`any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2 ${className}`}
+      className={grouped ? className : `${TOUCH_ROOM} ${className}`}
       role="listbox"
     />
   );
+}
+
+export type ListboxGroupProps = Omit<ComponentPropsWithRef<"fieldset">, "className">;
+
+export function ListboxGroup(props: ListboxGroupProps) {
+  return <fieldset {...props} className={`min-w-0 p-1 ${TOUCH_ROOM}`} />;
 }
 
 export type ListboxSearchProps = Omit<
@@ -75,7 +90,7 @@ export function ListboxRow({ active, className, ...props }: ListboxRowProps) {
     <div
       {...props}
       aria-selected={active}
-      className={`${ROW} ${className ?? OPTION}`}
+      className={`${ROW} ${className ?? `${OPTION} cursor-pointer`}`}
       data-active={active ? "" : undefined}
       data-design-focus=""
       role="option"
