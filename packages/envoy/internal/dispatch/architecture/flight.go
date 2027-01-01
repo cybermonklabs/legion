@@ -87,6 +87,11 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
+func refusedAtCommit(err error) bool {
+	var refused *store.BeforeCommitError
+	return errors.As(err, &refused)
+}
+
 func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {

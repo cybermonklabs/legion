@@ -4311,7 +4311,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_3","go",["TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardLiveSandbox"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardLiveSandbox"]]
@@ -4327,7 +4326,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn"]]
@@ -5051,7 +5049,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestGuestWritesOneUnnamedLineWithTheRisesMemoryWhenNoProcessShowsTheKill"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardActsOnANewRiseOnlyAfterTheReadingFellBelowTheMark"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardActsOnAnonPagesNotOnACounterAMappedFileRaises"]	300	-
-//packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpAssessesNothingWhileTheReadingMovesByLessThanOnePercent"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpChoosesNoProcessItCouldNotRead"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpCountsAPidUsedAgainFromZero"]	300	-
@@ -9596,6 +9593,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch/nextrelease:nextrelease_test	go	["TestEachSetGetsTheEditedTextOfEachOfItsFiles"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestAProcessReportsASilentNATSCutWithinSeconds"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]]
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses"]	120	-
@@ -9761,7 +9759,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_5","go",["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_24","go",["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]]
@@ -9871,7 +9868,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestEveryGitHubCallerCountsUnderItsOwnKind"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestEveryGitHubCallerCountsUnderItsOwnKind"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestHNSWFreezeLogsNoRunWhenNoHeapQualifies"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestHNSWFreezeLogsNoRunWhenNoHeapQualifies"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestHealthzAnswersWhatTheDecisionsStepOwes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_18","go",["TestHealthzAnswersWhatTheDecisionsStepOwes"]]
@@ -12960,7 +12956,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestADispatchWithNoPullRequestDeliveryKeepsTheSpans"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestADispatchWithNoPullRequestDeliveryKeepsTheSpans"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestADocumentReplacingItsOwnApprovedTermsIsNotRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestADocumentReplacingItsOwnApprovedTermsIsNotRefused"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedDiscoveryLeavesTheCheckNotKnown"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedDiscoveryLeavesTheCheckNotKnown"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord"]]
@@ -16337,9 +16332,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestServerProcessesWithNothingLiveRequiresACredential"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestServerProcessesWithNothingLiveRequiresACredential"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheAskListOfASourceAnswersItsQuestionMap"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheAskListOfASourceAnswersItsQuestionMap"]]
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]]
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheBackgroundWaitHoldsForTheDeliveryHub"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBackgroundWaitHoldsForTheDeliveryHub"]]
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCredentialStateAnswersItsOwnRecordAlone"]]
@@ -19729,7 +19721,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast"]	300	-
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestTheRepairPublisherPublishesEachReadUnderItsOwnID"]	300	-
 //packages/envoy/internal/dispatch/legion/legionbench:legionbench_test	go	["TestLoadWritesThePairsTheEventsHold"]	300	-
-//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	go	["TestTheKeywordFillReadsEveryEventOfTheSeededHistory"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInAPhaseFromPlanningToAwaitingMergeMakesItsRootWait"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInDesignDoesNotMakeItsRootWaitOnChildren"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildMakesItsRootWaitOnlyThroughItsOwnWorkTime"]	300	-
@@ -19832,8 +19823,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTimeInIceboxIsParkedAndOutOfTheWorkTime"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar"]	300	-
-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestParseTakesOnlyProjectKeysAndStateURLs"]	300	-
-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestStateURLRefusesAHostHoldingTheBindingsSeparators"]	300	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyCutShortPastTheCapStopsAtTheCap"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyOverTheCapIsAFailedRead"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain"]	3600	-
@@ -20651,7 +20640,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowStrictChecksApplyOnlyInStageOrLand"]	300	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestALeftWaitingEventIsHeldForItsWorker"]	60	-
-//packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestAReleaseNotifiesTheChannelWithTheEventsRepository"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestARenewalByAStaleOwnerIsRefused"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestAStoppingWorkerReleasesTheEventsItLeftWaiting"]	60	-
@@ -23718,9 +23706,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dockercanary:dockercanary_test	go	["TestTheTestReachesNothingButItsContainers"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestNewIsThirtyTwoLowercaseHexCharacters"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestTwoCallsOfNewDiffer"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateAgreesWithTheModel"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateCanonicalDiscoveryAgreesWithTheModel"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateClaimClockAgreesWithTheModel"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestAFailedPublishKeepsTheEventPending"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestALateSubscriberGetsOneCopy"]	300	-
