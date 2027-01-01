@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,9 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).renameArtifactV2,
 		Resource: "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: renameArtifactInput{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ArtifactV2{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: documentkit.ArtifactV2{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: core.V2DocumentIDs(),
+		IDs: documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.RoleDocumentNameRefusal, core.OwnerBusyRefusal,
 			{Condition: apicode.ArtifactNameHeld, Code: apicode.ArtifactNameTaken},

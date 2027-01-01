@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -28,7 +28,7 @@ func HoldCIReconcileLease(t *testing.T, database *store.Store) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		duty.Exclusive(t.Context(), nil, leases, core.CiReconcileLeaseForTest, time.Time{}, 0, func(context.Context) {
+		duty.Exclusive(t.Context(), nil, leases, delivery.CiReconcileLeaseForTest, time.Time{}, 0, func(context.Context) {
 			close(held)
 			<-let
 		})
