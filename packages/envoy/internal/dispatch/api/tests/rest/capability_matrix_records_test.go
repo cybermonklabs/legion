@@ -326,7 +326,7 @@ func TestCapabilityResultCITakesAnAgentResultWhateverTheCIRecordHolds(t *testing
 				requireCIJobResultsStored(t, rig.Check, apitest.NewHeadCommit, 0)
 				requireCIJobResultsStored(t, rig.Call, apitest.NewHeadCommit, 1)
 				if marked := apitest.CountRows(t, rig.Call.Database, `select count(*) from check_results
-					where issue_key = $1 and check_block_id = 'scoped' and (ci_superseded <> 0 or ci_superseding_run_id is not null)`, issue); marked != 0 {
+					where issue_key = $1 and check_block_id = 'scoped' and (ci_superseded <> 0 or ci_superseding_run_id <> 0)`, issue); marked != 0 {
 					t.Errorf("a result taken with no CI record is stored with %d runs, want none", marked)
 				}
 			})
@@ -454,8 +454,8 @@ func TestCapabilityResultCITakesAnAgentResultBesideEachEventSelection(t *testing
 					t.Errorf("the result taken beside the job's failed run %d is stored with it %d times, want once", rule.run, stored)
 				}
 			} else if marked := apitest.CountRows(t, rig.Call.Database, `select count(*) from check_results
-				where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and ci_superseding_run_id is distinct from 99
-				and (ci_superseded <> 0 or ci_superseding_run_id is not null)`, issue, block, apitest.NewHeadCommit); marked != 0 {
+				where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and ci_superseding_run_id <> 99
+				and (ci_superseded <> 0 or ci_superseding_run_id <> 0)`, issue, block, apitest.NewHeadCommit); marked != 0 {
 				t.Errorf("the result taken with no counted run of the job is stored with %d runs, want none", marked)
 			}
 			if !rule.counted && !rule.unread {
@@ -644,7 +644,7 @@ func TestCapabilityResultCIReadFailureRefusesNothing(t *testing.T) {
 	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusCreated)
 	if stored := apitest.CountRows(t, rig.Check.Database, `select count(*) from check_results
 		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2 and ci_absent and ci_superseded = 0
-		and ci_superseding_run_id is null`, issue, apitest.NewHeadCommit); stored != 1 {
+		and ci_superseding_run_id = 0`, issue, apitest.NewHeadCommit); stored != 1 {
 		t.Errorf("the call whose CI record read failed stored %d results with no run, want one", stored)
 	}
 }
