@@ -129,7 +129,10 @@ func awaitHealthy(t *testing.T, listener *listenertest.Listener) {
 
 func (s *stand) follow(t *testing.T) {
 	t.Helper()
-	if _, err := s.hub.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 64, Storage: nats.MemoryStorage, Replicas: s.copies(t)}); err != nil {
+	if _, err := s.hub.JS.AddStream(&nats.StreamConfig{
+		Name: "KV_" + native.TransfersBucket, Subjects: []string{recordSubject + ">"}, Storage: nats.MemoryStorage, Replicas: s.copies(t),
+		MaxMsgsPerSubject: nats.KeyValueMaxHistory, Metadata: map[string]string{bus.StreamIDMetadataKey: "the-one"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.hub.JS.Subscribe(recordSubject+">", func(m *nats.Msg) {
