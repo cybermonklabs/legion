@@ -1018,6 +1018,7 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         await patchIssue(seeded.key, { title });
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
+        await landAtTheTop(page);
         const heading = issueHeader(page).getByRole("heading", { level: 1 });
         await expect(heading).toHaveText(title);
         await editTitleButton(page).click();
@@ -1040,6 +1041,7 @@ test("the press that ends a title edit reaches the control under it @phone", asy
 
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
+        await landAtTheTop(page);
         await editTitleButton(page).click();
         await expect(editor).toBeFocused();
         const status = issueHeader(page).getByRole("combobox", { name: "Status" });
@@ -1256,6 +1258,7 @@ test("the title is drawn whole after a key ends an edit whose words the reader d
     await patchIssue(seeded.key, { title });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
+    await landAtTheTop(page);
     const heading = issueHeader(page).getByRole("heading", { level: 1 });
     const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expect(heading).toHaveText(title);
@@ -3878,10 +3881,28 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
       expect.soft(covered, `a press area lies over ${line} Retry`).toEqual([]);
       const box = await retry.boundingBox();
       if (box === null) throw new Error(`${line} Retry draws no box`);
+      const heard = await page.evaluateHandle(() => {
+        const seen: string[] = [];
+        for (const type of ["pointerdown", "click"]) {
+          document.addEventListener(
+            type,
+            (event) => {
+              const at = event.target instanceof Element ? event.target : null;
+              const words = at?.closest("button, a, label")?.textContent ?? at?.tagName ?? "none";
+              seen.push(`${type} on "${words}" with the page at ${Math.round(window.scrollY)} px`);
+            },
+            { capture: true }
+          );
+        }
+        return seen;
+      });
       refusing = false;
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 1);
       await expect
-        .soft(retry, `${line} line stayed after a tap at the foot of its Retry`)
+        .soft(
+          retry,
+          `${line} line stayed after a tap at the foot of its Retry: ${(await heard.jsonValue()).join(", ")}`
+        )
         .toHaveCount(0);
       expect
         .soft(sentAgain, `a tap at the foot of ${line} Retry did not send the write again, once`)

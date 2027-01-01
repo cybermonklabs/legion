@@ -104,19 +104,12 @@ import {
   viewportAt,
 } from "./issue-page";
 import { focusThePage } from "./issue-page-g";
-import { childrenSection, identityBlockBottom } from "./issue-page-i";
+import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
-import {
-  expectThreadsDrawn,
-  openedRecord,
-  SHOW_NEXT_NAME,
-  showNextControl,
-  threadRows,
-  threadsPath,
-} from "./issue-page-threads";
+import { SHOW_NEXT_NAME, threadsPath } from "./issue-page-threads";
 import { expectOpenTab, viewPanel } from "./issue-views";
 import { expectPageLanded } from "./one-issue-page-landed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -166,17 +159,9 @@ async function expectConversation(page: Page, where: string): Promise<void> {
   await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toBeHidden();
 }
 
-function caretBlock(page: Page): Promise<string | null> {
-  return page.evaluate(() => {
-    const at = window.getSelection()?.anchorNode ?? null;
-    const element = at instanceof Element ? at : (at?.parentElement ?? null);
-    const editor = document.activeElement;
-    if (element === null || !(editor instanceof HTMLElement) || !editor.isContentEditable) {
-      return null;
-    }
-    if (!editor.contains(element)) return null;
-    return element.closest("[data-block-id]")?.getAttribute("data-block-id") ?? null;
-  });
+async function focusedBlock(page: Page): Promise<string | null> {
+  const node = await focusedNodeId(page);
+  return node?.split("#b-")[1] ?? null;
 }
 
 async function expectDashboardFirst(page: Page, width: number): Promise<void> {
@@ -410,8 +395,8 @@ test("the bare address opens Dashboard, a bare address naming a block opens Spec
       await gotoIssue(page, `/issues/${key}#b-r1`);
       await expectOpenTab(page, PRESET_NAMES.spec);
       await expect
-        .poll(() => caretBlock(page), {
-          message: "the bare address with #b-r1 does not put the caret in the spec's block r1",
+        .poll(() => focusedBlock(page), {
+          message: "the bare address with #b-r1 does not put the focus on the spec's row r1",
         })
         .toBe("r1");
 
@@ -583,11 +568,11 @@ test("a thread item's link opens the thread", async ({ browser }) => {
       await expect(link, `the thread item draws no link to ${thread.address}`).not.toHaveCount(0);
       await link.first().click();
       await expect(page).toHaveURL(new RegExp(`${literal(thread.address)}$`));
-      await expectThreadsDrawn(page, thread.address);
+      await expect(threadsPanel(page), `${thread.address} draws no Threads tab`).toBeVisible();
       await expect(
-        openedRecord(page),
-        `${thread.address}, followed from Dashboard, does not open the thread's record`
-      ).toHaveAttribute("data-thread-record", thread.id);
+        threadsPanel(page).locator("[data-testid='inbox-pane'] article[data-inbox-thread-card]"),
+        `${thread.address}, followed from Dashboard, does not open the thread`
+      ).toHaveAttribute("data-inbox-thread-card", thread.id);
     }
   } finally {
     await context.close();
@@ -968,6 +953,22 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   });
 });
 
+function threadsPanel(page: Page): Locator {
+  return page.locator("#issue-threads-panel");
+}
+
+function threadsList(page: Page): Locator {
+  return page.locator("#issue-threads-panel [data-issue-threads-list]");
+}
+
+function threadsRows(page: Page): Locator {
+  return threadsList(page).locator("[data-inbox-row]");
+}
+
+function threadsMore(page: Page): Locator {
+  return threadsList(page).locator("[data-issue-threads-more]");
+}
+
 function offPalette(region: Locator): Promise<{ items: string[]; off: string[] }> {
   return region.evaluate((root, tokens) => {
     const probe = document.createElement("i");
@@ -1108,7 +1109,7 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
     await expectPageColours(detailsClose(page), "Close in Details");
 
     await gotoIssue(page, threadsPath(key));
-    await expectPageColours(showMore, "the button for more threads");
+    await expectPageColours(threadsMore(page), "the button for more threads");
     const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
     await expectPageColours(newThread, "New thread");
 
@@ -1293,9 +1294,9 @@ test("Show the next 20 of a tile and of Threads gives the focus to the first new
       await expect(entries).toHaveCount(21);
 
       await gotoIssue(page, threadsPath(key));
-      await expect(threadRows(page)).toHaveCount(20);
-      await expectLastRowsHandTheFocusOn(page, showNextControl(page), threadRows(page), by);
-      await expect(threadRows(page)).toHaveCount(21);
+      await expect(threadsRows(page)).toHaveCount(20);
+      await expectLastRowsHandTheFocusOn(page, threadsMore(page), threadsRows(page), by);
+      await expect(threadsRows(page)).toHaveCount(21);
     }
   });
 });
@@ -1396,7 +1397,7 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
     );
 
     await gotoIssue(page, threadsPath(key));
-    await expectOwnArea(showNextControl(page), "Show the next 20 in Threads");
+    await expectOwnArea(threadsMore(page), "Show more in Threads");
     const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
     await expectOwnArea(newThread, "New thread");
   } finally {
@@ -1446,8 +1447,8 @@ test("on a narrow phone the buttons that show more rows and New thread break the
     };
     const readThreads = async (width: number, font: number) => {
       await open(threadsPath(key), width, font);
-      const more = showNextControl(page);
-      const list = more.locator("xpath=ancestor::*[@data-thread-list]");
+      const more = threadsMore(page);
+      const list = threadsList(page);
       const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
       return { newThread: await pastPlace(newThread, list), threads: await pastPlace(more, list) };
     };
