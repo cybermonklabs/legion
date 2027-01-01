@@ -561,15 +561,18 @@ test("k-list-focus: on the Agents page's Filter, Enter on a machine the arrows r
   });
 });
 
-// SLOW(>=2s): four questions over two projects seeded, the Inbox loaded on a project no row holds, its Project list opened by key.
+// SLOW(>=2s): four questions over two projects seeded, the Inbox loaded on Core and a project no row holds, its Project list opened by key.
 test("k-list-focus: on the Inbox's Filter, Enter on the focused row of a picked project no row holds takes the row away and leaves the focus in the Project list's search box @firefox @webkit", async ({
   page,
 }) => {
   const say = (step: string) => `k-list-focus: the Inbox Project list, ${step}`;
   await seedAsksOverTwoProjects();
   await page.setViewportSize(WIDE);
-  await page.goto("/?project=GHOST");
-  await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toBeVisible();
+  await page.goto("/?project=CORE,GHOST");
+  await expect(
+    page.locator("[data-inbox-row]"),
+    say("the Inbox shows Core's two rows")
+  ).toHaveCount(2);
   const trigger = page.getByRole("button", { name: "Filter by project" });
   const search = listOf(trigger).getByRole("combobox", { name: "Search project" });
   const ghost = listOf(trigger).getByRole("option", { name: /^GHOST\b/ });
