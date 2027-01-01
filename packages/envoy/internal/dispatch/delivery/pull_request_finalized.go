@@ -24,7 +24,7 @@ var finalizedRowsQuery = `
 	` + store.PullRequestDefaultBranchJoins + `
 	cross join lateral (select ` + store.ProtectedPullRequestMerge + ` as protected) judged
 	left join lateral (
-		select e.payload->>'protected' as protected
+		select e.payload->>'protected' as protected, e.payload
 		from events e
 		where e.issue_key = h.issue_key and e.type = '` + FinalizedEventType + `'
 			and lower(e.payload->>'repository') = lower(h.repo) and e.payload->>'number' = h.number::text
@@ -33,7 +33,9 @@ var finalizedRowsQuery = `
 	) previous on true
 	where ` + creditedFinishedPullRequest + `
 		and not exists (
-			select 1 where previous.protected = judged.protected::text)`
+			select 1 where previous.protected = judged.protected::text
+				and (not judged.protected or previous.payload @> jsonb_build_object(
+					'head', h.head_sha, 'merge', h.merge_commit_sha, 'base', h.base_ref)))`
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 

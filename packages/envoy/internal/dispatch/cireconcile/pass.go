@@ -279,11 +279,16 @@ func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 		return failed(err)
 	}
 	defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
 		where repo = $1 and number = $2 and head_sha = $3
-	`, head.repo, head.number, head.sha); err != nil {
+            and ci_head_version is not distinct from $4::bigint
+	`, head.repo, head.number, head.sha, head.headVersion)
+	if err != nil {
 		return failed(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false
 	}
 	if !r.markHead(ctx, tx, head) {
 		return false

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch keeps the recorded pull request ID when a signed update omits it and supplies the matching repository ID. A signed replacement starts a new lifetime and retires the previous pull's delivery record and former heads. When an update time is missing, Dispatch orders the merge by its merge time. A later complete observation can confirm a merge that initially lacked its merge time. Direct and forwarded delivery require an ordered merge destination. A distinct protected merge emits its own finalization event. An attributed imported pull missing its provider IDs stays eligible for a scheduled retry after a failed read.
+time: 2027-01-01T03:44:35Z
+custom:
+  Issue: INFRA-3570
