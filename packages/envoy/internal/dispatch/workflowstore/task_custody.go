@@ -299,7 +299,7 @@ func (w *TaskWorkflow) adoptReleasedFix(ctx context.Context, tx pgx.Tx, released
 
 func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key, attempt string, inputs []AttemptInput) error {
 	for _, r := range w.FailureRounds {
-		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(r.Inputs, in.Attempt) }) {
+		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && w.attemptOrLater(in.Attempt, r.Inputs) }) {
 			continue
 		}
 		if !slices.ContainsFunc(r.Released, func(id string) bool { return w.Attempt(id).TaskKey == key }) {
@@ -311,6 +311,20 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 		}
 	}
 	return nil
+}
+
+func (w *TaskWorkflow) attemptOrLater(id string, of []string) bool {
+	for a := w.Attempt(id); a != nil; {
+		if slices.Contains(of, a.ID) {
+			return true
+		}
+		previous := w.Attempt(a.Previous)
+		if previous == nil || previous.TaskKey != a.TaskKey {
+			return false
+		}
+		a = previous
+	}
+	return false
 }
 
 // OutsideGrantRecoverable checks the eligibility of an existing grant after
