@@ -74,7 +74,7 @@ func TestAPublishedEventIsTimedFromItsCommitToTheBusesAnswer(t *testing.T) {
 		t.Fatalf("%v events are counted as untimed before any batch had nothing to send", got)
 	}
 	stop()
-	if _, err := database.Pool.Exec(context.Background(), `update events set published_at = null, owed_keys = null, next_attempt_at = null where id = $1`, event.ID); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `update event_delivery_state set published_at = null, owed_keys = null, next_attempt_at = null where id = $1`, event.ID); err != nil {
 		t.Fatalf("owe the event's record again: %v", err)
 	}
 	idle := &heldPublisher{}
