@@ -22,6 +22,8 @@ The session then takes the controller role, subscribes to the controller topic, 
 the daemon then delivers the start message `legion controller
 start` passes, so every launch runs the skill's start procedure.
 A claim step that fails exits Oh My Pi, and the daemon relaunches it.
+Where `acp_roles` names the controller, its pod's launcher runs Claude Code, and no step of a plugin is needed: the daemon records the session that the launcher names as the project's controller, and sends that session the start message through Envoy.
+It tries again after one second, then after twice the last wait up to a minute, until the session takes the message. Each launch gets one.
 No operator token reaches the pod.
 The controller's own commands (`legion controller state`, `pause`, `resume`, `stop`, `retry`, `cancel-turn`, `compact`, `new-conversation` and `replace-pod`) log in with the same boot token, while its launch is the claim's present one and the controller runs.
 Under `controller: daemon` the claim route registers the controller only from a launch of this claim:

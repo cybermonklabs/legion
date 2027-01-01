@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,6 +50,22 @@ func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
 					t.Errorf("under %s, acp_roles: [%s] gives ACPRole(%s) = %t", name, role, other, cfg.ACPRole(other))
 				}
 			}
+		}
+	}
+}
+
+func TestACPRolesTakesTheControllerOnlyWhereTheDaemonLaunchesIt(t *testing.T) {
+	const setting = "worker_backends: {controller: claude}\nacp_roles: [controller]\n"
+	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+		cfg, err := LoadForValidation(writeConfigFile(t, file+"controller: daemon\n"+setting), noEnv)
+		if err != nil {
+			t.Errorf("under %s, with a controller that the daemon launches: %v", name, err)
+		} else if !cfg.ACPRole(claim.RoleController) || slices.ContainsFunc(claim.Roles, cfg.ACPRole) {
+			t.Errorf("under %s, acp_roles: [controller] gives the roles %v", name, cfg.ACPRoles)
+		}
+		_, err = LoadForValidation(writeConfigFile(t, file+setting), noEnv)
+		if err == nil || !strings.Contains(err.Error(), "acp_roles names controller, which needs controller: daemon") {
+			t.Errorf("under %s, with a controller that a person starts: %v, want a refusal that names controller: daemon", name, err)
 		}
 	}
 }
@@ -102,7 +119,7 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			kubernetesFile + "acp_roles: [implementer]\n",
 			"worker_backends.implementer",
 		},
-		"a name that is no issue role": {
+		"a name that is no role": {
 			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",
 			"cook",
 		},

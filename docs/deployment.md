@@ -1140,6 +1140,10 @@ Its agent registers a plan, takes a task of another issue, asks for the close of
 Each of these commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
 Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
 
+`acp_roles` takes `controller` only with `controller: daemon`, because a controller that a person starts runs in that person's own Oh My Pi.
+Such a controller reads the state and acts on agents with the `legion controller` commands.
+The daemon records its session itself and sends it the start message through Envoy, again and again until the session takes it.
+
 ## The full run of `main`
 
 GitHub runs no full suite.
@@ -2130,7 +2134,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   runtime. After two launches of one session in a row end before the session finishes a turn — a
   death the daemon charges, before or after ready, or a retirement at the registration deadline —
   the next launch starts a fresh session. `controller_session_max_age_hours` (72 by default, `0`
-  off) is how old the session, read from its id, may grow before a launch the daemon makes of it
+  off) is how old the session may grow, read from its ID, or counted from its first registration
+  where its ID tells no time, as with Claude Code, before a launch the daemon makes of it
   starts a fresh session instead of resuming it: every launch of the controller that no
   operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a
   stale-plugin refresh's, the keeper's start or retry, and the boot relaunch of an unfinished

@@ -115,7 +115,53 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 	}
 }
 
-func TestATaskByCommandHasNoTextForTheControllerAndATypeThatNoWorkerHas(t *testing.T) {
+// controllerToolWords are the operations of a controller's tool beside those of the other roles.
+var controllerToolWords = append(slices.Clone(legionToolWords), "read_state", "fresh_session", "interactive `ask` tool")
+
+func TestTheTextOfAControllerByCommandNamesCommandsAndNoOperation(t *testing.T) {
+	t.Parallel()
+	texts := func(options Options) []string {
+		composer, err := NewFor(t.TempDir(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read []string
+		for _, paths := range []func(bool) ([]string, error){composer.ControllerPromptPaths, composer.ControllerReplacedPromptPaths} {
+			files, err := paths(true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			read = append(read, string(body))
+		}
+		return read
+	}
+	named := func(text string) []string {
+		return slices.DeleteFunc(slices.Clone(controllerToolWords), func(word string) bool { return !strings.Contains(text, word) })
+	}
+	today := texts(Options{Review: ReviewApprove})
+	for i, text := range texts(Options{Review: ReviewApprove, TaskByCommand: true}) {
+		if words := named(text); len(words) != 0 {
+			t.Errorf("text %d of a controller by command holds %q, want none of them", i, words)
+		}
+		if len(named(today[i])) == 0 {
+			t.Errorf("today's text %d of the controller holds none of %q, so this test could not see one", i, controllerToolWords)
+		}
+		if i > 0 {
+			continue
+		}
+		for _, command := range []string{"`legion controller state`", "`legion controller state --json`", "`legion controller stop`, `retry`, `compact` and `fresh-session`"} {
+			if !strings.Contains(text, command) {
+				t.Errorf("the text of a controller by command does not name %s", command)
+			}
+		}
+	}
+}
+
+func TestATaskByCommandHasNoTextForATypeThatNoWorkerHas(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	composer, err := NewFor(stateDir, Options{Review: ReviewApprove, TaskByCommand: true})
@@ -130,12 +176,6 @@ func TestATaskByCommandHasNoTextForTheControllerAndATypeThatNoWorkerHas(t *testi
 	}
 	_, err = composer.ComposeStep("curation", "checker.md")
 	refused("curation", err)
-	for _, headless := range []bool{false, true} {
-		_, err := composer.ControllerPromptPaths(headless)
-		refused("controller", err)
-		_, err = composer.ControllerReplacedPromptPaths(headless)
-		refused("controller", err)
-	}
 	var written []string
 	if err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() {
@@ -147,6 +187,7 @@ func TestATaskByCommandHasNoTextForTheControllerAndATypeThatNoWorkerHas(t *testi
 	}
 	want := []string{"claude-mechanics.md", "common.md", "architect+architect-child+architect-operations+pod+common.md",
 		"architect+architect-root+architect-operations+pod+common.md", "architect-operations+pod+common.md",
+		"common+controller-headless.md", "common+controller-interactive.md", "controller+common+controller-headless.md", "controller+common+controller-interactive.md",
 		"implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md",
 		"implementer.md", "planner.md", "pod.md", "reviewer.md", "tester.md"}
 	if !slices.Equal(written, want) {
