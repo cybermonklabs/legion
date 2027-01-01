@@ -2,9 +2,11 @@ package goingagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -17,7 +19,7 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 	t.Parallel()
 	codes := []string{
 		"MODEL_CALL_TIME", "MODEL_REFUSED", "MODEL_CONTENT_FILTER", "MODEL_FAILED", "AGENT_KILLED",
-		"CALL_FAILED", "CALL_REFUSED", "CALL_BUDGET", "OUTPUT_TOKEN_BUDGET", "GRANT_ENDED", "WRITE_NOT_APPROVED",
+		"CALL_FAILED", "CALL_REFUSED", "CALL_BUDGET", "OUTPUT_TOKEN_BUDGET", "GRANT_ENDED", "WRITE_NOT_APPROVED", "TOO_LARGE",
 		"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 	}
 	if got, want := slices.Sorted(slices.Values(EndCodes)), slices.Sorted(slices.Values(codes)); !slices.Equal(got, want) {
@@ -48,6 +50,7 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		{"the call budget", refused(apicode.AgentCallBudget.FrameName(), ""), agentwire.StateStopped, "CALL_BUDGET"},
 		{"a panic", refused(apicode.AgentCallPanicked.FrameName(), ""), agentwire.StateFailed, "AGENT_KILLED"},
 		{"a write no longer approved", refused(apicode.AgentWriteNotApproved.FrameName(), ""), agentwire.StateFailed, "WRITE_NOT_APPROVED"},
+		{"a call too large for the wire", refused(apicode.AgentTooLarge.FrameName(), ""), agentwire.StateFailed, "TOO_LARGE"},
 		{"a wrapped refusal", fmt.Errorf("change 2: %w", refused(apicode.AgentCallRefused.FrameName(), "")), agentwire.StateFailed, "CALL_REFUSED"},
 		{"an unknown route", refused(apicode.AgentUnknownTool.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},
 		{"a stale lease", refused(apicode.AgentStaleLease.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},
@@ -64,5 +67,96 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 				t.Errorf("the reason %q is no end code", reason)
 			}
 		})
+	}
+}
+
+func TestADecisionPastTheBytesACallMaySendIsNeverSentAndEndsTheRunAsTooLarge(t *testing.T) {
+	t.Parallel()
+	limit := agentwire.RequestLimit(agentwire.CallCall)
+	frameOf := func(t *testing.T, request agentwire.CallRequest) int {
+		t.Helper()
+		body, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := json.Marshal(agentwire.Request{Version: agentwire.Version, Secret: make([]byte, agentwire.SecretSize), Call: agentwire.CallCall, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(frame)
+	}
+	reads := map[string]string{
+		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
+		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+	}
+	wireOf := func() *fakeWire {
+		wire := &fakeWire{}
+		wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+			switch {
+			case request.Kind == agentwire.KindDecision:
+				return agentwire.CallAnswer{Status: 200, Decision: decided(map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}, nil, request.Decision)}, nil
+			case request.Kind == agentwire.KindPlan:
+				return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
+			case reads[readOf(request)] != "":
+				return agentwire.CallAnswer{Status: 200, Body: []byte(reads[readOf(request)])}, nil
+			}
+			return agentwire.CallAnswer{Status: 200}, nil
+		}
+		return wire
+	}
+	sent := func(wire *fakeWire) []agentwire.CallRequest {
+		var calls []agentwire.CallRequest
+		for _, e := range wire.seen() {
+			if e.call != nil {
+				calls = append(calls, *e.call)
+			}
+		}
+		return calls
+	}
+	questions := map[string]agentloop.Question{"asks": {Type: "noul", Instructions: "Does it ask?"}}
+	decide := func(t *testing.T, fill int) ([]agentwire.CallRequest, error) {
+		t.Helper()
+		wire := wireOf()
+		state := json.RawMessage(`{"notes":"` + strings.Repeat("a", fill) + `"}`)
+		_, err := NewWork(&Agent{Wire: wire}, agentwire.ClaimedRun{ID: "run-large", LeaseToken: "lease-large"}).Decide(t.Context(), state, questions)
+		return sent(wire), err
+	}
+
+	calls, err := decide(t, 1)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("a small decision was sent %d times and answered %v, want it sent once and answered", len(calls), err)
+	}
+	room := limit - frameOf(t, calls[0]) + 1
+
+	calls, err = decide(t, room)
+	if err != nil || len(calls) != 1 || frameOf(t, calls[0]) != limit {
+		t.Fatalf("a decision whose frame is the %d bytes a call may send was sent %d times and answered %v, want it sent once in a frame of exactly %d bytes and answered",
+			limit, len(calls), err, limit)
+	}
+
+	calls, err = decide(t, room+1)
+	if len(calls) != 0 {
+		t.Errorf("a decision one byte past the %d bytes a call may send was handed to the wire %d times, whose client refuses that frame unsent, want it never handed over",
+			limit, len(calls))
+	}
+	if state, reason := ending(err); state != agentwire.StateFailed || reason != apicode.AgentTooLarge.FrameName() {
+		t.Errorf("a decision one byte past the limit ended the run as %s, %q (error %v), want %s, %q",
+			state, reason, err, agentwire.StateFailed, apicode.AgentTooLarge.FrameName())
+	}
+
+	wire := wireOf()
+	run := agentwire.ClaimedRun{ID: "run-long-words", LeaseToken: "lease-long-words", Words: "label DEMO-1 wontfix " + strings.Repeat("a", limit),
+		Line: agentwire.LineDo, Person: "person@example.com"}
+	(&Agent{Wire: wire}).Work(t.Context(), run)
+	said := wire.said()
+	if len(said) == 0 || said[len(said)-1] != "end "+agentwire.StateFailed+" "+apicode.AgentTooLarge.FrameName() {
+		t.Errorf("a run whose words no decision can carry did:\n%s\nwant it to end %s as %s", strings.Join(said, "\n"), agentwire.StateFailed, apicode.AgentTooLarge.FrameName())
+	}
+	for _, call := range sent(wire) {
+		if frame := frameOf(t, call); frame > limit {
+			t.Errorf("the run handed the wire a %s call of %d bytes, past the %d bytes a call may send", call.Kind, frame, limit)
+		}
 	}
 }
