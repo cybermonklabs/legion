@@ -1785,6 +1785,13 @@ func MaxWait(t testing.TB) natsgo.JSOpt {
 	return natsgo.MaxWait(left(t))
 }
 
+// Context ends before the test's deadline by testwait.Margin() or by half of the time left,
+// whichever is less, and it reports a deadline also under go test -timeout 0. A nats.go flush, the
+// bus's Rooms.Request and confirmed publish (StartRequestStoredWithin), and the listener's
+// forwardWindow take it, which shows the deadline those calls require even under go test -timeout
+// 0; a nats.go JetStream call takes it too. A test that publishes messages and must then pull them
+// makes a waiting pull for its batch and waits until Context ends, not a no_wait pull or a fixed
+// read timeout.
 func Context(t testing.TB) context.Context {
 	var ctx context.Context
 	var cancel context.CancelFunc
