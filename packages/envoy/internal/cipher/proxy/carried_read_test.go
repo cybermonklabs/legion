@@ -282,13 +282,8 @@ func watchMembers(s *Server, grantID string) int {
 
 // armedAt is how many timers are pending on fake at at.
 func armedAt(fake *clocktest.Fake, at time.Time) int {
-	return countAt(fake.Armed(), at)
-}
-
-// countAt is how many of armed are at at.
-func countAt(armed []time.Time, at time.Time) int {
 	n := 0
-	for _, deadline := range armed {
+	for _, deadline := range fake.Armed() {
 		if deadline.Equal(at) {
 			n++
 		}
@@ -296,26 +291,41 @@ func countAt(armed []time.Time, at time.Time) int {
 	return n
 }
 
-// awaitWatchesArmed waits until the watch of every grant the proxy watches has armed its timer at
-// due and the readings of the moment before due have ended, their calls checked: every reading a
-// tick woke has then ended.
+func awaitGrantWatchTimers(t *testing.T, r *rig, due time.Time, all bool) {
+	t.Helper()
+	c := r.watchClock(t)
+	testwait.UntilChanged(t, fmt.Sprintf("grant watches to be armed for %s (all: %t)", due, all), func() (map[string]time.Time, bool, <-chan struct{}) {
+		changed := c.timerChanges()
+		w := r.proxy.carried
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		timers := make(map[string]time.Time, len(w.watches))
+		armed := 0
+		for id, g := range w.watches {
+			at := g.timer.(*grantWatchTimer).due
+			timers[id] = at
+			if at.Equal(due) {
+				armed++
+			}
+		}
+		if all {
+			return timers, armed == len(timers), changed
+		}
+		return timers, armed > 0, changed
+	})
+}
+
 func awaitWatchesArmed(t *testing.T, r *rig, due time.Time) {
 	t.Helper()
-	fake, bound, standing := r.fake(t), due.Add(watchReadBound-watchInterval), 0
-	if r.standing.at.Equal(bound) {
-		standing = r.standing.timers
+	awaitGrantWatchTimers(t, r, due, true)
+	for _, done := range r.watchClock(t).readsAt(due.Add(-watchInterval)) {
+		testwait.Receive(t, "the watch's connection and hold reads to end", done)
 	}
-	fake.AwaitArmedCountAt(t, "the watch of every grant to arm again as its reading started", due, len(watchedGrantIDs(r.proxy)))
-	fake.AwaitArmedWhere(t, "the watch's readings to end", func(armed []time.Time) bool { return countAt(armed, bound) <= standing })
 	testwait.Until(t, "the watch's reads of the values to end", func() (struct{}, bool) { return struct{}{}, !readingValues(r.proxy) })
 }
 
-// readingsEnded is whether each reading that the watch started at start has ended, once the timer of
-// its grant's next one is armed. The bound of a reading's connection read and its question on the
-// hold is armed before that timer and taken down once both have returned (watchGrant), and the
-// reading has marked its read of the values by then (readValues).
-func readingsEnded(s *Server, fake *clocktest.Fake, start time.Time) bool {
-	return armedAt(fake, start.Add(watchReadBound)) == 0 && !readingValues(s)
+func readingsEnded(s *Server, start time.Time) bool {
+	return len(s.clock.(*grantWatchClock).readsAt(start)) == 0 && !readingValues(s)
 }
 
 // readingValues is whether the watch reads the values of any grant now.
@@ -337,6 +347,40 @@ func readCounts(watched *watchedGrants, placeholders ...string) map[string]int {
 		counts[p] = len(watched.readsOf(p))
 	}
 	return counts
+}
+
+func TestAWatchReadCompletesWithAnotherTimerAtItsDeadline(t *testing.T) {
+	r, watched, registry := newCarriedRig(t, testRules())
+	holdCalls(r)
+	call := startHeld(r, r.client(workerPlaceholder), heldPath(0), "Authorization", "Bearer "+workerPlaceholder)
+	t.Cleanup(call.cancel)
+	awaitCalls(t, registry, 1)
+	testwait.Until(t, "the call to reach the service", func() (int, bool) {
+		sent := len(r.requests())
+		return sent, sent == 1
+	})
+
+	gate := watched.shut(t, "connection "+workerPlaceholder)
+	r.proxy.DropName(workerName)
+	reads := watched.valueReads(testGrantID)
+	r.watchTick(t)
+	testwait.Receive(t, "the watch's connection read to reach its gate", gate.arrived)
+	fake := r.fake(t)
+	start := fake.Now()
+	other := fake.NewTimerAt(start.Add(watchReadBound))
+	t.Cleanup(func() { other.Stop() })
+	if readingsEnded(r.proxy, start) {
+		t.Fatal("the watch's connection read is still at its gate")
+	}
+
+	gate.open()
+	awaitWatchesArmed(t, r, start.Add(watchInterval))
+	if got := watched.valueReads(testGrantID); got != reads+1 {
+		t.Fatalf("the watch read the grant's values %d times after the reread; want once", got-reads)
+	}
+	if !fake.Now().Equal(start) || !other.Stop() {
+		t.Fatal("the unrelated timer must still be armed when the watch read ends")
+	}
 }
 
 // TestOneGrantsCarriedCallsShareOneRead: the carried calls of one grant share one read of the grant

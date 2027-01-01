@@ -164,7 +164,9 @@ def _control_binary_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.symlink(output = out, target_file = binary.files_to_run.executable, is_executable = True)
     return [
-        DefaultInfo(executable = out, files = depset([out]), runfiles = ctx.runfiles(files = [out]).merge(binary.default_runfiles)),
+        # Every transitioned Go binary uses the same executable runfile path as the stock
+        # binary. Export the uniquely named alias so they can share a test's runfiles.
+        DefaultInfo(executable = out, files = depset([out]), runfiles = ctx.runfiles(files = [out])),
         ControlPatchInfo(patch = ctx.file.patch),
     ]
 
@@ -183,8 +185,9 @@ _control_binary = rule(
 def control_binary(name, binary, library, patch, **kwargs):
     """The go_binary `binary`, linked with `patch` applied to the go_library `library`.
 
-    For a test that runs its control beside the unchanged program, in one run. A library that `binary`
-    does not link leaves it unchanged, so the test must require its control to fail."""
+    For a test that runs its control beside the unchanged program, in one run. The rule
+    exports the executable alias. The test declares any runtime data alongside it. A library
+    that `binary` does not link leaves it unchanged, so the test must require its control to fail."""
     library = native.package_relative_label(library)
     if library.workspace_name:
         fail("%s: a control can only patch a library in the main repository" % name)

@@ -769,7 +769,7 @@ func TestAnOpenCallWithoutContactEndsAfterTenMinutes(t *testing.T) {
 		fake.Set(due)
 		testwait.Until(t, "the readings to end", func() (struct{}, bool) {
 			armed := armedAt(fake, due.Add(time.Minute))
-			return struct{}{}, armed == len(watchedGrantIDs(r.proxy)) && readingsEnded(r.proxy, fake, due)
+			return struct{}{}, armed == len(watchedGrantIDs(r.proxy)) && readingsEnded(r.proxy, due)
 		})
 	}
 	stuck := watched.shut(t, "connection "+holders[stuckGrant])

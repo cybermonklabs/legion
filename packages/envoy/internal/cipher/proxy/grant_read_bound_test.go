@@ -682,7 +682,7 @@ func TestAnOldHoldDoesNotEndACallTheNewPolicyAllows(t *testing.T) {
 
 	reply()
 	testwait.Until(t, "the old policy's hold reading to end", func() (struct{}, bool) {
-		return struct{}{}, readingsEnded(r.proxy, fake, started)
+		return struct{}{}, readingsEnded(r.proxy, started)
 	})
 	exchange(t, conn, websocket.TextMessage, "after the old held reply")
 	awaitCalls(t, registry, 1)
@@ -817,7 +817,7 @@ func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
 	clk.Set(wake.Add(-watchInterval))
 	grants := newFakeGrants()
 	grants.setConnection(workerPlaceholder, heldConnection())
-	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+	s := New(Options{Grants: grants, Hold: gate, Clock: newGrantWatchClock(clk)})
 	cuts := heldPersonsCall(t, s, clk)
 	clk.AwaitArmedAt(t, "the watch at R+56.49s", wake)
 	clk.Set(start)

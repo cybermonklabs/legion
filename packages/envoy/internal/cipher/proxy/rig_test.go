@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
@@ -773,13 +774,6 @@ type rig struct {
 	// socket was opened for beside the request it carried.
 	dialledForMu sync.Mutex
 	dialledFor   map[string]string
-	// standing is how many timers stood at the moment at, the end of the bound of the readings that
-	// the last tick woke (watchTick), before it woke them. Ten minutes on, a call's own timer for lost
-	// contact stands there, which is no reading that still runs (awaitWatchesArmed).
-	standing struct {
-		at     time.Time
-		timers int
-	}
 
 	service *proxyrulestest.Service
 
@@ -882,6 +876,9 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	o.Dial = r.dial
 	o.Resolve = r.resolve
 	o.UpstreamRoots = r.service.Authority().Pool()
+	if fake, ok := o.Clock.(*clocktest.Fake); ok {
+		o.Clock = newGrantWatchClock(fake)
+	}
 	r.proxy = New(o)
 	if o.Watch > lostContact {
 		r.proxy.lostContact = 2 * o.Watch
@@ -1062,32 +1059,111 @@ func fakeClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
 }
 
-// fake is the clocktest.Fake the rig's proxy runs on, the one Options.Clock gave it, so a row that
-// moves the proxy's clock through its rig moves the one that proxy reads. It fails t at once when
-// the rig was built on any other clock.
-func (r *rig) fake(t *testing.T) *clocktest.Fake {
-	t.Helper()
-	fake, ok := r.proxy.clock.(*clocktest.Fake)
-	if !ok {
-		t.Fatalf("the rig's proxy runs on %T, not a clocktest.Fake: a row that moves the proxy's clock builds its rig with Options{Clock: fakeClock()}", r.proxy.clock)
-	}
-	return fake
+type grantWatchClock struct {
+	*clocktest.Fake
+	mu      sync.Mutex
+	changed chan struct{}
+	reads   map[chan struct{}]time.Time
 }
 
-// watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
-// carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
-// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again as it
-// starts a reading, at the first moment of its grid after that start, so an arm one interval from
-// now says that the last reading has started; a row that reads what the tick it made did waits for
-// the reading to end (awaitWatchesArmed). The wait is for a timer due one interval from now, which
-// is a watch's, rather than for any timer: the value cache arms one of its own on the same clock
-// once it holds a grant's values (valueCache), at that grant's end or an hour on.
+func newGrantWatchClock(fake *clocktest.Fake) *grantWatchClock {
+	return &grantWatchClock{Fake: fake, reads: map[chan struct{}]time.Time{}}
+}
+
+func (c *grantWatchClock) NewTimer(d time.Duration) clock.Timer {
+	due := c.Now().Add(d)
+	timer := c.Fake.NewTimer(d)
+	c.timerChanged()
+	return &grantWatchTimer{Timer: timer, due: due, changed: c.timerChanged}
+}
+
+func (c *grantWatchClock) timerChanged() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed != nil {
+		close(c.changed)
+		c.changed = nil
+	}
+}
+
+func (c *grantWatchClock) timerChanges() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed == nil {
+		c.changed = make(chan struct{})
+	}
+	return c.changed
+}
+
+type grantWatchTimer struct {
+	clock.Timer
+	due     time.Time
+	changed func()
+}
+
+func (t *grantWatchTimer) ResetAt(at time.Time) bool {
+	reset := t.Timer.ResetAt(at)
+	t.due = at
+	t.changed()
+	return reset
+}
+
+func (t *grantWatchTimer) Stop() bool {
+	stopped := t.Timer.Stop()
+	t.due = time.Time{}
+	t.changed()
+	return stopped
+}
+
+func (c *grantWatchClock) WithTimeout(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	start := c.Now()
+	ctx, cancel := c.Fake.WithTimeout(parent, d)
+	if d != watchReadBound {
+		return ctx, cancel
+	}
+	done := make(chan struct{})
+	c.mu.Lock()
+	c.reads[done] = start
+	c.mu.Unlock()
+	return ctx, sync.OnceFunc(func() {
+		cancel()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.reads, done)
+		close(done)
+	})
+}
+
+func (c *grantWatchClock) readsAt(start time.Time) []<-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var pending []<-chan struct{}
+	for done, began := range c.reads {
+		if began.Equal(start) {
+			pending = append(pending, done)
+		}
+	}
+	return pending
+}
+
+func (r *rig) watchClock(t *testing.T) *grantWatchClock {
+	t.Helper()
+	c, ok := r.proxy.clock.(*grantWatchClock)
+	if !ok {
+		t.Fatalf("the rig's proxy runs on %T, want a rig built with Options{Clock: fakeClock()}", r.proxy.clock)
+	}
+	return c
+}
+
+func (r *rig) fake(t *testing.T) *clocktest.Fake {
+	t.Helper()
+	return r.watchClock(t).Fake
+}
+
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
-	fake.AwaitArmedAt(t, "the watch of a grant a carried call depends on", fake.Now().Add(watchInterval))
-	r.standing.at = fake.Now().Add(watchInterval + watchReadBound)
-	r.standing.timers = armedAt(fake, r.standing.at)
+	awaitGrantWatchTimers(t, r, fake.Now().Add(watchInterval), false)
 	fake.Advance(watchInterval)
 }
 
