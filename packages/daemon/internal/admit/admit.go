@@ -3498,9 +3498,6 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if !root.MembersOwed {
 		return nil
 	}
-	if err := a.rereadReopenedMembers(ctx, tx, root); err != nil {
-		return err
-	}
 	return a.store.ClearMembersOwed(ctx, tx, root.Key)
 }
 
