@@ -1999,9 +1999,10 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 // A read settles the create that finds the consumer, or that finds none 60 s or more after the create
 // was sent. In the second case the create was lost, and its start becomes the pending start at which the
 // next RestartAtFloor or registration makes the consumer. A pending start past the stream's end stays,
-// so that the next create too answers Clamped. A start read from the resume record that another
-// listener's restart left open does not become pending: the next restart reads that record again, as
-// after a create that fails, and makes no consumer once a deregistration has closed the record.
+// so that the next create too answers Clamped. A restart's start read from the resume record that
+// another listener's restart left open does not become pending: the next restart reads that record
+// again, as after a create that fails, and makes no consumer once a deregistration has closed the
+// record. A registration keeps the start that it told the session, also one read from such a record.
 // A younger "not found" proves nothing:
 // nats-server also answers it for a consumer that it is still making, for a create that its meta group
 // has still to apply, and from a new meta leader that has still to catch up.

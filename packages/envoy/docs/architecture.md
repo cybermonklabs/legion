@@ -2442,7 +2442,8 @@ The first look comes 2 to 3 s after the listener stopped to wait, at a time that
 The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
 A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
 That look sends the create again, at the start that the lost one carried, so the session needs no new registration and gets every message from the start that it was told.
-A lost create whose start was read from the resume record that another listener's restart left open leaves no start: the restart reads that record again, and makes no consumer once a deregistration has closed it.
+A restart's lost create whose start it read from the resume record that another listener's restart left open leaves no start: the next restart reads that record again, and makes no consumer once a deregistration has closed it.
+A registration's lost create keeps the start that the registration told the session, also one that it read from such a record.
 A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.
 A registration whose own create was cut off with its connection is answered with the create's start and the same warning, not refused.
 Where NATS refuses the listener that look, for want of the grant to manage consumers, a registration is refused with `no_grant`, and the relay ends until the session's next registration.
