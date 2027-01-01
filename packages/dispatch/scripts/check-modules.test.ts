@@ -138,6 +138,19 @@ describe("compare", () => {
     expect(touches(new Set([`${F}/agents/A.tsx`]))(edge)).toBe(false);
   });
 
+  test("an entry whose target file the change adds belongs to the change", () => {
+    // An unchanged file's import now resolves to a new file.
+    const taken: Entry = { rule: "r", from: "x", to: "new.ts", owner: "INFRA-1" };
+    expect(
+      compare("list", [taken], [], [], touches(new Set(["new.ts"]), new Set(["new.ts"]))).problems
+    ).toEqual(["new r: x -> new.ts"]);
+    expect(compare("list", [taken], [], [], touches(new Set(["new.ts"]))).problems).toEqual([]);
+    const edge: Entry = { rule: FEATURE_CYCLE, from: "inbox", to: "agents", owner: "INFRA-1" };
+    expect(touches(new Set([`${F}/agents/N.tsx`]), new Set([`${F}/agents/N.tsx`]))(edge)).toBe(
+      true
+    );
+  });
+
   test("a file moved whole keeps its rule's count", () => {
     const from: Entry = { rule: "r", from: "old.ts", to: "y", owner: "INFRA-1" };
     const to: Entry = { ...from, from: "new.ts" };

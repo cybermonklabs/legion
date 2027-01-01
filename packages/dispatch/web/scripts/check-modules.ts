@@ -196,15 +196,23 @@ const counts = (entries: Entry[], by: (e: Entry) => string): Map<string, number>
 
 export type Result = { problems: string[]; drift: string[]; report: string[] };
 
-// The files an entry belongs to are touched: its from file, or for a feature cycle, a file of its
-// first folder. touched undefined means every file (no base tree).
-export function touches(touched: Set<string> | undefined): (e: Entry) => boolean {
+// An entry belongs to the change when the change touches its from file, or adds its to file (a new
+// file can take over an import that an unchanged file writes). A feature-cycle entry belongs to
+// it when the change touches a file of its first folder or adds one to its second. touched
+// undefined means every file (no base tree).
+export function touches(
+  touched: Set<string> | undefined,
+  added: Set<string> = new Set()
+): (e: Entry) => boolean {
   if (touched === undefined) return () => true;
-  const folders = new Set<string>();
-  for (const path of touched) {
-    if (path.startsWith(FEATURES)) folders.add(path.slice(FEATURES.length).split("/")[0] ?? "");
-  }
-  return (e) => (e.rule === FEATURE_CYCLE ? folders.has(e.from) : touched.has(e.from));
+  const folderOf = (path: string): string | undefined =>
+    path.startsWith(FEATURES) ? path.slice(FEATURES.length).split("/")[0] : undefined;
+  const folders = new Set([...touched].map(folderOf));
+  const addedFolders = new Set([...added].map(folderOf));
+  return (e) =>
+    e.rule === FEATURE_CYCLE
+      ? folders.has(e.from) || addedFolders.has(e.to)
+      : touched.has(e.from) || added.has(e.to);
 }
 
 // Compares the breaches with the list (new, stale, owner), and the list with the list at the
@@ -359,6 +367,12 @@ function main(): number {
   // Under a base tree, only the entries of the files the change touches must match the lists.
   const touched =
     treeBase?.files === undefined ? undefined : touchedFiles(root, treeBase.files, ROOTS);
+  const baseFiles = treeBase?.files;
+  const added = new Set(
+    [...(touched ?? [])].filter(
+      (path) => baseFiles !== undefined && !existsSync(join(baseFiles, path))
+    )
+  );
   const problems: string[] = [];
   const drift: string[] = [];
   console.log(`check:modules: dependency-cruiser read ${result.summary.totalCruised} files`);
@@ -366,7 +380,7 @@ function main(): number {
     const path = join(root, file);
     const listed = existsSync(path) ? readList(path, file) : [];
     const baseList = base.lists[file];
-    const r = compare(file, found, listed, baseList, touches(touched));
+    const r = compare(file, found, listed, baseList, touches(touched, added));
     console.log(
       `${file}: ${found.length} breaches${baseList ? `, ${baseList.length} entries at the change base` : ""}`
     );

@@ -10,7 +10,7 @@ root `package.json` and `bun.lock`.
 [`check-modules.ts`](../../packages/dispatch/web/scripts/check-modules.ts) over
 `packages/dispatch/web/src` and `packages/proof-editor/src`. Run it locally with
 `bun run check:modules` in `packages/dispatch`. For the imports of each file that the change
-touches, it fails on:
+touches, and for each import that now resolves to a file that the change adds, it fails on:
 
 - an import that breaks a rule of `.dependency-cruiser.json` and that
   [`.dependency-cruiser-known-violations.json`](../../.dependency-cruiser-known-violations.json)
