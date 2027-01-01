@@ -24,6 +24,8 @@ const drainTakenBound = 10 * time.Second
 // launcher, keyed by its Sandbox's name, or an actor's PID 1, keyed by the actor's UID. A link
 // carries the daemon's adoptions and, on an actor's link, the daemon's saved-report lists and the
 // launcher's drain. One runtime holds one Links, so the keys of a pool and of actors never meet.
+// Closed gets each link accepted with actor frames when it ends while Links still holds it, so
+// not a link that a newer link of its key replaced; a nil Closed takes none.
 type Links struct {
 	mu    sync.Mutex
 	links map[string]*Link
@@ -31,7 +33,8 @@ type Links struct {
 	// link's reader. When it returns nil, the link answers launcher_drain_taken of the notice's ID,
 	// and the launcher forgets the notice; an error leaves the notice with the launcher, which sends
 	// it again on its next connection. A nil Drain takes no notice, so the launcher keeps each one.
-	Drain func(*Link, shimwire.LauncherDrain) error
+	Drain  func(*Link, shimwire.LauncherDrain) error
+	Closed func(*Link)
 }
 
 // NewLinks is a Links that holds no link.
@@ -219,10 +222,15 @@ func (k *Link) Close() {
 		_ = conn.Close()
 	}
 	k.links.mu.Lock()
-	if k.links.links[k.Key] == k {
+	current := k.links.links[k.Key] == k
+	if current {
 		delete(k.links.links, k.Key)
 	}
+	closed := k.links.Closed
 	k.links.mu.Unlock()
+	if current && closed != nil && k.actorFrames {
+		closed(k)
+	}
 }
 
 // TookDigest is whether the launcher's last OK answer on this connection was to an adoption of

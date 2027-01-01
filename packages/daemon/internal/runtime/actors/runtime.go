@@ -80,6 +80,12 @@ type Options struct {
 	// Rescue is what an operator's admitted rescue uses: the claim writer's client and the copy.
 	// Nil refuses each rescue.
 	Rescue *Rescue
+	// StopProof reads what confirms that a crashed actor's recorded worker stopped; nil confirms
+	// nothing, so a crashed actor whose latest save is not confirmed stays stopped with an alert.
+	StopProof StopProof
+	// LinkGrace is how long the close of an actor's PID 1 link waits for a new link before the
+	// owner starts the actor's recovery; launchBound when zero.
+	LinkGrace time.Duration
 	// ProvisionBound overrides provisionBound, for tests.
 	ProvisionBound time.Duration
 	Log            *slog.Logger
@@ -105,6 +111,8 @@ type Runtime struct {
 	alerts         AlertSender
 	probeInterval  time.Duration
 	rescue         *Rescue
+	stopProof      StopProof
+	linkGrace      time.Duration
 	provisionBound time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -122,6 +130,8 @@ type Runtime struct {
 	known    map[string]Owner          // live owner records this runtime read, by key, for the reads with no context
 	loaded   bool                      // whether known holds every live record, read at the daemon's start
 	observer *observer
+
+	failingSince map[string]failingStarts
 }
 
 type launchedSession struct {
@@ -162,6 +172,7 @@ func New(opts Options) (*Runtime, error) {
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
+		stopProof: opts.StopProof, linkGrace: opts.LinkGrace, failingSince: map[string]failingStarts{},
 		links: launcherconn.NewLinks(),
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
@@ -171,6 +182,9 @@ func New(opts Options) (*Runtime, error) {
 	}
 	if r.probeInterval <= 0 {
 		r.probeInterval = defaultProbeInterval
+	}
+	if r.linkGrace <= 0 {
+		r.linkGrace = launchBound
 	}
 	if r.provisionBound <= 0 {
 		r.provisionBound = provisionBound
@@ -184,6 +198,7 @@ func New(opts Options) (*Runtime, error) {
 	r.launchers = launcherconn.New(opts.AgentRuns, r.podReport, r.log)
 	r.launchers.Reported = r.reported
 	r.links.Drain = r.drain
+	r.links.Closed = func(link *launcherconn.Link) { r.linkClosed(link.Key) }
 	return r, nil
 }
 
@@ -532,7 +547,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	}
 	r.mu.Unlock()
 	if grace == 0 {
-		errs = append(errs, r.alertUnowned(ctx))
+		errs = append(errs, r.alertUnowned(ctx), r.MoveReleased(ctx))
 	}
 	return errors.Join(errs...)
 }
@@ -575,13 +590,14 @@ func (r *Runtime) ProvisionBound() time.Duration { return r.provisionBound }
 
 func (r *Runtime) LaunchBound() time.Duration { return launchBound }
 
-// PodDrift reports no drift: an actor moves to another template by a suspend, an update and a
-// resume, which this runtime does not do.
+// PodDrift reports no drift, so the daemon forces no restart of a running actor for a release: the
+// INFRA-9380 spec's Upgrades and releases moves a running actor at its next suspend or cold start,
+// and MoveReleased moves each suspended one at the daemon's start.
 func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
 	return nil, nil
 }
 
-// ReplacePod does nothing, for the same reason.
+// ReplacePod does nothing: PodDrift reports no drift of an actor.
 func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
 	return nil
 }

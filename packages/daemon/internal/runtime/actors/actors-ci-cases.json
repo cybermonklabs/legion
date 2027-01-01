@@ -21,7 +21,13 @@
     "TestAWakeDuringTheReleaseKeepsTheActorRunning",
     "TestASuspendWithNoResponseGoesAgainUntilOneComes",
     "TestTheActorRuntimeRefusesToSuspendWhileAnAgentWaitsForItsOwnJob",
-    "TestTheActorRuntimeReadsWhatItRecordedOfASuspend"
+    "TestTheActorRuntimeReadsWhatItRecordedOfASuspend",
+    "TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped",
+    "TestASuspendWhoseSaveIsNotConfirmedResumesColdOnTheTwinTemplate",
+    "TestADeadAgentIsStartedOnlyAfterItsLauncherAnswersTheStop",
+    "TestFailedAgentStartsAlertAfterFifteenMinutesAndEachRestartIsRecorded",
+    "TestADrainSuspendsTheActorAndResumesTheSameProcess",
+    "TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

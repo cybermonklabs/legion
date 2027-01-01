@@ -49,6 +49,9 @@ const (
 	otherIssue         = "LEGION-209"
 	issueTemplate      = "legion-issue"
 	controllerTemplate = "legion-controller"
+	issueColdTemplate    = "legion-issue-cold"
+	releasedTemplate     = "legion-issue-r2"
+	releasedColdTemplate = "legion-issue-r2-cold"
 	streamHost         = "legion.legion.example"
 	testStopGrace      = 2 * time.Second
 	testHead           = "0123456789abcdef0123456789abcdef01234567"
@@ -58,6 +61,7 @@ func testActorsConfig() *config.Actors {
 	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", IssueTemplate: issueTemplate, ControllerTemplate: controllerTemplate,
+		IssueColdTemplate: issueColdTemplate,
 		WorkerStreamHost: streamHost,
 		TokenRoutes: config.ActorTokenRoutes{
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
@@ -163,6 +167,23 @@ type rig struct {
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
 	rolesUp map[string]chan struct{}
+	boots   string
+	calls   []string
+	pid1    map[string]*shimwire.Writer
+	holdStop    chan struct{}
+	refuseStart atomic.Bool
+}
+
+func (g *rig) called(call string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, call)
+}
+
+func (g *rig) callLog() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.calls...)
 }
 
 type alertSpy struct {
@@ -190,7 +211,23 @@ type spyClient struct {
 	g *rig
 }
 
+func (c spyClient) SuspendActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
+	c.g.called("SuspendActor")
+	return c.Client.SuspendActor(ctx, ref)
+}
+
+func (c spyClient) RevertActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
+	c.g.called("RevertActor")
+	return c.Client.RevertActor(ctx, ref)
+}
+
+func (c spyClient) UpdateActor(ctx context.Context, ref substrate.Ref, version, template string) (substrate.Actor, error) {
+	c.g.called("UpdateActor " + template)
+	return c.Client.UpdateActor(ctx, ref, version, template)
+}
+
 func (c spyClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
+	c.g.called("ResumeActor")
 	actor, err := c.Client.ResumeActor(ctx, ref)
 	if err == nil {
 		c.g.launch(actor)
@@ -223,8 +260,10 @@ func (c spyClient) DeleteActor(ctx context.Context, ref substrate.Ref) error {
 
 func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	t.Helper()
+	boots := filepath.Join(t.TempDir(), "boots")
+	booting := atefake.Template{Command: []string{"sh", "-c", `echo "$$" >> '` + boots + `'; exec sleep 3600`}, ExternalVolume: true}
 	ate, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
-		issueTemplate:      {Command: []string{"sleep", "3600"}, ExternalVolume: true},
+		issueTemplate: booting, issueColdTemplate: booting, releasedTemplate: booting, releasedColdTemplate: booting,
 		controllerTemplate: {Command: []string{"sleep", "3600"}, ExternalVolume: true},
 	}})
 	if err != nil {
@@ -251,6 +290,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
+		boots: boots, pid1: map[string]*shimwire.Writer{},
 	}
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
@@ -315,8 +355,12 @@ func (g *rig) launch(actor substrate.Actor) {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
 	}
+	writer := shimwire.NewWriter(conn)
+	g.mu.Lock()
+	g.pid1[actor.UID] = writer
+	g.mu.Unlock()
 	go func() {
-		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
+		reader := shimwire.NewReader(conn)
 		adopted := false
 		for {
 			line, err := reader.ReadLine()
@@ -402,7 +446,24 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			g.mu.Unlock()
 			switch frame := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
-				for _, answer := range answerGeneration(frame, &running) {
+				if start, ok := frame.(shimwire.LauncherStart); ok && g.refuseStart.Load() {
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "the agent program did not start"})
+					continue
+				}
+				answers := answerGeneration(frame, &running)
+				g.mu.Lock()
+				hold := g.holdStop
+				g.mu.Unlock()
+				if _, stop := frame.(shimwire.LauncherStop); stop && hold != nil {
+					go func() {
+						<-hold
+						for _, answer := range answers {
+							_ = writer.WriteFrame(answer)
+						}
+					}()
+					continue
+				}
+				for _, answer := range answers {
 					_ = writer.WriteFrame(answer)
 				}
 			case shimwire.WorkspaceWork:

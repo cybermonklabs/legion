@@ -91,6 +91,9 @@ func (r *Runtime) RecordIssueSleep(ctx context.Context, issue, transition string
 	if err != nil {
 		return err
 	}
+	if phase := r.ownPhase(ctx, owner); phase != "" {
+		return fmt.Errorf("%w: the owner's %s phase runs", runtime.ErrSleepHeld, phase)
+	}
 	if _, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: true, Transition: transition, Phase: SleepClosing}); err != nil {
 		return fmt.Errorf("record the suspend of the actor of %s: %w", issue, err)
 	}
@@ -113,6 +116,9 @@ func (r *Runtime) SleepIssue(ctx context.Context, issue string, order runtime.Sl
 	if err != nil {
 		return refused(err)
 	}
+	if phase := r.ownPhase(ctx, owner); phase != "" {
+		return refused(fmt.Errorf("%w: the owner's %s phase runs", runtime.ErrSleepHeld, phase))
+	}
 	recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: true, Transition: order.Transition, Phase: SleepSuspending, Deadline: order.Deadline})
 	if err != nil {
 		return refused(fmt.Errorf("record the call to suspend the actor of %s: %w", issue, err))
@@ -123,8 +129,10 @@ func (r *Runtime) SleepIssue(ctx context.Context, issue string, order runtime.Sl
 		}
 	}
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	var suspended substrate.Actor
 	for failures := 0; ; failures++ {
-		_, err := r.substrate.SuspendActor(ctx, ref)
+		answer, err := r.substrate.SuspendActor(ctx, ref)
+		suspended = answer
 		if err == nil {
 			break
 		}
@@ -138,6 +146,9 @@ func (r *Runtime) SleepIssue(ctx context.Context, issue string, order runtime.Sl
 			return fmt.Errorf("SuspendActor of %s got no response before its caller ended; the actor may be suspended: %w", owner.Name, errors.Join(ctx.Err(), err))
 		case <-time.After(wait):
 		}
+	}
+	if recovery, ok := r.recoveryRecords(); ok {
+		return r.recordAsleep(ctx, recovery, owner, issue, suspended, order)
 	}
 	for failures := 0; ; failures++ {
 		_, err := records.RecordSleep(ctx, recorded.UID, recorded.Revision, Sleep{Suspended: true, Deadline: order.Deadline})
@@ -169,6 +180,9 @@ func (r *Runtime) MarkIssueAwake(ctx context.Context, issue string) error {
 	if err != nil {
 		return err
 	}
+	if phase := r.ownPhase(ctx, owner); phase != "" {
+		return fmt.Errorf("the actor of %s is in the owner's %s phase, which only the answer to the owner's own call ends", issue, phase)
+	}
 	if _, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{}); err != nil {
 		return fmt.Errorf("record the actor of %s running: %w", issue, err)
 	}
@@ -187,6 +201,13 @@ func (r *Runtime) WakeIssue(ctx context.Context, issue string) error {
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
 	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
 		return fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
+	}
+	if _, ok := r.recoveryRecords(); ok {
+		if _, err := r.bringUp(ctx, owner); err != nil {
+			return fmt.Errorf("resume actor %s: %w", owner.Name, err)
+		}
+		r.log.Info("actor runtime: the actor of a woken issue is resumed", "issue", issue, "actor", owner.Name, "uid", owner.UID)
+		return nil
 	}
 	if _, err := r.substrate.ResumeActor(ctx, ref); err != nil {
 		return fmt.Errorf("resume actor %s: %w", owner.Name, err)

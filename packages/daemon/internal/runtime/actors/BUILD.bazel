@@ -7,11 +7,13 @@ go_library(
     name = "actors",
     srcs = [
         "cleanup.go",
+        "drain.go",
         "names.go",
         "optional.go",
         "owners.go",
         "policy.go",
         "quiet.go",
+        "recovery.go",
         "requests.go",
         "resolver.go",
         "runtime.go",
@@ -38,6 +40,8 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )
 
@@ -50,6 +54,7 @@ go_test(
         "owners_fake_test.go",
         "policy_test.go",
         "quiet_test.go",
+        "recovery_test.go",
         "registration_test.go",
         "requests_test.go",
         "rig_test.go",

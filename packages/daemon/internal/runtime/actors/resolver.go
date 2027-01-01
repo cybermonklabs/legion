@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
@@ -57,7 +56,9 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		ack := shimwire.LauncherHelloAck{KernelKills: true, AgentRuns: r.launchers.AgentRuns != nil, ActorFrames: true}
 		if hello.Actor {
 			r.keep(owner)
-			return r.links.Accept(owner.UID, hello, true), ack, ""
+			link := r.links.Accept(owner.UID, hello, true)
+			go r.helloInRecovery(owner)
+			return link, ack, ""
 		}
 		token, issue, err := r.roleClaim(owner, claim.Agent(hello.Role))
 		if err != nil {
@@ -89,22 +90,4 @@ func (r *Runtime) roleClaim(owner Owner, slot claim.Agent) (claim.Token, string,
 		return "", "", err
 	}
 	return token, owner.Key, nil
-}
-
-// drain takes an actor launcher's SIGTERM drain: Agent Substrate is stopping the actor. The daemon
-// suspends no actor in this runtime, so it logs the drain and alerts, naming the issue, and the
-// launcher forgets the notice.
-func (r *Runtime) drain(link *launcherconn.Link, drain shimwire.LauncherDrain) error {
-	ctx, cancel := context.WithTimeout(context.Background(), helloBound)
-	defer cancel()
-	issue := ""
-	if owner, ok, err := r.owners.ByUID(ctx, link.PodUID); err == nil && ok && owner.Kind == OwnerIssue {
-		issue = owner.Key
-	}
-	r.log.Warn("actor runtime: an actor's launcher reports a drain", "actor", link.PodUID, "issue", issue,
-		"drain", drain.ID, "reason", drain.Reason, "activeTurns", drain.ActiveTurns, "activation", drain.ActivationUID)
-	r.alert(ctx, "actor-drain", issue, "actor-drain/"+link.PodUID+"/"+drain.ID,
-		fmt.Sprintf("The launcher of actor %s reports a drain (%s) with %d turns running: Agent Substrate is stopping the actor, and the daemon did not ask for it.",
-			link.PodUID, drain.Reason, drain.ActiveTurns))
-	return nil
 }

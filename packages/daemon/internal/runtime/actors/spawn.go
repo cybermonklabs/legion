@@ -92,6 +92,13 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("find its actor", fmt.Errorf("its slot %s is none of the slots its actor's launcher serves (%v): a launcher serves the slots of its first adoption", slot, r.slots(kind)))
 	}
 	defer r.lock(key)()
+	var started Owner
+	defer func() {
+		r.startEnded(string(spec.Claim), key, spec.Generation, failed != nil)
+		if started.UID != "" {
+			r.recordAgentStart(context.WithoutCancel(ctx), started, string(slot), spec.Generation, failed != nil)
+		}
+	}()
 
 	provisioning, cancel := context.WithTimeout(ctx, r.provisionBound)
 	defer cancel()
@@ -99,6 +106,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("create its actor", err)
 	}
+	started = owner
 	link, err := r.ensureRunning(provisioning, owner)
 	if err != nil {
 		return fail("run its actor", err)
@@ -235,7 +243,15 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 		return nil, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
 	}
 	wait := ctx
-	_, resumeErr := r.substrate.ResumeActor(ctx, ref)
+	var resumeErr error
+	if _, ok := r.recoveryRecords(); ok {
+		_, resumeErr = r.bringUp(ctx, owner)
+		if errors.Is(resumeErr, ErrStopUnconfirmed) || errors.Is(resumeErr, ErrNoColdTemplate) {
+			return nil, resumeErr
+		}
+	} else {
+		_, resumeErr = r.substrate.ResumeActor(ctx, ref)
+	}
 	if resumeErr != nil {
 		// A resume of an actor that runs can be refused while its launcher reconnects: wait for the
 		// link a while before the refusal counts.
