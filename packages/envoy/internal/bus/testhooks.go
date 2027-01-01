@@ -546,9 +546,18 @@ func (s *SessionConsumers) HoldEarlierRefusalForTest(ctx context.Context, subjec
 // BeforePublishForTest runs before as each confirmed publish on the consumers' connection begins,
 // once its send is open and before its publish goes to nats.go. Main's bus has no other send path.
 func (s *SessionConsumers) BeforePublishForTest(before func()) (restore func()) {
-	hook := func(context.Context) { before() }
+	var first, ended atomic.Bool
+	hook := func(requestCtx context.Context) {
+		before()
+		if first.CompareAndSwap(false, true) {
+			ended.Store(requestCtx.Err() != nil)
+		}
+	}
 	s.client.beforeConfirmedPublish.Store(&hook)
-	return func() { s.client.beforeConfirmedPublish.Store(nil) }
+	return func() {
+		s.client.beforeConfirmedPublish.Store(nil)
+		fmt.Printf("DIAG hook_ran=%t send_ended_at_hook_return=%t\n", first.Load(), ended.Load())
+	}
 }
 
 func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
