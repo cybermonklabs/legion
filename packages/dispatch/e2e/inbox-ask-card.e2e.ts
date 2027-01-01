@@ -2488,6 +2488,67 @@ async function typeInFoot(page: Page, foot: Locator): Promise<void> {
   await page.keyboard.type(SENT);
 }
 
+
+async function watchPaneScroll(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const log: unknown[] = [];
+    Reflect.set(window, "__scrollLog", log);
+    const at = () => Math.round(performance.now());
+    const isPane = (node: unknown) =>
+      node instanceof Element && node.matches("[data-inbox-pane-scroller]");
+    const stack = () => (new Error().stack ?? "").split("\n").slice(2, 10).map((one) => one.trim()).join(" | ");
+    const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    if (top?.get && top.set) {
+      const { get, set } = top;
+      Object.defineProperty(Element.prototype, "scrollTop", {
+        configurable: true,
+        get(this: Element) {
+          return get.call(this);
+        },
+        set(this: Element, value: number) {
+          if (isPane(this)) log.push({ at: at(), from: get.call(this), kind: "set", stack: stack(), to: value });
+          set.call(this, value);
+        },
+      });
+    }
+    for (const name of ["scrollTo", "scrollBy", "scrollIntoView"] as const) {
+      const original = Element.prototype[name] as (...args: unknown[]) => void;
+      Object.defineProperty(Element.prototype, name, {
+        configurable: true,
+        value(this: Element, ...args: unknown[]) {
+          log.push({ args: JSON.stringify(args), at: at(), kind: name, pane: isPane(this), stack: stack(), what: `${this.tagName}${this.getAttribute("data-testid") ? `#${this.getAttribute("data-testid")}` : ""}` });
+          return original.apply(this, args);
+        },
+        writable: true,
+      });
+    }
+    document.addEventListener(
+      "scroll",
+      (event) => {
+        if (isPane(event.target)) {
+          const pane = event.target as HTMLElement;
+          log.push({ at: at(), height: pane.scrollHeight, kind: "scroll", top: pane.scrollTop });
+        }
+      },
+      true
+    );
+    document.addEventListener("focusin", (event) => log.push({ at: at(), kind: "focusin", what: (event.target as Element | null)?.tagName ?? "" }), true);
+    const sizes = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const node = entry.target as HTMLElement;
+        log.push({ at: at(), h: Math.round(entry.contentRect.height), kind: "resize", what: [...node.attributes].filter((one) => one.name.startsWith("data-")).map((one) => one.name).join(",").slice(0, 80) || node.tagName });
+      }
+    });
+    const watchAll = () => {
+      const pane = document.querySelector("[data-inbox-pane-scroller]");
+      if (pane === null) return requestAnimationFrame(watchAll);
+      for (const node of pane.querySelectorAll("[data-ask-documents], [data-ask-thread], [data-inbox-pane-content], [data-ask-card-head], article")) sizes.observe(node);
+      setTimeout(watchAll, 1000);
+    };
+    requestAnimationFrame(watchAll);
+  });
+}
+
 for (const type of CARD_TYPES) {
   const inDocument = type === "approval" || type === "decision";
   for (const [width, order] of [
@@ -2507,6 +2568,7 @@ for (const type of CARD_TYPES) {
       page,
     }) => {
       await countScrollWrites(page);
+      await watchPaneScroll(page);
       const seeded = await seedType(type);
       const card = await openType(page, width, seeded);
       await setOrder(card, order);
@@ -2589,8 +2651,16 @@ for (const type of CARD_TYPES) {
         };
         const place = await read();
         expect(place?.text, "a line of text under the reader").toBeTruthy();
+        await page.evaluate(() => (Reflect.get(window, "__scrollLog") as unknown[]).push({ at: Math.round(performance.now()), kind: "TYPING" }));
         await typeInFoot(page, foot);
-        expect(await read(), "the reader's line while they type").toEqual(place);
+        const typed = await read();
+        const same = JSON.stringify(typed) === JSON.stringify(place);
+        console.log(`SCROLLPROBE-SAME ${same} ${JSON.stringify(place)} ${JSON.stringify(typed)}`);
+        if (!same) {
+          const dump = (await page.evaluate(() => Reflect.get(window, "__scrollLog"))) as unknown[];
+          for (const entry of dump) console.log(`SCROLLPROBE ${JSON.stringify(entry)}`);
+        }
+        expect(typed, "the reader's line while they type").toEqual(place);
         const box = foot.getByRole("textbox").first();
         await box.evaluate((node) => (node as HTMLElement).blur());
         await box.evaluate((node) => (node as HTMLElement).focus());
