@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -37,7 +38,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	var everyRow *int
 	oneIssuesPage := 200
 	dismissedPage := inbox.MyRepliesDismissedPageForTest
-	cursorAt := "2026-11-05T09:00:00Z"
+	cursorAt := time.Date(2026, time.November, 5, 9, 0, 0, 0, time.UTC)
 	cursorThread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	viewer := access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"TEST"}})
 	replyArgs := func(extra ...any) []any {

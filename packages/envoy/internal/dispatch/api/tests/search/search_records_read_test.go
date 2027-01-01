@@ -204,6 +204,7 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		{"a before alone, the page that ends at it", url.Values{"before": {position(4)}, "limit": {"2"}}, []string{want[3], want[2]}},
 		{"an after and a before, the records between them", url.Values{"after": {position(1)}, "before": {position(5)}}, want[2:5]},
 		{"no position and no limit", nil, want},
+		{"an after at the start of the year 0", url.Values{"after": {"0000-01-01T00:00:00Z," + uuid.NewString()}}, want},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := readSearchRecords(t, handler, window(row.query), "bob")
@@ -223,6 +224,8 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	}{
 		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid},
 		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid},
+		{"a before past the year 9999 in UTC", window(url.Values{"before": {"9999-12-31T23:59:59-01:00," + uuid.NewString()}}), apicode.PositionInvalid},
+		{"an after before the year 0 in UTC", window(url.Values{"after": {"0000-01-01T00:00:00+01:00," + uuid.NewString()}}), apicode.PositionInvalid},
 		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid},
 		{"an after that is no time and id, at /api/v1", strings.Replace(window(url.Values{"after": {"yesterday"}}), "/api/v2/", "/api/v1/", 1),
 			apicode.InvalidQuery},
