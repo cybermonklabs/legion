@@ -32,6 +32,7 @@ func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)
 	requireFrames(t, silent.receive(t, 1), e0)
 	awaitAcked(t, rig.consumers, sessionID, e0Seq)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	awaitRelayPassEnd(t, rig.relays)
 	if beforeE1 != nil {
 		beforeE1(rig)
 	}

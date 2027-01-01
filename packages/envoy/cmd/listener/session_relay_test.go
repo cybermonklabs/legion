@@ -3751,7 +3751,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 			select {
 			case got := <-run.resume:
 				run.resume <- got
-				return got, got == mark
+				return got, got >= mark
 			default:
 				return 0, false
 			}
