@@ -1239,7 +1239,7 @@ func ClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, er
 
 // KeepClaimStop answers as ClaimStopHolds does, and no write lifts the stop before tx ends.
 func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
-	return readClaimStopHolds(ctx, tx, token, claimStopHolds+" for share")
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds)
 }
 
 // ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.
