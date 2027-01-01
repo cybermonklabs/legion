@@ -351,14 +351,22 @@ func recordOnIssue(t *testing.T, project, issue, kind string, payload any, topic
 	return withPayload(t, frame, strings.Replace(event, key, `"issue_key":`+payloadJSON(t, issue), 1))
 }
 
-func TestAggregatePrivateRecordsAreAcknowledgedWithoutFanout(t *testing.T) {
+func TestPrivateSubjectsAreAcknowledgedWithoutADeliveryOrAWake(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{false, true} {
 		t.Run(fmt.Sprintf("source_check_%t", on), func(t *testing.T) {
 			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
 			bustest.CarryPrivateRecords(t, harness.client.JS())
-			putWakeFollower(t, harness, "ses_every_private_record", contracts.PrivatePrefix+">", false)
-			requireAcknowledgedUndecoded(t, harness, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded")
+			putWakeFollower(t, harness, "ses_every_private_subject", contracts.PrivatePrefix+">", false)
+			requireAcknowledgedUndecoded(t, harness, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "private.PRIV.notifications.legion.wake")
+			const stopped = "ses_stopped_on_private"
+			putWakeFollower(t, harness, stopped, contracts.PrivatePrefix+">", true)
+			item := listenerTestEnvelope("private.PRIV.notifications.legion.wake", "private-wake")
+			run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(wireTestRoleForwarder(t, harness.config)), stopped, item)
+			awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
+			if got := storedWakeCount(t, harness.client); got != 0 {
+				t.Errorf("the stream holds %d wake reports after a message on %s, want none", got, item.Topic)
+			}
 		})
 	}
 }
