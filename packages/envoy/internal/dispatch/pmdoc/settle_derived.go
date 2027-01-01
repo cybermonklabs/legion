@@ -84,18 +84,22 @@ func TablePairs(before, after *Node) []TablePair {
 }
 
 func tablesByID(doc *Node) map[string]*Node {
-	tables := map[string]*Node{}
+	return blocksByID(doc, func(block *Node) bool { return block.Type == "table" })
+}
+
+func blocksByID(doc *Node, wanted func(*Node) bool) map[string]*Node {
+	blocks := map[string]*Node{}
 	for _, block := range doc.Children {
 		id := block.ID()
-		if block.Type != "table" || id == "" {
+		if id == "" || !wanted(block) {
 			continue
 		}
-		if _, repeated := tables[id]; repeated {
+		if _, repeated := blocks[id]; repeated {
 			block = nil
 		}
-		tables[id] = block
+		blocks[id] = block
 	}
-	return tables
+	return blocks
 }
 
 func repeatedIDs(doc *Node) map[string]bool {
