@@ -109,6 +109,7 @@ go_test(
         "main_history_test.go",
         "main_test.go",
         "native_invocation_test.go",
+        "read_dispatch_attempts_test.go",
         "read_table_test.go",
         "required_set_profile_test.go",
         "required_set_test.go",

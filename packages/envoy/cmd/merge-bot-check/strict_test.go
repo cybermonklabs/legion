@@ -202,7 +202,7 @@ func TestReadDispatchStagingsScopesARepeatedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, g := readDispatchStagings("the staging route", doubled)
-	if !slices.Contains(g.paths(), "stagings[1]") {
+	if repeat := fmt.Sprintf("stagings[%d]", len(stagings)); !slices.Contains(g.paths(), repeat) {
 		t.Fatalf("a repeated staging is a gap at the row that repeats it, got %v", g)
 	}
 	if g.whole() {

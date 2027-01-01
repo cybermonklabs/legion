@@ -123,6 +123,58 @@
           }
         }
       ]
+    },
+    {
+      "id": "019b0000-0000-7000-8000-000000000002",
+      "group_id": "019b0000-0000-7000-8000-0000000000a2",
+      "half_of": null,
+      "base_sha": "1111111111111111111111111111111111111111",
+      "sha": "6666666666666666666666666666666666666666",
+      "tree": "7777777777777777777777777777777777777777",
+      "started_at": "2026-12-24T11:00:00Z",
+      "ended_at": null,
+      "verdict": "",
+      "tester": "github",
+      "members": [{ "number": 102, "head": "8888888888888888888888888888888888888888", "rank": 1 }],
+      "cancels": [],
+      "retried": [],
+      "left": [],
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot/019b0000/1",
+          "reason": "first",
+          "intended_at": "2026-12-24T11:01:00Z",
+          "sent_at": "2026-12-24T11:01:02Z",
+          "run": 901,
+          "run_url": "https://github.com/acme/widgets/actions/runs/901",
+          "retry": [],
+          "base_runs": [],
+          "attempt": 1,
+          "reruns": [
+            {
+              "run": 901,
+              "attempt": 1,
+              "commit": "6666666666666666666666666666666666666666",
+              "intended_at": "2026-12-24T11:20:00Z",
+              "requested_at": "2026-12-24T11:20:01Z",
+              "rerun_attempt": 2,
+              "advanced": false,
+              "completed_at": "2026-12-24T11:40:00Z"
+            },
+            {
+              "run": 902,
+              "attempt": 1,
+              "commit": "6666666666666666666666666666666666666666",
+              "intended_at": "2026-12-24T11:20:00Z",
+              "requested_at": null,
+              "rerun_attempt": 3,
+              "advanced": true,
+              "completed_at": null
+            }
+          ]
+        }
+      ]
     }
   ]
 }
