@@ -52,6 +52,8 @@ type buildTimeRecord struct {
 	Stagings  []json.RawMessage `json:"stagings"`
 	Activity  []json.RawMessage `json:"activity"`
 	PlanJobs  []json.RawMessage `json:"plan_jobs"`
+	// ReadAt is when the collection began: a read before the window's end may miss its last runs.
+	ReadAt time.Time `json:"read_at"`
 }
 
 type timeStaging struct {
@@ -145,6 +147,7 @@ func (p refPush) made(a repoActivity) bool {
 
 func collectBuildTime(ctx context.Context, c *apiClient, o options, r *buildTimeRecord) error {
 	from, _ := time.Parse(time.RFC3339, o.from)
+	r.ReadAt = c.clock.Now().UTC()
 	r.Repo, r.From, r.Days = o.repo, from.UTC(), o.days
 	r.Cluster, r.Project, r.Namespace, r.Principal, r.RefPrefix = o.cluster, o.project, o.namespace, o.principal, o.refPrefix
 	end := r.end()
@@ -230,6 +233,15 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 	var out result
 	if r.From.IsZero() || r.Days < 1 || r.Days > int((1<<63-1)/(24*time.Hour)) || r.Namespace == "" || !validStagingPrefix(r.RefPrefix) || !repoName.MatchString(r.Repo) {
 		out.unread("the record names no week, repository, ref prefix or namespace: from %s, %d days, namespace %q", r.From.Format(time.RFC3339), r.Days, r.Namespace)
+		return out
+	}
+	// As writer, goal and verdict-time do: a window read before its end is not yet whole.
+	switch end := r.end(); {
+	case r.ReadAt.IsZero():
+		out.unread("the record holds no time at which its reading began, so it may have read the window before its end %s", end.Format(time.RFC3339))
+		return out
+	case r.ReadAt.Before(end):
+		out.unread("the reading began at %s, before the window's end %s", r.ReadAt.UTC().Format(time.RFC3339), end.Format(time.RFC3339))
 		return out
 	}
 	for _, read := range []struct {
