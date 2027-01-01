@@ -129,7 +129,7 @@ func (kind ItemKind) WindowKind() string {
 
 // refsHoldBlockLinks is whether an item's own refs rows hold every mention its blocks hold: a
 // comment's and a message's do, since their rows and their blocks are read from the one body,
-// and an ask's do not, since its row holds its question's links alone (itemBlockLinks), so a
+// and an ask's do not, since its row holds its question's links alone, so a
 // link written in an option or in the answer is in ask_block_refs and in no refs row of the
 // ask. The out statement of the references read reads the links of an item's blocks from its
 // block mentions table where this is false, and from its refs rows alone where it is true
@@ -1469,8 +1469,8 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 // It is the lock every writer of a comment, a message, an ask or one of their block-state rows
 // takes before it writes that row, inside and outside this package: the window arm here
 // (WriteItemWindows), the serving routes through their own helpers (api's lockedComment and
-// lockCommentOwner, docs' lockArtifactOwner), and the anchor-block backfill, which takes it
-// here, one row at a time (docs.backfillAnchorBlock). A writer that reads what it writes reads
+// lockCommentOwner, docs' lockArtifactOwner), and the anchor artifact spelling fill, which
+// takes it here, one row at a time (docs.respellAnchorArtifact). A writer that reads what it writes reads
 // it in a statement after this one, never in the same one.
 //
 // It takes no row lock. main took the item's row `for no key update` where this lock now

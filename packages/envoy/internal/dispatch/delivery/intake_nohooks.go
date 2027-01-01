@@ -5,9 +5,13 @@ package delivery
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 type intakeHooks struct{}
+
+func (*intakeHooks) aroundTake(holdClock clock.Bounded) clock.Bounded { return holdClock }
 
 func (*intakeHooks) runAfterHoldSchedule(_, _, _ *time.Duration) {}
 

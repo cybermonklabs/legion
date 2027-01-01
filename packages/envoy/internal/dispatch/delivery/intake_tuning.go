@@ -22,7 +22,6 @@ type intakeTuning struct {
 	maxAckPending           int
 	ackLanding              time.Duration
 	stopBudget              time.Duration
-	takeDeadline            clock.Deadline
 	clock                   intakeClock
 	callClock               intakeClock
 	headWriteMaxDeliveries  uint64
@@ -67,14 +66,6 @@ type IntakeOption func(*intakeTuning)
 // WithIntakeRepository limits the GitHub intake to the broker reader's repository.
 func WithIntakeRepository(repository string) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.repository = repository }
-}
-
-// WithTakeDeadline ends each try to take the durable's hold, its read and its take, at deadline in
-// place of production's bound from the try's start (intakeTuning.takeDeadline). Every process passes
-// it, and only a test process gives it a deadline other than the zero value
-// (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its own waits give up.
-func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
 }
 
 // WithMetrics counts its durables' starts moved back after the stream lost messages and the age of

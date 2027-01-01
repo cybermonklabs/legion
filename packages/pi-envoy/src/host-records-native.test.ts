@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
+import { hostRecord } from "@legion/envoy-client/host/records";
+import { wssServers } from "@legion/envoy-client/test/path-token";
+import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -24,6 +26,7 @@ import {
   sessionMail,
 } from "../test/confirmed-host";
 import {
+  configDirectory,
   onPassClock,
   rowProbe,
   settle,
@@ -53,6 +56,9 @@ useNativeRows();
 
 const TOPIC = "notifications.team.alpha";
 const workDirectory = temporaryDirectories("host-records-native-");
+
+const isLine = (card: object): boolean => cardIdentity(RECORDED_SESSION, card) !== undefined;
+const dialled = () => natsState.connects.map(({ servers }) => servers);
 
 describe("which paths the session names", () => {
   restoreEnvironment(["AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_SESSION", "CIPHER_TOKEN_FILE"]);
@@ -120,6 +126,95 @@ describe("which paths the session names", () => {
       const envoy = new StandInEnvoy("legacy", false);
       await start("no-removals", envoy);
       expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+    })
+  );
+});
+
+describe("the servers of each path", () => {
+  const RELAY = ["nats://nats-under-test:4222"];
+
+  test.each([
+    { who: "a program without a server for the native path", isFilesBroker: false },
+    {
+      who: "a program whose file asks for the broker's token and names no such server as its environment does",
+      isFilesBroker: true,
+    },
+  ])(
+    "$who names only the relay, and takes its mail there",
+    async ({ isFilesBroker }) =>
+      await inRow(async () => {
+        if (isFilesBroker) {
+          delete process.env.NATS_AUTH;
+          const envoy = { natsAuth: "broker", natsUrls: RELAY };
+          writeFileSync(join(configDirectory, "envoy.json"), JSON.stringify({ envoy }));
+        } else delete process.env.ENVOY_NATIVE_NATS_URL;
+        const label = `no-native-server-${isFilesBroker}`;
+        const { host, envoy } = await start(label, new StandInEnvoy("legacy"));
+        await until(
+          "the registration at the listener",
+          rowProbe(() => host.registrations.length > 0)
+        );
+        await settlement(host, host.relay(1, sessionMail("from the relay")));
+        expect(host.shown("words from the relay")).toHaveLength(1);
+        expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+        expect(dialled()).toEqual([RELAY]);
+      })()
+  );
+
+  test(
+    "where an answer names the native path and no server for it is set, neither path starts and the agent hears once why",
+    inRow(async () => {
+      delete process.env.ENVOY_NATIVE_NATS_URL;
+      const { host, envoy } = await start("no-native-server-answered");
+      const told = () => host.journal().cards("ENVOY_NATIVE_NATS_URL").filter(isLine).length;
+      await until(
+        "the agent to hear why",
+        rowProbe(() => told() > 0)
+      );
+      expect(told()).toBe(1);
+      expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+      expect([envoy.libraries, dialled(), host.registrations]).toEqual([[], [], []]);
+    })
+  );
+
+  test(
+    "each path dials only the servers of its own setting",
+    inRow(async () => {
+      const native = ["nats://native-a.example.com:4222", "nats://native-b.example.com:4222"];
+      process.env.ENVOY_NATIVE_NATS_URL = native.join(",");
+      const { envoy } = await start("own-servers");
+      await until(
+        "the native path's dial",
+        rowProbe(() => dialled().length > 0)
+      );
+      expect(dialled()).toEqual([native]);
+      await envoy.moveToRelay();
+      await until(
+        "the relay's dial",
+        rowProbe(() => dialled().length > 1)
+      );
+      expect(dialled()).toEqual([native, RELAY]);
+    })
+  );
+
+  test(
+    "the native path dials each wss server of its setting, and the relay none of them",
+    inRow(async () => {
+      const native = wssServers();
+      try {
+        process.env.ENVOY_NATIVE_NATS_URL = native.setting;
+        const { envoy } = await start("wss-servers");
+        await until("a dial of each native server", rowProbe(native.areDialled));
+        expect(dialled()).toEqual([]);
+        await envoy.moveToRelay();
+        await until(
+          "the relay's dial",
+          rowProbe(() => dialled().length > 0)
+        );
+        expect(dialled()).toEqual([RELAY]);
+      } finally {
+        native.stop();
+      }
     })
   );
 });
@@ -486,7 +581,6 @@ describe("a skill sent as an Aside that waits while the session compacts", () =>
 });
 
 describe("an outage of the session's mail", () => {
-  const isLine = (card: object): boolean => cardIdentity(RECORDED_SESSION, card) !== undefined;
   const linesOf = (host: RecordedTestHost): number =>
     host.journal().cards("").filter(isLine).length;
   const savesEnd = (row: Readonly<Record<string, unknown>>): boolean =>
@@ -1559,6 +1653,54 @@ describe("task subagents on the native path", () => {
       );
       expect(mail).toHaveLength(2);
       expect(host.shown("words on the")).toEqual([]);
+    })
+  );
+});
+
+describe("a session on the native path whose messages envoy-agent brought before", () => {
+  restoreEnvironment(["ENVOY_ASKED_FILE"]);
+  const KEPT = "notifications.team.native-way-kept";
+  const LEFT = "notifications.team.native-way-left";
+  const NEW = "notifications.team.native-way-new";
+
+  test(
+    "starts, and follows what the agent followed there, also a topic that was there only for a role before",
+    inRow(async () => {
+      const file = join(workDirectory(), "envoy-asked.json");
+      writeFileSync(file, JSON.stringify({ topics: [NEW], session: RECORDED_SESSION }));
+      process.env.ENVOY_ASKED_FILE = file;
+      const binding = { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION };
+      const topics = [RECORDED_AGENT, KEPT, LEFT];
+      const list = hostRecord(
+        binding,
+        "follow-change",
+        { operation: "replace", topics, asked: [KEPT, LEFT], rowTaken: true },
+        1
+      );
+      const journal = new ConfirmedJournal([
+        earlierRow("custom", { customType: HOST_RECORD_ENTRY, data: { records: [list] } }),
+      ]);
+      journal.append("custom", {
+        customType: "envoy-borrowed-follows",
+        data: { sessionID: RECORDED_SESSION, bySubagents: [], byRole: [NEW] },
+      });
+
+      const { envoy } = await start(
+        "asked-file",
+        new StandInEnvoy(),
+        { followedAtListener: [RECORDED_AGENT, KEPT, NEW] },
+        journal
+      );
+
+      const followed = await envoy.library.options.host.wholeList();
+      const names = followed === "not-known" ? followed : followed.map(({ topic }) => topic);
+      expect(names).toContain(KEPT);
+      expect(names).toContain(NEW);
+      expect(names).not.toContain(LEFT);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        session: RECORDED_SESSION,
+        taken_over: true,
+      });
     })
   );
 });

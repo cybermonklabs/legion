@@ -32,7 +32,7 @@ func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *w
 	s := openStore(t, conn)
 	kv := &writeKV{KeyValue: s.watcher.KV().Legacy(), delay: delay, written: map[string][]writtenState{}, queueChanged: make(chan struct{}, 1)}
 	useKV(t, s, kv)
-	s.queueHook = func(string) {
+	s.testHooks.queueHook = func(string) {
 		select {
 		case kv.queueChanged <- struct{}{}:
 		default:
@@ -1147,7 +1147,7 @@ func newGapRig(t *testing.T, took time.Duration) *gapRig {
 	r := &gapRig{t: t, s: s, kv: kv, fake: standingFake(), waits: make(chan struct{}, 8),
 		h: head{"example-org", "example-repo", "42", "8888888888888888888888888888888888888888"}}
 	s.clock = noBackoffClock{r.fake}
-	s.gapHook = func(string) { r.waits <- struct{}{} }
+	s.testHooks.gapHook = func(string) { r.waits <- struct{}{} }
 	r.takes(took)
 	if err := record(s, r.h.check("seed", 400, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
 		t.Fatalf("seed the record: %v", err)
@@ -1325,7 +1325,7 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 		}))
 		ctx, leave := context.WithCancel(t.Context())
 		defer leave()
-		writer.store.gapHook = func(string) { leave() }
+		writer.store.testHooks.gapHook = func(string) { leave() }
 		for _, name := range []string{"check-0", "check-1"} {
 			if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{r.h.check(name, 500, "completed", "success", "2026-09-24T01:00:00Z")}); err != nil {
 				t.Fatalf("%s: %v, want it written with no wait", name, err)
@@ -1453,7 +1453,7 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 		var write <-chan error
 		var waited error
 		tries := 0
-		second.casHook = func(string) {
+		second.testHooks.casHook = func(string) {
 			if tries++; tries == 1 {
 				write = r.check(context.Background(), "check-0", 500)
 				waited = r.waitsNotWrites(write)
@@ -1480,7 +1480,7 @@ func TestTheRowOfAWriteIsKeptBeforeTheWriteIsSent(t *testing.T) {
 	s, _ := wrapStore(t, conn, 0)
 	h := failureHead
 	sending, kept := "", 0
-	s.casHook = func(key string) {
+	s.testHooks.casHook = func(key string) {
 		s.written.mu.Lock()
 		record := s.written.keys[key]
 		s.written.mu.Unlock()

@@ -114,4 +114,5 @@ func copyHooks(to, from *intakeTuning) {
 	to.checked.Store(from.checked.Load())
 	to.awaitingSettings.Store(from.awaitingSettings.Load())
 	to.settingsWaiting.Store(from.settingsWaiting.Load())
+	to.takeDeadline = from.takeDeadline
 }

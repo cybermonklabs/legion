@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,23 +30,6 @@ func deployRuns(ctx context.Context, pool *store.Pool, repo string) ([]delivery.
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (delivery.DeliveryRun, error) { return delivery.ScanRun(row) })
-}
-
-func pointNewestDeploy(ctx context.Context, pool *store.Pool, repo string) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := advisorystore.LockDeployProgram(repo, "delivery", advisorystore.Exclusive).Exec(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update deploys set current = false where repo = $1 and program = 'delivery' and current`, repo); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update deploys set current = true where id = (select id from deploys
-			where repo = $1 and program = 'delivery' order by deployed_at desc, id desc limit 1)`, repo)
-		return err
-	})
 }
 
 type Shipping struct {
@@ -84,7 +66,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 		repo, applied, commits, at, actor); err != nil {
 		return Shipping{}, fmt.Errorf("record the deploys of %s: %w", repo, err)
 	}
-	if err := pointNewestDeploy(ctx, pool, strings.ToLower(repo)); err != nil {
+	if _, err := delivery.SwitchDeployPointer(ctx, pool, true, false, ""); err != nil {
 		return Shipping{}, fmt.Errorf("keep the current deploy of %s: %w", repo, err)
 	}
 	prs, err := pool.Query(ctx, `

@@ -45,7 +45,7 @@ func TestTheAuthorityOfEachKindOfToken(t *testing.T) {
 			`{"scope":"deploys","read_only":false,"approve_only":false,"projects":[],"binding_generation":0,"on_behalf_of":"service:example-workflow"}`},
 		{"a person's pod", oauthwire.Claims{Person: person, ProjectScope: "person", PersonPod: true}, nil,
 			`{"scope":"person","read_only":false,"approve_only":false,"projects":[],"owner":"theorem-session","binding_generation":0,"on_behalf_of":"person:ada@example.com"}`},
-		{"an actor", oauthwire.Claims{Person: person, ProjectScope: "named", Projects: []string{"INFRA"}, ActorUID: "actor-uid", Owner: "example-session", BindingGeneration: 1<<53 - 1}, nil,
+		{"an owner with a generation", oauthwire.Claims{Person: person, ProjectScope: "named", Projects: []string{"INFRA"}, Owner: "example-session", BindingGeneration: 1<<53 - 1}, nil,
 			`{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"owner":"example-session","binding_generation":9007199254740991,"on_behalf_of":"person:ada@example.com"}`},
 		{"a Legion role's own", oauthwire.Claims{Person: person, ProjectScope: "named", Projects: []string{"INFRA"}, LegionOwner: "legion-infra"}, nil,
 			`{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"owner":"legion-infra","binding_generation":0,"on_behalf_of":"person:ada@example.com"}`},
@@ -77,7 +77,7 @@ func TestAnAuthorityOutsideTheFormIsRefused(t *testing.T) {
 		scopes []string
 	}{
 		"a machine login's own":     {oauthwire.Claims{Operator: "ada@example.com"}, []string{"machine"}},
-		"an owner out of its form":  {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", ActorUID: "actor-uid", Owner: "Example.Session", BindingGeneration: 1}, nil},
+		"an owner out of its form":  {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", Owner: "Example.Session", BindingGeneration: 1}, nil},
 		"a negative generation":     {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", BindingGeneration: -1}, nil},
 		"projects that are no list": {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "public", Projects: []string{"PRIVB", "PRIVA"}}, nil},
 		"a word of Dispatch's own":  {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", Member: "restricted"}, nil},

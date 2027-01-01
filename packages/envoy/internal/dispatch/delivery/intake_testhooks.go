@@ -7,6 +7,8 @@ import (
 	"context"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 type intakeHooks struct {
@@ -20,6 +22,7 @@ type intakeHooks struct {
 	awaitingSettings    atomic.Pointer[func()]
 	settingsWaiting     atomic.Pointer[func(retrying bool)]
 	recordWatchAttached atomic.Pointer[func()]
+	takeDeadline        clock.Deadline
 }
 
 // ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
@@ -61,9 +64,29 @@ func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
 }
 
+// WithTakeDeadline ends each try to take the durable's hold, its read and its take, at deadline in
+// place of production's bound from the try's start: the moment a test process's own waits give up
+// (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch). The zero deadline keeps production's bound.
+func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
 // SetStopBudget sets how long a stop waits for the held work.
 func (h *HeldDurable) SetStopBudget(budget time.Duration) {
 	h.tuning.stopBudget = budget
+}
+
+type takeClock struct {
+	clock.Bounded
+	deadline clock.Deadline
+}
+
+func (c takeClock) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return c.deadline.WithTimeout(c.Bounded, ctx, bound)
+}
+
+func (h *intakeHooks) aroundTake(holdClock clock.Bounded) clock.Bounded {
+	return takeClock{holdClock, h.takeDeadline}
 }
 
 func (h *intakeHooks) runAfterHoldSchedule(ttl, renew, poll *time.Duration) {

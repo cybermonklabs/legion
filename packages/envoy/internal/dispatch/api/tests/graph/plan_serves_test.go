@@ -109,7 +109,7 @@ func retypeServing(id, serves string) map[string]any {
 // each of words, and answers the error.
 func refusedServes(t *testing.T, name string, response *httptest.ResponseRecorder, code string, words ...string) string {
 	t.Helper()
-	answer := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+	answer := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusBadRequest || answer.Code != code {
 		t.Fatalf("%s: status=%d code=%s (%s), want 400 %s", name, response.Code, answer.Code, answer.Error, code)
 	}

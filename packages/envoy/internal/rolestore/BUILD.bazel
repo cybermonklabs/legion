@@ -65,6 +65,7 @@ go_test(
         "seen_test.go",
         "split_test.go",
         "spoiled_test.go",
+        "unreadable_lease_test.go",
     ],
     args = [
         "-test.skip",
@@ -78,6 +79,7 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
