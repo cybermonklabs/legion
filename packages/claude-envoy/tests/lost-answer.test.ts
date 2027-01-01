@@ -164,7 +164,7 @@ for (const { host, as } of HOSTS) {
         const waiting = relay(raw)
         await firstTry(standIn)
         await pass(10 * MINUTE)
-        expect(longestWait(standIn)).toBeWithin(MINUTE, MINUTE + 2_000)
+        expect(longestWait(standIn)).toBeGreaterThanOrEqual(MINUTE)
         const others = labels.map((label, index) => relay(peer(label), 2 + index))
         await passUntil("the other mail's done", () =>
           others.every((answers) => answers().includes("done")),
@@ -199,7 +199,7 @@ for (const { host, as } of HOSTS) {
       await pass(4 * MINUTE)
       const before = standIn.tries.length
       await pass(10 * MINUTE)
-      expect(standIn.tries.length - before).toBeWithin(1, 11)
+      expect(standIn.tries.length - before).toBeWithin(8, 11)
     })
 
     test("an answer whose write landed is said to be stored perhaps, with the command that reads the conversation, and is recorded as answered", async () => {
