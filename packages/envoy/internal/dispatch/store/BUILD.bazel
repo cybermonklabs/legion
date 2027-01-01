@@ -53,14 +53,37 @@ _TABLE_CLASSES = [
 ]
 
 # keep
+_ONE_SOURCE = [
+    "TestEachCopiedColumn",
+    "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
+    "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
+    "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsRefuseAFixedSnapshot",
+    "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
+    "TestOneSourceFactsStartNoFunctionForAnotherItem",
+    "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow",
+]
+
+# keep
 _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
     "TestEveryFixedKeyTableHasNoMutableProtectionSource",
     "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
     "TestFunctionsThatHoldOneTextHaveItsClass",
+    "TestInstalledStampAndPredecessorAgreeWithQuery",
     "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
+    "TestNoLaterFileTakesTheSettingsOfAKeyFunction",
     "TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection",
     "TestPrimaryKeyStampReadsPreservePredecessorLocks",
+    "TestStampAndQueryAgreeOnSourceExistence",
+    "TestStampAndQueryAgreeOnTargetsAndCopies",
+    "TestStampAndQueryAgreeOnTheDirectKey",
+    "TestStampAndQueryFillOldRowsOnUnrelatedWrites",
+    "TestStampAndQueryKeepRetainedSourceProtection",
+    "TestStampAndQueryKeepWriterPlacement",
+    "TestStampAndQueryPreferEveryProjectInScalarTargets",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -120,7 +143,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -260,6 +283,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_one_source_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_ONE_SOURCE),
     ],
     deadline = 60,
     services = ["postgres"],

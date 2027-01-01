@@ -24,7 +24,8 @@ A message to a session, or a stop of its turn, needs `person` and is the person'
 An agent mark on `/api/v2` and an upload into a conversation are still held to the proven session.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 A personal token proves no session, so a request under it names the session that acts for its owner: in the body's `actor`, in `session=` on a route that acts as the person or, without the person scope, reads a direct conversation, in the path of a session's answers when it lacks the person scope (they carry the session's direct messages), or, when it holds the person scope, in the path of a follower or subscriber route.
-Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the person whose broker token proved it last.
+Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the newest of them.
+A token of an earlier person, which lives on after the broker gave the session's name to another person, does not give the session back.
 A personal token that names a session acting for another person is `403 ACTOR_SESSION_MISMATCH`, which names neither the session nor its person and points at `GET /api/v1/whoami`.
 A session of the token's own person is taken from any machine, and so is a session no broker token proved.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
@@ -54,12 +55,10 @@ Repeated results reads can exhaust that budget and hold its other callers off Gi
 The undo is to end the poll, or to end the read-only token, by its kind.
 The person whose token, sign-in or login it is has to send each of the first three revokes, but an administrator can revoke any personal token:
 
-- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`, or, as a person `DISPATCH_ADMINS` names, anyone's with `DELETE /api/v2/agent-tokens/{id}`.
-  That second route refuses a credential that lists projects, an administrator's own included.
+- Revoke a personal token with `DELETE /api/v2/tokens/{id}`: your own, or anyone's as a full member whom `DISPATCH_ADMINS` names.
+  For anyone's, the credential lists no project and is no approve-only token.
   The token's owner then sees in Settings who revoked it and when.
   The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
-  A personal token that lists projects cannot make itself one that the second route takes: it makes no writing token without `projects`, and gives a token that lists none no new scope.
-  Both answer `400 PROJECTS_REQUIRED`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 
@@ -133,6 +132,8 @@ A lost project is one that the broker's answer names in `issued_projects` and le
 A results token that lost its project writes no result.
 A restricted member's token that lost every project that it listed reaches no project, whatever its project scope.
 Judge such a token by the lost list and never by its empty one, because an empty list also belongs to an account that never had a project and writes the whole deployment as its service.
+A personal token that lists projects cannot make itself a token without that limit: it makes no writing token without `projects`, and gives a token that lists none no new scope.
+Both answer `400 PROJECTS_REQUIRED`.
 The project check gives a missing target, an out-of-list private target and a private target that a restricted member's token names but its person cannot read one refusal, so the refusal itself does not disclose that private object: a restricted member's results token that lists such a project gets `403 PROJECT_SCOPE` there, as for a missing project.
 A full member's token writes by its list there.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
