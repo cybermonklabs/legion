@@ -40,7 +40,13 @@ import (
 // INDEXth request body to a route (from 1) with REGEX, and fake-field NAME METHOD PATH POINTER
 // same|distinct says that every request to the route holds the same value there, or each its own;
 // ! fake-field NAME METHOD PATH POINTER INDEX says that the INDEXth request body holds no value
-// there.
+// there. fake-mark NAME marks the requests the fake has recorded so far, and fake-fed NAME FILE
+// says that each request since the mark (or since the last fake-fed) fed part of FILE (stdout and
+// stderr name the last command's output): its answer holds a JSON string of 3 or more characters,
+// or a number of 3 or more characters, that FILE holds, or its answer holds no such value at all
+// (an empty body, {} or []). A request the fake answered with no route, or dropped, fed nothing.
+// fake-fed fails, with UNKNOWN, when the fake recorded no request since the mark; fake-idle is the
+// command for a run that should make none.
 // Commands in params.Cmds are kept beside these.
 func Scripts(t *testing.T, binary string, params testscript.Params) {
 	t.Helper()
@@ -98,6 +104,8 @@ func ScriptParams(binary string, params testscript.Params) (testscript.Params, e
 	cmds["fake-contact-gaps"] = fakeContactGaps
 	cmds["fake-request-gaps"] = fakeRequestGaps
 	cmds["fake-field"] = fakeField
+	cmds["fake-mark"] = fakeMark
+	cmds["fake-fed"] = fakeFed
 	params.Cmds = cmds
 	return params, nil
 }
@@ -134,6 +142,8 @@ type FakeServer struct {
 	server   *http.Server
 	routes   map[string][]FakeAnswer
 	requests []FakeRequest
+	answered [][]byte // the body each request was answered with; nil for no route or a drop
+	fed      int      // the index fake-fed and fake-mark start from
 	arrived  []time.Time
 	contacts int
 	accepted []time.Time
@@ -228,6 +238,7 @@ func (s *FakeServer) serve(w http.ResponseWriter, req *http.Request) {
 	key := req.Method + " " + path
 	s.mu.Lock()
 	s.requests = append(s.requests, FakeRequest{req.Method, path, req.URL.Query(), req.Header.Clone(), &auth, body})
+	s.answered = append(s.answered, nil)
 	s.arrived = append(s.arrived, time.Now())
 	answers := s.routes[key]
 	if len(answers) == 0 {
@@ -238,6 +249,9 @@ func (s *FakeServer) serve(w http.ResponseWriter, req *http.Request) {
 	answer := answers[0]
 	if len(answers) > 1 {
 		s.routes[key] = answers[1:]
+	}
+	if !answer.Drop {
+		s.answered[len(s.answered)-1] = append([]byte{}, answer.Body...)
 	}
 	s.mu.Unlock()
 	if answer.Delay != "" {
@@ -354,6 +368,97 @@ func fakeIdle(ts *testscript.TestScript, neg bool, args []string) {
 	if (fake.contacts != 0) != neg {
 		ts.Fatalf("fake-idle %s: %d connections, %d requests", args[0], fake.contacts, len(fake.requests))
 	}
+}
+
+func fakeMark(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
+		ts.Fatalf("use fake-mark NAME")
+	}
+	fake := fixture(ts, args[0])
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	fake.fed = len(fake.requests)
+}
+
+func fakeFed(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 2 {
+		ts.Fatalf("use fake-fed NAME FILE")
+	}
+	output := ts.ReadFile(args[1])
+	fake := fixture(ts, args[0])
+	fake.mu.Lock()
+	requests := slices.Clone(fake.requests[fake.fed:])
+	answered := slices.Clone(fake.answered[fake.fed:])
+	first := fake.fed
+	fake.fed = len(fake.requests)
+	fake.mu.Unlock()
+	if len(requests) == 0 {
+		ts.Fatalf("fake-fed %s: no request since the mark, so none is held to %s: UNKNOWN (use fake-idle for a run that makes none)", args[0], args[1])
+	}
+	for i, request := range requests {
+		if err := fedBy(answered[i], output); err != nil {
+			ts.Fatalf("fake-fed %s: request %d, %s %s, fed no part of %s: %v", args[0], first+i+1, request.Method, request.Path, args[1], err)
+		}
+	}
+}
+
+// fedBy says why an answer fed no part of output: it was no answer, or it holds values and the
+// output holds none of them.
+func fedBy(answer []byte, output string) error {
+	if answer == nil {
+		return errors.New("the fake gave it no answer (no route, or a drop)")
+	}
+	values := answerValues(answer)
+	if len(values) == 0 {
+		return nil
+	}
+	for _, value := range values {
+		if strings.Contains(output, value) {
+			return nil
+		}
+	}
+	return fmt.Errorf("the output holds none of the %d values of its answer %q", len(values), cut(string(answer)))
+}
+
+// answerValues gives the JSON strings and numbers of 3 or more characters in an answer, with each
+// string also in its JSON-escaped form; a body that is not JSON is one value, trimmed.
+func answerValues(answer []byte) []string {
+	decoder := json.NewDecoder(bytes.NewReader(answer))
+	decoder.UseNumber()
+	var doc any
+	if err := decoder.Decode(&doc); err != nil {
+		if text := strings.TrimSpace(string(answer)); len(text) >= 3 {
+			return []string{text}
+		}
+		return nil
+	}
+	var values []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for _, item := range v {
+				walk(item)
+			}
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case string:
+			if len(v) >= 3 {
+				values = append(values, v)
+				if quoted, err := json.Marshal(v); err == nil && string(quoted[1:len(quoted)-1]) != v {
+					values = append(values, string(quoted[1:len(quoted)-1]))
+				}
+			}
+		case json.Number:
+			if len(v) >= 3 {
+				values = append(values, v.String())
+			}
+		}
+	}
+	walk(doc)
+	return values
 }
 
 func fakeRefuse(ts *testscript.TestScript, neg bool, args []string) {

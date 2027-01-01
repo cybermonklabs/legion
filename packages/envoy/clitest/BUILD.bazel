@@ -7,6 +7,7 @@ go_library(
         "dryrun.go",
         "group_other.go",
         "group_unix.go",
+        "manifest.go",
         "scripts.go",
     ],
     importpath = "github.com/sjawhar/envoy/clitest",
@@ -21,7 +22,10 @@ go_library(
 go_test(
     name = "clitest_test",
     size = "small",
-    srcs = ["scripts_test.go"],
+    srcs = [
+        "manifest_test.go",
+        "scripts_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":clitest"],
     deps = ["@com_github_rogpeppe_go_internal//testscript"],

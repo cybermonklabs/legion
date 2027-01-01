@@ -63,6 +63,39 @@ func TestFakeChecksFail(t *testing.T) {
 	}
 }
 
+// fake-fed fails for a request whose answer the output does not use, for a request the fake did not
+// answer, and, with UNKNOWN, when no request came since the mark.
+func TestFakeFedFails(t *testing.T) {
+	const files = "-- sent.json --\n[{\"body_file\": \"answer.json\"}]\n-- answer.json --\n{\"event_id\":\"e-100\",\"n\":12345}\n-- drop.json --\n[{\"drop\": true}]\n-- one.json --\n{\"key\":\"k-1\"}\n"
+	for _, tc := range []struct{ name, script, want string }{
+		{"unused answer", "fetch socket POST /send one.json\nexec true\nfake-fed socket stdout", "none of the 2 values"},
+		{"no route", "fetch socket GET /none\nfake-fed socket stdout", "no answer"},
+		{"drop", "fake-route socket POST /drop drop.json\n! fetch socket POST /drop one.json\nfake-fed socket stdout", "no answer"},
+		{"one unused of two", "fetch socket GET /none\nfetch socket POST /send one.json\nfake-fed socket stdout", "request 1, GET /none"},
+		{"after a fed run", "fetch socket POST /send one.json\nfake-fed socket stdout\nfetch socket GET /none\nfake-fed socket stdout", "request 2, GET /none"},
+		{"nothing since the mark", "fetch socket POST /send one.json\nfake-mark socket\nfake-fed socket stdout", "UNKNOWN"},
+		{"no request", "fake-fed socket stdout", "UNKNOWN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "fake-start socket AGENT_SOCKET unix\nfake-route socket POST /send sent.json\n" + tc.script + "\n" + files
+			if err := os.WriteFile(filepath.Join(dir, "check.txtar"), []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			params, err := ScriptParams(os.Args[0], testscript.Params{Dir: dir, WorkdirRoot: t.TempDir(), Cmds: map[string]func(*testscript.TestScript, bool, []string){"fetch": fetch}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &recordingT{}
+			testscript.RunT(run, params)
+			if !run.failed || !strings.Contains(run.log.String(), tc.want) {
+				t.Fatalf("failed %v; want a failure that says %q\n%s", run.failed, tc.want, run.log.String())
+			}
+			t.Logf("failed: %s", strings.TrimSpace(lastLine(run.log.String())))
+		})
+	}
+}
+
 func TestScriptsRefuseLeftoverFilesInHome(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
