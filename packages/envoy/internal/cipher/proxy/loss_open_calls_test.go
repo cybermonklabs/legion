@@ -300,6 +300,11 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 				lines := r.logs.lines(message)
 				if len(lines) != 1 || lines[0].fields["status"] != int64(http.StatusProxyAuthRequired) {
 					t.Errorf("the proxy logged %v under %q; want one end, 407", lines, message)
+					continue
+				}
+				bound := message == cutMessage || message == joinMessage
+				if path, named := lines[0].fields["path"]; named != bound {
+					t.Errorf("the line %q names the path %v: %t; want a path only for a host that the grant binds", message, path, named)
 				}
 			}
 			awaitWatchesArmed(t, r, next.Add(watchInterval))
