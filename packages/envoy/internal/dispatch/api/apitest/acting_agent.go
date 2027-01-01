@@ -47,7 +47,7 @@ func AnswerAsToken(t *testing.T, handler http.Handler, askID, token, session str
 func StoredAskAnswer(t *testing.T, database *store.Store, askID string) model.AskAnswer {
 	t.Helper()
 	var raw []byte
-	if err := database.Pool.QueryRow(context.Background(), `select answer from asks where id = $1`, askID).Scan(&raw); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select answer from ask_answers where ask_id = $1`, askID).Scan(&raw); err != nil {
 		t.Fatalf("read ask %s's answer: %v", askID, err)
 	}
 	var answer model.AskAnswer

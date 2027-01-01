@@ -66,16 +66,18 @@ _ANSWER = [
 ]
 
 _ONE_SOURCE = [
-    "TestAFollowWritesItsRowAsTheGraphHasIt",
+    "TestASecondEndingComesFromTheFirstBeforeTheirEvents",
     "TestAnswerFromTheGraph",
     "TestFollowFromTheGraph",
     "TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers",
-    "TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow",
+    "TestOneSourceFactsAskAnswersKeepEachMemberOfTheAnswer",
     "TestOneSourceFactsAskAnswersReadTheGraphByTheQuestion",
     "TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers",
-    "TestOneSourceFactsAskFollowsListWhoTheTableLists",
+    "TestOneSourceFactsAskFollowsListWhoFollows",
     "TestOneSourceFactsAskFollowsReadEachFollowOfASessionAlone",
     "TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone",
+    "TestSettleWritesFactsAlone",
+    "TestTheSecondOfTwoAnswersAtOneMomentIsRefused",
 ]
 
 go_test(
@@ -88,6 +90,7 @@ go_test(
         "answer_from_graph_test.go",
         "ask_answers_test.go",
         "ask_follows_test.go",
+        "facts_alone_test.go",
         "follow_caused_test.go",
         "followers_lock_steps_test.go",
         "lock_test.go",

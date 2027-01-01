@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,7 +30,6 @@ func installInteractionWriteProbes(t *testing.T, database *store.Store) {
 			plan text;
 			run text;
 			frame_sequence integer;
-			projected boolean;
 		begin
 			select act into plan from interaction_write_plan where tbl = tg_table_name and moment = lower(tg_when);
 			if plan is null then
@@ -40,11 +37,9 @@ func installInteractionWriteProbes(t *testing.T, database *store.Store) {
 			end if;
 			if tg_table_name = 'going_requests' then
 				run := new.id::text;
-				projected := exists (select 1 from going_requests where id = new.id);
 			else
-				run := new.request_id::text;
-				frame_sequence := new.sequence;
-				projected := exists (select 1 from going_events where request_id = new.request_id and going_events.sequence = new.sequence);
+				run := new.from_id;
+				frame_sequence := (new.to_id::jsonb ->> 'sequence')::integer;
 			end if;
 			if plan = 'hold' then
 				perform pg_advisory_xact_lock(` + interactionWriteHold + `);
@@ -56,12 +51,14 @@ func installInteractionWriteProbes(t *testing.T, database *store.Store) {
 				exists (select 1 from graph_tuples where from_kind = 'interaction' and from_id = run and kind = 'authored_by' and asserted),
 				exists (select 1 from graph_tuples where from_kind = 'interaction' and from_id = run and kind = 'frame'
 					and to_kind = 'value' and (to_id::jsonb ->> 'sequence')::integer = frame_sequence),
-				projected;
+				exists (select 1 from going_requests where id::text = run);
 		end $$`,
 		`create trigger interaction_write_probe_before before insert on going_requests for each row execute function interaction_write_probe()`,
 		`create trigger interaction_write_probe_after after insert on going_requests for each row execute function interaction_write_probe()`,
-		`create trigger interaction_write_probe_before before insert on going_events for each row execute function interaction_write_probe()`,
-		`create trigger interaction_write_probe_after after insert on going_events for each row execute function interaction_write_probe()`,
+		`create trigger interaction_write_probe_before before insert on graph_tuples for each row
+			when (new.from_kind = 'interaction' and new.kind = 'frame') execute function interaction_write_probe()`,
+		`create trigger interaction_write_probe_after after insert on graph_tuples for each row
+			when (new.from_kind = 'interaction' and new.kind = 'frame') execute function interaction_write_probe()`,
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("install the probes of a run's writes: %v\n%s", err, statement)
@@ -85,17 +82,15 @@ func planInteractionWrite(t *testing.T, database *store.Store, table, moment, ac
 	}
 }
 
-var probeFailure = regexp.MustCompile(`the probe fails the write (before|after) its (going_requests|going_events) row of run ([0-9a-f-]{36}): ` +
+var probeFailure = regexp.MustCompile(`the probe fails the write (before|after) its (going_requests|graph_tuples) row of run ([0-9a-f-]{36}): ` +
 	`node=(t|f) authored_by=(t|f) frame=(t|f) row=(t|f)`)
 
 type runHeld struct {
-	node                                bool
-	authoredBy, frames, request, events int
+	node                        bool
+	authoredBy, frames, request int
 }
 
-func (held runHeld) Empty() bool {
-	return !held.node && held.authoredBy == 0 && held.frames == 0 && held.request == 0 && held.events == 0
-}
+func (held runHeld) Empty() bool { return held == runHeld{} }
 
 func readRunHeld(t *testing.T, q store.Queryer, run string) runHeld {
 	t.Helper()
@@ -104,10 +99,9 @@ func readRunHeld(t *testing.T, q store.Queryer, run string) runHeld {
 		select exists (select 1 from graph_nodes where kind = $1 and id = $2),
 		       (select count(*) from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3),
 		       (select count(*) from graph_tuples where from_kind = $1 and from_id = $2 and kind = $4 and to_kind = $5),
-		       (select count(*) from going_requests where id = $2::uuid),
-		       (select count(*) from going_events where request_id = $2::uuid)
+		       (select count(*) from going_requests where id = $2::uuid)
 	`, graphstore.KindInteraction, run, graphstore.TupleAuthoredBy, graphstore.AttributeFrame, graphstore.KindValue).Scan(
-		&held.node, &held.authoredBy, &held.frames, &held.request, &held.events); err != nil {
+		&held.node, &held.authoredBy, &held.frames, &held.request); err != nil {
 		t.Fatalf("read what the store holds of run %s: %v", run, err)
 	}
 	return held
@@ -180,47 +174,25 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 		t.Fatalf("record a run: %v", err)
 	}
 	for _, moment := range []string{"before", "after"} {
-		failed, stood := failedByProbe(t, database, "going_events", moment, func() error {
-			_, err := apigoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("A frame the probe fails "+moment+" its row."))
+		failed, stood := failedByProbe(t, database, "graph_tuples", moment, func() error {
+			_, err := apigoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("A frame the probe fails "+moment+" its value."))
 			return err
 		})
-		if failed != run.ID || !stood["frame"] || stood["row"] != (moment == "after") {
-			t.Errorf("the frame of run %s failed %s its row stood with %v in run %s: its value comes before the row, in its transaction",
-				run.ID, moment, stood, failed)
+		if failed != run.ID || stood["frame"] != (moment == "after") {
+			t.Errorf("the frame of run %s failed %s its value stood with %v in run %s", run.ID, moment, stood, failed)
 		}
-		if held := readRunHeld(t, pool, run.ID); held.frames != 0 || held.events != 0 {
-			t.Errorf("the frame of run %s failed %s its row left %+v, want neither its value nor its row", run.ID, moment, held)
+		if held := readRunHeld(t, pool, run.ID); held.frames != 0 {
+			t.Errorf("the frame of run %s failed %s its value left %+v, want no value", run.ID, moment, held)
 		}
 	}
 	if sequence, err := apigoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("The frame one transaction writes.")); err != nil || sequence != 1 {
 		t.Fatalf("append a frame of run %s: sequence %d, %v", run.ID, sequence, err)
 	}
 
-	older := func() string {
-		t.Helper()
-		var id string
-		facts.RowWithoutFacts(t, pool, &id, `
-			insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"alice"}'::jsonb, 'TEST', 'What did the older pod record?', now() + make_interval(secs => $1))
-			returning id::text
-		`, contracts.GoingRunWindow.Seconds())
-		return id
-	}
-	failedOlder := older()
-	if _, stood := failedByProbe(t, database, "going_events", "before", func() error {
-		_, err := apigoing.AppendGoingEventForTest(ctx, pool, failedOlder, going.Text("A frame of the older pod's run."))
-		return err
-	}); !stood["node"] || !stood["frame"] {
-		t.Errorf("the frame of the older pod's run %s failed before its row stood with %v: the node and the value come first", failedOlder, stood)
-	}
-	if held := readRunHeld(t, pool, failedOlder); held.node || held.frames != 0 || held.events != 0 {
-		t.Errorf("the failed frame of the older pod's run %s left %+v, want no node, no value and no row", failedOlder, held)
-	}
-	heldOlder := older()
 	var sequence int
-	err = heldOpen(t, database, "going_events", func() error {
+	err = heldOpen(t, database, "graph_tuples", func() error {
 		var err error
-		sequence, err = apigoing.AppendGoingEventForTest(ctx, pool, heldOlder, going.Text("A frame held open."))
+		sequence, err = apigoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("A frame held open."))
 		return err
 	}, func() {
 		second, err := pool.Acquire(ctx)
@@ -228,19 +200,15 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 			t.Fatalf("acquire a second connection: %v", err)
 		}
 		defer second.Release()
-		held := readRunHeld(t, second, heldOlder)
-		t.Logf("a second connection reads run %s while its frame's transaction is open: %+v", heldOlder, held)
-		if held.node || held.frames != 0 || held.events != 0 {
-			t.Errorf("a second connection reads %+v of run %s while its frame's transaction is open, want neither its node nor its frame value", held, heldOlder)
+		if held := readRunHeld(t, second, run.ID); held.frames != 1 {
+			t.Errorf("a second connection reads %+v of run %s while its second frame's transaction is open, want its first frame value alone", held, run.ID)
 		}
 	})
-	if err != nil || sequence != 1 {
-		t.Fatalf("append the held frame of run %s: sequence %d, %v", heldOlder, sequence, err)
+	if err != nil || sequence != 2 {
+		t.Fatalf("append the held frame of run %s: sequence %d, %v", run.ID, sequence, err)
 	}
-	after := readRunHeld(t, pool, heldOlder)
-	t.Logf("one select reads run %s after its frame committed: %+v", heldOlder, after)
-	if !after.node || after.frames != 1 || after.events != 1 {
-		t.Errorf("one select reads %+v of run %s after its frame committed, want its node, its frame value and its row", after, heldOlder)
+	if after := readRunHeld(t, pool, run.ID); after.frames != 2 {
+		t.Errorf("one select reads %+v of run %s after its second frame committed, want both frame values", after, run.ID)
 	}
 
 	count := func(q store.Queryer) [3]int {
@@ -290,7 +258,7 @@ func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *api.ServerFo
 	}
 	var first, second int
 	secondDone := make(chan error, 1)
-	err = heldOpen(t, database, "going_events", func() error {
+	err = heldOpen(t, database, "graph_tuples", func() error {
 		var err error
 		first, err = apigoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, going.Text("The first writer's frame. "))
 		return err

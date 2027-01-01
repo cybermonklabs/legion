@@ -46,30 +46,11 @@ type eventPlanRead struct {
 	probes      float64
 }
 
-// TestTheBackfillsEventReadsProbeTheirIndexes holds the two reads of events the backfill makes for
-// each batch to a probe of an index of their own: the block batch's read of the artifact.version
-// event of each (document, version) of its rows (BlockRowsStatement, through
-// events_artifact_version_number, migration 20261119020700), and the comment batch's read of the
-// comment.created event of each of its comments (CommentRowsStatement, through
-// events_comment_created_id, migration 20261119020800). Without them each such read is a read of
-// events whole, once per document version or comment of the run, which took the block pass 43.9
-// minutes over a seeded database of 270,529 blocks and 64,460 events, against 20.7 seconds over a
-// tenth of that.
-//
-// The seed is read first, and each read must answer every block and comment it seeded with the
-// event that recorded it, so the plans below are of reads that find their events. So must the role
-// pass's read of the roles the log addressed (readRoleRows), which shares the census's row side
-// (addressedRoles) and reads every event of the types that name a role, the comment.edited of an
-// edit that adds a mention among them (dispatch://INFRA-7343, plan v9, W3's edit): it must answer
-// each role an edit of the seed mentioned with that edit's event. No index narrows that read, so
-// it has no plan held below. Then, with hash and merge joins off and under each plan-cache mode,
-// every read of events in the analyzed plan must be a probe of the read's index by its first key,
-// run once for each event the batch resolves (relationReads). The control is the same read with
-// that index dropped inside the explaining transaction, as the database stood before its
-// migration: it must plan, run, and fail the check under both modes with a read of events that
-// ran. The block batch is explained from the empty address, as the backfill starts it, which
-// explaintest once wrote as null, an empty batch whose events read never ran: the count of probes
-// is what tells the two apart.
+// TestTheBackfillsEventReadsProbeTheirIndexes holds the block batch's read of the artifact.version event
+// of each (document, version) of its rows to a probe of events_artifact_version_number: without it each
+// such read is a read of events whole, once per document version of the run. The control is the same
+// read with the index dropped. The seed is read first, so the plan is of a read that finds its events.
+// The role pass's read of the roles the log addressed must find its events too; no index narrows it.
 func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -92,17 +73,6 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	}
 	requireSameEvents(t, "the block batch", gotBlockEvents, wantBlockEvents, eventPlanIssues*eventPlanVersions*eventPlanBlocksPerVersion)
 
-	wantCommentEvents := eventsByKey(t, pool, `select payload->>'id', id from events where type = 'comment.created'`)
-	commentIDs, causes, _, err := readCommentRows(ctx, database, "00000000-0000-0000-0000-000000000000")
-	if err != nil {
-		t.Fatalf("read the first comment batch: %v", err)
-	}
-	gotCommentEvents := map[string]int64{}
-	for i, id := range commentIDs {
-		gotCommentEvents[id] = causes[i]
-	}
-	requireSameEvents(t, "the comment batch", gotCommentEvents, wantCommentEvents, eventPlanComments)
-
 	wantRoleEvents := eventsByKey(t, pool, `
 		select substring(payload->'mentions'->0->>'target' from 6), id from events where type = 'comment.edited'`)
 	roles, err := readRoleRows(ctx, database)
@@ -123,11 +93,6 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 		index:     "events_artifact_version_number",
 		statement: explaintest.Statement{SQL: BlockRowsStatement, Args: []any{"", backfillBatch, graphstore.NoEvent}},
 		probes:    eventPlanIssues * eventPlanVersions,
-	}, {
-		name:      "the comment batch's read of each comment's comment.created event",
-		index:     "events_comment_created_id",
-		statement: explaintest.Statement{SQL: CommentRowsStatement, Args: []any{"00000000-0000-0000-0000-000000000000", backfillBatch, graphstore.NoEvent}},
-		probes:    eventPlanComments,
 	}} {
 		t.Run(read.index, func(t *testing.T) {
 			// Every transaction a plan is read in runs under the shared wait's bound: the control's

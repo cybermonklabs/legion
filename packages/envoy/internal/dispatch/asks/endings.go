@@ -124,7 +124,9 @@ func by(change Change, who model.Actor, at time.Time) Change {
 }
 
 // Settle changes the state of an ask. It fails with errStateMoved where the ask is not in the
-// state that the ending comes from.
+// state that the ending comes from. Its event brings the facts, and the database takes the state
+// in the row from them. So only the first change of an ask in a transaction tests the row. It locks the
+// row before the caller's own rows, because a fact that changes the state locks them in that order.
 func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, ending Ending) (Ask, *Event, error) {
 	opening := u.isOpening(id)
 	current, err := u.take(ctx, lock, id, ending.routeEvent && !opening)
@@ -144,8 +146,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 			return Ask{}, nil, err
 		}
 	}
-	var held graphstore.Uncaused
-	ending.change.From, ending.change.Held = ending.from, &held
+	ending.change.From = ending.from
 	settled, err := u.planSettle(ctx, id, ending.change)
 	if err != nil {
 		return Ask{}, nil, err
@@ -188,7 +189,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	payload := model.NewAskEventPayload(ask.Wire(), changes, current.scope)
 	payload.Restored = ending.restores
 	event := Event{
-		logins: events.ThreadLoginsOf(id, answerer...), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}, index: index,
+		logins: events.ThreadLoginsOf(id, answerer...), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&settled.Held}, index: index,
 		namesOpening: ending.routeEvent && opening,
 	}
 	switch ending.change.State {

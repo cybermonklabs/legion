@@ -26,7 +26,7 @@ func requireTheAnswerOnTheNode(t *testing.T, database *store.Store, what, askID,
 	var answerJSON, resolutionJSON []byte
 	var marked bool
 	if err := database.Pool.QueryRow(ctx, `
-		select state, answer, resolution, node_kind is not null from asks where id = $1::uuid
+		select a.state, v.answer, v.resolution, a.node_kind is not null from asks a join ask_answers v on v.ask_id = a.id where a.id = $1::uuid
 	`, askID).Scan(&state, &answerJSON, &resolutionJSON, &marked); err != nil {
 		t.Fatalf("%s: read the row of ask %s: %v", what, askID, err)
 	}
