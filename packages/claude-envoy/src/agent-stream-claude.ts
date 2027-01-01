@@ -62,6 +62,9 @@ interface ClaudeStreamPart {
   readonly id?: string
   readonly name?: string
   readonly arguments?: unknown
+  readonly data?: string
+  readonly mimeType?: string
+  readonly bytes?: number
 }
 
 export interface ClaudeStreamMessage {
@@ -178,7 +181,29 @@ export function partOf(block: ModContentBlock): ClaudeStreamPart {
       type: "toolCall",
     }
   }
-  return { type: block.type }
+  return picturePart(block) ?? { type: block.type }
+}
+
+function picturePart(block: unknown): ClaudeStreamPart | undefined {
+  if (typeof block !== "object" || block === null) return undefined
+  const { source, type } = block as { readonly source?: unknown; readonly type?: unknown }
+  if (type !== "image" || typeof source !== "object" || source === null) return undefined
+  const { bytes, data, media_type: mimeType } = source as Readonly<Record<string, unknown>>
+  if (typeof mimeType !== "string") return undefined
+  if (typeof data === "string") return { data, mimeType, type: "image" }
+  return typeof bytes === "number" ? { bytes, mimeType, type: "image" } : undefined
+}
+
+function withPictures<Block>(
+  blocks: readonly Block[],
+  content: (shown: readonly Block[]) => string,
+): string | readonly ClaudeStreamPart[] {
+  const isPicture = (block: Block) =>
+    typeof block === "object" && block !== null && "type" in block && block.type === "image"
+  if (!blocks.some((block) => picturePart(block) !== undefined)) return content(blocks)
+  const text = content(blocks.filter((block) => !isPicture(block)))
+  const pictures = blocks.filter(isPicture).map((block) => picturePart(block) ?? { type: "image" })
+  return [...(text === "" ? [] : [{ text, type: "text" }]), ...pictures]
 }
 
 function shows(part: ClaudeStreamPart): boolean {
@@ -287,7 +312,10 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimed?
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {
     origin: agentStreamCardOrigin(projected?.from),
-    content: card === undefined ? eventText(blocks, shown) : (shown ?? card),
+    content:
+      card === undefined
+        ? withPictures(blocks, (texts) => eventText(texts, shown))
+        : (shown ?? card),
   }
 }
 
@@ -573,7 +601,12 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         const toolCallId = block["tool_use_id"]
         if (typeof toolCallId !== "string") continue
         yield {
-          content: mode === "metadata" ? "" : claudeRowText(block["content"]),
+          content:
+            mode === "metadata"
+              ? ""
+              : Array.isArray(block["content"])
+                ? withPictures(block["content"], claudeRowText)
+                : claudeRowText(block["content"]),
           isError: block["is_error"] === true,
           role: "toolResult",
           timestamp: at,
@@ -687,7 +720,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         const projectedCard = card
           ? cardEvent(message.content, door === "prompt", claimedCard)
           : undefined
-        const content = projectedCard?.content ?? legionText ?? eventText(message.content)
+        const content =
+          projectedCard?.content ?? legionText ?? withPictures(message.content, eventText)
         if (content === "") return
         const notice = !card && legionText === undefined && NOTICE_ORIGINS.has(origin.kind)
         const projected: AgentStreamEvent = {
