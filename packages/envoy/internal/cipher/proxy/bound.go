@@ -470,8 +470,7 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 	defer s.leaveCarried(joined)
 	served := &statusWriter{
 		ResponseWriter: w,
-		writeInformational: s.forwardInformational(carried, joined, toCommand, w,
-			forwardedHeader, codeHeader, valuesRemovedHeader),
+		hints:          informationalWrite{ctx: carried, server: s, call: joined, command: toCommand},
 	}
 	// refuseAs answers what this request is refused for, in a line that names c, and for a call the
 	// watch has ended, why it was: the end fails the read of its body and the questions asked for it,
@@ -2141,8 +2140,8 @@ func headerOf(headers [][2]string) http.Header {
 // the proxy in a 1xx.
 type statusWriter struct {
 	http.ResponseWriter
-	writeInformational func(int)
-	status             int
+	hints  informationalWrite
+	status int
 	// whole is whether the service's answer has no body (ModifyResponse). It is read by the
 	// flush ReverseProxy's own timer runs, on a goroutine of its own.
 	whole atomic.Bool
@@ -2165,10 +2164,14 @@ func (w *statusWriter) FlushError() error {
 
 func (w *statusWriter) WriteHeader(status int) {
 	if informational(status) {
-		w.writeInformational(status)
-		return
-	}
-	if w.status == 0 {
+		if !w.hints.start() {
+			return
+		}
+		defer w.hints.finish()
+		w.Header().Del(forwardedHeader)
+		w.Header().Del(codeHeader)
+		w.Header().Del(valuesRemovedHeader)
+	} else if w.status == 0 {
 		w.status = status
 	}
 	w.ResponseWriter.WriteHeader(status)

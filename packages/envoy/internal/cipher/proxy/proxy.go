@@ -1093,8 +1093,8 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	}
 	answerOf(w).carry()
 	proxy.ServeHTTP(plainWriter{
-		ResponseWriter:     w,
-		writeInformational: s.forwardInformational(carried, joined, toCommand, w, valuesRemovedHeader),
+		ResponseWriter: w,
+		hints:          informationalWrite{ctx: carried, server: s, call: joined, command: toCommand},
 	}, out)
 	return again
 }
@@ -1111,36 +1111,37 @@ const plainCutMessage = "airlock proxy: a plain forward its grant no longer carr
 
 type plainWriter struct {
 	http.ResponseWriter
-	writeInformational func(int)
+	hints informationalWrite
 }
 
 func (w plainWriter) WriteHeader(status int) {
 	if informational(status) {
-		w.writeInformational(status)
-		return
+		if !w.hints.start() {
+			return
+		}
+		defer w.hints.finish()
+		w.Header().Del(valuesRemovedHeader)
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w plainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// ReverseProxy writes informational answers before its final-response hook. Admit each write
-// under the carried lock. Track it separately from the final response so a cut can interrupt
-// a blocked flush while leaving room for a refusal when no write is in progress.
-func (s *Server) forwardInformational(ctx context.Context, call *carriedCall, command *commandSide, w http.ResponseWriter, omit ...string) func(int) {
-	return func(status int) {
-		s.carried.mu.Lock()
-		canWrite := ctx.Err() == nil && call.cutReason() == nil && command.startInformational()
-		s.carried.mu.Unlock()
-		if !canWrite {
-			return
-		}
-		defer command.finishInformational()
-		for _, header := range omit {
-			w.Header().Del(header)
-		}
-		w.WriteHeader(status)
-	}
+type informationalWrite struct {
+	ctx     context.Context
+	server  *Server
+	call    *carriedCall
+	command *commandSide
+}
+
+func (w informationalWrite) start() bool {
+	w.server.carried.mu.Lock()
+	defer w.server.carried.mu.Unlock()
+	return w.ctx.Err() == nil && w.call.cutReason() == nil && w.command.startInformational()
+}
+
+func (w informationalWrite) finish() {
+	w.command.finishInformational()
 }
 
 // hijack takes the client's connection over from the outer server, with whatever the client
