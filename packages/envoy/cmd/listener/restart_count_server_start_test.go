@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -26,7 +27,7 @@ func newServerStartRig(t *testing.T, mode consumernames.Mode) (*restartRig, *tes
 	server, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	landed := &landedCreateRig{admin: testnats.Connect(t, url), agent: contracts.LegacyAgentSubject(landedCreateSession)}
 	if mode == consumernames.ModeFresh {
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), landed.admin, bus.ConnRequester{Conn: landed.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), landed.admin, bustest.ConnRequester{Conn: landed.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 	}

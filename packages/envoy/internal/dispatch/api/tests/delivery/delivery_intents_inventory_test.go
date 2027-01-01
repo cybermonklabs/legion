@@ -96,7 +96,7 @@ var deliveryRetryRoutes = []string{
 
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
 		if route.Method == http.MethodGet || route.AtSecondAddress() {
 			continue
 		}
@@ -379,10 +379,6 @@ func (rig *inventoryRig) versionRows(version string) []inventoryRow {
 			prepare: rig.roleMessage(version), status: http.StatusCreated,
 		},
 		inventoryRow{
-			name: "a broadcast to two sessions (" + version + ")", routes: []string{"POST /api/" + version + "/broadcasts"},
-			prepare: rig.broadcast(version), status: http.StatusCreated, broadcast: true,
-		},
-		inventoryRow{
 			name: "a Retry of a mention (" + version + ")", routes: []string{"POST /api/" + version + "/comments/{id}/deliveries"},
 			prepare: rig.mentionRetry(version), status: http.StatusCreated,
 		},
@@ -498,30 +494,28 @@ type broadcastAnswer struct {
 	} `json:"recipients"`
 }
 
-func (rig *inventoryRig) broadcast(version string) func(*testing.T) inventoryWrite {
-	return func(t *testing.T) inventoryWrite {
-		body := inventoryBody("An inventory broadcast")
-		return inventoryWrite{
-			send: func() *httptest.ResponseRecorder {
-				return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/broadcasts",
-					map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"s-alpha", "s-beta"}}, "alice", uuid.NewString())
-			},
-			expect: func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation {
-				if response.Code != http.StatusCreated {
-					t.Fatalf("the broadcast's create: status=%d body=%s, want 201", response.Code, response.Body.String())
-				}
-				answer := apitest.DecodeBody[broadcastAnswer](t, response)
-				expectation := inventoryExpectation{postKind: model.IntentPostBroadcast, postID: answer.ID}
-				for _, recipient := range answer.Recipients {
-					expectation.intents = append(expectation.intents, messageIntent(model.IntentPostBroadcast, recipient.Message.ID,
-						"session:"+recipient.SessionID, 1, model.IntentReasonBroadcast, "agent:"+recipient.SessionID))
-				}
-				if len(expectation.intents) != 2 {
-					t.Fatalf("the broadcast answered %d recipients, want s-alpha and s-beta: %s", len(expectation.intents), response.Body.String())
-				}
-				return expectation
-			},
-		}
+func (rig *inventoryRig) broadcast(t *testing.T) inventoryWrite {
+	body := inventoryBody("An inventory broadcast")
+	return inventoryWrite{
+		send: func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/v2/broadcasts",
+				map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"s-alpha", "s-beta"}}, "alice", uuid.NewString())
+		},
+		expect: func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation {
+			if response.Code != http.StatusCreated {
+				t.Fatalf("the broadcast's create: status=%d body=%s, want 201", response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[broadcastAnswer](t, response)
+			expectation := inventoryExpectation{postKind: model.IntentPostBroadcast, postID: answer.ID}
+			for _, recipient := range answer.Recipients {
+				expectation.intents = append(expectation.intents, messageIntent(model.IntentPostBroadcast, recipient.Message.ID,
+					"session:"+recipient.SessionID, 1, model.IntentReasonBroadcast, "agent:"+recipient.SessionID))
+			}
+			if len(expectation.intents) != 2 {
+				t.Fatalf("the broadcast answered %d recipients, want s-alpha and s-beta: %s", len(expectation.intents), response.Body.String())
+			}
+			return expectation
+		},
 	}
 }
 
