@@ -170,6 +170,13 @@ embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
 embeddings_write_counts none content
+event_delivery asker content
+event_delivery_outstanding asker content
+event_delivery_publications server content
+event_delivery_published asker content
+event_delivery_queue server content
+event_delivery_rollout none content
+event_delivery_state server content
 event_horizon none content
 event_recipients server content
 event_recipients_catch_up server content
@@ -187,6 +194,7 @@ github_read_claims server repositories
 github_reader_proofs server repositories
 github_repository_generations server repositories
 github_repository_visibility server repositories
+github_send_allowances none repositories
 github_snippet_files server repositories
 github_snippet_refs server repositories
 going_events link content
