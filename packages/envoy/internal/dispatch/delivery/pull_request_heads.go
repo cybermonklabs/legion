@@ -1060,7 +1060,7 @@ const unparkLinkedRead = `
 				where h.repo = $1 and h.number = $2 and ` + linkReadHeadState + `)
 		returning l.repo
 	)
-	select pg_notify('` + MergeWindowRefreshChannel + `', repo) from made_due`
+	select pg_notify('` + MergeWindowRefreshChannel + `', '') from made_due`
 
 const upsertHeadNewIdentity = `($20::bigint > 0 and $21::bigint > 0 and ($28::boolean or $6 <> 'merged' or $15 <> ''))`
 
@@ -2231,7 +2231,7 @@ const linkedReadsOwed = `
 		on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at
 		returning repo
 	)
-	select pg_notify($4, notified.repo), pg_notify($5, '') from (select distinct repo from written) notified`
+	select pg_notify($4, ''), pg_notify($5, '') where exists (select from written)`
 
 const incompleteWindowAttribution = `
 	with owed as (
