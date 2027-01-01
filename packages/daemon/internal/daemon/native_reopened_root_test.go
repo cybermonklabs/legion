@@ -12,9 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -62,11 +64,9 @@ func reopenIssuePayload(key, status, parent string, labelled bool, seq int64) ma
 // parent-status-rule. R41: the reopened root needs admission and reruns no completed work; R48: an active issue
 // reserves a slot without moving its status again, and an active status write alone grants no slot. So admission
 // takes the root again at its next generation, keeps in_progress, takes the priority Dispatch lists, and queues no
-// status write. The child re-enters the root's tree, and the shut design gate holds it; the bus can deliver the
-// child's todo before the root's move, and a labelled child's todo then waits for the root instead of leaving the
-// tree as a root of its own. A labelled child takes its slot after the architect registers the existing approved
-// spec. The daemon takes the write from the bus or from Dispatch at boot (R53). When the bus delivers only the
-// child's move, the daemon's own read of the root finds the rule's reopen, and the child's todo is decided again.
+// status write. The child re-enters the root's tree even when its todo arrives first. The shut design gate
+// holds it until the architect registers the existing approved spec. The daemon takes the write from the bus
+// or from Dispatch at boot (R53).
 func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -76,12 +76,16 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 		closedOnChecks bool
 		laterEdit      bool
 		childOnly      bool
+		readFailure    bool
+		duplicateRoot  bool
 	}{
 		{name: "the bus delivers the write's events"},
 		{name: "the bus delivers the write's events over a labelled child", labelledChild: true},
 		{name: "the daemon was down when Dispatch committed the write", missed: true, labelledChild: true, closedOnChecks: true},
 		{name: "a person's later edit of the root reaches the daemon before the child's move", labelledChild: true, laterEdit: true},
 		{name: "the bus delivers only the child's move of a labelled child", labelledChild: true, childOnly: true},
+		{name: "C15 the child stays in its tree while the root row read fails", labelledChild: true, childOnly: true, readFailure: true},
+		{name: "C16 the root rule event arrives after the child readmitted it", labelledChild: true, childOnly: true, duplicateRoot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -147,7 +151,14 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			// The child's first phase writes its own plan once it holds its slot. The fake accepts that write and
 			// counts it, so a count before the design gate opens shows the child started early.
 			var childPlans atomic.Int32
+			var failRootRead, rootReadFailed atomic.Bool
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+				if failRootRead.Load() && req.Method == http.MethodGet &&
+					req.URL.Path == "/api/v2/issues/"+root && req.URL.RawQuery == "exclude=artifacts" {
+					rootReadFailed.Store(true)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return true
+				}
 				if req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+root+"/tasks/"+completedKey+"/take" {
 					t.Errorf("the daemon tried to take completed task %s on reopened root %s", completedKey, root)
 					w.WriteHeader(http.StatusConflict)
@@ -232,6 +243,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			testwait.Eventually(t, "the boot's first task roster pass", func() bool {
 				return strings.Contains(r.logs.String(), bootPassLine)
 			})
+			failRootRead.Store(tc.readFailure)
 			if !tc.missed {
 				commit()
 				for _, move := range moves {
@@ -252,6 +264,15 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				}
 			}
 
+			if tc.readFailure {
+				testwait.Eventually(t, "the failed root row read", rootReadFailed.Load)
+				if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
+					return readIssue(t, r.st.Pool(), child).Tree == child
+				}) {
+					t.Fatalf("child became a separate tree while the root row read failed\n%s", r.logs.String())
+				}
+				failRootRead.Store(false)
+			}
 			taken := func() bool {
 				gotRoot, gotChild := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), child)
 				return gotRoot.Generation == closedRoot.Generation+1 && gotChild.Generation == closedChild.Generation+1 &&
@@ -266,6 +287,23 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 					gotRoot.Phase, gotRoot.Status, gotRoot.DispatchStatus, gotRoot.Generation, gotRoot.LastDispatchSeq, gotRoot.ReadmittedSeq, gotRoot.ClosedOnChecksAt, gotRoot.Priority,
 					gotChild.Phase, gotChild.Status, gotChild.DispatchStatus, gotChild.Generation, gotChild.LastDispatchSeq, gotChild.Tree,
 					slotHolders(t, r.st.Pool()), closedRoot.Generation+1, record.P1, closedChild.Generation+1, r.logs.String())
+			}
+			if tc.duplicateRoot {
+				for _, move := range moves[1:] {
+					var header struct {
+						ID   int64  `json:"id"`
+						Type string `json:"type"`
+					}
+					if err := json.Unmarshal(move.event, &header); err != nil {
+						t.Fatal(err)
+					}
+					subject := dispatchSubject(move.key, header.Type)
+					r.handled(r.publishEnvelope(subject, dispatchEnvelope(subject, header.ID, move.event)))
+				}
+				got := readIssue(t, r.st.Pool(), root)
+				if got.Generation != 2 || got.ReadmittedSeq != 4 {
+					t.Fatalf("root after its own rule event: generation %d, readmitted at %d, want generation 2 at 4", got.Generation, got.ReadmittedSeq)
+				}
 			}
 			// The grant queues any status write in the transaction that gives the slot, so the outbox's record of its
 			// inserts holds it once the root holds the slot, whether or not the outbox has delivered it yet.
@@ -303,6 +341,139 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				}
 			}
 		})
+	}
+}
+
+type ownReopenListing struct{}
+
+type heldReopenListing struct {
+	heldChildLog
+	requested chan<- struct{}
+	release   <-chan struct{}
+}
+
+func (d heldReopenListing) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if ctx.Value(ownReopenListing{}) == true && key == writeRoot {
+		close(d.requested)
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+			return dispatch.Issue{}, ctx.Err()
+		}
+	}
+	return d.issues[key], nil
+}
+
+func TestC9KeyedChildListingReadmitsTheRootWhileItsOwnListingIsHeld(t *testing.T) {
+	t.Parallel()
+	person := map[string]any{"kind": "user", "id": "a-person"}
+	todo := reopenEvent(1003, writeChild, 3, "issue.updated", person, reopenIssuePayload(writeChild, "todo", writeRoot, true, 3))
+	w, board, logs := writeBoard(t, "todo", 3, []json.RawMessage{todo}, nil)
+	closedRoot := *readIssue(t, w.pool, writeRoot)
+	closedRoot.Status, closedRoot.DispatchStatus, closedRoot.Phase = record.DoneStatus, record.DoneStatus, phase.Done
+	closedRoot.LastDispatchSeq, closedRoot.LingerUntil = 2, new(time.Now().Add(time.Hour))
+	putOutboxIssue(t, w.pool, w.records, closedRoot)
+	child := closedWriteChild()
+	child.Generation, child.LastDispatchSeq, child.DispatchStatus, child.HandedOver = 1, 2, record.DoneStatus, true
+	putOutboxIssue(t, w.pool, w.records, child)
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.ReleaseSlot(ctx, tx, writeRoot)
+	})
+
+	rootRow := shownUnder(writeRoot, "in_progress", "", true)
+	childRow := shownUnder(writeChild, "todo", writeRoot, true)
+	rootRow.Project, rootRow.LastSeq = "CAPTURE", 5
+	childRow.Project, childRow.LastSeq = "CAPTURE", 3
+	board.issues = map[string]dispatch.Issue{writeRoot: rootRow, writeChild: childRow}
+	board.logs[writeRoot] = []json.RawMessage{
+		reopenEvent(1013, writeRoot, 3, "child.status", person, map[string]any{"child_key": writeChild, "from": record.DoneStatus, "to": "todo"}),
+		reopenEvent(1014, writeRoot, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(writeRoot, "in_progress", "", true, 4)),
+		reopenEvent(1015, writeRoot, 5, "comment.created", parentStatusRuleActor, map[string]any{"body": "The child reopened."}),
+	}
+	rootRequested, releaseRoot := make(chan struct{}), make(chan struct{})
+	w.dispatch = heldReopenListing{heldChildLog{board}, rootRequested, releaseRoot}
+	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Status: "todo", Open: true, Revision: 3, Labeled: true,
+		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
+	queue, err := newTaskIssueQueue(w, &heldChildSnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.life, queue.lifecycleHandlers = t.Context(), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	w.bootStore = openOutboxStore(t, w.pool)
+	w.taskIssues, w.life = queue, t.Context()
+
+	eventRequested, releaseEvent := make(chan struct{}), make(chan struct{})
+	eventDone := make(chan error, 1)
+	go func() {
+		_, err := queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(writeChild, 3),
+			func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+				close(eventRequested)
+				select {
+				case <-releaseEvent:
+					return board.IssueEvent(ctx, key, id)
+				case <-ctx.Done():
+					return nil, false, ctx.Err()
+				}
+			})
+		eventDone <- err
+	}()
+	select {
+	case <-eventRequested:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the child event did not reach its Dispatch read")
+	}
+	rootDone := make(chan issueReconcileOwed, 1)
+	go func() {
+		ctx := context.WithValue(t.Context(), ownReopenListing{}, true)
+		rootDone <- w.reconcileIssues(ctx, issueReconcileOnGiveUp, []string{writeRoot})
+	}()
+	select {
+	case <-rootRequested:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the root's keyed listing did not reach its Dispatch read")
+	}
+	type result struct {
+		issueReconcileOwed
+		err error
+	}
+	childDone := make(chan result, 1)
+	go func() {
+		left := w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{writeChild})
+		_, err := w.applyOwedAdmissionPass(t.Context(), "C9-keyed-child", intake.OwedPass{Since: time.Now()})
+		childDone <- result{left, err}
+	}()
+	deadline := testwait.Context(t)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if got := readIssue(t, w.pool, writeChild); got.Tree == writeChild {
+			t.Fatalf("child became a separate tree while the root's own listing was held\n%s", logs.String())
+		}
+		select {
+		case left := <-childDone:
+			if got := readIssue(t, w.pool, writeChild); got.Tree == writeChild {
+				t.Fatalf("child became a separate tree while the root's own listing was held\n%s", logs.String())
+			}
+			if left.all || len(left.issues) != 0 || left.err != nil {
+				t.Fatalf("the child's listing did not commit: %+v\n%s", left, logs.String())
+			}
+			close(releaseEvent)
+			close(releaseRoot)
+			if left := <-rootDone; left.all || len(left.issues) != 0 {
+				t.Fatalf("the root's own listing did not commit: %+v\n%s", left, logs.String())
+			}
+			if err := <-eventDone; err != nil {
+				t.Fatal(err)
+			}
+			root, child := readIssue(t, w.pool, writeRoot), readIssue(t, w.pool, writeChild)
+			if root.Generation != 2 || root.ReadmittedSeq != 4 || child.Generation != 2 || child.Tree != writeRoot || child.Phase != phase.Admitted {
+				t.Fatalf("after the keyed child listing root = %+v, child = %+v\n%s", root, child, logs.String())
+			}
+			return
+		case <-tick.C:
+		case <-deadline.Done():
+			t.Fatalf("the child's keyed listing did not finish while the root's own listing was held\n%s", logs.String())
+		}
 	}
 }
 
