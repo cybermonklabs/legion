@@ -1050,6 +1050,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 // (record.ReadOwedHolders takes the same latest entry, record.NewsClaimTakes compares them), so a worker
 // whose step runs on through its tree's re-admission would hear no news while its step runs.
 func (w *workflowRuntime) giveEntryOfTaskLaunch(ctx context.Context, m *supervise.Machine) error {
+	if w.records == nil {
+		return nil
+	}
 	c := m.View().Claim
 	var latest record.Run
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
