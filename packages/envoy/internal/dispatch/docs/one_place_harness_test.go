@@ -206,7 +206,7 @@ func (d *onePlaceDocument) record(t *testing.T, kind onePlaceKind, id string, an
 	if kind.table == "asks" {
 		if _, err := d.service.events.Append(ctx, tx, model.Event{
 			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
+			Payload: model.NewAskOpenedEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
 		}); err != nil {
 			t.Fatalf("append the opening of %s: %v", kind.name, err)
 		}

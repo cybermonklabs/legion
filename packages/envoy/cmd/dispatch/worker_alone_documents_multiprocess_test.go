@@ -235,7 +235,7 @@ func (r *workerAloneRig) seedAsk() {
 		}
 		textversionstest.AppendEvents(r.t, tx, events.NewBroker(),
 			model.Event{IssueKey: &issue, Type: "ask.opened", Actor: asker,
-				Payload: model.NewAskEventPayload(model.Ask{ID: id, IssueKey: &issue, Author: asker,
+				Payload: model.NewAskOpenedEventPayload(model.Ask{ID: id, IssueKey: &issue, Author: asker,
 					Kind: "question", Question: question, State: "open"}, model.ReferenceChanges{}, "")},
 			model.Event{IssueKey: &issue, Type: "issue.closed", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "done", Title: "Open ask to withdraw"}}})

@@ -214,9 +214,6 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	}
 	payload := model.NewAskEventPayload(ask.Wire(), changes, current.scope)
 	payload.Restored = ending.restores
-	if withdrawing {
-		payload.WithdrawnAnswer = previous
-	}
 	event := Event{
 		logins: events.ThreadLoginsOf(id, answerer...), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}, index: index,
 		namesOpening: ending.routeEvent && opening,
@@ -231,7 +228,11 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	case StateResolved:
 		return ask, handOut(u, ask, model.AskResolved, ending.change.Who, payload, event), nil
 	default:
-		return ask, handOut(u, ask, model.AskOpened, ending.change.Who, payload, event), nil
+		opened := model.AskOpenedEventPayload{AskEventPayload: payload}
+		if withdrawing {
+			opened.WithdrawnAnswer = previous
+		}
+		return ask, handOut(u, ask, model.AskOpened, ending.change.Who, opened, event), nil
 	}
 }
 

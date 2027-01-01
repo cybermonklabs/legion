@@ -89,7 +89,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	askID := seedAsk(t, database, "T-1", asker, "Which region goes first?")
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.opened", Actor: asker,
-		Payload: model.NewAskEventPayload(model.Ask{
+		Payload: model.NewAskOpenedEventPayload(model.Ask{
 			ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "open",
 		}, model.ReferenceChanges{}, ""),
 	})

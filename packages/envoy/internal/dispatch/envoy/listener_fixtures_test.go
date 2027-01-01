@@ -611,7 +611,7 @@ func listenerEvents(t *testing.T) map[string]string {
 		}),
 		"dead letter: an ask's event": frameJSON(t, model.Event{
 			ID: 48, IssueKey: new("CORE-12"), Type: "ask.opened", Actor: alice, Notify: true, CreatedAt: stored,
-			Payload: model.AskEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("CORE-12"), Author: alice, Kind: "question", Question: phrase + "?"}},
+			Payload: model.NewAskOpenedEventPayload(model.Ask{ID: askID, IssueKey: new("CORE-12"), Author: alice, Kind: "question", Question: phrase + "?"}, model.ReferenceChanges{}, ""),
 		}),
 		"dead letter: an issue's event": frameJSON(t, model.Event{
 			ID: 49, IssueKey: new("CORE-12"), Type: "issue.created", Actor: alice, Notify: true, CreatedAt: stored,

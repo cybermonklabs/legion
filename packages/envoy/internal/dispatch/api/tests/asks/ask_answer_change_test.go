@@ -309,7 +309,7 @@ func TestWithdrawAnswerReopensTheAskAndRecordsOneEvent(t *testing.T) {
 	if len(after) != before+1 || after[before].Type != "ask.opened" {
 		t.Fatalf("last events = %+v, want exactly one new ask.opened", after)
 	}
-	var payload model.AskEventPayload
+	var payload model.AskOpenedEventPayload
 	if err := json.Unmarshal(after[before].Payload, &payload); err != nil {
 		t.Fatal(err)
 	}

@@ -96,7 +96,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "ask.follower_added", sample: model.AskFollowerEventPayload{}},
 	{kind: "ask.follower_removed", sample: model.AskFollowerEventPayload{}},
 	{kind: "ask.handed_back", sample: model.AskEventPayload{}},
-	{kind: "ask.opened", sample: model.AskEventPayload{}},
+	{kind: "ask.opened", sample: model.AskOpenedEventPayload{}},
 	{kind: "ask.resolved", sample: model.AskEventPayload{}},
 	{kind: "ask.rewrite_failed", sample: model.AskRewriteEventPayload{}},
 	{kind: "ask.rewriting", sample: model.AskRewriteEventPayload{}},

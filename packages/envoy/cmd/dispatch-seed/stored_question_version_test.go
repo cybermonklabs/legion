@@ -38,7 +38,7 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 		textversionstest.SeedIssue(t, database)
 		textversionstest.CommitEvents(t, database, events.NewBroker(), model.Event{
 			IssueKey: &issue, Type: "ask.opened", Actor: alice,
-			Payload: model.NewAskEventPayload(opened, model.ReferenceChanges{}, ""),
+			Payload: model.NewAskOpenedEventPayload(opened, model.ReferenceChanges{}, ""),
 		})
 		return database
 	}

@@ -48,9 +48,11 @@ func conversationTreeEvents(project, marker string, first int64, author, editor 
 		{Address: requirement, Kind: "requirement", Text: project + " requirement: every write keeps its order.", Under: source,
 			StateBefore: &settled, StateAfter: settled, Act: model.NodeActEdited, Author: author},
 	}}
-	ask := func(n int, under string) model.AskEventPayload {
-		return model.AskEventPayload{Ask: model.Ask{ID: id(n), IssueKey: &issue, Author: author, Kind: "question",
-			Question: project + " question: keep the order?", State: "open", CreatedAt: at}, Under: under}
+	ask := func(n int, under string) model.AskOpenedEventPayload {
+		payload := model.NewAskOpenedEventPayload(model.Ask{ID: id(n), IssueKey: &issue, Author: author, Kind: "question",
+			Question: project + " question: keep the order?", State: "open", CreatedAt: at}, model.ReferenceChanges{}, "")
+		payload.Under = under
+		return payload
 	}
 	comment := func(n int, under string) model.CommentEventPayload {
 		return model.CommentEventPayload{Comment: model.Comment{ID: id(n), IssueKey: &issue, Author: author,
@@ -97,7 +99,7 @@ func readerFields(t *testing.T, event treeEvent) []readerField {
 			}
 			fields = append(fields, readerField{fmt.Sprintf("arrayStringConcat(JSONExtract(payload, 'nodes', %d, 'serves', 'Array(String)'), ' ')", i+1), strings.Join(node.Serves, " ")})
 		}
-	case model.AskEventPayload:
+	case model.AskOpenedEventPayload:
 		fields = append(fields, readerField{"JSONExtractString(payload, 'id')", payload.ID},
 			readerField{"JSONExtractString(payload, 'question')", payload.Question}, readerField{"JSONExtractString(payload, 'under')", payload.Under})
 	case model.CommentEventPayload:

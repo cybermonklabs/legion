@@ -296,6 +296,8 @@ func askVersion(e event, latest latestVersion) (version, bool, error) {
 	switch payload := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
 	case model.AskEventPayload:
 		ask, noQuestion = payload.Ask, payload.NoQuestion
+	case model.AskOpenedEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
 	case model.AskAnsweredEventPayload:
 		ask, noQuestion = payload.Ask, payload.NoQuestion
 	case model.AskEditEventPayload:

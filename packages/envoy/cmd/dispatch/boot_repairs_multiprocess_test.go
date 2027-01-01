@@ -290,7 +290,7 @@ var bootRepairTakeovers = []struct {
 				if err := tx.QueryRow(ctx, `select id::text from asks where issue_key = $1`, issue).Scan(&ask); err != nil {
 					t.Fatal(err)
 				}
-				opened := model.NewAskEventPayload(model.Ask{
+				opened := model.NewAskOpenedEventPayload(model.Ask{
 					ID: ask, IssueKey: &issue, Author: author, Question: "Still open?", State: "open",
 				}, model.ReferenceChanges{}, "")
 				for _, event := range []model.Event{

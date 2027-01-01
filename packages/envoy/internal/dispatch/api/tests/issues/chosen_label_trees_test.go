@@ -230,7 +230,7 @@ func chosenLabelWithdrawalEvent(t *testing.T, handler http.Handler, target, askI
 		if event.Type != "ask.opened" {
 			continue
 		}
-		var payload model.AskEventPayload
+		var payload model.AskOpenedEventPayload
 		if err := json.Unmarshal(core.EventPayloadJSONForTest(event), &payload); err != nil {
 			t.Fatalf("decode ask.opened event %d: %v", event.ID, err)
 		}

@@ -62,6 +62,9 @@ func withThreadLogins(payload any, logins []string) (any, error) {
 	case model.AskEventPayload:
 		typed.ThreadLogins = logins
 		return typed, nil
+	case model.AskOpenedEventPayload:
+		typed.ThreadLogins = logins
+		return typed, nil
 	case model.AskAnsweredEventPayload:
 		typed.ThreadLogins = logins
 		return typed, nil

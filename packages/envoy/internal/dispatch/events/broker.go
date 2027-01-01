@@ -218,7 +218,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		}
 	}
 	e.Notify = b.Notify(e)
-	var opened model.AskEventPayload
+	var opened model.AskOpenedEventPayload
 	if e.Type == model.AskOpened.Type() {
 		if opened, err = model.AskOpened.Payload(e); err != nil {
 			return err

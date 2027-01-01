@@ -193,7 +193,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	}
 	scope := refs.AskScopeOf(ask.Wire(), new.Spec)
 	u.open(ask, scope, project, marked)
-	payload := model.NewAskEventPayload(ask.Wire(), changes, scope)
+	payload := model.NewAskOpenedEventPayload(ask.Wire(), changes, scope)
 	if new.Under != nil {
 		payload.Under = new.Under.Address
 	}

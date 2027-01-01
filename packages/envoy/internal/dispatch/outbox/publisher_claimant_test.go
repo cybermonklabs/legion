@@ -33,7 +33,7 @@ func mentionOf(sessionID string) []model.Mention {
 
 func treeQuestion(author model.Actor, under string, askedOf *string) model.Event {
 	issue := new("T-1")
-	payload := model.NewAskEventPayload(model.Ask{
+	payload := model.NewAskOpenedEventPayload(model.Ask{
 		ID: "0b7c2e4a-3f1d-4c55-9a8e-6d2f1b3c4e5f", IssueKey: issue, Author: author, Question: "Why do the reads come first?",
 		State: "open", AskedOf: askedOf,
 	}, model.ReferenceChanges{}, "")
@@ -105,7 +105,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				id := seedAsk(t, database, "T-1", asker, "Ship it?")
 				event := treeQuestion(alice, "", nil)
-				payload := event.Payload.(model.AskEventPayload)
+				payload := event.Payload.(model.AskOpenedEventPayload)
 				payload.ID, payload.Author = id, asker
 				payload.WithdrawnAnswer = &model.AskAnswer{User: alice.ID, Selected: []string{"Ship"}}
 				event.Payload = payload
@@ -118,7 +118,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				makePrimary(t, database, seedDocument(t, database, issue, "spec", writer, []model.Actor{writer}))
 				event := treeQuestion(alice, "dispatch://T-1", nil)
-				payload := event.Payload.(model.AskEventPayload)
+				payload := event.Payload.(model.AskOpenedEventPayload)
 				payload.WithdrawnAnswer = &model.AskAnswer{User: alice.ID, Selected: []string{"Ship"}}
 				event.Payload = payload
 				return event, ""

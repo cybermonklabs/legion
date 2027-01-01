@@ -45,7 +45,7 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	opened := model.NewAskEventPayload(model.Ask{
+	opened := model.NewAskOpenedEventPayload(model.Ask{
 		ID: ask, IssueKey: &issueKey, Author: model.Actor{Kind: "session", ID: "planner"}, Question: "Still open?", State: "open",
 	}, model.ReferenceChanges{}, "")
 	for _, event := range []model.Event{
