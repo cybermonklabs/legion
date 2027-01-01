@@ -87,7 +87,7 @@ func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var pictures []string
 	var err error
 	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened, &ref, &footerAt, &pictures, &picturesAt, &questionSHA256}, extra...)...)
-	if ref != nil && questionSHA256 != nil && *questionSHA256 == QuestionSHA256(ask.ask.Question) {
+	if false && ref != nil && questionSHA256 != nil && *questionSHA256 == QuestionSHA256(ask.ask.Question) {
 		ask.ask.Attachments = &model.AskAttachments{Ref: *ref, FooterAt: footerAt, Pictures: pictures, PicturesAt: picturesAt}
 	}
 	if scope != nil {
