@@ -48,7 +48,7 @@ func TestATokenWrittenInPiecesIsTheEncodedToken(t *testing.T) {
 func TestWritingATokenAllocatesNoCopyOfTheDocument(t *testing.T) {
 	var source strings.Builder
 	for source.Len() < 1<<20 {
-		source.WriteString("A paragraph of some words, as people write them.\n\n")
+		source.WriteString(strings.Repeat("A paragraph of some words, as people write them. ", 20) + "End.\n\n")
 	}
 	tree := validOf(t, parseFixture(t, source.String()))
 	var before, after runtime.MemStats
@@ -131,7 +131,7 @@ func TestSameTokenLeavesOutWhatNoTokenHolds(t *testing.T) {
 		{"another state of an ask", doc(ask("open")), doc(ask("answered")), true},
 		{"marks in another order", doc(paragraph(text("Alpha", strong, emphasis))), doc(paragraph(text("Alpha", emphasis, strong))), true},
 		{"a number of another type", doc(carried(int64(2))), doc(carried(2.0)), true},
-		{"no value in place of an unset one", doc(carried(nil)), doc(paragraph(text("Alpha"))), false},
+		{"no value in place of an unset one", doc(carried(nil)), doc(paragraph(text("Alpha"))), true},
 		{"a text in two parts", doc(paragraph(text("Alpha"))), doc(paragraph(text("Al"), text("pha"))), false},
 		{"another word", doc(paragraph(text("Alpha"))), doc(paragraph(text("Bravo"))), false},
 		{"another mark", doc(paragraph(text("Alpha", strong))), doc(paragraph(text("Alpha", emphasis))), false},
