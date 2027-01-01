@@ -16,6 +16,11 @@
 # must fail: TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss
 # package: ./internal/cipher/enroll/
 # must fail: TestNoMachineLoginEnrollsOnAnAnswerFromBeforeALoss/the_person_became_limited_while_the_project_was_asked_about
+# package: ./internal/cipher/approval/
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/a_further_request_that_she_never_saw
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/the_request_that_the_page_is_for
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/she_becomes_a_restricted_member
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/a_loss_each_time_that_the_page_is_read
 --- a/packages/envoy/internal/cipher/projectaccess/counts.go
 +++ b/packages/envoy/internal/cipher/projectaccess/counts.go
 @@ -71,7 +71,7 @@
