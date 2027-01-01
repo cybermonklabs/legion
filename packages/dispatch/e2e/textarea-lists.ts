@@ -65,6 +65,7 @@ export async function openBox(page: Page, world: BoxWorld, box: Box) {
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${world.host}/threads`);
     await page.getByRole("button", { exact: true, name: "New thread" }).click();
+    await page.getByRole("button", { exact: true, name: "Message" }).click();
     await page.locator(`[data-thread-party="session:${SESSION.session_id}"]`).click();
     scope = page.locator('[data-thread-box="new"]');
     field = scope.getByRole("textbox", { exact: true, name: "Message" });
