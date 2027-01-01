@@ -135,7 +135,10 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
 			return err
 		}
-		return core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID)
+		if err := core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
+			return err
+		}
+		return core.ClaimDocument(tx, artifact)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
