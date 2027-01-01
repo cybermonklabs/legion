@@ -41,8 +41,7 @@ var delegationComputationRows = map[string]bool{
 }
 
 func delegationInventoryRead(route core.ApiRouteForTest) bool {
-	read := testserver.DeclaredClass(route)
-	return route.Method == http.MethodGet && read.Writes == routing.ReadWritesNothing
+	return route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing
 }
 
 func delegationInventoryNeedsScope(route core.ApiRouteForTest) bool {
@@ -139,6 +138,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		}
 	})
 
+	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
 	table := apptest.ReadOnlyTable()
 	for index, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
@@ -182,6 +182,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			} else {
 				dispatchapi.ServerRouteHandlerForTest(rig.Served, probeRoute).ServeHTTP(response, probe)
 			}
+			visits.Add(route)
 			if !admitted || !callerRefusal.IsZero() {
 				if ran != 0 {
 					t.Fatalf("refused chain ran its handler %d times; want none", ran)
