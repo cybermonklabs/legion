@@ -1,12 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import { useAddressNavigate, usePageAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { liveTextQueryOptions } from "../doc/live-text";
-import { ComparedVersions } from "./ComparedVersions";
+import { ComparedVersions, useComparedTexts } from "./ComparedVersions";
 import { VersionMenu } from "./VersionMenu";
 
 interface ComparedPair {
@@ -18,7 +16,7 @@ export interface Comparison {
   readonly pair: ComparedPair | undefined;
   readonly pick: (picked: Partial<ComparedPair>) => void;
   readonly toggle: () => void;
-  readonly toVersion: number | "loading" | undefined;
+  readonly toVersion: number | "failed" | "loading" | undefined;
   readonly versions: readonly Version[];
 }
 
@@ -37,7 +35,8 @@ export function useComparison(
   });
   if (held.address !== address) setHeld({ address, pair: undefined });
   const { pair } = held;
-  const currentText = useQuery({ ...liveTextQueryOptions(artifact?.id ?? ""), enabled: false });
+  const isDoc = artifact?.kind === "doc";
+  const shown = useComparedTexts(artifact?.id ?? "", pair?.from, pair?.to ?? "current", false);
   const newest = versions[0]?.number;
   const shownOlder = versions.find(({ number }) => number === version && number !== newest);
   return {
@@ -55,14 +54,16 @@ export function useComparison(
         address: page,
         pair: {
           from: (shownOlder ?? versions[1])?.number,
-          to: artifact?.kind === "doc" ? undefined : newest,
+          to: isDoc ? undefined : newest,
         },
       });
     },
     toVersion:
-      pair === undefined
-        ? undefined
-        : (pair.to ?? (currentText.isSuccess ? currentText.data.version : null) ?? "loading"),
+      pair === undefined || !isDoc
+        ? pair?.to
+        : typeof shown === "string"
+          ? shown
+          : (shown.version ?? "loading"),
     versions,
   };
 }

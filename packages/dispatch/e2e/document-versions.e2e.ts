@@ -133,33 +133,33 @@ test("a link to a block and a press on a comment's card each leave a comparison 
     "\n\n"
   );
   const { artifact } = await createProjectDocument("CORE", {
-    content: `The linked words.\n\n${filler}\n\nThe cited words.\n`,
+    content: `${filler}\n\nThe cited words.\n\n${filler}\n\nThe linked words.\n`,
     name: "long.md",
   });
   await editArtifact(
     artifact.id,
-    { ops: [{ find: "Filler paragraph 20", op: "replace", with: "Changed paragraph 20" }] },
+    { ops: [{ find: "The cited words", op: "replace", with: "The changed, cited words" }] },
     { as: "agent" }
   );
-  const [linked] = await getArtifactBlocks(artifact.id);
-  if (linked === undefined) throw new Error("Expected the document's first block");
+  const linked = (await getArtifactBlocks(artifact.id)).at(-1);
+  if (linked === undefined) throw new Error("Expected the document's last block");
   await createProjectDocument("CORE", {
     content: `See dispatch://CORE/artifact/${artifact.slug}#b-${linked.id}.\n`,
     name: "citing.md",
   });
   const comment = await createArtifactComment(artifact.id, {
-    anchor: { artifact: artifact.slug, quote: "The cited words" },
+    anchor: { artifact: artifact.slug, quote: "The changed, cited words" },
     body: "Which words?",
   });
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(`/projects/CORE/documents/${artifact.slug}`);
   const text = documentEditor(page);
-  await expect(text).toContainText("Changed paragraph 20");
+  await expect(text).toContainText("The changed, cited words.");
   const changes = page.getByTestId("change-view");
   const jumps = [
     ["The linked words.", page.getByRole("link", { name: `block ${linked.id}` })],
-    ["The cited words.", page.getByTestId(`margin-comment-${comment.id}`)],
+    ["The changed, cited words.", page.getByTestId(`margin-comment-${comment.id}`)],
     ["The linked words.", page.getByRole("link", { name: `block ${linked.id}` })],
   ] as const;
   for (const [words, place] of jumps) {

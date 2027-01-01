@@ -79,10 +79,11 @@ function VersionFacts({
       {size === undefined ? null : <span>{formatArtifactBytes(size)} · </span>}
       <span>
         Version {number} {artifact.kind === "doc" ? "saved" : "uploaded"} <Timestamp at={savedAt} />
+        {fileHash === undefined ? null : " · "}
       </span>
       {fileHash === undefined ? null : (
         <span className="flex items-center" title={fileHash}>
-          · SHA-256 {fileHash.slice(0, 8)}…
+          SHA-256 {fileHash.slice(0, 8)}…
           <CopyButton
             // biome-ignore lint/plugin/literal-style: the copy button's press area may not make this line taller
             className="-my-2 md:-my-1"

@@ -49,27 +49,43 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
   );
 }
 
+type ComparedVersion = number | "current" | undefined;
+
+export function useComparedTexts(
+  artifactId: string,
+  before: number | undefined,
+  after: ComparedVersion,
+  enabled: boolean
+): { after: string; before: string; version: number | null | undefined } | "failed" | "loading" {
+  const beforeRead = useQuery(versionRead(artifactId, before, enabled));
+  const afterRead = useQuery(
+    versionRead(artifactId, after === "current" ? undefined : after, enabled)
+  );
+  const currentText = useQuery({
+    ...liveTextQueryOptions(artifactId),
+    enabled: enabled && after === "current",
+    staleTime: 0,
+  });
+  const ofCurrent = after === "current";
+  const compared = comparedTexts(beforeRead, ofCurrent ? currentText : afterRead);
+  return typeof compared === "string"
+    ? compared
+    : { ...compared, version: ofCurrent ? currentText.data?.version : after };
+}
+
 export function ComparedVersions({
   after,
   artifact,
   before,
   versions,
 }: {
-  readonly after: number | "current" | undefined;
+  readonly after: ComparedVersion;
   readonly artifact: Artifact;
   readonly before: number | undefined;
   readonly versions: readonly Version[];
 }): ReactNode {
   const isDoc = artifact.kind === "doc";
-  const beforeRead = useQuery(versionRead(artifact.id, before, isDoc));
-  const afterRead = useQuery(
-    versionRead(artifact.id, after === "current" ? undefined : after, isDoc)
-  );
-  const currentText = useQuery({
-    ...liveTextQueryOptions(artifact.id),
-    enabled: isDoc && after === "current",
-    staleTime: 0,
-  });
+  const compared = useComparedTexts(artifact.id, before, after, isDoc);
 
   if (!isDoc) {
     const beforeFile = versions.find(({ number }) => number === before);
@@ -80,7 +96,6 @@ export function ComparedVersions({
       <p className={`text-sm ${textMutedOnSurface}`}>Select two versions to compare.</p>
     );
   }
-  const compared = comparedTexts(beforeRead, after === "current" ? currentText : afterRead);
   return compared === "failed" ? (
     <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
   ) : compared === "loading" ? (

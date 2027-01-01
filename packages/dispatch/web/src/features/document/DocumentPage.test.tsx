@@ -994,6 +994,7 @@ test("a comparison with the current text reviews only the version whose text it 
   const user = userEvent.setup();
   const review = answerVersionReviews();
   const mocks = documentReads();
+  const third = Promise.withResolvers<void>();
   const savedFifth = Promise.withResolvers<void>();
   const waitingAt = (latest: number): Artifact => ({
     ...fourVersions,
@@ -1003,13 +1004,33 @@ test("a comparison with the current text reviews only the version whose text it 
   for (const read of ["getProjectArtifact", "getArtifact"] as const) {
     spyOn(api, read).mockResolvedValue(waitingAt(4));
   }
+  spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => {
+    if (Number(number) === 3) await third.promise;
+    return { ...savedVersion(Number(number)), markdown: "Use MySQL\n" };
+  });
   const { queryClient, runtime, view } = renderDocumentPage();
   const approve = () => inHeader().getByRole("button", { name: "Approve" });
+  const reviewsNothing = async () => {
+    expect(approve()).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve());
+    expect(review).not.toHaveBeenCalled();
+  };
 
   try {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
     await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    await waitFor(() =>
+      expect(queryClient.getQueryData<unknown>(["artifact", "artifact-1", "text"])).toEqual(
+        liveText
+      )
+    );
+    await reviewsNothing();
+    await act(async () => third.reject(new Error("no version 3")));
+    await screen.findByText("Could not load versions to compare.");
+    await reviewsNothing();
+    const from = await openList(user, "Compare Design notes from");
+    await user.click(within(from).getByRole("option", { name: /^Version 2 /u }));
     await screen.findByTestId("change-view");
     expect(approve()).not.toHaveAttribute("aria-disabled", "true");
 
@@ -1025,15 +1046,14 @@ test("a comparison with the current text reviews only the version whose text it 
       expect(screen.getByTestId("artifact-header").textContent).toContain("Version 5 saved ")
     );
     expect(screen.getByTestId("change-view").textContent).toContain("Postgres");
-    expect(approve()).toHaveAttribute("aria-disabled", "true");
-    await user.click(approve());
-    expect(review).not.toHaveBeenCalled();
+    await reviewsNothing();
 
     await act(async () => savedFifth.resolve());
     await waitFor(() => expect(screen.getByTestId("change-view").textContent).toContain("Redis"));
     await user.click(approve());
     await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["5"]));
   } finally {
+    third.resolve();
     savedFifth.resolve();
     view.unmount();
     queryClient.clear();

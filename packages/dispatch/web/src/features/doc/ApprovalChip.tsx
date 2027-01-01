@@ -401,7 +401,7 @@ function ActionsGroup({
 }
 
 export interface ApprovalChipProps {
-  pageVersion?: number | "loading" | undefined;
+  pageVersion?: number | "failed" | "loading" | undefined;
   actionsDocument?: string;
   approve?: boolean;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
@@ -601,7 +601,9 @@ export function ApprovalChip({
       ? undefined
       : pageVersion === "loading"
         ? "Wait for the text of this version to load, then review it."
-        : `This page shows version ${pageVersion}. Open the current version to review it.`;
+        : pageVersion === "failed"
+          ? "The text of this version did not load. Load the page again to review it."
+          : `This page shows version ${pageVersion}. Open the current version to review it.`;
   const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
