@@ -120,6 +120,10 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetr
 	}
 	if store.Restored() {
 		requireReplicasReady(t, store)
+		admin := store.ServerClient(t, store.Servers()[0], telemetrytest.Admin)
+		if err := admin.Exec(t.Context(), fmt.Sprintf("ALTER TABLE events.legion_schema_versions DELETE WHERE version = %d SETTINGS mutations_sync = 2", migrations[0].Version)); err != nil {
+			t.Fatalf("plant: remove a migration row from the restored ledger: %v", err)
+		}
 		var ledger strings.Builder
 		for _, migration := range migrations {
 			identity := migration.RecordedIdentity()
