@@ -1204,7 +1204,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			default:
 				add("%s is sent by %s, want one part", at, strings.Join(parts, " and "))
 			}
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				if !kind.sentTo(server, mount) {
 					continue
 				}
@@ -1318,7 +1318,7 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		held[unsent.row()] = unsent
 		expect(t, dealt, held, nil, callerAnswersPath+" holds a row that no part sends, "+unsent.mounted().mount)
 	})
-	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers[0].id}
+	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers()[0].id}
 	t.Run("a table row of a route that is gone", func(t *testing.T) {
 		held := maps.Clone(want)
 		held[stray.row()] = stray
