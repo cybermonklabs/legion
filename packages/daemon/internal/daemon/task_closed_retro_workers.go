@@ -21,7 +21,7 @@ import (
 
 // wakeTaskSlotSoon wakes, off the caller's path, the task reconcile of the claim's issue and of each issue whose
 // task the claim's launches hold (wakeTaskClaimSlot), when the claim holds task custody, as the end of a task
-// claim's process does (taskClaimObservation). The outbox calls it once an issue close ended the claim. The end of
+// claim's process does (taskClaimCustody). The outbox calls it once an issue close ended the claim. The end of
 // the last open retro after the close of a done issue ends the retro's agent so (workflow's stopIssueAfterRetro
 // queues that issue_close), and nothing else then reads the done issue to release the task the agent holds: the
 // roster reads no done issue, and the close's end of the claim raises no task observation.
@@ -50,8 +50,9 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // the agent of each open retro (keptRetroAgents). The claims are those the linger and the grant route keep
 // (record.LingerRetroAgents). Only a launch of the slot's current attempt counts: an ended launch of an earlier
 // attempt names no process that a release of the slot would end. Nor does the claim of a launch that failed or
-// ran out of tries (supervise.IsGone): it runs no process for the retro to use, and a claim that holds a task
-// launch applies no ClaimFailed fact (taskClaimObservation), so its retro may never end. The failure's task
+// ran out of tries (supervise.IsGone): it runs no process for the retro to use. Its failure reaches the workflow
+// only to end the retro it works, as a ClaimFailed marked RetroOnly (claimDurableState, failsAnOpenRetro), and the
+// keep does not wait for that end, which comes when the workflow applies the fact. The failure's task
 // observation wakes this reconcile, which then releases the task. A stop of the issue keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro
