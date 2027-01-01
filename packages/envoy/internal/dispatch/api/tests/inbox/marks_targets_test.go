@@ -43,19 +43,22 @@ func markIDs(t *testing.T, items []json.RawMessage) []string {
 	return ids
 }
 
-// TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState names, of each kind, a target that is gone, one of the
-// private project, one of the public project and one that the reader marked. A target that the caller reads comes back at its
-// place, in the state that the route of one mark answers for it, and no other target is in the items or in the total. An
+// TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState names in one list, of each kind, a target that is gone, one
+// of a project that the reader never reads, one of the private project, which the reader reads at first and their agent's
+// token does not name, one of the public project and one that the reader marked. A target that the caller reads comes back at
+// its place, in the state that the route of one mark answers for it, and no other target is in the items or in the total. An
 // agent session is never told to be gone: the person gets the default state of every one, and their agent of those it reads.
 func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
-	const publicSession, privateSession = "s-open", "s-hidden"
-	apitest.SeedExec(t, rig.database, "two sessions that nobody marked", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
-		publicSession, countsPublicProject, privateSession, countsPrivateProject)
-	apitest.SeedExec(t, rig.database, "their people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`, publicSession, privateSession)
-	type target struct{ private, public, marked string }
-	targets := map[string]*target{"issue": {}, "artifact": {}, "thread": {}, "message": {}, "ask": {}, "answer": {}, "agent": {privateSession, publicSession, seenSessions[countsPublicProject]}}
+	const publicSession, privateSession, closedSession, closedProject = "s-open", "s-hidden", "s-closed", "VAULT"
+	apitest.CreateTestProject(t, rig.handler, closedProject)
+	apitest.SeedExec(t, rig.database, "three sessions that nobody marked", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4), ($5, $6)`,
+		publicSession, countsPublicProject, privateSession, countsPrivateProject, closedSession, closedProject)
+	apitest.SeedExec(t, rig.database, "their people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice'), ($3, 'alice')`,
+		publicSession, privateSession, closedSession)
+	type target struct{ private, closed, public, marked string }
+	targets := map[string]*target{"issue": {}, "artifact": {}, "thread": {}, "message": {}, "ask": {}, "answer": {}, "agent": {privateSession, closedSession, publicSession, seenSessions[countsPublicProject]}}
 	place := func(project string, of func(*target) *string) {
 		t.Helper()
 		issue := rig.issue(t, project)
@@ -64,12 +67,15 @@ func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T
 		*of(targets["issue"]), *of(targets["ask"]) = issue, ask.ID
 		*of(targets["artifact"]) = testserver.CreateIssueDocument(t, rig.handler, issue, "Notes", "# Notes\n\nStep one.\n").ID
 		*of(targets["thread"]) = apitest.CreateThreadComment(t, rig.handler, issue, map[string]any{"body": "Is it lit?"}, "alice").ID
-		*of(targets["message"]) = rig.direct(t, project)
 		*of(targets["answer"]) = strconv.FormatInt(apitest.AnswerEventIDsOf(t, rig.database, ask.ID)[0], 10)
 	}
 	place(countsPrivateProject, func(of *target) *string { return &of.private })
+	place(closedProject, func(of *target) *string { return &of.closed })
 	place(countsPublicProject, func(of *target) *string { return &of.public })
 	place(countsPublicProject, func(of *target) *string { return &of.marked })
+	sent := apitest.PostAgentMessage(t, rig.handler, closedSession, map[string]any{"body": "Is it lit?", "delivery": "aside"}, seenReader)
+	apitest.RequireTaken(t, "the reader's direct message to "+closedSession, sent, http.StatusCreated)
+	targets["message"] = &target{rig.direct(t, countsPrivateProject), apitest.DecodeBody[struct{ ID string }](t, sent).ID, rig.direct(t, countsPublicProject), rig.direct(t, countsPublicProject)}
 	targets["thread"].marked = rig.comments(t, "/api/v1/issues/"+targets["issue"].marked+"/comments", "lamp", map[string]any{})
 	rig.dismiss(t, "a direct message to an agent", targets["message"].marked)
 	deleted := testserver.CreateIssueDocument(t, rig.handler, targets["issue"].public, "Plan", "# Plan\n\nStep one.\n").ID
@@ -82,6 +88,7 @@ func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T
 		seenMark("agent", targets["agent"].marked, map[string]any{"pinned": true}),
 	}}), http.StatusOK)
 	rig.makePrivate(t)
+	testserver.MakeProjectPrivate(t, rig.database, rig.deps, closedProject)
 
 	gone := map[string][]string{"issue": {countsPublicProject + "-9999"}, "artifact": {uuid.NewString(), deleted}, "thread": {uuid.NewString(), "no-id"},
 		"message": {uuid.NewString()}, "ask": {uuid.NewString()}, "answer": {"999999999", "no-number"}, "agent": {"no-such-session"}}
@@ -89,13 +96,16 @@ func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T
 		t.Helper()
 		person := rig.asAgent == nil
 		for kind, target := range targets {
-			named := append([]string{target.private, target.marked}, append(slices.Clone(gone[kind]), target.public, target.public)...)
+			named := append([]string{target.private, target.closed, target.marked}, append(slices.Clone(gone[kind]), target.public, target.public)...)
 			want := []string{target.marked, target.public}
-			if reads || kind == "agent" && person {
+			hidden := []string{target.closed}
+			if reads {
 				want = slices.Insert(want, 0, target.private)
+			} else {
+				hidden = append(hidden, target.private)
 			}
 			if kind == "agent" && person {
-				want = slices.Insert(want, 2, gone[kind]...)
+				want = slices.Compact(slices.Clone(named))
 			}
 			page, body := rig.marksList(t, url.Values{"kind": {kind}, "ids": {strings.Join(named, ",")}})
 			if got := markIDs(t, page.Items); !slices.Equal(got, want) || page.Total != len(want) {
@@ -122,10 +132,10 @@ func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T
 			if last, _ := rig.marksList(t, url.Values{"kind": {kind}, "ids": {strings.Join(named, ",")}, "limit": {"1"}, "offset": {strconv.Itoa(len(want) - 1)}}); last.Total != len(want) || !slices.Equal(markIDs(t, last.Items), want[len(want)-1:]) {
 				t.Errorf("%s, the last page of the %s marks is %v, total %d, want %s of %d", when, kind, markIDs(t, last.Items), last.Total, want[len(want)-1], len(want))
 			}
-			if !reads {
-				_, hidden := rig.marksList(t, url.Values{"kind": {kind}, "ids": {target.private}})
-				if _, absent := rig.marksList(t, url.Values{"kind": {kind}, "ids": {gone[kind][0]}}); strings.ReplaceAll(hidden, `"`+target.private+`"`, `"`+gone[kind][0]+`"`) != absent {
-					t.Errorf("%s, the %s of the private project is answered %s, and one that is gone %s, want the same", when, kind, hidden, absent)
+			for _, id := range hidden {
+				_, alone := rig.marksList(t, url.Values{"kind": {kind}, "ids": {id}})
+				if _, absent := rig.marksList(t, url.Values{"kind": {kind}, "ids": {gone[kind][0]}}); strings.ReplaceAll(alone, `"`+id+`"`, `"`+gone[kind][0]+`"`) != absent {
+					t.Errorf("%s, the hidden %s %s is answered %s, and one that is gone %s, want the same", when, kind, id, alone, absent)
 				}
 			}
 			if kindless, body := rig.marksList(t, url.Values{"ids": {strings.Join(named, ",")}}); !slices.Contains(markIDs(t, kindless.Items), target.marked) || slices.Contains(markIDs(t, kindless.Items), target.public) {
