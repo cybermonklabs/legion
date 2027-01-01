@@ -8,14 +8,15 @@
 # No two tables hold the same thing, unless one of the two names the other in "replaces". The concepts:
 #   node         a thing that has a name and a state, such as an issue, a project or a document
 #   text         words that somebody wrote, or a version or a part of them
-#   link         one thing belongs to, names or follows another
+#   link         one thing belongs to, names or follows another, also where the server reads it out of a text and only the row
+#                says since when
 #   judgement    what somebody, or a rule, decided about a thing
 #   mark         what one person noted for themselves, such as read, pinned or dismissed
 #   actor        who acts and with which rights: a person, a session, a token or a server process
 #   event        what happened, and the answer that it got
 #   delivery     what is to be sent, or was sent, to an addressee
 #   observation  what a system outside Dispatch said, such as GitHub
-#   view         what the server works out from other tables and can make again
+#   view         what the server works out from other tables and can make again with no fact lost
 #   duty         work that the server owes, how far it is and who does it
 #   setting      what somebody set for a project or for the whole deployment
 #
@@ -48,7 +49,7 @@ artifact_version_pass_owed duty | the documents whose older versions still have 
 artifact_version_pass_sweep duty | how far the search for versions to be stored in the short form is
 artifact_versions text | each saved version of a document or a file, with who wrote it
 artifacts node | the documents and files: name, kind, and the issue, project or session that they belong to
-ask_block_refs link | the links that each part of a question contains: its words, an option or its answer | until one index holds the links of every text, then INFRA-10504 deletes it
+ask_block_refs link | the links that each part of a question contains, and since when: its words, an option or its answer | until one index holds the links of every text, then INFRA-10504 deletes it
 ask_block_state duty | which text of a question its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 ask_block_texts text | the full text of each part of a question at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 ask_blocks text | the parts of a question: its words, each option and its answer, each with a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
@@ -61,7 +62,7 @@ backlink_marks duty | the questions whose kept count of links is out of date
 backlink_pending duty | the changed items for which the worker has still to find the questions whose count changed
 block_grammar_owed duty | the comments, questions and messages whose links to single blocks are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 block_index_event_cursors duty | how far in the event log each build's upkeep of blocks is
-block_refs link | the links that each block of a document contains | until one index holds the links of every text, then INFRA-10504 deletes it
+block_refs link | the links that each block of a document contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 branch_commits observation | whether a branch contains a commit
 broadcasts text | one text that somebody sent to several sessions at once
 browser_principals actor | the account at the sign-in service to which a person's browser sign-in belongs
@@ -94,9 +95,13 @@ ci_loss_recovery duty | each search for reports that were lost in a gap, and how
 ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it | into ci_check_runs
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
+ci_repair_looks duty | at which state of a commit's CI record, and under which rules, the CI repair last looked for what it still has to read, and whether it found anything | nearest ci_head_evidence: only the intake raises that row and it may not be deleted, while a look may be deleted at any time and is made again
+ci_repair_outbox delivery | GitHub's answers that the repair of CI has read and still has to send to Envoy | nearest delivery_owed_envelopes: it keeps events that came in and could not be stored, and these go out
+ci_repair_passes duty | when each pass of the CI repair that may send to GitHub began, in the last 65 minutes, and for which installations it read statuses one by one | until one release after INFRA-7179 moved it into github_send_allowances, then INFRA-7179 deletes it | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
+ci_repair_turns duty | for each installation of the app, which kind of CI read has the next turn when requests are short | nearest merge_window_reconcile_attempts: it holds when a repository had its turn, not which kind of read comes next
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
 ci_workflow_runs observation | each attempt of a workflow run at GitHub, as GitHub last reported it
-comment_block_refs link | the links that each block of a comment contains | until one index holds the links of every text, then INFRA-10504 deletes it
+comment_block_refs link | the links that each block of a comment contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 comment_block_state duty | which text of a comment its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
@@ -298,7 +303,7 @@ merge_window_repairs duty | the pull requests whose merge facts have to be read 
 merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses
 merge_window_verdicts event | the merge window's own check run on each commit, as last posted to GitHub | until check_run_verdicts holds its rows, then INFRA-10507 deletes it | into check_run_verdicts
-message_block_refs link | the links that each block of a message contains | until the messages are comments, then INFRA-10495 deletes it | into comment_block_refs
+message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-10495 deletes it | into comment_block_refs
 message_block_state duty | which text of a message its blocks were last made from, and whether that is owed again | until the messages are comments, then INFRA-10495 deletes it | into comment_block_state
 message_blocks text | the blocks into which a message's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until the messages are comments, then INFRA-10495 deletes it | into comment_blocks
 message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-10495 deletes it
@@ -353,7 +358,7 @@ question_version_revisions duty | a number for each version of a document that r
 reference_excerpt_backoff duty | the documents whose quoted lines could not be made, and when to try again
 reference_excerpt_freshness duty | the version of a document that its quoted lines at other items show
 reference_excerpt_owed duty | the documents whose quoted lines at other items have to be made again
-refs link | the links that a whole item's text contains, one for each item that the text names | until one index holds the links of every text, then INFRA-10504 deletes it
+refs link | the links that a whole item's text contains, one for each item that the text names, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 refs_decisions_forms_owed duty | the texts that are read again in case they hold a link to a decision | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_decisions_forms_seed_owed duty | the older texts whose links to decisions are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_forms_owed duty | every text that was written or lost a link, whose links are read again under the present rules

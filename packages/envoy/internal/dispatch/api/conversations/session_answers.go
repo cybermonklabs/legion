@@ -28,12 +28,12 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
-	"While a project is private, so does a session of which Dispatch has no record, to every caller that names a person, but for a personal token. " +
+	"While a project is private, so does a session of which Dispatch has no record, to every caller but that session and a personal token. " +
 	"Every other session answers every caller, also where an agent reads its own with a personal token: an answer, a decline or a comment on a conversation's file " +
 	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
 	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
-	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
+	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
@@ -53,7 +53,7 @@ const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: rea
 //
 // A personal token is told of a hidden session whether or not it is refused, since a read that lists
 // nothing for that reason is no use of the session (recordAnswersRead). It keeps the list of a session
-// without a record. Every other caller that names a person finds such a session as it finds a hidden one
+// without a record. Every other caller finds such a session as it finds a hidden one
 // (sessionanswers.Unfound).
 func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
 	if core.CredentialProvesSession(caller) && caller.ID == session {
@@ -259,7 +259,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
+	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, hidden, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		core.WriteError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
 		return
@@ -267,9 +267,6 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if hidden {
-		change.Changed, change.Removed = []model.SessionAnswer{}, []model.SessionAnswerRef{}
 	}
 	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
