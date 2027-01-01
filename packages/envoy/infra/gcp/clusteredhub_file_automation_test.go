@@ -445,6 +445,11 @@ func before(t *testing.T, writes []string, first, second string) {
 // as they were, so a server that restarts finds its file, and the next deploy of the hub's own form passes. An
 // update of the StatefulSet alone fails too.
 //
+// Where Pulumi's record of that ConfigMap shows the other form, the hub's own form is refused too. The record comes
+// to that where somebody took auth.conf out of the ConfigMap, and where the ConfigMap was deleted and an update
+// without a preview would then have given the hub accounts. To put the text back does not help, since a refresh takes
+// only the keys that the record has. To delete the ConfigMap, refresh it and deploy does.
+//
 // On a hub without accounts, nats.conf counts too in the limit of one ConfigMap: over it, the preview fails,
 // and an update starts no server.
 func TestHubFileByPulumi(t *testing.T) {
@@ -454,6 +459,7 @@ func TestHubFileByPulumi(t *testing.T) {
 		"forward, back and forward again":                      hubFileForwardBackAndForwardAgain,
 		"a file that somebody deleted while a server needs it": hubFileDeletedWhileInUse,
 		"a running hub would get accounts, or lose them":       hubFileKeepsItsForm,
+		"a wrong record is put right":                          hubFileRecordIsPutRight,
 		"two files over the limit of one ConfigMap":            hubFileOverTheLimitWithNatsConf,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -710,6 +716,39 @@ func hubFileKeepsItsForm(t *testing.T, plugins string) {
 	require.NoError(t, h.preview())
 	h.deploy(h.args)
 	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
+}
+
+func hubFileRecordIsPutRight(t *testing.T, plugins string) {
+	flat := newHubStack(t, plugins)
+	flat.deploy(flatHub())
+	urn := flat.urnOf("kubernetes:core/v1:ConfigMap")
+	refresh := func() {
+		t.Helper()
+		require.NoError(t, flat.refresh(optrefresh.Target([]string{urn})))
+	}
+	repair := func() {
+		t.Helper()
+		flat.refusedUnwritten(flatHub(), "runs with accounts", "the ConfigMap envoy/envoy-nats-config")
+		flat.api.remove(sharedPath)
+		refresh()
+		_, authConf, _ := flat.deploy(flatHub())
+		require.Equal(t, authConf, flat.api.data(sharedPath)["auth.conf"])
+	}
+
+	whole, cut := flat.api.held(sharedPath), flat.api.held(sharedPath)
+	delete(cut["data"].(map[string]any), "auth.conf")
+	flat.api.put(sharedPath, cut)
+	refresh()
+	flat.api.put(sharedPath, whole)
+	refresh()
+	repair()
+
+	flat.api.remove(sharedPath)
+	refresh()
+	flat.args = accountsHub()
+	require.ErrorContains(t, flat.up(), "the StatefulSet envoy/envoy-nats")
+	require.NotContains(t, flat.api.data(sharedPath), "auth.conf")
+	repair()
 }
 
 func hubFileOverTheLimitWithNatsConf(t *testing.T, plugins string) {

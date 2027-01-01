@@ -2941,7 +2941,8 @@ Start a planned change only while every server is ready: Kubernetes 1.36 restart
   So `envoy-infra routes record` and `routes check` refuse this hub, and it takes the routes' password in its first deploy ([Route authorization](#route-authorization)).
 
 Find the file with `infra/hubfile`, or by hand in the StatefulSet's volume `hub-file`, which is `config` on a hub with no layout step.
-On a hub with a layout step, `<name>-config` never holds `auth.conf`.
+On a hub that started with its layout step under release 22.2.0 or later, `<name>-config` never holds `auth.conf`.
+Where a hub with a layout step still has the text there, the component refuses each deploy of it, and the changelog says how to take the text out with the release before.
 
 **A hub has its accounts from its first start, or never.**
 No deploy gives `accountLayout` to a hub that runs without it, and none takes it from a hub that runs with it.
@@ -2961,9 +2962,23 @@ On `<name>-config` that is worse: the deploy then takes `auth.conf` out of it be
 The first start counts from the moment that Pulumi has recorded `<name>-config`, also where the first deploy was cut off after that and no server ran.
 Finish such a deploy in the same form, or destroy the hub and begin again in the other one.
 
-Where the record itself is wrong, the error names the object in it that decides.
-Somebody can have deleted `auth.conf` from `<name>-config` by hand, for example, and a refresh then recorded that.
-Put the text back, refresh that object and deploy again.
+**Where Pulumi's record of `<name>-config` is wrong,** the component refuses the form that the hub has.
+The error then names that ConfigMap.
+Somebody can have taken `auth.conf` out of it by hand, for example, and a refresh then recorded that.
+Or the ConfigMap was deleted and refreshed, and an update that no preview came before was to give the hub accounts: it makes `<name>-config` again without `auth.conf`, and is refused only after that.
+Do not put the text back by hand, because a refresh takes only the keys that the record already has.
+Do these three steps, one right after the other:
+
+1. Delete the ConfigMap `<name>-config`.
+
+2. Run `pulumi refresh --target <URN of that ConfigMap>`; `pulumi stack --show-urns` lists it.
+
+3. Deploy the hub in the form that it has.
+   The deploy makes the ConfigMap again, with the text.
+
+The servers that run go on meanwhile.
+One that restarts between the first step and the third waits for the ConfigMap, and starts once it is there.
+Leave the StatefulSet alone: its servers run from it.
 
 **A slow roll.** Pulumi waits 100 minutes for all servers together, and each server alone may take 90 minutes to load its stores.
 So a roll can go on after its deploy has failed: wait for the end of `kubectl -n <namespace> rollout status statefulset/<name>`, then deploy the same configuration again for the rest of the stack.

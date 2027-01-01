@@ -2,8 +2,8 @@
 // the nats.conf that the hub's StatefulSet mounts, and those of each of its pods. It reads them as the
 // kubelet writes them into the volume, where "./auth.conf" is auth.conf. Of two sources of one file the
 // kubelet keeps the later one, and hubfile refuses both. So it needs no ConfigMap's name from its
-// caller, and one function answers for a hub whose file is in <StatefulSet>-config, for one whose files
-// are each in a ConfigMap of their own, and for one in the middle of a roll between them.
+// caller, and one function answers for a hub whose file is in <StatefulSet>-config and for one whose files
+// are each in a ConfigMap of their own, also in the middle of a roll from one such file to the next.
 //
 // It needs get on the StatefulSet, its pods and its ConfigMaps, and no list. OfPods gets the pods beside
 // the declared range too.

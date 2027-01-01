@@ -914,27 +914,55 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 	require.ErrorContains(t, s.gate(text, 0), natsproof.ProofsConfigMap)
 }
 
-// Where Kubernetes does not start the container that lists the stores, the refusal names the container and
-// Kubernetes' reason. It leaves out Kubernetes' message, which holds the name of the image. An image that
-// cannot be had keeps the pod waiting until the Job's deadline, and the pod is gone then.
+// Where Kubernetes does not start the container that lists the stores, or the one that compares, the refusal
+// names the container and Kubernetes' reason. It leaves out Kubernetes' message, which holds the name of the
+// image. An image that cannot be had keeps the pod waiting until the Job's deadline, and the pod is gone then.
+//
+// The reason is the last one that the pod had. But where the kubelet has lost a container's state, it says so in
+// the place of the reason, and the one from before counts. A container that only has not started yet has none.
 func TestAccountGateCompareNamesTheContainerThatDoesNotStart(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
 	s.stores = accountgatetest.StoresJob("first")
 	message := "example-message of " + accountgatetest.StoresImage
-	for reason, state := range map[string]corev1.ContainerState{
-		"ImagePullBackOff": {Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: message}},
-		"StartError":       {Terminated: &corev1.ContainerStateTerminated{ExitCode: 128, Reason: "StartError", Message: message}},
-	} {
-		s.StopJobsAt(&corev1.ContainerStatus{Name: "stores", State: state})
-		err := s.gate(text, 0)
-		require.ErrorContains(t, err, "container stores")
-		require.ErrorContains(t, err, reason)
-		require.NotContains(t, err.Error(), "example-message")
-		require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+	waits := func(reason string) corev1.ContainerState {
+		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}
 	}
-	s.StopJobsAt(nil)
+	ended := func(code int32, reason string) corev1.ContainerState {
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason, Message: message}}
+	}
+	lost := ended(137, "ContainerStatusUnknown")
+	for _, container := range []string{"stores", "compare"} {
+		for name, row := range map[string]struct {
+			states []corev1.ContainerState
+			want   string
+		}{
+			"no image":                      {[]corev1.ContainerState{waits("ImagePullBackOff")}, " does not start: ImagePullBackOff"},
+			"no start":                      {[]corev1.ContainerState{ended(128, "StartError")}, " ended with the code 128: StartError"},
+			"no image, and then lost":       {[]corev1.ContainerState{waits("ImagePullBackOff"), lost}, " does not start: ImagePullBackOff"},
+			"lost alone":                    {[]corev1.ContainerState{lost}, " ended with the code 137: ContainerStatusUnknown"},
+			"an image late, and then wrong": {[]corev1.ContainerState{waits("ErrImagePull"), ended(1, "Error")}, " ended with the code 1: Error"},
+			"not started yet":               {[]corev1.ContainerState{waits("ContainerCreating")}, ""},
+		} {
+			var statuses []corev1.ContainerStatus
+			for _, state := range row.states {
+				statuses = append(statuses, corev1.ContainerStatus{Name: container, State: state})
+			}
+			s.StopJobsAt(statuses...)
+			err := s.gate(text, 0)
+			require.ErrorContains(t, err, accountgate.JobName, "%s: %s", container, name)
+			require.NotContains(t, err.Error(), "example-message")
+			require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+			_, trouble, _ := strings.Cut(err.Error(), ". Its container ")
+			if row.want == "" {
+				require.Empty(t, trouble, "%s: %s", container, name)
+				continue
+			}
+			require.Equal(t, container+row.want, trouble, "%s: %s", container, name)
+		}
+	}
+	s.StopJobsAt()
 	s.requireCompared(text)
 }
 

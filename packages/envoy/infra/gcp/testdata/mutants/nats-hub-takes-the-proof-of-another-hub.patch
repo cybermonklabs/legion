@@ -7,13 +7,13 @@
  	if s.privateProjects {
  		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
  	}
-+	withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
++	withdraw, err := withdrawProofsFirst(ctx, urn, s.namespace, kubeconfig)
 +	if err != nil {
 +		return err
 +	}
 +	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}))
  	if s.fileConfigMap != "" {
--		withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
+-		withdraw, err := withdrawProofsFirst(ctx, urn, s.namespace, kubeconfig)
 -		if err != nil {
 -			return err
 -		}

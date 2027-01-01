@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -75,6 +76,37 @@ func TestAHubKeepsTheFormOfItsFirstStart(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Pulumi takes one hook of each name in a deploy. So two hubs of one name, in two clusters or in one, have hooks
+// of their own: the stack gives them parents of different types, and nothing else tells them apart.
+func TestTwoHubsOfOneNameHaveHooksOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	var names []string
+	m := newMocks()
+	m.RegistrationError = func(registered pulumi.MockResourceArgs) error {
+		if registered.TypeToken == chartType {
+			for _, hook := range chartChild(registered, statefulSetType, hubStatefulSet, pulumi.ResourceOptions{}).Hooks.BeforeUpdate {
+				names = append(names, hook.Name)
+			}
+		}
+		return nil
+	}
+	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
+		for _, typ := range []string{"example:index:First", "example:index:Second"} {
+			parent := &pulumi.ResourceState{}
+			if err := ctx.RegisterComponentResource(typ, "example", parent); err != nil {
+				return err
+			}
+			if _, err := gcp.NewClusteredNatsHub(ctx, "example-clustered-hub", firstHoldArgs(), pulumi.Parent(parent)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	slices.Sort(names)
+	require.Len(t, names, 4)
+	require.Len(t, slices.Compact(names), 4)
 }
 
 // The hook on the hub's form stands on the two objects that it has to guard, and comes before each other hook

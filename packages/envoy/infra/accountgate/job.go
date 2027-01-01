@@ -72,6 +72,8 @@ func (j Job) object(hub Hub) *batchv1.Job {
 
 var notYetStarted = []string{"", "ContainerCreating", "PodInitializing"}
 
+const statusLost = "ContainerStatusUnknown"
+
 var errJobBound = fmt.Errorf("no look within %s has found that the Job of the comparison has ended", jobBound)
 
 func (g gate) runJob(ctx context.Context) (digest string, err error) {
@@ -121,7 +123,9 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 		}
 		ended, done = kubeclient.EndOf(now)
 		if pods, err := kubeclient.PodsOf(bounded, g.client, job); err == nil && len(pods) > 0 {
-			trouble = troubleOf(pods[0])
+			if found, lost := troubleOf(pods[0]); trouble == "" || !lost {
+				trouble = found
+			}
 		}
 		return done, nil
 	})
@@ -130,7 +134,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	}
 	output, err := g.logOf(bounded, job)
 	if err != nil {
-		return "", fmt.Errorf("the output of %s, which ended as %s: %w", at, ended.Type, err)
+		return "", fmt.Errorf("the output of %s, which ended as %s: %w%s", at, ended.Type, err, trouble)
 	}
 	digest, findings := resultOf(output)
 	if ended.Type == batchv1.JobComplete && digest != "" {
@@ -139,16 +143,16 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result%s", at, ended.Type, ended.Reason, trouble)))
 }
 
-func troubleOf(pod corev1.Pod) string {
+func troubleOf(pod corev1.Pod) (trouble string, lost bool) {
 	for _, status := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
 		switch state := status.State; {
 		case state.Waiting != nil && !slices.Contains(notYetStarted, state.Waiting.Reason):
-			return fmt.Sprintf(". Its container %s does not start: %s", status.Name, state.Waiting.Reason)
+			return fmt.Sprintf(". Its container %s does not start: %s", status.Name, state.Waiting.Reason), false
 		case state.Terminated != nil && state.Terminated.ExitCode != 0:
-			return fmt.Sprintf(". Its container %s ended with the code %d: %s", status.Name, state.Terminated.ExitCode, state.Terminated.Reason)
+			return fmt.Sprintf(". Its container %s ended with the code %d: %s", status.Name, state.Terminated.ExitCode, state.Terminated.Reason), state.Terminated.Reason == statusLost
 		}
 	}
-	return ""
+	return "", false
 }
 
 func hasOutput(pod corev1.Pod) bool {

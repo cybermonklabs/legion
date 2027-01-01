@@ -15,6 +15,12 @@ body: |-
   gone: take it out of your program. A program that reads `auth.conf` in `<name>-config` by
   name must read the ConfigMap that the StatefulSet names, on a hub with accounts.
 
+  **This release refuses each deploy of a hub with accounts whose `<name>-config` still holds
+  `auth.conf`.** That can be a hub that got its accounts while it ran, or one that had them under a
+  release from before 22.2.0. Before you take this release, deploy such a hub once with the release
+  before it and `dropSharedAuthConf: true`, which that release takes once a comparison has passed. A
+  hub from before 22.2.0 first needs a deploy with that release and without the input.
+
   A release with that input keeps `<name>-config` in the cluster after a destroy, with or without
   `accountLayout`, and this one does not. So deploy once with this release before you destroy a hub, or
   delete that ConfigMap by hand before you make a new hub of the same name in that namespace.

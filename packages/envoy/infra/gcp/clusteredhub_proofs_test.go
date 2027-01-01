@@ -38,6 +38,16 @@ func stackTransform(_ context.Context, args *pulumi.ResourceTransformArgs) *pulu
 	return &pulumi.ResourceTransformResult{Props: props, Opts: opts}
 }
 
+func chartChild(chart pulumi.MockResourceArgs, typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions {
+	child := pulumi.ResourceTransformArgs{Custom: true, Type: typ, Name: name, Props: pulumi.Map{}, Opts: given}
+	for _, transform := range append(slices.Clone(chart.Transforms), stackTransform) {
+		if result := transform(context.Background(), &child); result != nil {
+			child.Props, child.Opts = result.Props, result.Opts
+		}
+	}
+	return child.Opts
+}
+
 func withChartChildren(t *testing.T, args *gcp.ClusteredNatsHubArgs, use func(of func(typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions)) {
 	t.Helper()
 	used := false
@@ -48,13 +58,7 @@ func withChartChildren(t *testing.T, args *gcp.ClusteredNatsHubArgs, use func(of
 		}
 		used = true
 		use(func(typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions {
-			child := pulumi.ResourceTransformArgs{Custom: true, Type: typ, Name: name, Props: pulumi.Map{}, Opts: given}
-			for _, transform := range append(registered.Transforms, stackTransform) {
-				if result := transform(context.Background(), &child); result != nil {
-					child.Props, child.Opts = result.Props, result.Opts
-				}
-			}
-			return child.Opts
+			return chartChild(registered, typ, name, given)
 		})
 		return nil
 	}
@@ -165,11 +169,14 @@ func TestAccountGateCompareRefusesAListenerBesideAccounts(t *testing.T) {
 }
 
 // On a hub that gkeCluster names, the hook asks the cluster with the kubeconfig that the component renders for
-// its providers. No API answers there.
+// its providers. That kubeconfig's user runs a command, and where the machine lacks it, the error names it.
 func TestAccountGateCompareTakesTheProofsAwayWhereGkeClusterNamesTheCluster(t *testing.T) {
-	t.Parallel()
+	// Not parallel: t.Setenv.
+	t.Setenv("PATH", t.TempDir())
 	withProofsHook(t, onGkeCluster(firstHoldArgs(), "127.0.0.1", pemBase64(newGkeCA(t).cert)), func(hook *pulumi.ResourceHook) {
-		require.ErrorContains(t, hook.Callback(&pulumi.ResourceHookArgs{}), natsproof.ProofsConfigMap)
+		err := hook.Callback(&pulumi.ResourceHookArgs{})
+		require.ErrorContains(t, err, natsproof.ProofsConfigMap)
+		require.ErrorContains(t, err, "gke-gcloud-auth-plugin")
 	})
 }
 

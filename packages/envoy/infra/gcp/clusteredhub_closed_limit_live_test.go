@@ -45,7 +45,7 @@ func closedLimitCheck(t *testing.T, args *gcp.ClusteredNatsHubArgs, release stri
 	var checked error
 	require.NoError(t, newMocks().Run(func(ctx *pulumi.Context) error {
 		got := transform(context.Background(), &pulumi.ResourceTransformArgs{
-			Custom: true, Type: configMapType, Name: release + "-config",
+			Custom: true, Type: configMapType, Name: release + ":" + args.Namespace + "/" + release + "-config",
 			Props: pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String(release + "-config")}, "data": data},
 		})
 		require.NotNil(t, got)

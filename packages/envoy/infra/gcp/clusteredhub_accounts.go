@@ -7,18 +7,18 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 
 	"github.com/sjawhar/envoy/infra/hubfile"
 )
 
 var podVolumes = property.PathFromSegments(property.NewSegment("spec"), property.NewSegment("template"), property.NewSegment("spec"), property.NewSegment("volumes"))
 
-func keepFormOfFirstStart(ctx *pulumi.Context, name string, s clusteredHubSettings) (pulumi.ResourceTransform, error) {
-	shared := hubfile.SharedConfigMapName(s.name)
+func keepFormOfFirstStart(ctx *pulumi.Context, urn string, s clusteredHubSettings) (pulumi.ResourceTransform, error) {
 	wanted := s.fileConfigMap != ""
-	hook, err := ctx.RegisterResourceHook(clusteredHubType+"::"+name+"::accounts", func(args *pulumi.ResourceHookArgs) error {
+	hook, err := ctx.RegisterResourceHook(urn+"::accounts", func(args *pulumi.ResourceHookArgs) error {
 		recorded := resource.FromResourcePropertyMap(args.OldInputs)
-		object := fmt.Sprintf("the ConfigMap %s/%s", s.namespace, shared)
+		object := fmt.Sprintf("the ConfigMap %s/%s", s.namespace, hubfile.SharedConfigMapName(s.name))
 		had, known := sharedConfigMapHasAccounts(recorded)
 		if string(args.Type) == statefulSetType {
 			object = fmt.Sprintf("the StatefulSet %s/%s", s.namespace, s.name)
@@ -27,7 +27,7 @@ func keepFormOfFirstStart(ctx *pulumi.Context, name string, s clusteredHubSettin
 		const rule = "a hub has its accounts from its first start or never"
 		switch {
 		case !known:
-			return fmt.Errorf("accountLayout: Pulumi's record of %s does not show whether this hub runs with accounts, and %s: refresh that object and deploy again", object, rule)
+			return fmt.Errorf("accountLayout: Pulumi's record of %s does not show whether this hub runs with accounts, and %s (docs/nats-hub.md, \"A file with accounts comes by a restart\")", object, rule)
 		case wanted && !had:
 			return fmt.Errorf("accountLayout: this hub runs without accounts, as Pulumi's record of %s shows, and this deploy would give it some: %s, so unset accountLayout here and make a new hub to have them", object, rule)
 		case had && !wanted:
@@ -39,13 +39,17 @@ func keepFormOfFirstStart(ctx *pulumi.Context, name string, s clusteredHubSettin
 		return nil, err
 	}
 	return func(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
-		if args.Type != statefulSetType && (args.Type != configMapType || args.Name != s.name+":"+s.namespace+"/"+shared) {
+		if args.Type != statefulSetType && !isSharedConfigMap(args, s) {
 			return nil
 		}
 		return bindHooks(args, func(hooks *pulumi.ResourceHookBinding) {
 			hooks.BeforeUpdate = append([]*pulumi.ResourceHook{hook}, hooks.BeforeUpdate...)
 		})
 	}, nil
+}
+
+func isSharedConfigMap(args *pulumi.ResourceTransformArgs, s clusteredHubSettings) bool {
+	return args.Type == configMapType && args.Name == s.name+":"+s.namespace+"/"+hubfile.SharedConfigMapName(s.name)
 }
 
 func sharedConfigMapHasAccounts(recorded property.Map) (accounts, known bool) {
@@ -71,6 +75,12 @@ func statefulSetHasAccounts(recorded property.Map) (accounts, known bool) {
 		}
 	}
 	return false, true
+}
+
+func urnOf(ctx *pulumi.Context, comp pulumi.Resource) (string, error) {
+	known, err := internals.UnsafeAwaitOutput(ctx.Context(), comp.URN())
+	urn, _ := known.Value.(pulumi.URN)
+	return string(urn), err
 }
 
 func bindHooks(args *pulumi.ResourceTransformArgs, bind func(*pulumi.ResourceHookBinding)) *pulumi.ResourceTransformResult {

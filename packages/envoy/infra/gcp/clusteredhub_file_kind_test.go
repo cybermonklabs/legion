@@ -118,7 +118,7 @@ func (h *kindHub) deploy(t *testing.T, name string, partition int, args *gcp.Clu
 	require.Equal(t, settings.AuthConf, now.AuthConf)
 	hub, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 	require.NoError(t, err)
-	require.Equal(t, volumeOf(now), hubVolumes(hub.Spec.Template.Spec), "the volume of the file before is gone")
+	require.Equal(t, volumeOf(now), hubVolumes(hub.Spec.Template.Spec), "the pod template has the volume of this hub's form alone")
 	if first, seen := h.files[name]; seen {
 		require.Equal(t, first, now, "the file %s is the same each time", name)
 	}

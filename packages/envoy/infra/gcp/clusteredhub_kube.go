@@ -170,7 +170,11 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if err != nil {
 		return err
 	}
-	keepForm, err := keepFormOfFirstStart(ctx, name, s)
+	urn, err := urnOf(ctx, comp)
+	if err != nil {
+		return err
+	}
+	keepForm, err := keepFormOfFirstStart(ctx, urn, s)
 	if err != nil {
 		return err
 	}
@@ -196,7 +200,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
 	if s.fileConfigMap != "" {
-		withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
+		withdraw, err := withdrawProofsFirst(ctx, urn, s.namespace, kubeconfig)
 		if err != nil {
 			return err
 		}
@@ -373,30 +377,19 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 }
 
 func clusteredHubChartTransform(s clusteredHubSettings) pulumi.ResourceTransform {
-	configMapName := hubfile.SharedConfigMapName(s.name)
 	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
-		if args.Type != configMapType {
+		if !isSharedConfigMap(args, s) {
 			return protectClusteredHubStatefulSet(ctx, args)
 		}
-		if meta, ok := args.Props["metadata"].(pulumi.Map); ok {
-			if name, ok := meta["name"].(pulumi.String); ok && string(name) != configMapName {
-				return nil
-			}
-		}
-		metadata := pulumi.ToOutput(args.Props["metadata"])
 		props := maps.Clone(args.Props)
-		props["data"] = pulumi.All(metadata, args.Props["data"]).ApplyT(func(values []any) (any, error) {
-			name, ok := stringMapValue(values[0], "name")
-			if !ok || name != configMapName {
-				return values[1], nil
-			}
-			config, ok := stringMapValue(values[1], clusteredHubNatsConf)
+		props["data"] = pulumi.ToOutput(args.Props["data"]).ApplyT(func(data any) (any, error) {
+			config, ok := stringMapValue(data, clusteredHubNatsConf)
 			if !ok {
 				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no nats.conf text")}
 			}
 			auth, held := s.authConf, map[string]string{clusteredHubNatsConf: config}
 			if s.fileConfigMap == "" {
-				if auth, ok = stringMapValue(values[1], clusteredHubAuthConf); !ok {
+				if auth, ok = stringMapValue(data, clusteredHubAuthConf); !ok {
 					return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
 				}
 				held[clusteredHubAuthConf] = auth
@@ -404,7 +397,7 @@ func clusteredHubChartTransform(s clusteredHubSettings) pulumi.ResourceTransform
 			if err := core.RenderedHubConfigRefusal(config, map[string]string{clusteredHubAuthConf: auth}); err != nil {
 				return nil, err
 			}
-			return values[1], refuseConfigMapSize(configMapName, held)
+			return data, refuseConfigMapSize(hubfile.SharedConfigMapName(s.name), held)
 		})
 		return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
 	}
