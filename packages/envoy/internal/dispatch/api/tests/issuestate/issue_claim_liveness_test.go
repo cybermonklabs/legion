@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -116,8 +117,8 @@ func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 	}
 }
 
-func unresponsiveHolder(holder *model.IssueClaim, state string, lastSeen time.Time) core.JudgementForTest {
-	return *core.NewJudgementForTest(core.JudgementFieldsForTest{Holder: holder, Live: *core.NewHolderLivenessForTest(core.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
+func unresponsiveHolder(holder *model.IssueClaim, state string, lastSeen time.Time) issuekit.JudgementForTest {
+	return *issuekit.NewJudgementForTest(issuekit.JudgementFieldsForTest{Holder: holder, Live: *issuekit.NewHolderLivenessForTest(core.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
 		SessionID: holder.Actor.ID, Title: "worker " + holder.Actor.ID,
 		State: state, LastSeen: lastSeen.UnixMilli(),
 	}})})
@@ -134,10 +135,10 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	grace := contracts.IssueClaimUnresponsiveGrace
 	for _, rule := range []struct {
 		name string
-		core.PersonRuleForTest
+		issuekit.PersonRuleForTest
 	}{
-		{name: "a claim", PersonRuleForTest: *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true})},
-		{name: "an agent's release", PersonRuleForTest: core.PersonRuleForTest{}},
+		{name: "a claim", PersonRuleForTest: *issuekit.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true})},
+		{name: "an agent's release", PersonRuleForTest: issuekit.PersonRuleForTest{}},
 	} {
 		for _, tc := range []struct {
 			name    string
@@ -152,7 +153,7 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 			{name: "once the holder is gone", state: envoy.StateGone, now: lastSeen.Add(2 * time.Hour)},
 		} {
 			judged := unresponsiveHolder(holder, tc.state, lastSeen)
-			blocked := core.ClaimBlockedByForTest(holder, contender, rule.PersonRuleForTest, judged, tc.now)
+			blocked := issuekit.ClaimBlockedByForTest(holder, contender, rule.PersonRuleForTest, judged, tc.now)
 			if (blocked != nil) != tc.blocked {
 				t.Fatalf("%s %s: %v, want blocked=%v", rule.name, tc.name, blocked, tc.blocked)
 			}
@@ -177,8 +178,8 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	}
 	human := model.Actor{Kind: "user", ID: "alice@example.com"}
 	judged := unresponsiveHolder(holder, envoy.StateUnresponsive, lastSeen)
-	for _, rule := range []core.PersonRuleForTest{*core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Override: true, Forcible: true}), *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Override: true})} {
-		if blocked := core.ClaimBlockedByForTest(holder, human, rule, judged, lastSeen.Add(time.Minute)); blocked != nil {
+	for _, rule := range []issuekit.PersonRuleForTest{*issuekit.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Override: true, Forcible: true}), *issuekit.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Override: true})} {
+		if blocked := issuekit.ClaimBlockedByForTest(holder, human, rule, judged, lastSeen.Add(time.Minute)); blocked != nil {
 			t.Fatalf("a person over an unresponsive holder: %v, want it allowed", blocked)
 		}
 	}
@@ -187,10 +188,10 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 func TestAnUndatedSilenceKeepsTheClaim(t *testing.T) {
 	t.Parallel()
 	holder := &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "ses-stalled"}, At: time.Now().UTC()}
-	judged := *core.NewJudgementForTest(core.JudgementFieldsForTest{Holder: holder, Live: *core.NewHolderLivenessForTest(core.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
+	judged := *issuekit.NewJudgementForTest(issuekit.JudgementFieldsForTest{Holder: holder, Live: *issuekit.NewHolderLivenessForTest(core.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
 		SessionID: "ses-stalled", State: envoy.StateUnresponsive,
 	}})})
-	blocked := core.ClaimBlockedByForTest(holder, model.Actor{Kind: "session", ID: "ses-two"}, *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true}), judged, time.Now())
+	blocked := issuekit.ClaimBlockedByForTest(holder, model.Actor{Kind: "session", ID: "ses-two"}, *issuekit.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true}), judged, time.Now())
 	if blocked == nil {
 		t.Fatal("an unresponsive holder with no last_seen lost its claim; nothing established when it was last seen")
 	}
@@ -225,7 +226,7 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 		{name: "a millisecond past it", now: takeableAt.Add(time.Millisecond)},
 	} {
 		judged := unresponsiveHolder(holder, envoy.StateUnresponsive, lastSeen)
-		blocked := core.ClaimBlockedByForTest(holder, contender, *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true}), judged, tc.now)
+		blocked := issuekit.ClaimBlockedByForTest(holder, contender, *issuekit.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true}), judged, tc.now)
 		if (blocked != nil) != tc.blocked {
 			t.Fatalf("%s: a take is refused with %v, want blocked=%v", tc.name, blocked, tc.blocked)
 		}
