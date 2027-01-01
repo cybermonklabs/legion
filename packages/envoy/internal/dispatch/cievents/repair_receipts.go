@@ -88,9 +88,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			and not exists (
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
-					and (o.raw_seq <= o.answered_through or o.delivery_settled_at is not null)
-					and ($15::timestamptz is null or (o.status_created_at is not null
-						and (o.status_created_at, nullif(o.status_id, 0)) >= ($15, coalesce($16::bigint, 0)))))
+					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $15::timestamptz is null))
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
 			set raw_seq = least(ci_receipt_debts.raw_seq, excluded.raw_seq),
 				receipt_seq = case when excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
@@ -102,8 +100,6 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 					then 0 else ci_receipt_debts.answered_through end,
 				claimed_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
 					then 0 else ci_receipt_debts.claimed_through end,
-				delivery_settled_at = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
-					then null else ci_receipt_debts.delivery_settled_at end,
 				claim_versioned = ci_receipt_debts.claim_versioned and not (ci_receipt_debts.status_created_at is null
 					and excluded.status_created_at is not null),
 				recovery_checked = ci_receipt_debts.recovery_checked
@@ -198,52 +194,30 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
 		return err
 	}
-	var settled int
-	err := tx.QueryRow(ctx, `with settled as (
-			update ci_receipt_debts d
-			set answered_through = greatest(answered_through, $8),
-				answered_status_created_at = case when answered_through < $8
-					then greatest(answered_status_created_at, $15::timestamptz) else answered_status_created_at end,
-				answered_status_id = case
-					when answered_through >= $8 then answered_status_id
-					when $15 is not null and (answered_status_created_at is null or answered_status_created_at < $15) then $16::bigint
-					when answered_status_created_at = $15 then greatest(answered_status_id, $16)
-					else answered_status_id end
-			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and raw_seq <= $8
-				and (answered_through < $8 or exists (
-					select from ci_receipt_debts o where
-						(o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
-						(d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
-						and o.stream_epoch <> d.stream_epoch and o.raw_seq > o.answered_through and o.delivery_settled_at is null
-						and (o.status_created_at is null or ($15::timestamptz is not null
-							and ($15, nullif($16::bigint, 0)) >= (o.status_created_at, coalesce(o.status_id, 0))))))
-				and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
-					(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
-				and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
-					(raw_stream = $11 and $12
-						and (claimed_through = $8 or (kind = 'status' and status_created_at is not null and exists (
-							select 1 from ci_receipt_debts prior
-							where prior.repo = lower($1) and prior.head_sha = $2 and prior.kind = $3
-								and prior.object_id = $4 and prior.context = $5 and prior.attempt = $6
-								and prior.stream_epoch = $7 and prior.raw_stream = $11
-								and prior.claimed_through = $8 and prior.claim_versioned)))
-						and exists (select 1 from ci_event_positions
-							where durable = $13 and worker = 0 and stream_epoch = $7)))
-			returning delivery_guid, repo, head_sha, kind, object_id, context, attempt
-		), marked as (
-			update ci_receipt_debts o set delivery_settled_at = clock_timestamp()
-			from (select distinct delivery_guid, repo, head_sha, kind, object_id, context, attempt from settled) s
-			where (o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
-					(s.delivery_guid, s.repo, s.head_sha, s.kind, s.object_id, s.context, s.attempt)
-				and o.stream_epoch <> $7 and o.raw_seq > o.answered_through and o.delivery_settled_at is null
-				and (o.status_created_at is null or ($15::timestamptz is not null
-					and ($15, nullif($16::bigint, 0)) >= (o.status_created_at, coalesce(o.status_id, 0))))
-		)
-		select count(*) from settled`,
+	tag, err := tx.Exec(ctx, `update ci_receipt_debts
+		set answered_through = greatest(answered_through, $8),
+			answered_status_created_at = greatest(answered_status_created_at, $15::timestamptz),
+			answered_status_id = case
+				when $15 is not null and (answered_status_created_at is null or answered_status_created_at < $15) then $16::bigint
+				when answered_status_created_at = $15 then greatest(answered_status_id, $16)
+				else answered_status_id end
+		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
+			and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
+				(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
+			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
+				(raw_stream = $11 and $12
+					and (claimed_through = $8 or (kind = 'status' and status_created_at is not null and exists (
+						select 1 from ci_receipt_debts prior
+						where prior.repo = lower($1) and prior.head_sha = $2 and prior.kind = $3
+							and prior.object_id = $4 and prior.context = $5 and prior.attempt = $6
+							and prior.stream_epoch = $7 and prior.raw_stream = $11
+							and prior.claimed_through = $8 and prior.claim_versioned)))
+					and exists (select 1 from ci_event_positions
+						where durable = $13 and worker = 0 and stream_epoch = $7)))`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
-		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID).Scan(&settled)
-	if err == nil && settled > 0 {
+		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID)
+	if err == nil && tag.RowsAffected() > 0 {
 		applied[i].Changed = true
 	}
 	return err

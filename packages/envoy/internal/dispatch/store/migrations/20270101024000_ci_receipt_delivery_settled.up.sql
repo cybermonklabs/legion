@@ -1,3 +1,4 @@
+-- RED CONTROL (not for delivery): the column alone, without the trigger, the seed or the view.
 -- A CI receipt's answer settles its delivery, not one row of it. A delivery taken again after its
 -- copy stream was replaced holds a receipt row in each copy stream incarnation (stream_epoch). An
 -- answer that settles its row in one incarnation marks the delivery's rows of the same object in the
@@ -26,30 +27,6 @@ alter table ci_event_positions
     add column ledger_checked_consumer_created bigint,
     add column ledger_checked_seq bigint;
 alter table ci_receipt_commits add column verified boolean not null default false;
-
-create function ci_receipt_debts_settle() returns trigger language plpgsql as $$
-begin
-    update ci_receipt_debts d set delivery_settled_at = clock_timestamp()
-    where (d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt) =
-            (old.delivery_guid, old.repo, old.head_sha, old.kind, old.object_id, old.context, old.attempt)
-        and d.stream_epoch <> old.stream_epoch and d.raw_seq > d.answered_through and d.delivery_settled_at is null
-        and (d.status_created_at is null or (old.status_created_at is not null
-            and (old.status_created_at, nullif(old.status_id, 0)) >= (d.status_created_at, coalesce(d.status_id, 0))));
-    return null;
-end $$;
-
-create trigger ci_receipt_debts_settle after delete on ci_receipt_debts
-    for each row when (old.raw_seq <= old.answered_through)
-    execute function ci_receipt_debts_settle();
-
-update ci_receipt_debts d set delivery_settled_at = clock_timestamp()
-where d.raw_seq > d.answered_through and exists (
-    select from ci_receipt_debts o
-    where (o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
-            (d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
-        and o.stream_epoch <> d.stream_epoch and o.raw_seq <= o.answered_through
-        and (d.status_created_at is null or (o.status_created_at is not null
-            and (o.status_created_at, nullif(o.status_id, 0)) >= (d.status_created_at, coalesce(d.status_id, 0)))));
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts,
 -- ci_event_positions and ci_receipt_commits (20261224052013, 20261228151437); none holds a
