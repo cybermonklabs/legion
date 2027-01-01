@@ -39,6 +39,13 @@ func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count i
 // that writes a read row carries them.
 func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) {
 	t.Helper()
+	if err := UpsertPullRequestHead(ctx, pool, nil, readHeadOf(t, ctx, pool, repo, number, state, issue)); err != nil {
+		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
+	}
+}
+
+func readHeadOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) PullRequestHead {
+	t.Helper()
 	read := time.Now()
 	marks, err := unreadMarksMade(ctx, pool)
 	if err != nil {
@@ -50,9 +57,7 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	if issue != "" {
 		head.IssueKey, head.AttributionSource, head.Title = &issue, string(sourceTitleBody), issue+": the work"
 	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
-		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
-	}
+	return withTestHeadIDs(head)
 }
 
 func windowAttributor() *Attributor {

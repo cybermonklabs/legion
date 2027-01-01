@@ -9,6 +9,7 @@ export function ModalForm({
   noValidate,
   onCancel,
   onSubmit,
+  restoreFocusTo,
   title,
 }: {
   children: ReactNode;
@@ -16,6 +17,7 @@ export function ModalForm({
   noValidate?: boolean;
   onCancel: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  restoreFocusTo?: () => HTMLElement | undefined;
   title: string;
 }): ReactNode {
   return (
@@ -27,6 +29,7 @@ export function ModalForm({
       onClose={onCancel}
       placement="top"
       render={<form noValidate={noValidate} onSubmit={onSubmit} />}
+      restoreFocusTo={restoreFocusTo}
       width="lg"
     >
       <h2 className={`text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>

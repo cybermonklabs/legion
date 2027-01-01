@@ -71,8 +71,9 @@ notifications.github.<owner>.<repo>.body                     a pull request, rev
 
 With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
 The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
-The daemon subscribes to this subject so it can recheck the affected value on demand.
+The daemon subscribes to this subject so it can recheck the affected value on demand, and passes each notice to the repository's cache, which fetches from GitHub on it.
 While the setting is unset, nothing is published there, and the daemon learns of the change when what it knows is old enough to be checked again: 30 minutes for the head of a branch, and 24 hours for a repository's default branch or a new name.
+A repository cache then fetches when an issue pod names a tip it lacks, or one hour after its last fetch.
 
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
 names that kind in the kind position, the token after the repository. For example,
@@ -150,6 +151,7 @@ installation's `id` and `pull_request`. A body that lacks a required field goes 
 their own envelopes carry the whole projection.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores a copy of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
+Leave it off until every Dispatch process runs the release that [searches needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits).
 The copy holds only the members of the body that Dispatch's CI intake reads, as GitHub sent them, except that a check run's `output.title` and `output.summary` each keep at most their first 2,000 characters; `githubbody.ProjectCICopy` names the members of each kind.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
@@ -248,6 +250,8 @@ The payload carries `kind`, `action`, `repository_id`, current `repo` and option
 Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
+The listener publishes no action that grants the App authority: `installation` `created`, `new_permissions_accepted` and `unsuspend`, and `installation_repositories` `added`.
+Dispatch ends no authority on such an event.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
@@ -383,36 +387,40 @@ left.
 
 A head's settlement has a bound of its own, 983,040 bytes, and lists each current run and the id of
 each replaced one. A head with several thousand check runs can pass it while its packed record still
-fits. The listener shortens no settlement to make it fit, so such a head gets none at all, not even
-one that gives each check name's newest run alone. The listener measures the settlement when it
-publishes it, not when it records a delivery: while one workflow run's start is not recorded yet, no
-run of its jobs' names counts as replaced, so the settlement lists each of them in full. Past the
-bound the listener logs `checks settlement refused` and keeps the refused state's hash in the record
-as `refused_hash`. The record still takes every later delivery, and the listener tries the
-settlement again once what it reports changes: the head's current runs, suites or statuses, its list
-of runs becoming whole, or the merge window's result. While the record lacks a workflow run's start
-or attempt, the listener asks Dispatch to read the head, at the growing pauses of a held head.
+fits. The listener shortens no settlement to make it fit, so such a head gets no further one, not even
+one that gives each check name's newest run alone. A settlement published before stays the head's
+last, and can say that every check passed although one has failed since. The listener measures the
+settlement when it publishes it, not when it records a delivery: while one workflow run's start is
+not recorded yet, no run of its jobs' names counts as replaced, so the settlement lists each of them
+in full. Past the bound the listener logs `checks settlement refused` and keeps the refused state's
+hash in the record as `refused_hash`. The record still takes every later delivery, and the listener
+tries the settlement again once what it reports changes: the head's current runs, suites or
+statuses, its list of runs becoming whole, or the merge window's result. While the record lacks a
+workflow run's start or attempt, or its list of runs is not whole, the listener asks Dispatch to read
+the head, at the growing pauses of a held head.
 
 Where the packed record would pass its bound, or the list takes more than 4 MiB unpacked and so is
-not packed, the record keeps none of the delivery's observation and is marked overflowed; where the
+not packed, the record keeps none of the delivery's observation and is marked overflowed. Where the
 mark itself would pass the bound, the record also drops its run history, which no reader reads from
-an overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
-bytes, to at most 393,234 bytes. The bucket sets no value limit of its own, and the NATS server's
-`max_payload` is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request
-are writes of the record too: one that would take it past its bound marks it overflowed in the same
-way, publishes nothing and logs `ci record refused a settlement's mark past its bound` once. A
-delivery's refusal logs `github ci record refused` (or its `suite`, `suite event` or
-`status` form), the line the webhook-refused alarm counts, whose error names the record's key,
-`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
-of it would meet the same full record. A redelivery that meets the refusal again logs the line
-behind `redelivery <delivery>: `, which the alarm does not count, so the alarm counts each
-delivery's first refusal only. An overflowed record refuses in the same way each later
+an overflowed record, and may then pass the bound by the mark's 18 bytes, to at most 393,234 bytes.
+A record that is larger still, as one stored before this bound can be, is emptied: its checks,
+suites, statuses and claim go too, and it keeps its head, its overflow and webhook marks, and its
+count of settlements. The bucket sets no value limit of its own, and the NATS server's `max_payload`
+is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request are writes of
+the record too: one that would take it past its bound marks it overflowed in the same way, publishes
+nothing and logs `ci record refused a settlement's mark past its bound` once. A delivery's refusal
+logs `github ci record refused` (or its `suite`, `suite event` or `status` form), the line the
+webhook-refused alarm counts, whose error names the record's key,
+`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery of it
+would meet the same full record. A redelivery that meets the refusal again logs the line behind
+`redelivery <delivery>: `, which the alarm does not count, so the alarm counts each delivery's first
+refusal only. An overflowed record refuses in the same way each later
 write that would change it; a refused job-attempt or dropped-run note logs `github CI job attempt
 refused` or `github dropped CI run note refused`, which the alarm also counts, and the note still
-goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no
-whole run list, and the record stays overflowed until the bucket's age limit removes it, 7 days
-after its last write, or the pull request gets a new head. A size refusal from NATS itself leaves
-no mark and answers `503`, so a redelivery can store the delivery once NATS accepts it.
+goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no whole
+run list, and the record stays overflowed until the bucket's age limit removes it, 7 days after its
+last write, or the pull request gets a new head. A size refusal from NATS itself leaves no mark and
+answers `503`, so a redelivery can store the delivery once NATS accepts it.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
 record's `github ci record failed: <error>`), names after the error the delivery, its event and,
@@ -577,6 +585,8 @@ It carries `id`, `issue_key` and `project` (the issue the record is about), `typ
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent its task back to (`returned_to`).
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
+While a project is private, Dispatch's event lists and its live feed give a reader who does not see every project the run's place at the read among the runs that the reader sees.
+A listener cannot count them, so while a project is private, and at an edge listener always, a frame leaves `attempt` out.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
 A session receives the records as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
@@ -910,14 +920,13 @@ A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its recei
 Both carry the key the daemon gave the message in `source_dedupe_key`.
 Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
 A copy that Dispatch answers for sends neither.
-A role publish that sent a
-forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
-refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
-keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or with code
-`stored_copy_unread` when the stream already knew the message from an earlier request, the listener
-has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping
-the message again failed), and no forward of this request went unanswered. After either `503`,
-send it again under the same key. A kept publish that repeats a dedupe key while its first copy
+A role publish that sent a forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx` refusal or a `504`, which say that nothing was stored.
+It is answered `200` or `503`.
+The `503` has the code `maybe_stored`.
+It has the code `stored_copy_unread` instead when the stream already knew the message from an earlier request, the listener has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping the message again failed), and no forward of this request went unanswered.
+Where nobody holds the role any more, the listener answers the `maybe_stored` at once: it keeps nothing for the role's next holder and hands nothing to its daemon, since the session that held the role may have the message.
+After either `503`, send it again under the same key: that request has no forward in doubt, so the listener delivers the message, keeps it or hands it over.
+A kept publish that repeats a dedupe key while its first copy
 is still kept stores nothing new.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
@@ -1122,8 +1131,10 @@ Envoy. The comment is on the issue or the project document that the post is on. 
 the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
 Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
 reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
-out, and for a post whose later attempt is on its way or arrived. A role of another project is not
-named in this comment either.
+out, and for a post whose later attempt is on its way or arrived. It also writes none where somebody who
+wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the
+server's log then tells that the post ended undelivered. A role of another project is not named in this
+comment either.
 
 ### What a restored session gets
 

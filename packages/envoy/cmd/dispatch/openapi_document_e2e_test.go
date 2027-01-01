@@ -67,7 +67,7 @@ func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*di
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
-		without = append(hookSettingNames(), "DISPATCH_TEST_HOOKS", "DISPATCH_IDENTITY_HEADER_TRUSTED")
+		without = append(hookSettingNames(), "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Binary: binary, Env: settings, Without: without,
@@ -239,10 +239,10 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 func openAPIRenders(output string) (renders, beforeListening int) {
 	listening := false
 	for _, line := range dispatchlog.ServerLines(output) {
-		switch line.Message {
-		case listeningMessage:
+		switch {
+		case line.Message == listeningMessage:
 			listening = true
-		case "dispatch: rendered the /api/v2 OpenAPI document":
+		case line.Message == "dispatch: rendered an OpenAPI document" && line.Attrs["root"] == "/api/v2":
 			renders++
 			if !listening {
 				beforeListening++

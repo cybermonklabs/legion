@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -31,7 +30,7 @@ import (
 )
 
 type MergeBotTeller struct {
-	s        *apiMoveCore.Server
+	s        *core.Server
 	comments PullRequestComments
 }
 

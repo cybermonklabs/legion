@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -74,6 +75,7 @@ type Claude struct {
 
 	reading sync.Mutex
 	kept    conversation
+	disk    rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -87,7 +89,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool)}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -247,6 +249,11 @@ func isDocument(kind string) bool {
 			"application/pdf", "application/json", "application/xml", "application/javascript", "application/typescript",
 			"application/x-yaml", "application/yaml", "application/toml", "application/x-sh", "application/sql", "application/graphql",
 		}, kind)
+}
+
+func isPDF(file *acp.ContentBlockResource) bool {
+	return file.Resource.BlobResourceContents != nil && file.Resource.BlobResourceContents.MimeType != nil &&
+		plain(*file.Resource.BlobResourceContents.MimeType) == "application/pdf"
 }
 
 func plain(kind string) string {

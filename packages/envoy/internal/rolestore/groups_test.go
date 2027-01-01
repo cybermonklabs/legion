@@ -176,6 +176,8 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("both stores lose a record", func(t *testing.T) { bothStoresLoseARecord(t, r) })
 	t.Run("no record was written", func(t *testing.T) { noRecordWasWritten(t, r) })
 	t.Run("the newest record is lost", func(t *testing.T) { newestRecordIsLost(t, r) })
+	t.Run("the rest alone stops", func(t *testing.T) { theRestAloneStops(t, r) })
+	t.Run("a refused record is explained", func(t *testing.T) { aRefusedRecordIsExplained(t, r) })
 	t.Run("a spoiled value lies over the newest record", func(t *testing.T) { newestRecordIsCovered(t, r) })
 	t.Run("the stores hold two records", func(t *testing.T) { storesHoldTwoRecords(t, r) })
 	t.Run("nobody may serve", func(t *testing.T) { nobodyMayServe(t, r) })
@@ -282,6 +284,74 @@ func noRecordWasWritten(t *testing.T, r *rig) {
 	r.lose(t, groupsStream)
 }
 
+func theRestAloneStops(t *testing.T, r *rig) {
+	const key = bus.RoleGroupRest
+	t.Run("a lower number lies over the newest record, and a spoiled value over both", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		for _, group := range bothGroups {
+			s.writes(firstBucket, group, onService(8))
+		}
+		s.writes(firstBucket, key, onListener(7))
+		s.spoil(t, groupsStream, key, "an error")
+		s.opens()
+		s.reads("at first", roleservice.SideService, roleservice.SideMissing, true)
+		s.logged(firstBucket, key, "stop=older", "number=7", "remembered=8")
+	})
+	t.Run("the record is deleted in the middle of a read that gave it", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		for _, group := range bothGroups {
+			s.writes(firstBucket, group, onService(8))
+		}
+		s.spoil(t, groupsStream, key, "an error")
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+groupsStream)
+		if err := s.tries(relay.URL()); err != nil {
+			t.Fatal(err)
+		}
+		relay.PassThenDrop(3, 1)
+		type found struct {
+			roleservice.Groups
+			err error
+		}
+		reads := make(chan found, 1)
+		go func() {
+			got, err := s.stores.Groups.Read(testwait.Context(t))
+			reads <- found{got, err}
+		}()
+		testwait.Until(t, "the read to wait for the value after the record", func() (int, bool) { return relay.Sent(), relay.Sent() > 3 })
+		s.deletes(firstBucket, key)
+		if got := testwait.Receive(t, "the end of the read", reads); got.err != nil || got.Small.Side != roleservice.SideService || got.Rest.Side != roleservice.SideMissing {
+			t.Errorf("the groups are %+v (%v), want the small one at the service and nobody for the rest", got.Groups, got.err)
+		}
+		s.logged(firstBucket, key, "stop=older", "number=0", "remembered=8", "it has no record")
+		if text := string(s.registry.Text(unreadableRecords)); !strings.Contains(text, unreadableRecords+" 0\n") {
+			t.Errorf("the signal says %q, want that an empty store adds nothing", text)
+		}
+	})
+}
+
+func aRefusedRecordIsExplained(t *testing.T, r *rig) {
+	const key = bus.RoleGroupRest
+	byHand := strings.Replace(text(t, key, onService(9)), `"number":9`, `"number":0`, 1)
+	if !strings.Contains(byHand, `"number":0`) {
+		t.Fatalf("UNKNOWN: the record %s still has its number", byHand)
+	}
+	for over, good := range map[string]bool{"a good one": true, "nothing": false} {
+		t.Run("over "+over, func(t *testing.T) {
+			s := newGroupScene(t, r)
+			s.writesBoth(onService(1))
+			if !good {
+				s.deletes(firstBucket, key)
+			}
+			for range 2 {
+				s.put(t, firstBucket, key, []byte(byHand))
+			}
+			s.opens()
+			s.reads("then", roleservice.SideService, roleservice.SideService, true)
+			s.logged(firstBucket, key, "it has no number")
+		})
+	}
+}
+
 func newestRecordIsLost(t *testing.T, r *rig) {
 	const key = bus.RoleGroupRest
 	for i, bucket := range bothBuckets {
@@ -300,7 +370,9 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 				t.Errorf("the signal says %q, want that it counted the older records", text)
 			}
 			s.writes(firstBucket, key, onListener(3))
-			s.reads("with a higher number", roleservice.SideListener, roleservice.SideListener, true)
+			if got := s.reads("with a higher number", roleservice.SideListener, roleservice.SideListener, true); got.Small.Number != 1 || got.Rest.Number != 3 {
+				t.Errorf("the groups have the numbers %d and %d, want 1 and 3", got.Small.Number, got.Rest.Number)
+			}
 		})
 	}
 }
@@ -329,7 +401,7 @@ func newestRecordIsCovered(t *testing.T, r *rig) {
 				s.opens()
 				s.reads("in a process that starts then", roleservice.SideListener, roleservice.SideService, true)
 				for _, bucket := range buckets {
-					s.logged(bucket, key, "number=8", "a spoiled value lies over its record")
+					s.logged(bucket, key, "number=8", "a value that is no record lies over the last good one")
 				}
 			})
 		}

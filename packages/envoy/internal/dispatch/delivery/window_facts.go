@@ -221,21 +221,24 @@ func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool,
 	return false, nil
 }
 
+// holdWindowFacts locks the facts of a pull request, and makes their row where there is none. It
+// answers whether it made the row or, with touch, dated it.
+func holdWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int, head string, touch bool) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
+		on conflict (repo, number) do update set updated_at = clock_timestamp() where $5::boolean`,
+		repo, number, head, windowNames(mergewindow.UnreadState), touch)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
 func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	onConflict := "do update set updated_at = pull_request_window_facts.updated_at where false"
-	if touch {
-		onConflict = "do update set updated_at = clock_timestamp()"
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) `+onConflict,
-		repo, number, head, windowNames(mergewindow.UnreadState)); err != nil {
+	if _, err := holdWindowFacts(ctx, tx, repo, number, head, touch); err != nil {
 		return false, err
 	}
 	wrote, err := write(tx)

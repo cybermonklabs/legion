@@ -42,7 +42,7 @@ func (p AdmissionProducer) ownsName(name string) bool {
 
 // WindowReadiness applies the GitHub rule without withdrawing a confirmed queue entry.
 func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
-	if queuedAndRead(pr) {
+	if queuedAndRead(&pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	r := GitHubAdmission(pr, base, producer, policy)

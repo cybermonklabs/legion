@@ -22,7 +22,7 @@ func (p *dispatchProcess) awaitLinesQueuedSoFar(t *testing.T) {
 
 func (p *dispatchProcess) awaitLinesQueuedSoFarAt(t *testing.T, host string) {
 	t.Helper()
-	page := "/log-catch-up/" + strconv.FormatInt(logCatchUps.Add(1), 10)
+	page := "/issues/CATCHUP-" + strconv.FormatInt(logCatchUps.Add(1), 10)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.url("/api/csp-reports"),
 		strings.NewReader(`{"csp-report":{"document-uri":"http://dispatch.test`+page+`","effective-directive":"img-src"}}`))
 	if err != nil {

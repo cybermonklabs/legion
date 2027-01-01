@@ -78,7 +78,7 @@ func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, li
 	output = func() string { return listener.Output.String()[logged:] }
 	thaw = server.Freeze(t)
 	t.Cleanup(thaw)
-	name := "envoy-listener " + instance
+	name := listenerConnectionName(instance, noSettings)
 	fact := "the listener's main NATS client (" + name + ") to log its disconnect during the silent cut"
 	testwait.Until(t, fact, func() (string, bool) {
 		logged := output()
