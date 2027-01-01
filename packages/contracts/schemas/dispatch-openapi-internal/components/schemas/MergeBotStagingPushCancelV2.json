@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_wait": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "named": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "works": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingPushCancelWorkV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "reason",
+    "named",
+    "check_wait",
+    "works"
+  ],
+  "type": "object"
+}
