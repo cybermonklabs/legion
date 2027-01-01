@@ -265,6 +265,15 @@ func latestStored(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.L
 	return bus.LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
 }
 
+// InterestUnreadable reports whether the stream's leader lists sessionID's interest record and cannot read it.
+// A registration of such a session finds no row to plan on, and each of its writes is refused as an
+// ErrInterestPlanConflict.
+func (r *Registry) InterestUnreadable(ctx context.Context, sessionID string) bool {
+	kv, _ := r.watcher.Handle()
+	_, err := kv.GetListedFromLeader(ctx, sessionID)
+	return errors.Is(err, bus.ErrUnreadableSubject)
+}
+
 func (r *Registry) Cached(sessionID string) (Interest, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
