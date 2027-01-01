@@ -29,7 +29,7 @@ func PlantMovedTo(t *testing.T, database *store.Store, from, kind, id string) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: from, Kind: graphstore.TupleMovedTo,
+		FromKind: refs.BlockNodeKind, FromID: from, Kind: graphstore.LinkMovedTo,
 		ToKind: kind, ToID: id,
 		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {

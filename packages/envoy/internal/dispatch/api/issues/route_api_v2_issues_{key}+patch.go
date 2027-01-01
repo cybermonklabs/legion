@@ -14,6 +14,9 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	statusChange := core.RecoverableWrite[core.StatusChangeRecovery]{Write: (&Server{Server: s}).patchIssueStatusV2, Replay: (&Server{Server: s}).ReplayStatusChange, Refuse: (&Server{Server: s}).RefuseStatusChangeKey, Resumes: true}.On(s)
+	fields := core.RecoverableWrite[core.IssueAdmissionRecovery]{Write: (&Server{Server: s}).patchIssueFieldsV2, Replay: (&Server{Server: s}).replayIssueAdmission}.On(s)
+	write, keyedFor := (&Server{Server: s}).patchIssueV2(statusChange, fields)
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
@@ -30,7 +33,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the "+
 			"issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers "+
 			"by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and "+
-			"notifies nobody; design_gates_open, beside design_gates alone, whether the gate those documents hold is "+
+			"notifies nobody, except one workflow.task.changed event of the issue for each task slot whose readiness "+
+			"it moved, which the answer's last_seq then names: a change of the documents the issue's task approval "+
+			"rests on moves the readiness of each task that produces work and of the generated merger and retro "+
+			"checks of those that merge separately, and the daemon reads an issue again only on an event "+
+			"of it; design_gates_open, beside design_gates alone, whether the gate those documents hold is "+
 			"open, or null where the daemon does not know, which Dispatch's merge bot reads: Dispatch stores it from "+
 			"the Legion daemon of the issue's own project alone, ignores it from any other caller, and keeps the "+
 			"stored value where it is left out; and "+
@@ -113,13 +120,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Handler:  (&Server{Server: s}).patchIssueV2,
+			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+		Handler:  write,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: displaymodel.WriteAdvice{},
-			Also: []routing.StatusBody{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}},
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}, {Status: http.StatusOK, Body: IssueCheckInAnswer{}}},
 			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
@@ -137,8 +144,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		KeyedFor: (&Server{Server: s}).patchIssueKeyedFor(),
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
+		KeyedFor: keyedFor,
+		Refusals: core.DocumentRefusals(append(core.SelectedPlanRefusals(issueFieldRefusals(
 			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
@@ -160,6 +167,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
-		)...)...),
+		)...), checkInPartRefusals()...)...),
 	}
 })

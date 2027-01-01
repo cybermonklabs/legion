@@ -193,13 +193,9 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
+        "cut_few_items",
         "cut_nearest_items",
-        "cut_one_project",
-        "cut_rankings",
         "cut_task_comments",
-        "cut_vector_index",
-        "cut_word_time",
-        "cut_words_out_of_time",
         "hidden_direct_messages",
         "hidden_keyword_answers",
         "hidden_keyword_stopped",
@@ -303,6 +299,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "cut_copies_test": _part(
+        ["cut_copies"],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+    ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
         check = _SKIPS_CHECK,
@@ -402,6 +403,14 @@ _PARTS = {
     ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
         check = _SKIPS_CHECK,
     ),
     "kept_items_test": _part(

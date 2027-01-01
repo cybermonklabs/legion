@@ -601,15 +601,12 @@ func rawFieldMatch(carrier reflect.Type, name string, field reflect.StructField,
 }
 
 func (e *openAPIEmitter) resolveRawFields(routes []core.ApiRoute) error {
-	var declarers map[reflect.Type]bool
-	if e.version == core.ApiV2 {
-		declarers = openAPIDeclarersOf(routes)
-	}
+	declarers := openAPIDeclarersOf(routes)
 	keys := openAPISortedRawFieldKeys()
 	for _, pass := range []bool{false, true} {
 		for _, key := range keys {
 			row := rawFieldSchemas[key]
-			if (row.GoType != nil) != pass || (declarers != nil && !declarers[key.Owner]) {
+			if (row.GoType != nil) != pass || !declarers[key.Owner] {
 				continue
 			}
 			schema := row.Fragment
@@ -821,8 +818,11 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if alternative := requestkit.CallerRuleAlternative(p.Caller); alternative != routing.NoScopeRule {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
-	if facts.Problem {
+	switch {
+	case facts.Problem:
 		maps.Copy(extensions, v2Extensions(p, facts))
+	case facts.V2 && facts.Method != http.MethodGet:
+		extensions["x-refusal-codes"] = map[string]any{apicode.WriteConflict.Name(): CodeStatus(apicode.WriteConflict)}
 	}
 	if facts.V2 {
 		switch {
@@ -967,7 +967,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
 		// or not the caller's, with the one answer a run's stream gives (WithinGoingRun).
-		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound, apicode.WriteConflict)
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)
 		}

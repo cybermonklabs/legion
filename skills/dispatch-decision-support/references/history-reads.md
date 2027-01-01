@@ -27,6 +27,7 @@ Use the complete-ledger steps when `whoami` acts for the person. Otherwise follo
 - **Keep conflicting answers.** List conflicting earlier answers rather than choosing by recency. If the person's own words name an earlier answer and say the later one replaces it, note that explicit replacement without deleting the earlier evidence.
 - **Respect historical cuts.** For a historical question, every source must precede its first creation, not its answer or a later edit. Use the supplied dated packet or historical reads, not today's documents or search results.
 - **Read dates and keep the read log.** Read dates from records or version control; log read locations, filters, coverage and failures. Leave out undated or unverified material.
+- **Check the list by hand without command execution.** Check every date for a full RFC 3339 timestamp with seconds and timezone, then compare every adjacent pair as instants, newest first. Date-only values and relevance-ordered lists are invalid. Reformat dates without changing their instant or precision; never invent midnight.
 
 ## Compare choices before marking
 
