@@ -41,7 +41,7 @@ func takesName(name string) string {
 }
 
 // takesRunTimeName is why check refuses a statement in any other form that gives a relation or type
-// in public name, which the previous daemon's Go source gives at run time.
+// in public a name, name, that the previous daemon's Go source gives at run time.
 func takesRunTimeName(name string) string {
 	return "takes the name " + name + " in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own " + name
 }

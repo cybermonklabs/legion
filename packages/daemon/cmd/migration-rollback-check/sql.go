@@ -810,7 +810,7 @@ func statementKind(stmt *pgquery.Node) string {
 // runtimeNames): in public it fails, or with IF NOT EXISTS does nothing, so it takes effect only where
 // PostgreSQL finds a schema before public, such as the role's own, made outside the migrations. A
 // statement in any other form that gives a relation or type in public a name that the previous daemon
-// gives at run time, atRunTime, refuses with a finding too (takesRunTimeName). A statement that creates
+// gives at run time, atRunTime, refuses with a finding too (givesRunTimeName). A statement that creates
 // or renames a schema, or lets a role search or create in one, refuses with no finding in
 // classifyMigrationAfter (schemaChange).
 func classifyStatement(node *pgquery.Node, existing, atRunTime map[string]bool) (migration, error) {
