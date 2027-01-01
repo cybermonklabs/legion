@@ -145,12 +145,27 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 		t.Fatalf("the sweep removed a conversation whose result was saved six days ago: %v", err)
 	}
 
+	execTest(t, pool, `update going_runs set finished_at = now() - interval '7 days' + interval '1 minute' where id = $1`, run.ID)
+	if listed, _, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 {
+		t.Fatalf("list a conversation whose result was saved a minute short of seven days ago: %+v, %v", listed, err)
+	}
+	if err := Sweep(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(ctx, pool, run.ID, atSignIn("alice")); err != nil {
+		t.Fatalf("the sweep removed a run whose result was saved a minute short of seven days ago: %v", err)
+	}
+
+	younger := createTestRun(t, pool, "alice")
+	if err := Stop(ctx, pool, younger.ID, atSignIn("alice"), "stopped by its person"); err != nil {
+		t.Fatal(err)
+	}
 	execTest(t, pool, `update going_runs set finished_at = now() - interval '7 days 1 minute' where id = $1`, run.ID)
 	if _, err := Read(ctx, pool, run.ID, atSignIn("alice")); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a run whose last turn was saved over seven days ago: %v; want none", err)
 	}
-	if listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 0 || total != 0 {
-		t.Fatalf("list an expired conversation: %d %+v, %v; want none", total, listed, err)
+	if listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 || total != 1 || listed[0].ID != younger.ID {
+		t.Fatalf("list an expired conversation beside a new one: %d %+v, %v; want only the new one", total, listed, err)
 	}
 	if err := Sweep(ctx, pool); err != nil {
 		t.Fatal(err)
@@ -158,6 +173,9 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	var left int
 	if err := pool.QueryRow(ctx, `select count(*) from going_runs where id = $1`, run.ID).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("runs left after the sweep: %d, %v; want none", left, err)
+	}
+	if listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 || total != 1 || listed[0].ID != younger.ID {
+		t.Fatalf("after the sweep History lists %d %+v, %v; want the new conversation", total, listed, err)
 	}
 }
 
