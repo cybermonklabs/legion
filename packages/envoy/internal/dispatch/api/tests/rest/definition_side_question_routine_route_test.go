@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -399,6 +400,35 @@ func TestASideQuestionThatAnOlderReleasesSweepSettledIsSentOnceWithinTheIntentDa
 	}
 	if status, state, body := question.answer(t, apitest.AgentAnswer); status != http.StatusAccepted || state != core.DefinitionAgentAnswered {
 		t.Fatalf("the writer's answer within 60 s of the send: %d %s, want 202 with state answered", status, body)
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (apitest.CaptureLog, logtest.SetDefault).
+func TestASideQuestionsSendLogsItsDefinitionItsRecipientAndWhetherTheListenerKeptIt(t *testing.T) {
+	for _, row := range []struct {
+		answer string
+		status int
+		body   map[string]any
+	}{
+		{"delivered", http.StatusOK, map[string]any{"event_id": "ev-side-question", "recipient": routineSideQuestionWriter}},
+		{"kept", http.StatusAccepted, map[string]any{
+			"event_id": "ev-side-question", "recipient": routineSideQuestionWriter, "kept": true, "kept_until": time.Now().Add(time.Hour).UnixMilli(),
+		}},
+	} {
+		t.Run(row.answer, func(t *testing.T) {
+			_, url := serveSwitchedListener(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(routineDeliveryHeader, "1")
+				core.WriteJSON(w, row.status, row.body)
+			}))
+			question := strandRoutineSideQuestion(t, url)
+			logged := apitest.CaptureLog(t)
+			question.resume()
+			want := `msg="dispatch: sent a definition's side question" definition=` + question.id +
+				` session=` + routineSideQuestionWriter + ` answer=` + row.answer
+			if lines := strings.Count(logged.String(), want); lines != 1 {
+				t.Fatalf("the send logged %d lines carrying %q, want one:\n%s", lines, want, logged.String())
+			}
+		})
 	}
 }
 
