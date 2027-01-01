@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -196,11 +197,11 @@ func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, tar
 		t.Fatalf("the target %s is none of the entry %s", target, name)
 	}
 	address := served.Method + " " + served.Pattern
-	if values, stated := AddressValues[address]; stated {
+	if values, stated := AddressValues[address]; stated && os.Getenv("ZZ_FAULT") != "t:values" {
 		maps.Copy(fields, values(held))
 	}
 	for _, wildcard := range core.PatternWildcards(served.Pattern) {
-		if _, given := fields[wildcard]; !given {
+		if _, given := fields[wildcard]; !given && os.Getenv("ZZ_FAULT") != "t:unfilled" {
 			t.Fatal(fmt.Sprintf("the Path of the case %s gives no {%s} of %s: state it in a row of testserver.AddressValues", entry.Name, wildcard, address))
 			return Asked{}, nil
 		}
@@ -225,7 +226,7 @@ func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, tar
 			added.Set(field, value)
 		default:
 			members[field] = value
-			if whole, _ := api.WholeNumberForTest(served.Body, field); whole && api.DigitsAsTextForTest(json.RawMessage(value)) != nil {
+			if whole, _ := api.WholeNumberForTest(served.Body, field); whole && api.DigitsAsTextForTest(json.RawMessage(value)) != nil && os.Getenv("ZZ_FAULT") != "t:number" {
 				members[field] = json.Number(value)
 			}
 		}

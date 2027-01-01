@@ -40,6 +40,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {postCall: noObject},
 	"POST /api/v2/issues/{key}/handoffs":                     {postCall: noObject},
+	"POST /api/v2/handoffs":                                  {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -80,6 +81,14 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/issues/{key}/handoffs/bodies": {
 		{Name: "an empty id", Change: refusalQueryReplaced("ids", ","), Code: apicode.InvalidQuery},
 		{Name: "an id that is no uuid", Change: refusalQueryReplaced("ids", "not-a-uuid"), Code: apicode.HandoffIDInput},
+	},
+	"GET /api/v2/handoffs": {
+		{Name: "an empty id", Change: refusalQueryReplaced("ids", ","), Code: apicode.InvalidQuery},
+		{Name: "an id that is no uuid", Change: refusalQueryReplaced("ids", "not-a-uuid"), Code: apicode.HandoffIDInput},
+		{Name: "an issue that does not exist", Change: refusalQueryReplaced("issue", "CORE-404"), Code: apicode.IssueNotFound},
+	},
+	"POST /api/v2/handoffs": {
+		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
 	},
 	"POST /api/v2/issues/{key}/handoffs": {
 		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},

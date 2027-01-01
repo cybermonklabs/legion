@@ -842,7 +842,7 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
 	}
-	return s.routeLayers(route)
+	return s.routeLayers(core.ZZServed(s.Server, route))
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {

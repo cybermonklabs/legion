@@ -242,6 +242,7 @@ agent	GET /api/v2/issues/{key}/events	items[].payload.session_id
 agent	GET /api/v2/issues/{key}/events	items[].payload.target
 agent	GET /api/v2/issues/{key}/events	items[].payload.thread_target
 agent	GET /api/v2/issues/{key}/events	items[].payload.version.authors[].id
+agent	GET /api/v2/issues/{key}/handoff-list	items[].author.id
 agent	GET /api/v2/issues/{key}/handoffs	items[].author.id
 agent	GET /api/v2/issues/{key}/message-threads	items[].author.id
 agent	GET /api/v2/issues/{key}/message-threads	items[].deleted_by.id

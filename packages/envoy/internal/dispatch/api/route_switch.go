@@ -152,6 +152,7 @@ func (s *server) credentialGates(entry core.ApiRoute, withoutRule, narrow bool) 
 func (s *server) switchHandler(route core.ApiRoute) http.HandlerFunc {
 	served := s.newRouteSwitch(route)
 	for held := range served.entries() {
+		held.entry = core.ZZServed(s.Server, held.entry)
 		held.handler = s.entryHandler(held.entry)
 		held.admits = s.credentialGates(held.entry, served.readsRulePath(held), false)
 		held.admitsNarrow = s.credentialGates(held.entry, true, true)

@@ -1,0 +1,59 @@
+package issues
+
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	entry := core.ZZFault(s, "c", issueHandoffListRow(s))
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/handoffs", Versions: core.OnlyV2ForAPI,
+		Description: fmt.Sprintf("List the handoffs of the issue that issue names, a closed issue's too. "+
+			"phase=<phase> keeps one phase's, and ids=<id>,<id>... keeps those of the issue that it names, 1 to %d whole "+
+			"uuids, and leaves out an id that is no handoff of the issue. sort=-created_at (the default: newest first, and of "+
+			"two with one time the one with the larger id), created_at, version or -version: "+
+			"phase=<phase>&sort=-version&limit=1&include=body reads the phase's latest handoff. "+
+			"include=body adds each handoff's text as stored, and for a caller that sent Dispatch-Trees: 1 its field_trees. The "+
+			"texts and trees of one answer are at most %d bytes as sent: the first text is always there, and a handoff whose "+
+			"text would pass the limit, and each one after it, is listed with no body and named in left. limit 0 to %d "+
+			"(default %d), at most %d with include=body, which is its default there too; limit=0 answers the count alone. "+
+			"{items, total}, total the exact count of the handoffs that the filters keep. "+
+			"Without issue 400 INVALID_QUERY; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, core.MaxListLimit, core.DefaultListLimit, core.IncludedPageMax),
+		Resource: "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Query:       handoffListQuery{},
+		List:        handoffListBounds,
+		Shape:       entry.Shape,
+		Refusals:    entry.Refusals,
+		RefusalForm: core.RefusalProblem,
+		Cases:       core.Cases{"issue": {Entry: entry, Path: map[string]string{"key": "issue"}}},
+	}
+})
+
+// issueHandoffListRow has a name of its own, since its query and its answer are not those of
+// GET /issues/{key}/handoffs.
+func issueHandoffListRow(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/handoff-list", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightPathForAPI,
+		Read:        core.ReadNoHistory,
+		Description: "The handoffs of one issue, as GET /api/v2/handoffs lists them.",
+		Handler:     (&Server{Server: s}).listHandoffsOfIssue,
+		Resource:    "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Query: issueHandoffListQuery{},
+		List:  handoffListBounds,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: handoffList{}},
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.LimitRefusal, documentkit.IssueMissingRefusal, handoffInputRefusal,
+			{Condition: apicode.HandoffBodiesIDsInvalid, Code: apicode.InvalidQuery},
+			{Condition: apicode.HandoffBodiesIDMalformed, Code: apicode.HandoffIDInput},
+		},
+		RefusalForm: core.RefusalProblem,
+	}
+}
