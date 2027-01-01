@@ -1,4 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { countOfAgents } from "@legion/contracts/whole-list";
 import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
@@ -97,7 +98,7 @@ import {
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "./RouteReach";
-import { SubscribedAgents } from "./SubscribedAgents";
+import { SubscribedAgents, subscribersUnread } from "./SubscribedAgents";
 import { unsubscribeFailure } from "./unsubscribe-words";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
@@ -169,9 +170,11 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : subscribersIn(subscribers.data);
-  const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
-  const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
+  const subscriberList = subscribers.isError ? undefined : subscribers.data;
+  const subscriberRows = subscribersIn(subscriberList);
+  const subscriberCount =
+    subscriberList && countOfAgents(subscriberRows.length, subscriberList.incomplete);
+  const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberRows);
   const releaseClaim = useKeyedWrite({
     request: () => claimReleaseRequest(issue.key),
     target: () => undefined,
@@ -691,11 +694,11 @@ export function IssueHeader({
               <Button
                 aria-expanded={subscribersOpen}
                 aria-label={
-                  subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"
+                  subscriberCount === undefined ? "Subscribers" : `Subscribers: ${subscriberCount}`
                 }
                 onClick={() => setSubscribersOpen((open) => !open)}
               >
-                {subscribersCounted ? String(subscriberList.length) : "Subscribers"}
+                {subscriberCount ?? "Subscribers"}
               </Button>
             </HeaderDetailsRow>
             <HeaderDetailsRow id="referenced-by" label="Referenced by">
@@ -759,9 +762,10 @@ export function IssueHeader({
           </HeaderDetailsRows>
           {subscribersOpen ? (
             <SubscribedAgents
+              incomplete={subscriberList?.incomplete}
               onUnsubscribe={unsubscribe.mutate}
               ownerLabel={issue.key}
-              subscribers={subscriberList}
+              subscribers={subscriberRows}
               unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
             />
           ) : null}
@@ -795,7 +799,7 @@ export function IssueHeader({
       {subscribers.isError ? (
         <QueryError
           error={subscribers.error}
-          message="Subscribed agents unavailable — Envoy listener unreachable."
+          message={subscribersUnread(subscribers.error)}
           onRetry={() => subscribers.refetch()}
           retrying={subscribers.isFetching}
         />

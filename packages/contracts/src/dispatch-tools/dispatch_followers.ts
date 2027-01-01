@@ -21,6 +21,7 @@ export function dispatch_followers() {
       "For an issue, each row gives the session ID, state, and title, most recently seen first. " +
       "The state is live, unresponsive, stopped, or - if unknown. A missing title prints as -. " +
       "The mark (unsubscribe requested) after the title shows an open request to end that session's subscription. " +
+      'Where Envoy could not read what every agent follows, the count reads "N or more" and a last line says that an agent may be missing. ' +
       "Omit both flags in a Legion session to use its issue.",
     arguments: (z) => ({
       comment: threadCommentArgument(z),

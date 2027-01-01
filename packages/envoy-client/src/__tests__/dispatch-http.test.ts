@@ -2235,7 +2235,7 @@ test("reads an issue's handoffs and subscribers and a repository's deploys to th
   const { asked, client } = servedInPages([rows]);
 
   expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(rows);
-  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(rows);
+  expect((await client.listIssueSubscribers("DSP-1")).rows as unknown).toEqual(rows);
   expect((await client.deploys("Acme/Widgets")) as unknown).toEqual({
     repo: "acme/widgets",
     deploys: rows,
@@ -2288,7 +2288,7 @@ test("followers whose heartbeats move them to the front between every two pages 
   }) as typeof fetch;
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
-  const listed = await client.listIssueSubscribers("DSP-1");
+  const { rows: listed } = await client.listIssueSubscribers("DSP-1");
 
   expect(new Set(listed.map((row) => row.session_id)).size).toBe(450);
   expect(listed).toHaveLength(450);
@@ -2301,7 +2301,7 @@ test("a follower who leaves between two pages is not listed", async () => {
   const before = listedRows(202);
   const { client } = servedInPages([before, before.slice(1)]);
 
-  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(before.slice(1));
+  expect((await client.listIssueSubscribers("DSP-1")).rows as unknown).toEqual(before.slice(1));
 });
 
 test("a second page of followers that is an error fails the whole list", async () => {
@@ -2317,6 +2317,43 @@ test("a second page of followers that is an error fails the whole list", async (
     code: "ENVOY_UNAVAILABLE",
     status: 503,
   });
+});
+
+test.each([
+  {
+    gaps: [false, true, false],
+    says: "is incomplete where one page among several says so",
+    totals: [401, 401, 401],
+    want: true,
+  },
+  {
+    gaps: [true, false, false],
+    says: "is whole where only a page of a reading that began again said otherwise",
+    totals: [202, 201, 201],
+    want: undefined,
+  },
+])("the list of followers $says", async ({ gaps, totals, want }) => {
+  const offsets: number[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    const total = totals[offsets.length] ?? 0;
+    const gap = gaps[offsets.length] === true;
+    offsets.push(offset);
+    return jsonResponse({
+      ...(gap ? { incomplete: true } : {}),
+      items: listedRows(total).slice(offset, offset + 200),
+      total,
+      limit: 200,
+      offset,
+    });
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  const list = await client.listIssueSubscribers("DSP-1");
+
+  expect(list.rows).toHaveLength(totals.at(-1) ?? 0);
+  expect(offsets).toHaveLength(gaps.length);
+  expect(list.incomplete).toBe(want);
 });
 
 test.each([

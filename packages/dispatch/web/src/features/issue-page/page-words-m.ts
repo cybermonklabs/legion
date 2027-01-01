@@ -9,7 +9,6 @@ export default {
     },
     STATE_LINES: {
       legion_record_unreadable: "Legion's record of this issue's agents could not be read.",
-      subscribers_unreadable: "Subscribed agents unavailable — Envoy listener unreachable.",
     },
     ANSWER_LINES: {
       loading_history: "Loading activity…",

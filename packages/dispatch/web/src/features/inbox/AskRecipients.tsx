@@ -1,11 +1,12 @@
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "@legion/contracts";
+import { AGENT_MAY_BE_MISSING, countOfAgents } from "@legion/contracts/whole-list";
 import { Button, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import {
   api,
   askFollowerRequest,
-  isListenerUnreachable,
+  isEnvoyUnavailable,
   type SubscriberList,
   subscribersIn,
   type WriteBounds,
@@ -23,6 +24,7 @@ import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteR
 import { requestedFirst, subscriberProperty } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import {
+  UNFOLLOW_MAY_BE_MISSING,
   UNFOLLOW_UNREAD,
   UNFOLLOW_WHILE_REQUESTED,
   UNFOLLOW_WIDER,
@@ -121,8 +123,13 @@ export interface Reach {
   unknownRoute: boolean;
 }
 
-export function reachLabel({ count, unknownRoute }: Pick<Reach, "count" | "unknownRoute">): string {
-  return unknownRoute ? `Reaches ${count} + route (unknown)` : `Reaches ${count}`;
+export function reachLabel({
+  count,
+  incomplete,
+  unknownRoute,
+}: Pick<Reach, "count" | "unknownRoute"> & { incomplete?: boolean }): string {
+  const agents = countOfAgents(count, incomplete);
+  return unknownRoute ? `Reaches ${agents} + route (unknown)` : `Reaches ${agents}`;
 }
 
 export function reachRows({
@@ -241,6 +248,7 @@ export function AskRecipients({
     subscribed,
   });
   const subscriberRows = subscribersIn(subscribersQuery.data);
+  const incomplete = subscribersQuery.data?.incomplete === true;
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
@@ -291,6 +299,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
+    !incomplete &&
     !subscribersQuery.isError &&
     ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
   ) {
@@ -323,14 +332,20 @@ export function AskRecipients({
     if (subscription !== undefined && row !== undefined) {
       return `Its answer and replies still reach them through the ${subscription.noun} subscription.`;
     }
-    const unread = readsSubscribers && subscribersQuery.data === undefined;
-    return (
-      issueReach(sessionId) ??
-      (unread ? UNFOLLOW_UNREAD : "Its answer and replies will no longer reach them.")
-    );
+    const reach = issueReach(sessionId);
+    if (reach !== undefined) {
+      return reach;
+    }
+    if (readsSubscribers && subscribersQuery.data === undefined) {
+      return UNFOLLOW_UNREAD;
+    }
+    return incomplete
+      ? UNFOLLOW_MAY_BE_MISSING
+      : "Its answer and replies will no longer reach them.";
   };
 
-  const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
+  const reaches = reachLabel({ count, incomplete, unknownRoute });
+  const heading = counted ? reaches : "Recipients";
   return (
     <section
       aria-label="Recipients"
@@ -359,11 +374,7 @@ export function AskRecipients({
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
               className="whitespace-nowrap"
-              text={
-                subscribersQuery.isError || followersUnread
-                  ? heading
-                  : reachLabel({ count, unknownRoute })
-              }
+              text={subscribersQuery.isError || followersUnread ? heading : reaches}
             />
           </span>
           <span className={opened ? "rotate-180" : undefined}>
@@ -486,13 +497,16 @@ export function AskRecipients({
           ) : null}
         </>
       )}
+      {listed && incomplete ? (
+        <p className={`mt-2 text-xs ${textMutedOnSurface}`}>{AGENT_MAY_BE_MISSING}</p>
+      ) : null}
       {subscribersQuery.isError ? (
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
             message={
-              isListenerUnreachable(subscribersQuery.error)
-                ? "Subscribers unavailable — Envoy listener unreachable."
+              isEnvoyUnavailable(subscribersQuery.error)
+                ? "Subscribers unavailable — Envoy did not answer."
                 : RECIPIENTS_NOT_LOADED
             }
             onRetry={() => subscribersQuery.refetch()}

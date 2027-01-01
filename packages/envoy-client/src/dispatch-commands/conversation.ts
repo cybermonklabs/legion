@@ -11,6 +11,7 @@ import {
   type WithWriteRecipients,
   writeUnder,
 } from "@legion/contracts";
+import { AGENT_MAY_BE_MISSING, countOfAgents } from "@legion/contracts/whole-list";
 import { actorText } from "../actor-text";
 import { textHead } from "../ask-answer";
 import { commandLine, commandName } from "../dispatch-command";
@@ -291,17 +292,20 @@ export async function followersCommand(context: CommandContext): Promise<Dispatc
   const reference = optionalString(args, "comment");
   if (reference === undefined) {
     const key = await client.resolveIssue(issue());
-    const subscribers = await client.listIssueSubscribers(key);
+    const { incomplete = false, rows } = await client.listIssueSubscribers(key);
     return {
       text: [
-        `${key}: ${subscribers.length} subscribers`,
-        ...subscribers.map(
+        ...(incomplete && rows.length === 0
+          ? []
+          : [`${key}: ${countOfAgents(rows.length, incomplete)} subscribers`]),
+        ...rows.map(
           (subscriber) =>
             `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}` +
             (subscriber.unsubscribe_requested === true ? " (unsubscribe requested)" : "")
         ),
+        ...(incomplete ? [AGENT_MAY_BE_MISSING] : []),
       ].join("\n"),
-      details: { issue: key, subscribers },
+      details: { issue: key, subscribers: rows, ...(incomplete ? { incomplete } : {}) },
     };
   }
   const id = await threadCommentId(input.tool, reference, client);
