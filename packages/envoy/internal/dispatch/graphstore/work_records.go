@@ -77,6 +77,9 @@ func (StepAttributes) HasSupertag(name string) bool { return name == KindStep }
 
 // PlanAttributes is what a plan's row carries. Tasks and TextEditReceipt are JSON as the store of the
 // plans writes them: that package alone knows their members.
+//
+// This build writes no ProductionCheckRole. Older builds do, and a stored field that the type does not
+// name makes its row unreadable.
 type PlanAttributes struct {
 	Issue               string         `json:"issue"`
 	Project             string         `json:"project"`

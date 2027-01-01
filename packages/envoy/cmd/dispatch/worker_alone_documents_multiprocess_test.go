@@ -204,11 +204,18 @@ func (r *workerAloneRig) seedVersionPass() {
 }
 
 func (r *workerAloneRig) seedGraphCopy() {
-	r.exec(`do $$ begin
-		set local session_replication_role = replica;
-		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), ` + workerAloneActor + `, 0);
-	end $$`)
+	r.t.Helper()
+	if err := pgx.BeginFunc(r.ctx, r.db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.ctx, `
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), `+workerAloneActor+`, 0)`)
+		return err
+	}); err != nil {
+		r.t.Fatalf("seed a priority from before the copy: %v", err)
+	}
 }
 
 func (r *workerAloneRig) seedEditNotice() {
