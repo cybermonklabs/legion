@@ -196,6 +196,7 @@ go_test(
         "status_change_test.go",
         "status_changed_test.go",
         "stream_info_refused_test.go",
+        "task_ancestor_reopen_reader_test.go",
         "task_closed_period_test.go",
         "task_dependency_wake_test.go",
         "task_parked_reopen_test.go",

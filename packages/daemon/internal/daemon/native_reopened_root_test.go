@@ -60,9 +60,10 @@ func reopenIssuePayload(key, status, parent string, labelled bool, seq int64) ma
 // child's move (child.status), then the rule's own issue.updated and comment as the system actor
 // parent-status-rule. R41: the reopened root needs admission and reruns no completed work; R48: an active issue
 // reserves a slot without moving its status again, and an active status write alone grants no slot. So admission
-// takes the root again at its next generation, keeps in_progress and writes no status. The child re-enters its
-// tree with the design gate shut. In the boot case the labelled child then takes its slot after the architect
-// registers the existing approved spec. The daemon takes the write from the bus or from Dispatch at boot (R53).
+// takes the root again at its next generation, keeps in_progress, takes the priority Dispatch lists, and queues no
+// status write. The child re-enters its tree with the design gate shut. A labelled child then takes its slot after
+// the architect registers the existing approved spec. The daemon takes the write from the bus or from Dispatch at
+// boot (R53).
 func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,6 +73,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 		closedOnChecks bool
 	}{
 		{name: "the bus delivers the write's events"},
+		{name: "the bus delivers the write's events over a labelled child", labelledChild: true},
 		{name: "the daemon was down when Dispatch committed the write", missed: true, labelledChild: true, closedOnChecks: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,11 +92,14 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			lingers := now.Add(24 * time.Hour)
 			closedRoot := r.rootAt(root, phase.Done)
 			closedRoot.Status, closedRoot.DispatchStatus, closedRoot.LastDispatchSeq, closedRoot.LingerUntil = record.DoneStatus, record.DoneStatus, 2, &lingers
+			// The record holds the priority of an older revision than the one Dispatch lists after the reopen.
+			closedRoot.Priority, closedRoot.PrioritySeq = record.P2, 2
 			if tc.closedOnChecks {
 				closedRoot.ClosedOnChecksAt = &now
 			}
 			r.seedRoot(closedRoot, record.DesignGate{Step: record.DesignStepSpec, ArtifactID: spec, LatestVersion: 1,
 				ApprovedVersion: new(1), EverOpened: true})
+			r.board.prioritize(root, liveDispatchPriority{own: new(2)})
 			parent := root
 			closedChild := record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &parent,
 				Project: r.cfg.Project, Title: child, Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
@@ -173,6 +178,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			commit := func() {
 				r.board.place(child, "todo", root, tc.labelledChild)
 				r.board.place(root, "in_progress", "", true)
+				r.board.prioritize(root, liveDispatchPriority{own: new(1)})
 				for _, move := range moves {
 					var header struct {
 						ID  int64 `json:"id"`
@@ -188,6 +194,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			if tc.missed {
 				commit()
 			}
+			recordOutboxWrites(t, r.st.Pool())
 			r.boot()
 			testwait.Eventually(t, "the boot's first task roster pass", func() bool {
 				return strings.Contains(r.logs.String(), bootPassLine)
@@ -214,13 +221,18 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			}
 			admitted := testwait.Holds(45*time.Second, 100*time.Millisecond, taken)
 			gotRoot, gotChild := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), child)
-			if !admitted || gotRoot.Status != "in_progress" || gotRoot.ReadmittedSeq != 4 || gotRoot.ClosedOnChecksAt != nil ||
+			if !admitted || gotRoot.Status != "in_progress" || gotRoot.ReadmittedSeq != 4 || gotRoot.ClosedOnChecksAt != nil || gotRoot.Priority != record.P1 ||
 				gotChild.Tree != root || gotChild.Phase != phase.Admitted || gotChild.Status != "todo" {
-				t.Fatalf("after the reopen: root %s/%s (Dispatch %s) generation %d at %d, re-admitted at %d, closed on checks %v; child %s/%s (Dispatch %s) generation %d at %d in tree %s; "+
-					"slots %v; want the root at generation %d, in_progress, re-admitted on the rule's move at 4 and holding a slot, and the child re-entered at generation %d\nlog:\n%s",
-					gotRoot.Phase, gotRoot.Status, gotRoot.DispatchStatus, gotRoot.Generation, gotRoot.LastDispatchSeq, gotRoot.ReadmittedSeq, gotRoot.ClosedOnChecksAt,
+				t.Fatalf("after the reopen: root %s/%s (Dispatch %s) generation %d at %d, re-admitted at %d, closed on checks %v, priority %v; child %s/%s (Dispatch %s) generation %d at %d in tree %s; "+
+					"slots %v; want the root at generation %d, in_progress, re-admitted on the rule's move at 4 with the listed priority %v and holding a slot, and the child re-entered at generation %d\nlog:\n%s",
+					gotRoot.Phase, gotRoot.Status, gotRoot.DispatchStatus, gotRoot.Generation, gotRoot.LastDispatchSeq, gotRoot.ReadmittedSeq, gotRoot.ClosedOnChecksAt, gotRoot.Priority,
 					gotChild.Phase, gotChild.Status, gotChild.DispatchStatus, gotChild.Generation, gotChild.LastDispatchSeq, gotChild.Tree,
-					slotHolders(t, r.st.Pool()), closedRoot.Generation+1, closedChild.Generation+1, r.logs.String())
+					slotHolders(t, r.st.Pool()), closedRoot.Generation+1, record.P1, closedChild.Generation+1, r.logs.String())
+			}
+			// The grant queues any status write in the transaction that gives the slot, so the outbox's record of its
+			// inserts holds it once the root holds the slot, whether or not the outbox has delivered it yet.
+			if queued := outboxWrites(t, r.st.Pool(), root, record.OutboxKindDispatchStatus); queued != 0 {
+				t.Fatalf("the daemon queued %d status writes of %s; an active issue reserves its slot without moving its status again (R48)", queued, root)
 			}
 			architect := r.registerArchitect(root)
 			startedEarly := slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
