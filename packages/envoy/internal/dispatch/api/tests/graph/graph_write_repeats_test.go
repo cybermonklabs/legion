@@ -657,7 +657,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	})
 
 	t.Run("the other session's repeat of a lens whose kind is then taken to gone", func(t *testing.T) {
-		const key, kind = "repeat-kind-gone", "repeat-kind-gone"
+		const key, kind = "repeat-lens-of-a-gone-kind", "repeat-kind-gone"
 		ctx := context.Background()
 		inTransaction := func(t *testing.T, what string, write func(tx pgx.Tx) error) {
 			t.Helper()
@@ -694,8 +694,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		apitest.RequireTaken(t, "the other session's read of the lens once its kind is gone", read(t, other, lensAddress(t, first)), http.StatusOK)
 		apitest.RequireRefusedNaming(t, "the other session's fresh lens of the gone kind", other(t, http.MethodPost, path, "", body),
 			http.StatusBadRequest, apicode.InvalidPointer.V1Name(), kind)
-		requireWithheld(t, "the other session's repeat once the kind is gone", first, other(t, http.MethodPost, path, key, body),
-			apitest.DecodeBody[issues.LensInvokedForTest](t, first).ID)
+		requireWithheld(t, "the other session's repeat once the kind is gone", first, other(t, http.MethodPost, path, key, body), kind)
 	})
 
 	t.Run("a repeat of the write that took a lens to gone", func(t *testing.T) {
