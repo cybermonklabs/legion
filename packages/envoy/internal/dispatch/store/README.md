@@ -964,7 +964,8 @@ The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch
 Before it, point each function of the database that writes old to new: the migration makes old refuse that write too, and with it the act that called the function.
 The migration compares the tables for the last time, moves each foreign key that names old to new, and drops each foreign key that old itself has.
 The delete of a parent row still reaches new through the foreign keys that new has since the first release; on old it would be a write, and be refused.
-Then the migration replaces the function of step 6 with one that always answers yes, and the triggers with one that refuses every insert, every update of a value and every delete on old:
+To drop a foreign key takes `ACCESS EXCLUSIVE` on old and on the parent table, so for a busy parent, such as `issues` or `comments`, that drop is a migration of its own, before this one.
+Only once old has no foreign key, the migration replaces the function of step 6 with one that always answers yes, and the triggers with one that refuses every insert, every update of a value and every delete on old:
 
 ```sql
 create trigger <name> before insert or update of <value columns> or delete on old
@@ -972,7 +973,7 @@ create trigger <name> before insert or update of <value columns> or delete on ol
 ```
 
 It runs for each statement, because a trigger for each row does not run where old has no such row, and the write would be lost in silence.
-From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
+From then on old falls behind, and the rows of a deleted parent stay in it until the third release, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
 The program does not touch old any more.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
 
