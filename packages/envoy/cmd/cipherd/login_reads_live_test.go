@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -51,16 +52,28 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 	}
 }
 
+// requireNoFailedRead allows one late read for each sign-in that a slow machine refused path_try_again, as
+// the test then signs in again. The path and the project list each have a limit, so that read is either one.
 func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
-		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row"}
-	want := map[string]float64{"path no_answer": s.unreadPaths(t)}
-	counts := s.reads(t)
+		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row", "end no_answer"}
+	late := map[string]bool{"path no_answer": true, "project_list no_answer": true}
+	refused, counts := s.unreadPaths(t), s.reads(t)
+	unread := 0.0
 	for _, pair := range failed {
-		if count, stands := counts[pair]; !stands || count != want[pair] {
-			t.Errorf("%s the count of %s is %v (it stands: %t), want %v", when, pair, count, stands, want[pair])
+		count, stands := counts[pair]
+		switch {
+		case !stands:
+			t.Errorf("%s the count of %s does not stand", when, pair)
+		case late[pair]:
+			unread += count
+		case count != 0:
+			t.Errorf("%s the count of %s is %v, want 0", when, pair, count)
 		}
+	}
+	if unread != refused {
+		t.Errorf("%s the counts of path and project_list no_answer add up to %v, want %v, one for each sign-in refused path_try_again", when, unread, refused)
 	}
 }
 
@@ -175,7 +188,8 @@ func (p pathSession) requireCountOfAnsweredReads(t *testing.T, token string, wan
 		began = time.Now()
 		_, told, problem := p.token(t, p.brokers[0])
 		if took := time.Since(began); told == "" && took < tokenPathLimit {
-			t.Fatalf("a token request of %s was answered after %s without a path (%s)", p.name, took, problem)
+			t.Errorf("a token request of %s was answered after %s without a path (%s)", p.name, took, problem)
+			t.Fatalf("reads since the sign-in began: %v", p.countedSince(t, counted))
 		}
 		if told == "" {
 			return "the token request took too long", false
@@ -246,9 +260,22 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			through, address, database := awayFrom(t, storetest.DatabaseURL(t))
+			capped, err := url.Parse(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := capped.Query()
+			query.Set("pool_max_conns", "4")
+			capped.RawQuery = query.Encode()
+			address = capped.String()
 			through.route(database)
 			s := newPathStandOn(t, address, pathBuild("7s"))
 			s.start(t, []string{offersNative, startsOnNative})
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("the broker's log:\n%s", s.brokers[0].Output.String())
+				}
+			})
 			p := s.session(t, "ses_on_native")
 			token, _, _ := p.token(t, s.brokers[0])
 			p.admitted(t, token, "native").Close()
@@ -258,6 +285,12 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 			counted := s.reads(t)
 			p.refused(t, token, "during the outage")
 			s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token no_answer": 1})
+			if stalls {
+				testwait.Until(t, "the broker to open a connection into the silent database", func() (int, bool) {
+					held := through.stalled()
+					return held, held > 0
+				})
+			}
 			through.route(database)
 			p.awaitAdmitted(t, token)
 			p.requireCountOfAnsweredReads(t, token, map[string]float64{"token ok": 1, "path ok": 2, "project_list ok": 2})
@@ -318,9 +351,13 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	s.start(t, settings)
 	kept := connectTo(t, s.databaseURL)
 	for _, table := range []string{"person_standing", "person_member_kind"} {
-		if forgotten, err := kept.Exec(t.Context(), `delete from `+table); err != nil || forgotten.RowsAffected() == 0 {
-			t.Fatalf("%s forgot %d of Dispatch's answers (%v), want the person's, since a kept one lets the session in", table, forgotten.RowsAffected(), err)
-		}
+		testwait.Eventually(t, table+" to forget Dispatch's answer about the person, since a kept one lets the session in", func() bool {
+			forgotten, err := kept.Exec(t.Context(), `delete from `+table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return forgotten.RowsAffected() > 0
+		})
 	}
 	dispatch.SetStall(time.Minute)
 	asked, counted := dispatch.Calls(), s.reads(t)

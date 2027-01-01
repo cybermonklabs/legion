@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -156,7 +157,7 @@ func TestNewestReviewAsApprovalReadsTheOrderTheReviewsCommittedIn(t *testing.T) 
 
 func newestApprovalOf(t *testing.T, database *store.Store, artifactID string, version int) *displaymodel.SupersededApproval {
 	t.Helper()
-	approval, err := core.NewestReviewAsApprovalForTest(context.Background(), database.Pool, artifactID, version)
+	approval, err := documents.NewestReviewAsApprovalForTest(context.Background(), database.Pool, artifactID, version)
 	if err != nil {
 		t.Fatalf("read the newest review: %v", err)
 	}

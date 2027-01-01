@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch bounds the work of one decode. It reads a handoff's `waits_for` as a list of texts and
+  ends the read at the first member that is neither a text nor null. What a handoff waits for stays
+  the same.
+time: 2026-12-31T03:35:00Z
+custom:
+    Issue: INFRA-7364

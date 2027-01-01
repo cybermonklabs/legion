@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -11,46 +12,37 @@ import (
 
 const heldAnswerLapse = 2 * bus.SessionConsumerAckWait
 
-type answerWrite struct {
-	first bool
-	ended chan struct{}
-	err   error
-}
-
+// heldRelayAnswer is an answer that the session's record has to take before the consumer hears of it. settling is the
+// answered frame while a goroutine of its own writes the answer and then acknowledges the message, which leaves nothing
+// to do where the message comes again meanwhile. frame is the one by which the listener answers the message itself when
+// it comes again after that.
 type heldRelayAnswer struct {
 	waitsUntil time.Time
+	settling   *relayFrame
 	frame      *relayFrame
+	lastTried  bool
 }
 
 func (f *relayFrame) expiryKey() session.ExpiryKey {
 	return session.ExpiryKey{StreamID: f.streamID, Sequence: f.streamSeq}
 }
 
-func (m *sessionRelays) writeAnswerLocked(sessionID string, key session.ExpiryKey, acknowledges bool) *answerWrite {
-	write := &answerWrite{
-		first: acknowledges && m.expiryAnswerMarked(sessionID) && m.reserveAnswerLocked(sessionID, key),
-		ended: make(chan struct{}),
+// reserveAnswerLocked returns the held answer to frame where the session's record has to take that answer before the
+// consumer hears of it, and nil where it has not. So it is with the first answer after a notice, and with each answer to
+// a message that was shown again: only the answer itself takes that one off the record. The answer to a probe is settled
+// by its relay, which can end first, so nothing counts as settling it.
+func (m *sessionRelays) reserveAnswerLocked(frame *relayFrame) *heldRelayAnswer {
+	sessionID, key := frame.run.sessionID, frame.expiryKey()
+	record, known := m.cfg.known.Get(sessionID)
+	again := record.Expiry.ShownAgain(key)
+	if !known || record.Expiry == nil || !record.Expiry.Told && !again {
+		return nil
 	}
-	m.lines.Go(func() {
-		defer close(write.ended)
-		if write.err = m.settleAnswered(sessionID, key); write.err != nil {
-			return
-		}
-		m.framesMu.Lock()
-		defer m.framesMu.Unlock()
-		for _, held := range m.heldAnswers[sessionID] {
-			held.waitsUntil = time.Time{}
-		}
-	})
-	return write
-}
-
-func (m *sessionRelays) reserveAnswerLocked(sessionID string, key session.ExpiryKey) bool {
 	now := m.clk().Now()
 	answers := m.heldAnswers[sessionID]
 	for other, held := range answers {
-		if other != key && now.Before(held.waitsUntil) {
-			return false
+		if !again && other != key && now.Before(held.waitsUntil) {
+			return nil
 		}
 	}
 	if answers == nil {
@@ -64,7 +56,10 @@ func (m *sessionRelays) reserveAnswerLocked(sessionID string, key session.Expiry
 		answers[key] = &heldRelayAnswer{}
 	}
 	answers[key].waitsUntil = now.Add(heldAnswerLapse)
-	return true
+	if !frame.probed {
+		answers[key].settling = frame
+	}
+	return answers[key]
 }
 
 func (m *sessionRelays) dropHeldAnswerLocked(sessionID string, key session.ExpiryKey) {
@@ -76,7 +71,7 @@ func (m *sessionRelays) dropHeldAnswerLocked(sessionID string, key session.Expir
 
 func (m *sessionRelays) acknowledgeAnswered(frame *relayFrame) {
 	if write := frame.write; write != nil {
-		if write.first || !frame.probed {
+		if frame.recordedFirst || !frame.probed {
 			<-write.ended
 		}
 		if m.holdsAnswer(frame) {
@@ -85,31 +80,67 @@ func (m *sessionRelays) acknowledgeAnswered(frame *relayFrame) {
 			return
 		}
 	}
-	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	if m.shownSince(frame) {
+		m.logger.Info("session relay does not acknowledge a message that the host withheld from the session, since it has been shown again; the answer to its last delivery settles it",
+			slog.String("session_id", frame.run.sessionID), slog.Uint64("stream_seq", frame.streamSeq))
+		return
+	}
+	m.ackFrame(frame)
+}
+
+func (m *sessionRelays) shownSince(frame *relayFrame) bool {
+	if frame.withheld == nil {
+		return false
+	}
+	record, _ := m.cfg.known.Get(frame.run.sessionID)
+	return frame.takenSince || record.Expiry.ShownAfter(frame.expiryKey(), *frame.withheld)
 }
 
 func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
 	sessionID, key := frame.run.sessionID, frame.expiryKey()
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	if frame.write.first && frame.write.err != nil && m.expiryAnswerMarked(sessionID) && m.reserveAnswerLocked(sessionID, key) {
-		m.heldAnswers[sessionID][key].frame = frame
-		return true
+	if frame.recordedFirst && frame.write.err != nil {
+		if held := m.reserveAnswerLocked(frame); held != nil {
+			held.settling, held.frame = nil, frame
+			if m.lastTries != nil && m.lastTries.Err() == nil && !held.lastTried {
+				m.tryLastLocked(held)
+			}
+			if frame.withheld != nil {
+				m.withheldLocked(frame.relay, frame.streamID, frame.streamSeq)
+			}
+			return true
+		}
 	}
 	m.dropHeldAnswerLocked(sessionID, key)
 	return false
 }
 
-func (m *sessionRelays) answersRepeat(run *relayRun, streamID string, msg bus.SessionMessage) bool {
-	repeat := &relayFrame{run: run, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
-		streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
+func (m *sessionRelays) keepAnswer(frame *relayFrame) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if held := m.heldAnswers[frame.run.sessionID][frame.expiryKey()]; held != nil {
+		held.frame = frame
+	}
+}
+
+func (m *sessionRelays) answersRepeat(run *relayRun, held relayHeldMessage, msg bus.SessionMessage) bool {
+	repeat := &relayFrame{run: run, relay: held.record, identity: held.identity, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
+		streamID: held.key.streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
 	if !m.answerHeld(repeat) {
 		return false
 	}
-	m.expirySettled(run.sessionID, repeat.expiryKey())
+	repeat.delivery, _ = m.expiryWithheld(run.sessionID, repeat.expiryKey(), msg.ConsumerSeq)
+	if repeat.withheld != nil {
+		repeat.withheld = &repeat.delivery
+	} else {
+		m.repeatAnswered(run.sessionID, repeat.expiryKey())
+	}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	m.answerAgainLocked(repeat)
+	if held := m.heldAnswers[run.sessionID][repeat.expiryKey()]; held == nil || held.settling == nil {
+		m.answerAgainLocked(repeat)
+	}
 	return true
 }
 
@@ -121,36 +152,51 @@ func (m *sessionRelays) answerHeld(repeat *relayFrame) bool {
 	if held == nil {
 		return false
 	}
-	if held.frame == nil || !held.frame.storedAt.Equal(repeat.storedAt) {
+	answered := held.settling
+	if answered == nil {
+		answered = held.frame
+	}
+	if answered == nil || !answered.storedAt.Equal(repeat.storedAt) {
 		m.dropHeldAnswerLocked(sessionID, key)
 		return false
 	}
+	repeat.withheld = answered.withheld
 	return true
 }
 
 func (m *sessionRelays) answerAgainLocked(frame *relayFrame) {
 	sessionID, key := frame.run.sessionID, frame.expiryKey()
-	frame.write = nil
-	if m.expiryAnswerCounts(sessionID, key) {
-		frame.write = m.writeAnswerLocked(sessionID, key, true)
+	frame.write, frame.recordedFirst = nil, false
+	if m.expiryAnswerCountsLocked(sessionID, key) {
+		frame.recordedFirst = m.reserveAnswerLocked(frame) != nil
+		frame.write = m.writeAnswerLocked(sessionID, key, frame.withheld)
 	} else {
 		m.dropHeldAnswerLocked(sessionID, key)
 	}
 	m.lines.Go(func() { m.acknowledgeAnswered(frame) })
 }
 
-func (m *sessionRelays) retryHeldAnswers() {
+func (m *sessionRelays) retryHeldAnswers(stop context.Context) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	m.lastTries = stop
+	if stop.Err() != nil {
+		return
+	}
 	for _, answers := range m.heldAnswers {
 		for _, held := range answers {
-			if held.frame != nil {
-				again := *held.frame
-				held.frame = nil
-				m.answerAgainLocked(&again)
+			if held.frame != nil && held.frame.write.over() {
+				m.tryLastLocked(held)
 			}
 		}
 	}
+}
+
+func (m *sessionRelays) tryLastLocked(held *heldRelayAnswer) {
+	held.lastTried = true
+	again := *held.frame
+	held.frame = nil
+	m.answerAgainLocked(&again)
 }
 
 func (m *sessionRelays) judgeAfterAnswer(sessionID string) {
@@ -188,5 +234,56 @@ func (m *sessionRelays) judgeAnswered(sessionID string) {
 	if err := m.judgeExpiry(ctx, sessionID); err != nil && m.ctx.Err() == nil {
 		m.logger.Info("session relay could not judge the session's expired mail after its last answer to old mail; the next cycle asks again",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
+// markedElsewhere reports whether another listener can have shown the message of sent and marked it on the session's
+// record, a mark that the copy of the record here can still be without. So it is with a message that can have been
+// handed out before, and with one that the consumer can have handed out again since its frame went out.
+func (m *sessionRelays) markedElsewhere(sent relaySending) bool {
+	return sent.mail.StreamID != "" &&
+		(sent.handedOut || sent.number > 1 || m.clk().Now().Sub(sent.at) >= bus.SessionConsumerAckWait)
+}
+
+// keepWithheldLocked keeps the token of a sending that a socket withheld for as long as a socket takes a host's word
+// under it. Another socket of the session can have passed the same sending on, and the host's word outranks the
+// withheld answer.
+func (m *sessionRelays) keepWithheldLocked(token *relayToken, sessionID string, record *relayRecord, identity *relayIdentity, sent relaySending) {
+	if record == nil || record.ended || sent.mail.StreamID == "" {
+		return
+	}
+	now := m.clk().Now()
+	for len(record.withheld) > 0 && (now.Sub(record.withheld[0].at) > relaySocketReplyWindow || len(record.withheld) >= relaySocketMaxReplies) {
+		delete(m.withheldTokens, record.withheld[0].subject)
+		record.withheld = record.withheld[1:]
+	}
+	if m.withheldTokens == nil {
+		m.withheldTokens = map[string]*relayToken{}
+	}
+	sent.withheld = true
+	token.sessionID, token.relay, token.identity, token.sending = sessionID, record, identity, sent
+	m.withheldTokens[token.name] = token
+	record.withheld = append(record.withheld, forwardedReply{subject: token.name, at: now})
+}
+
+// hostAfterWithheldLocked takes the host's word under a token whose message a socket's withheld answer has settled. The
+// consumer waits for that message no more, so from the host's first word to its done the session's record alone says
+// that the message is owed.
+func (m *sessionRelays) hostAfterWithheldLocked(token *relayToken, reply string) {
+	record, sent := token.relay, token.sending
+	key := sent.mail.Key()
+	switch {
+	case reply == bus.RelayReplyDone:
+		delete(m.withheldTokens, token.name)
+		token.sending.withheld, token.sending.heard = false, true
+		m.expiryAnsweredLocked(record, key, nil)
+		m.writeAnswerLocked(token.sessionID, key, nil)
+	case !sent.heard:
+		token.sending.heard = true
+		delete(record.expiry.unshown, key.Sequence)
+		m.dropHeldAnswerLocked(token.sessionID, key)
+		shown := sent.mail
+		shown.Shown = &sent.delivery
+		m.queueAnswerLocked(token.sessionID, owedAnswer{key: key, shown: &shown})
 	}
 }

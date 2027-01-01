@@ -23,7 +23,7 @@ import {
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import type { AgentStateWords } from "../refs/SessionName";
 import { useMediaQuery } from "../shell/useDialog";
 import {
@@ -59,21 +59,11 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 const KINDS: readonly OutlineKind[] = [
   {
     kind: "comment",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_comment_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_comment}</span>
-      </>
-    ),
+    label: { mark: CONTROL_LABELS.composer_comment_mark, words: CONTROL_LABELS.composer_comment },
   },
   {
     kind: "ask",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_question_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_question}</span>
-      </>
-    ),
+    label: { mark: CONTROL_LABELS.composer_question_mark, words: CONTROL_LABELS.composer_question },
   },
 ];
 
@@ -159,7 +149,9 @@ export interface BoxPlace {
 
 export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
   const writer = useOutlineWriter();
-  const held = useHeldSend(writer?.sendKey);
+  const held = useHeldSend(
+    writer?.documentQuote.active ? writer.documentQuote.key : writer?.sendKey
+  );
   if (writer === undefined) return false;
   return (
     (!viewOn && !documentOpen) ||
@@ -238,7 +230,8 @@ export function IssueComposer({
     outlineDrawn: !viewOn,
     phone,
   };
-  const writing = writer.editing === undefined;
+  const { documentQuote } = writer;
+  const editing = documentQuote.active ? undefined : writer.editing;
   return (
     <section
       aria-label={CONTROL_LABELS.write}
@@ -252,20 +245,21 @@ export function IssueComposer({
       ref={section}
       {...authorText}
     >
-      {writer.editing === undefined ? null : (
+      {editing === undefined ? null : (
         <EditLine
-          key={writer.editing.id}
-          editing={writer.editing}
+          key={editing.id}
+          editing={editing}
           issueKey={issueKey}
           place={place}
           writer={writer}
         />
       )}
       {}
-      <div data-composer-write="" hidden={!writing}>
+      <div data-composer-write="" hidden={editing !== undefined}>
         <WriteLine
           isClosed={isClosed}
           issueKey={issueKey}
+          key={documentQuote.active ? "document-comment" : "issue-comment"}
           place={place}
           tree={tree}
           writer={writer}
@@ -293,6 +287,15 @@ function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void
   place.giveBack(landing.mayFocus);
 }
 
+function storedId(answer: unknown): string | undefined {
+  return typeof answer === "object" &&
+    answer !== null &&
+    "id" in answer &&
+    typeof answer.id === "string"
+    ? answer.id
+    : undefined;
+}
+
 interface LineAim {
   readonly author: Actor | undefined;
   readonly kind: NodeType;
@@ -314,7 +317,9 @@ function WriteLine({
   tree: TreeNode | undefined;
   writer: OutlineWriter;
 }): ReactNode {
-  const { reply, statement } = writer;
+  const { documentQuote } = writer;
+  const reply = documentQuote.active ? null : writer.reply;
+  const statement = documentQuote.active ? undefined : writer.statement;
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   const anchor = useMemo(
@@ -347,6 +352,11 @@ function WriteLine({
   const under = aim?.under;
   const writesKinds = !aimed && !isClosed;
   const end = () => {
+    if (documentQuote.active) {
+      writer.clear();
+      place.giveBack();
+      return;
+    }
     if (!aimed) {
       place.giveBack();
       return;
@@ -364,7 +374,7 @@ function WriteLine({
     answers: ANSWERS,
     cancelReply: CONTROL_LABELS.write_on_issue,
     discardDraft: CONTROL_LABELS.discard_draft,
-    editing: writer.editing,
+    editing: documentQuote.active ? undefined : writer.editing,
     end,
     endMark: CONTROL_LABELS.target_end_mark,
     kept: { issue: ANSWER_LINES.kept_on_issue, statement: ANSWER_LINES.kept_on_statement },
@@ -397,20 +407,31 @@ function WriteLine({
     <MentionComposer
       box="issue-page-composer"
       closed={isClosed}
-      kind={writesKinds ? writer.kind : "comment"}
+      kind={writesKinds && !documentQuote.active ? writer.kind : "comment"}
       listed={targets?.entries}
-      mutationKey={writer.sendKey}
-      onClose={() => place.giveBack()}
+      mutationKey={documentQuote.active ? documentQuote.key : writer.sendKey}
+      onClose={() => {
+        if (documentQuote.active) documentQuote.end();
+        place.giveBack();
+      }}
       onKindChange={(next) => {
+        if (documentQuote.active && next !== "ask") return undefined;
+        if (documentQuote.active) documentQuote.end();
         if (next === "ask" || next === "comment") writer.setKind(next);
         return undefined;
       }}
-      onSent={() =>
-        finish(writer, place, { mayFocus: place.sendFocus(), to: aim?.landsOn ?? "newest", under })
+      onSent={(answer) =>
+        finish(writer, place, {
+          made: storedId(answer),
+          mayFocus: place.sendFocus(),
+          to: aim?.landsOn ?? "newest",
+          under,
+        })
       }
       outline={look}
       owner={owner}
-      replyKept={writer.replyKept}
+      quoteVisible={!documentQuote.active || place.atRest}
+      replyKept={!documentQuote.active && writer.replyKept}
       replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
       replyTo={reply}
     />

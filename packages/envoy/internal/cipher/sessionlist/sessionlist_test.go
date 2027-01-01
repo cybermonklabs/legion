@@ -2,6 +2,7 @@ package sessionlist
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"reflect"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
@@ -18,9 +20,9 @@ const session = "Example-Session"
 
 var held = List{Access: "person", Projects: []string{"ACME", "PRIV"}, Identity: "person:example-owner"}
 
-func fixture(t *testing.T) Store {
+func fixture(t *testing.T, params ...string) Store {
 	t.Helper()
-	dsn := storetest.URL(t)
+	dsn := storetest.URL(t, params...)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("the test database's URL does not parse")
@@ -101,6 +103,93 @@ func TestWhileAListIsHeldOnlyTheSameOneIsTaken(t *testing.T) {
 		refused(t, s, l, want)
 	}
 	refused(t, s, List{Access: "none", Identity: "service:example"}, DiffersInProjects, DiffersInAccess, DiffersInIdentity)
+}
+
+const holdBeforeTheStamp = `insert into session_lists as held (session, id, access, projects, identity, ends_at)
+	values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval)
+	on conflict (session) do update set
+		id = case when (held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity) then held.id else excluded.id end,
+		access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+		ends_at = case when (held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity)
+			then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+	where (held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity) or held.ends_at <= clock_timestamp()
+	returning id`
+
+func TestEachAdmissionToAListAloneMovesItsStamp(t *testing.T) {
+	t.Parallel()
+	other := List{Access: held.Access, Projects: []string{"OTHER"}, Identity: held.Identity}
+	for name, admit := range map[string]func(t *testing.T, s Store, l List, lasts time.Duration) string{
+		"this-release": func(t *testing.T, s Store, l List, lasts time.Duration) string {
+			id, _, err := s.Hold(testwait.Context(t), session, l, lasts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		},
+		"an-older-release": func(t *testing.T, s Store, l List, lasts time.Duration) string {
+			var id string
+			err := s.Pool.QueryRow(t.Context(), holdBeforeTheStamp, session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal(err)
+			}
+			return id
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := fixture(t)
+			type row struct {
+				id, stamp string
+				ends      time.Time
+			}
+			read := func() (r row) {
+				t.Helper()
+				if err := s.Pool.QueryRow(t.Context(), `select id, stamp::text, ends_at from session_lists where session = $1`, session).Scan(&r.id, &r.stamp, &r.ends); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			first := admit(t, s, held, 10*time.Minute)
+
+			before := read()
+			inserted := before.stamp
+			if id := admit(t, s, other, time.Hour); id != "" {
+				t.Fatalf("another list got in with the id %s while the first was held", id)
+			}
+			if after := read(); after != before {
+				t.Errorf("a refused login changed the row from %+v to %+v", before, after)
+			}
+
+			admit(t, s, held, time.Minute)
+			if after := read(); after.id != first || !after.ends.Equal(before.ends) || after.stamp == before.stamp {
+				t.Errorf("a login by the same list that ends sooner changed the row from %+v to %+v, want another stamp alone", before, after)
+			}
+
+			pass(t, s, time.Hour)
+			before = read()
+			admit(t, s, held, 10*time.Minute)
+			if after := read(); after.id != first || after.stamp == before.stamp {
+				t.Errorf("a login by the same list after its end changed the row from %+v to %+v, want the same id and another stamp", before, after)
+			}
+
+			pass(t, s, time.Hour)
+			before = read()
+			admit(t, s, other, 10*time.Minute)
+			if after := read(); after.id == first || after.stamp == before.stamp {
+				t.Errorf("the other list changed the row from %+v to %+v, want another id and another stamp", before, after)
+			}
+
+			pass(t, s, time.Hour)
+			before = read()
+			if err := s.Sweep(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			admit(t, s, other, 10*time.Minute)
+			if after := read(); after.stamp == before.stamp || after.stamp == inserted {
+				t.Errorf("the row after a sweep has the stamp %s, which an earlier row of the session had", after.stamp)
+			}
+		})
+	}
 }
 
 func TestAnEmptyListIsAList(t *testing.T) {
@@ -229,13 +318,10 @@ func TestTheSweepDeletesTheListsThatAreOverAlone(t *testing.T) {
 	pass(t, s, time.Hour)
 
 	login := lock(t, s, `update session_lists set ends_at = now() + interval '1 hour'`)
-	swept := make(chan error, 1)
-	go func() { swept <- s.Sweep(t.Context()) }()
-	storetest.AwaitLockWaiters(t, s.Pool, login, 1)
-	if err := login.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatalf("a sweep while a login renews its list: %v, want it to wait for nothing", err)
 	}
-	if err := testwait.Receive(t, "the sweep", swept); err != nil {
+	if err := login.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	refused(t, s, List{Access: held.Access, Identity: held.Identity}, DiffersInProjects)
@@ -246,6 +332,20 @@ func TestTheSweepDeletesTheListsThatAreOverAlone(t *testing.T) {
 	}
 	if rows := stored(t, s); rows != "" {
 		t.Fatalf("after the sweep the table holds %s, want nothing", rows)
+	}
+}
+
+func TestTheSweepDeletesNoMoreAtATimeThanItAsksFor(t *testing.T) {
+	t.Parallel()
+	s := fixture(t, storetest.SubqueryAgainForEachRow...)
+	exec(t, s, `insert into session_lists (session, id, access, projects, identity, ends_at)
+		select 'ses_' || n, n::text, 'person', '{ACME}', 'person:example-owner', now() - interval '1 hour' from generate_series(1, 1500) n`)
+	deleted := storetest.CountDeletes(t, s.Pool, "session_lists")
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if each, want := deleted(), []int{1000, 500}; !reflect.DeepEqual(each, want) {
+		t.Fatalf("of 1500 lists that are over the sweep deleted %v at a time, want %v", each, want)
 	}
 }
 
@@ -263,17 +363,17 @@ func TestAListThatCannotBeReadOrWrittenIsAnError(t *testing.T) {
 
 func TestTheLinkerSetsTheReserveOfATestBuild(t *testing.T) {
 	t.Parallel()
-	if got := parseReserve("3s"); got != 3*time.Second {
+	if got := reserveAfterALogin("3s"); got != 3*time.Second {
 		t.Fatalf("a build's 3s is %s", got)
 	}
-	for _, build := range []string{"0s", "-1s", "example", ""} {
+	for _, build := range []string{"0s", "-1s", "example"} {
 		func() {
 			defer func() {
 				if recover() == nil {
 					t.Errorf("a build's %q is taken", build)
 				}
 			}()
-			parseReserve(build)
+			reserveAfterALogin(build)
 		}()
 	}
 }

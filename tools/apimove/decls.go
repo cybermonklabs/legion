@@ -67,7 +67,7 @@ func (p *pkg) collect() {
 		p.collectUses(d)
 	}
 	for _, d := range p.decls {
-		if t := types[d.recv]; d.kind == "method" && d.recv != "server" && t != nil && t.file.kind == d.file.kind {
+		if t := types[d.recv]; d.kind == "method" && d.recv != p.serverName() && t != nil && t.file.kind == d.file.kind {
 			t.uses[d] = true
 		}
 	}

@@ -3,10 +3,13 @@ package storetest
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -81,7 +84,7 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		if len(got) != 2 || got[0].SQL != query || got[0].Failed || got[1].SQL != PoolPing || len(sent.Blind()) != 0 {
 			t.Fatalf("read %d bytes at a time: recorded %+v, blind %v; want the Execute and the ping", width, got, sent.Blind())
 		}
-		event, readEvent := got[0].Int8(0)
+		event, readEvent := got[0].Integer(0)
 		destination, readDestination := got[0].Text(1)
 		if !readEvent || !readDestination || event != 42 || destination != "destination" {
 			t.Fatalf("read %d bytes at a time: the Execute's values read %d %q, want 42 and destination", width, event, destination)
@@ -255,7 +258,7 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 			t.Errorf("the server refused %q (%s), want every statement run", statement.SQL, statement.Code)
 		case statement.SQL == read:
 			reads++
-			if value, readValue := statement.Int8(0); !readValue || value != 42 {
+			if value, readValue := statement.Integer(0); !readValue || value != 42 {
 				t.Errorf("a read was recorded with the value %d (read %v), want 42", value, readValue)
 			}
 		case statement.SQL == PoolPing:
@@ -421,7 +424,7 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 					ran, refused, sent.Blind(), scenario.ran, scenario.refused)
 			}
 			for _, statement := range sent.Statements()[before:] {
-				if value, readValue := statement.Int8(0); statement.SQL == read && !statement.Failed && (!readValue || value != 55) {
+				if value, readValue := statement.Integer(0); statement.SQL == read && !statement.Failed && (!readValue || value != 55) {
 					t.Errorf("the run was recorded with the value %d (read %v), want 55, the portal's value before the refused Bind", value, readValue)
 				}
 			}
@@ -750,5 +753,102 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 				t.Fatal("Strings(1) read an argument that was not bound")
 			}
 		})
+	}
+}
+
+func TestSentStoreRefusesTLSBeforeDial(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, host, mode string
+	}{
+		{name: "require", host: "127.0.0.1", mode: "require"},
+		{name: "allow", host: "127.0.0.1", mode: "allow"},
+		{name: "prefer", host: "127.0.0.1", mode: "prefer"},
+		{name: "verify-ca", host: "127.0.0.1", mode: "verify-ca"},
+		{name: "verify-full", host: "127.0.0.1", mode: "verify-full"},
+		{name: "mixed originals", host: "127.0.0.1,192.0.2.1", mode: "disable"},
+		{name: "mixed answers", host: "127.0.0.1,localhost", mode: "disable"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			config, err := pgxpool.ParseConfig("host=" + row.host + " user=observer sslmode=" + row.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+				return []string{"127.0.0.1", "192.0.2.1"}, nil
+			}
+			var dials atomic.Int32
+			config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, errors.New("the recorder dialed a protected fixture")
+			}
+			base, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer base.Close()
+			recorded := SentStore(t, &store.Store{Pool: store.NewPool(base)}, &SentStatements{})
+			conn, err := recorded.Pool.Acquire(t.Context())
+			if conn != nil {
+				conn.Release()
+			}
+			if err == nil || dials.Load() != 0 {
+				t.Fatalf("protected or mixed recorder fixture: error=%v, dials=%d; want refusal before dial", err, dials.Load())
+			}
+		})
+	}
+}
+
+func TestSentStorePinsLookupAndUsesTheSuppliedPeer(t *testing.T) {
+	t.Parallel()
+	config, err := pgxpool.ParseConfig("host=localhost port=6543 user=observer sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	var lookups atomic.Int32
+	config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+		if lookups.Add(1) != 1 {
+			return []string{"192.0.2.1"}, nil
+		}
+		return []string{"::1", "127.0.0.7"}, nil
+	}
+	stopped := errors.New("the supplied peer dial")
+	addresses := make(chan string, 4)
+	config.ConnConfig.DialFunc = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" {
+			t.Errorf("network=%q; want tcp", network)
+		}
+		addresses <- address
+		return nil, stopped
+	}
+	base, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	recorded := SentStore(t, &store.Store{Pool: store.NewPool(base)}, &SentStatements{})
+	for range 2 {
+		conn, err := recorded.Pool.Acquire(t.Context())
+		if conn != nil {
+			conn.Release()
+		}
+		if !errors.Is(err, stopped) {
+			t.Fatalf("pinned fixture acquisition: error=%v; want the configured peer dial", err)
+		}
+	}
+	var got []string
+	for range 4 {
+		select {
+		case address := <-addresses:
+			got = append(got, address)
+		default:
+			t.Fatalf("peer attempts=%v; want both approved peers on each acquisition", got)
+		}
+	}
+	want := []string{"[::1]:6543", "127.0.0.7:6543", "[::1]:6543", "127.0.0.7:6543"}
+	if !slices.Equal(got, want) || lookups.Load() != 1 {
+		t.Fatalf("pinned peer attempts=%v, lookups=%d; want %v and one original lookup", got, lookups.Load(), want)
 	}
 }

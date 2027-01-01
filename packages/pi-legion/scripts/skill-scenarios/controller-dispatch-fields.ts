@@ -52,13 +52,14 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] team_run",
+    "advances.[] after artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] responds_to team_run under",
     "references to other records",
   ],
   [
-    "anchor.artifact anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
+    "anchor.artifact anchor.block_range.block_id anchor.block_range.quote anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
     "existing text and positions used to address a passage",
   ],
+  ["anchor.source_snapshot", "encoded document state at selection"],
   [
     "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] run_branch screenshots.[] start_commit url",
     "references to code, deployments or attachments",
@@ -215,12 +216,15 @@ const SCOPED_BODY = [
         "references to other records",
       ],
       [
-        "production_check_role tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
+        "tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
         "agent, model and role selectors",
       ],
       ["plan_group tasks.[].workspace", "state or routing tags"],
       ["tasks.[].repository", "references to code, deployments or attachments"],
-      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"]
+      [
+        "tasks.[].attesters.[].task",
+        "the id of a plan task that attests another, a task identifier",
+      ]
     ),
   },
   {
@@ -239,7 +243,6 @@ const SCOPED_BODY = [
         "state or routing tags",
       ],
       ["notices.[].owed_at waits.[].wake_at", "timestamps and cursors"],
-      ["plan.production_check_role", "agent, model and role selectors"],
       [under("plan.tasks.[]", "agent model role type"), "agent, model and role selectors"],
       [
         under(
@@ -275,7 +278,8 @@ const SCOPED_BODY = [
       [under("task_wait", "attempt binding_id task_key team_run"), "references to other records"],
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
-      ["disposition", "state or routing tags (received or superseded)"]
+      ["disposition", "state or routing tags (received or superseded)"],
+      ["task_wait.end_reason", "state or routing tags (deadline, matched, interrupted or agent_ended)"]
     ),
   },
   {
@@ -310,6 +314,17 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/role-failures"]]),
+    fields: exclusions(
+      ["at", "timestamps and cursors"],
+      ["cause kind", "state or routing tags"],
+      ["detail", "the Legion daemon's own sentence about a failure; no agent writes to this route"],
+      ["role", "agent, model and role selectors"],
+      ["session", "attribution or recipients"],
+      ["task", "references to other records"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/parent-approvals"]]),
     fields: exclusions([
       "carries.* divides.*",
@@ -337,7 +352,10 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    match: routes([
+      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
+      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+    ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
       [
@@ -361,10 +379,16 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/deploys"],
       ["POST", "/api/v2/deploys"],
     ]),
-    fields: exclusions([
-      "config_fingerprint image_digest",
-      "the deployed build's image and configuration identifiers",
-    ]),
+    fields: exclusions(
+      [
+        "config_fingerprint image_digest",
+        "the deployed build's image and configuration identifiers",
+      ],
+      [
+        "apply_receipt.adopts apply_receipt.archive_digest apply_receipt.origin_repository_id apply_receipt.record_key apply_receipt.run_attempt apply_receipt.run_id",
+        "the Apply receipt's workflow run identifiers, record key, archive digest and adopted deploy id, not person-written prose",
+      ]
+    ),
   },
   {
     match: routes([["PATCH", "/api/v2/me/marks"]]),
@@ -390,8 +414,12 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/projects/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
+      ["POST", "/api/v2/projects/{key}/spec-check-results"],
     ]),
-    fields: exclusions(["verdict", "state or routing tags"]),
+    fields: exclusions(
+      ["verdict", "state or routing tags"],
+      ["request_id", "keys, selectors or scope codes"]
+    ),
   },
   {
     match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
@@ -405,14 +433,20 @@ const SCOPED_BODY = [
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"],
+      ["POST", "/api/v2/issues/{key}/nodes/{id}/pointers"],
+    ]),
     fields: exclusions(
       ["from to", "references to other records"],
       ["action", "state or routing tags"]
     ),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/risks"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/risks"],
+      ["POST", "/api/v2/issues/{key}/risks"],
+    ]),
     fields: exclusions(["lens prevented_by", "references to other records"]),
   },
   {
@@ -552,6 +586,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/artifacts/_test/room-faults"],
+      ["PUT", "/api/v2/_test/artifacts/room-faults"],
+    ]),
+    fields: exclusions([
+      "drop_legacy.[] drop_received.[] drop_sent.[] hold.[]",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
       ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
     ]),
@@ -579,6 +623,32 @@ const SCOPED_BODY = [
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
     ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
+    fields: exclusions(
+      [
+        "ops.[].op ops.[].kind ops.[].of",
+        "state or routing tags (the operation, the node's kind and what a supersession supersedes)",
+      ],
+      [
+        "ops.[].node ops.[].under ops.[].after ops.[].serves.[] ops.[].informed_by.[]",
+        "references to other records (the node, its source, the requirements a check serves and what informed a requirement)",
+      ],
+      ["ops.[].revision", "write precondition, not the replacement"],
+      [
+        under("ops.[].fields", "procedure removes subject surface when"),
+        "state or routing tags (a check's enum and true-or-false fields)",
+      ]
+    ),
+  },
+  {
+    match: routes([
+      ["PATCH", "/api/v1/comments/{id}"],
+      ["PATCH", "/api/v2/comments/{id}"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["words_revision", "write precondition, not the replacement"]),
   },
   {
     match: routes([["POST", "/api/v2/going-requests"]]),
@@ -638,7 +708,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/session-moves/consume"],
     ]),
     fields: exclusions([
-      "generation person registration_proof sandbox_uid session_id",
+      "generation legacy_source_sandbox_uid person registration_proof sandbox_uid session_id",
       "session move identifiers, proof, timestamp and owner login",
     ]),
   },

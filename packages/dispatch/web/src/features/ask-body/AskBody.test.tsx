@@ -399,6 +399,19 @@ test("an approval request draws its mark, its document, Approve and Request chan
   }
 });
 
+test.each([
+  ["main", null],
+  ["page", "page"],
+] as const)("Show diff in the %s palette is marked with %p", (palette, mark) => {
+  const view = draw(<DashboardAskBody ask={approvalAsk() as AskWithTrees} palette={palette} />);
+  try {
+    const show = within(view.container).getByRole("button", { name: "Show diff" });
+    expect(show.getAttribute("data-palette")).toBe(mark);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an anchored ask draws its quote and its document, and a block ask its Open in document link", async () => {
   const anchored = draw(
     <Body
@@ -495,6 +508,18 @@ test("an open question names whose turn it is only where it is not the reader's,
     expect(body.querySelector("[data-ask-handed-on]")?.textContent).toMatch(/^handed on by dana /);
   } finally {
     handedOn.unmount();
+  }
+});
+
+test("the outline frame draws no line of whose turn it is: the row's by-line says it, so the card's height does not change with the turn", async () => {
+  const outline = draw(<Body ask={openAsk({ waiting_on: "agent" })} frame="outline" />);
+  try {
+    const body = bodyOf(outline.container);
+    await within(body).findByRole("radio", { name: "Hold" });
+    expect(within(body).queryByTestId("turn-ask-1")).toBe(null);
+    expect(body.querySelector("[data-ask-turn-region] p")).toBe(null);
+  } finally {
+    outline.unmount();
   }
 });
 
@@ -597,6 +622,47 @@ test("the first line draws the kind, the author and the time on a line of its ow
     expect(bodyOf(block.container).querySelector("[data-ask-bullet]")).toBe(null);
   } finally {
     block.unmount();
+  }
+});
+
+test("the outline frame draws the question as plain rows: no header, quiet options, an answer box with no frame of its own and small controls", async () => {
+  const outline = draw(<Body ask={openAsk()} frame="outline" />);
+  try {
+    const body = bodyOf(outline.container);
+    const ship = await within(body).findByRole("radio", { name: "Ship" });
+    expect(body.querySelector("[data-ask-header]")).toBe(null);
+    expect(ship.className).toContain("size-3");
+    expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(false);
+    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[26px]");
+  } finally {
+    outline.unmount();
+  }
+  const block = draw(<Body ask={openAsk()} frame="block" />);
+  try {
+    const body = bodyOf(block.container);
+    const ship = await within(body).findByRole("radio", { name: "Ship" });
+    expect(body.querySelector("[data-ask-header]")).not.toBe(null);
+    expect(ship.className).toContain("size-4");
+    expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(true);
+    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[42px]");
+  } finally {
+    block.unmount();
+  }
+});
+
+test("an answered question in the outline frame draws no record card; the block frame keeps it", async () => {
+  const block = draw(<Body ask={answeredAsk()} frame="block" />);
+  try {
+    await waitFor(() => expect(block.container.querySelector("[data-ask-record]")).not.toBe(null));
+  } finally {
+    block.unmount();
+  }
+  const outline = draw(<Body ask={answeredAsk()} frame="outline" />);
+  try {
+    await act(async () => {});
+    expect(outline.container.querySelector("[data-ask-record]")).toBe(null);
+  } finally {
+    outline.unmount();
   }
 });
 

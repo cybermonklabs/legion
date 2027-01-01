@@ -48,7 +48,6 @@ type Writes struct {
 	queue       []Step
 	afterWrites []Step
 	sealed      bool
-	atOnce      bool
 	batch       *store.WriteBatch
 	now         *time.Time
 	conditions  []func() error
@@ -72,16 +71,6 @@ func (w *Writes) Sealed() bool {
 	return w != nil && w.sealed
 }
 
-// Seal closes a queue that holds no write yet, so that Write runs each write at once.
-//
-// kept for one release: decisions-step
-func (w *Writes) Seal() { w.sealed, w.atOnce = true, true }
-
-// AtOnce reports whether Seal closed the queue, so that Write runs each write at once.
-//
-// kept for one release: decisions-step
-func (w *Writes) AtOnce() bool { return w.atOnce }
-
 // Queue holds step until Commit or Send runs the queue, in the order of the calls.
 func (w *Writes) Queue(step Step) error {
 	if err := w.Refusal(); err != nil {
@@ -98,6 +87,23 @@ func (w *Writes) AfterWrites(step Step) error {
 	}
 	w.afterWrites = append(w.afterWrites, step)
 	return nil
+}
+
+// Mark is a place in a queue, for WithoutRunSince.
+type Mark struct{ queued, afterWrites int }
+
+// Mark returns the place where the next step goes.
+func (w *Writes) Mark() Mark {
+	return Mark{queued: len(w.queue), afterWrites: len(w.afterWrites)}
+}
+
+// WithoutRunSince makes each step queued since mark write for no run (store.WriteBatch.WithoutRun).
+func (w *Writes) WithoutRunSince(mark Mark) {
+	for _, steps := range [][]Step{w.queue[mark.queued:], w.afterWrites[mark.afterWrites:]} {
+		for index, step := range steps {
+			steps[index] = func(b *store.WriteBatch) error { return b.WithoutRun(step) }
+		}
+	}
 }
 
 // Require adds a condition that the transaction must meet to commit. Commit asks it after the

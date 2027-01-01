@@ -22,15 +22,23 @@ export class RecordedDispatch {
   readonly accepts: string[] = [];
   readonly reads: string[] = [];
   silent = false;
-  refusesReads: { readonly status: 403 | 404; readonly code: string } | undefined;
+  refusesReads: { readonly status: 401 | 403 | 404; readonly code: string } | undefined;
+  refusesReplies: { readonly status: 403 | 503; readonly code: string } | undefined;
+  keepsRefusals = false;
+  refusesTakes: { readonly status: 401 | 503; readonly code: string } | undefined;
+  readonly refusedReplies: { readonly code: string; readonly body: Reply }[] = [];
   readsWaitFor: Promise<void> | undefined;
+  repliesWaitFor: Promise<void> | undefined;
   oncePerMessage: boolean;
   refusesWithdrawn: boolean;
   readonly #attempts: Map<string, StoredAttempt>;
+  readonly #replyKeys: Set<string>;
+  readonly #refusedKeys = new Map<string, NonNullable<RecordedDispatch["refusesReplies"]>>();
 
   constructor(earlier?: RecordedDispatch) {
     this.oncePerMessage = earlier?.oncePerMessage ?? false;
     this.refusesWithdrawn = earlier?.refusesWithdrawn ?? false;
+    this.#replyKeys = new Set(earlier === undefined ? [] : earlier.#replyKeys);
     this.#attempts = new Map(
       [...(earlier === undefined ? [] : earlier.#attempts)].map(([key, attempt]) => [
         key,
@@ -119,6 +127,10 @@ export class RecordedDispatch {
     headers: Record<string, string>
   ): Response {
     this.accepts.push(`${id}#${attempt}`);
+    if (this.refusesTakes !== undefined) {
+      const { status, code } = this.refusesTakes;
+      return Response.json({ code, error: "the take is refused" }, { status, headers });
+    }
     const stored = this.#attempts.get(`${id}#${attempt}`);
     if (stored === undefined) {
       return Response.json({ code: "NOT_FOUND", error: "no attempt" }, { status: 404, headers });
@@ -190,7 +202,17 @@ export class RecordedDispatch {
         );
   }
 
-  #reply(path: string, id: string, body: Reply, headers: Record<string, string>): Response {
+  #reply(
+    path: string,
+    id: string,
+    body: Reply,
+    key: string | null,
+    headers: Record<string, string>
+  ): Response {
+    if (key !== null && this.#replyKeys.has(key)) {
+      return Response.json({}, { status: 201, headers });
+    }
+    if (key !== null) this.#replyKeys.add(key);
     this.replies.push({ path, body });
     const stored = this.#attempts.get(`${id}#${body.attempt}`);
     if (stored !== undefined && !stored.replied) {
@@ -213,7 +235,15 @@ export class RecordedDispatch {
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
     if (init?.method === "POST" && (path[2] === "reply" || path[2] === "direct-replies")) {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
-      return this.#reply(url.pathname, id, body, headers);
+      const refusal = this.#refusedKeys.get(key ?? "") ?? this.refusesReplies;
+      if (refusal !== undefined) {
+        const { status, code } = refusal;
+        if (this.keepsRefusals && key !== null) this.#refusedKeys.set(key, refusal);
+        this.refusedReplies.push({ code, body });
+        return Response.json({ code, error: "the reply is refused" }, { status, headers });
+      }
+      const reply = (): Response => this.#reply(url.pathname, id, body, key, headers);
+      return this.repliesWaitFor?.then(reply) ?? reply();
     }
     if (path[2] === undefined) return this.#read(id, headers);
     return Response.json({ code: "NOT_FOUND", error: "no message" }, { status: 404, headers });

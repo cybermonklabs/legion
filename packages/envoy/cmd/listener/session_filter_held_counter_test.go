@@ -43,5 +43,5 @@ func recheckHeld(t *testing.T, rig *sessionConsumerRig) {
 
 func repairConsumer(t *testing.T, rig *relayRig, sessionID string) error {
 	t.Helper()
-	return rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, 0, repairAfterRegistration).lost
+	return rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, repairFloor{}, repairAfterRegistration).lost
 }

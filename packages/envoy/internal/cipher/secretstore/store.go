@@ -45,6 +45,11 @@ type Reader interface {
 	Read(ctx context.Context, source string, opts ReadOptions) (string, error)
 }
 
+// VersionedReader reads a value only when the store returned the listed version with it.
+type VersionedReader interface {
+	ReadVersion(ctx context.Context, source, listedVersion string, opts ReadOptions) (value, version string, err error)
+}
+
 type ReadOptions struct {
 	IncludeDeleted bool
 	Versions       bool
@@ -77,5 +82,6 @@ type Listing struct {
 	PurgeWindow                         string
 	Versions                            map[string][]string
 	Duplicates                          []string
+	DuplicateTags                       map[string]map[string]string
 	Held                                bool
 }

@@ -165,8 +165,8 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	stopWriter()
 	restore()
 
-	// The reader is the build just before attests became creatable: it reads attests but cannot
-	// write it. This build writes attests itself (creatable from 25), so it cannot be the reader.
+	// The reader is the build just before attests becomes creatable: it reads attests but cannot
+	// write it.
 	restoreReader, err := pmdoc.UseManifestForTest(apitest.ManifestAsOf(t, attribute.CreatableSince-1))
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +270,7 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
 	pmdoctest.UseBlockSchema(t, schema)
 	handler, _ := testserver.VersionBlocksProcess(t, database)
-	_, body := testserver.ReadBlockSchemaRoute(t, handler)
+	body := testserver.ReadBlockSchemaRoute(t, handler)
 	var served pmdoc.BlockSchema
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatal(err)

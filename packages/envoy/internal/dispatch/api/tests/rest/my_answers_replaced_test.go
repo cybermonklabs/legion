@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -145,7 +146,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
 	}
 	for index, id := range tokens {
-		held, err := access.TokenScopes(r.Context(), api.ServerDepsForTest(served).Store.Pool, []string{id})
+		held, err := access.TokenScopes(r.Context(), api.ServerDepsForTest(served).Store.Pool, login, []string{id})
 		if err != nil {
 			t.Fatalf("%s: read the scopes of token %s: %v", query, id, err)
 		}
@@ -181,9 +182,9 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		if filters != "" {
 			continue
 		}
-		items := make([]displaymodel.MyAnswerItem, len(replaced.Rows))
-		for index := range replaced.Rows {
-			items[index] = replaced.Rows[index].MyAnswerItem
+		items := make([]displaymodel.MyAnswerV2, len(replaced.Rows))
+		for index, row := range replaced.Rows {
+			items[index] = displaymodel.MyAnswerV2(row)
 		}
 		want = httptest.NewRecorder()
 		core.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))
@@ -273,7 +274,7 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 	mixed := apitest.CreateAnswerListAsk(t, handler, other.Key, "Written under another case")
 	answer(mixed.ID, "alice")
 	exec("store the answer under Alice", `update events set actor = jsonb_set(actor, '{id}', '"Alice"'), payload = jsonb_set(payload, '{answer,user}', '"Alice"') where type = 'ask.answered' and payload->>'id' = $1`, mixed.ID)
-	exec("store the reply under Alice", `update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply(mixed, "alice", "Alice under another case").ID)
+	facts.ExecItems(t, database.Pool, `update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply(mixed, "alice", "Alice under another case").ID)
 
 	changed := apitest.CreateChangeableAsk(t, handler, root.Key)
 	first := apitest.AnswerAskForChange(t, handler, changed.ID, "alice", "Ship", nil)
@@ -283,7 +284,7 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 	onIssueDocument := apitest.CreateAnswerListAsk(t, handler, leaf.Key, "On an issue's document")
 	answer(onIssueDocument.ID, "alice")
 	reply(onIssueDocument, "alice", "Alice on the issue's document")
-	exec("give the ask to the issue's document", `update asks set issue_key = null, artifact_id = $2 where id = $1`, onIssueDocument.ID, leaf.PrimaryArtifactID)
+	facts.ExecItems(t, database.Pool, `update asks set issue_key = null, artifact_id = $2 where id = $1`, onIssueDocument.ID, leaf.PrimaryArtifactID)
 	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{"question": "On a project's document", "actor": apitest.SessionActor()})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask on the project's document: status=%d body=%s", created.Code, created.Body)
@@ -301,7 +302,7 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 	}
 
 	tied := time.Date(2026, 1, 2, 3, 4, 5, 678000, time.UTC)
-	exec("give the replies of two asks one time", `update comments set created_at = $1 where ask_id = any($2::uuid[])`, tied, []string{onRoot.ID, mixed.ID})
+	facts.ExecItems(t, database.Pool, `update comments set created_at = $1 where ask_id = any($2::uuid[])`, tied, []string{onRoot.ID, mixed.ID})
 	exec("give the answers of three asks that time", `update events set created_at = $1 where type = 'ask.answered' and payload->>'id' = any($2::text[])`, tied, []string{onRoot.ID, tokenAsk.ID, onDocument.ID})
 	return replacedAnswersSeed{handler: handler, served: served, database: database, root: root.Key, child: child.Key, leaf: leaf.Key}
 }

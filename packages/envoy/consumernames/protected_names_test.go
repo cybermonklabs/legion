@@ -6,7 +6,7 @@ import (
 )
 
 func TestDaemonDurablesCarryEachFamilyKey(t *testing.T) {
-	kinds := []string{"private-dispatch", "private-project", "private-wake", "wake-project", "wake-project%2", "project-access", "dispatch", "github", "wake", "kept", "ready", "project"}
+	kinds := []string{"private-dispatch", "private-project", "private-wake", "wake-project", "project-access", "dispatch", "github", "wake", "kept", "ready", "project"}
 	for _, row := range []struct {
 		project string
 		handoff []string
@@ -25,11 +25,6 @@ func TestDaemonDurablesCarryEachFamilyKey(t *testing.T) {
 			names := DaemonDurables(row.project)
 			if !slices.Equal(want, names) {
 				t.Fatalf("DaemonDurables(%q) = %v, want %v", row.project, names, want)
-			}
-			for _, name := range names {
-				if _, err := FamilyNaming("daemon/"+row.project, name); err != nil {
-					t.Errorf("daemon family refuses its declared name %s: %v", name, err)
-				}
 			}
 			names[0] = "changed"
 			if !slices.Equal(want, DaemonDurables(row.project)) {

@@ -126,7 +126,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 	revert := revertSet(t)
 	revert[revertFile(t)] = &fstest.MapFile{Data: []byte(revertMigration(t) + failure)}
 	if err := store.migrate(ctx, revert); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-		t.Fatalf("the revert's one forward migration, failing after its three parts, answered %v, want the division by zero (22012)", err)
+		t.Fatalf("the revert's one forward migration, failing after its three parts, answered %v, want the division by zero (%s)", err, pgerrcode.DivisionByZero)
 	}
 	if kind := textTreesKind(t, store); kind != "p" {
 		t.Errorf("after the failed revert text_trees is of kind %q, want the partitioned parent p", kind)
@@ -152,7 +152,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 		three["migrations/"+strconv.Itoa(revertVersion(t)+i)+"_"+name+".up.sql"] = &fstest.MapFile{Data: []byte(text)}
 	}
 	if err := control.migrate(ctx, three); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-		t.Fatalf("control: the rollback as three forward migrations, the last failing, answered %v, want the division by zero (22012)", err)
+		t.Fatalf("control: the rollback as three forward migrations, the last failing, answered %v, want the division by zero (%s)", err, pgerrcode.DivisionByZero)
 	}
 	definition, _, held := textTreesLegacyCheck(t, control)
 	if kind := textTreesKind(t, control); kind != "r" || !held {

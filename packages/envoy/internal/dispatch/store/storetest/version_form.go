@@ -46,7 +46,7 @@ func beforeVersionFormSet() (fs.FS, error) {
 		if slices.Contains(VersionFormMigrations, version) {
 			leftOut[name] = true
 			if strings.HasSuffix(name, ".up.sql") {
-				covers = append(covers, "-- pgmigrate:covers "+name+" ")
+				covers = append(covers, name)
 			}
 		}
 		if digits >= readRoleColumnsVersion {
@@ -67,7 +67,7 @@ func beforeVersionFormSet() (fs.FS, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
 		}
-		if pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
+		if baselineCovers(string(data), covers) {
 			continue
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}
@@ -78,13 +78,15 @@ func beforeVersionFormSet() (fs.FS, error) {
 	return set, nil
 }
 
-func coversOne(sql string, covers []string) bool {
+func baselineCovers(sql string, names []string) bool {
+	if !pgmigrate.IsBaselineText(sql) {
+		return false
+	}
 	for line := range strings.Lines(sql) {
-		line = strings.TrimRight(line, "\r\n")
 		if !strings.HasPrefix(line, "-- pgmigrate:") {
 			return false
 		}
-		if slices.ContainsFunc(covers, func(prefix string) bool { return strings.HasPrefix(line, prefix) }) {
+		if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(line, "-- pgmigrate:covers "+name+" ") }) {
 			return true
 		}
 	}

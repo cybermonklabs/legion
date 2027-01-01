@@ -208,9 +208,10 @@ func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, error) 
 	}
 	var response struct {
 		Message *struct {
-			Seq    uint64 `json:"seq"`
-			Header []byte `json:"hdrs"`
-			Data   []byte `json:"data"`
+			Subject string `json:"subject"`
+			Seq     uint64 `json:"seq"`
+			Header  []byte `json:"hdrs"`
+			Data    []byte `json:"data"`
 		} `json:"message"`
 		Error *jetstream.APIError `json:"error"`
 	}
@@ -229,6 +230,8 @@ func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, error) 
 		return nil, 0, fmt.Errorf("consumer names: read %s from %s: %w", key, s.stream(), response.Error)
 	case response.Message == nil:
 		return nil, 0, fmt.Errorf("consumer names: the answer for %s from %s holds no message", key, s.stream())
+	case response.Message.Subject != s.subject(key):
+		return nil, 0, fmt.Errorf("consumer names: the read of %s from %s was answered with the newest message of %s", key, s.stream(), response.Message.Subject)
 	}
 	if len(response.Message.Header) > 0 {
 		header, err := nats.DecodeHeadersMsg(response.Message.Header)

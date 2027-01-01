@@ -60,8 +60,9 @@ import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { treeEnterKey } from "../useTreeKeymap";
-import { axisTicksFor, GanttChart } from "./GanttChart";
+import { axisFor, axisTicksFor, GanttChart } from "./GanttChart";
 import { SHAPE_MIN_WIDTH, spanStyle } from "./GanttTimeMarks";
+import { type GanttTick, wallClock } from "./gantt-time";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 import { type GanttRow, planChart, planOrder } from "./plan-order";
 
@@ -387,7 +388,7 @@ function focusedRow(): string | null {
 }
 
 async function showSteps(view: RenderResult): Promise<void> {
-  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await userEvent.click(view.getByRole("button", { name: "Tasks" }));
 }
 
 const MINUTE = 60_000;
@@ -443,9 +444,7 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
       "true"
     );
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "false"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     // One planned bar per step, 30 minutes long, each starting where the step it needs ends:
     // the first, which needs nothing and has no Legion task, at now. Its row says its estimate.
@@ -867,11 +866,9 @@ test("the control switches to the ordered steps, which are the outline's own row
   try {
     await waitFor(() => expect(focusedRow()).toBe(D("t1")));
     await showSteps(view);
-    expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.steps }));
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Tasks" }));
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "true"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("true");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     const step = rowOf(view, "t3");
     expect(step.textContent).toContain("Task t1");
@@ -1123,7 +1120,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = renderSlot(slotClient(), issueRead());
   try {
-    const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
+    const steps = () => view.getByRole("button", { name: "Tasks" });
     const card = () => rowOf(view, "t2").querySelector("[data-node-card]")?.className;
     await showSteps(view);
     act(() => rowOf(view, "t2").focus());
@@ -1940,11 +1937,71 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
 // slot, what it draws while each of its reads is out, refused or moved by a refresh (check
 // v-reads).
 
-// R4: the chart allows one tick for each 48 px of its axis column, and never more than 12: no tick
-// on a column too narrow for one label, one tick below 96 px and two from 96 px, four on the
-// column a 1024 px window draws beside the Contents pane, and 12 from 576 px up.
-test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
-  expect([47, 95, 96, 228, 624, 700].map(axisTicksFor)).toEqual([0, 1, 2, 4, 12, 12]);
+// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
+// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
+// from 96 px, and 12 from 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
+  const widths = [47, 95, 96, 228, 624, 700];
+  expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
+  expect(widths.map((width) => axisTicksFor(width, 32))).toEqual([0, 0, 1, 2, 6, 7]);
+});
+
+const DATE_WIDTHS = { "en-US": 42, "pt-BR": 61 } as const;
+
+function axisWords(
+  locale: keyof typeof DATE_WIDTHS,
+  [from, to]: readonly [string, string],
+  width: number
+): readonly string[] {
+  const date = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" });
+  const wordsOf = ({ at, day }: GanttTick) =>
+    day ? date.format(at) : new Date(at).toISOString().slice(11, 16);
+  const widthOf = (words: string) => (words.includes(":") ? 31 : DATE_WIDTHS[locale]);
+  const axis = axisFor(
+    { from: Date.parse(from), step: 0, ticks: [], to: Date.parse(to) },
+    { family: "", rem: 16, width, widthOf },
+    wordsOf,
+    wallClock("UTC")
+  );
+  return axis.ticks.map(wordsOf);
+}
+
+test("where only hours are drawn, the length of a date takes none of them away", () => {
+  const plan = ["2026-11-25T00:05:00Z", "2026-11-25T02:55:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 184), "65 px apart").toEqual(["01:00", "02:00"]);
+});
+
+test("a date that fits after an hour keeps the step of the hours", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  const kept = ["06:00", "12:00", "18:00", "Nov 26"];
+  expect(axisWords("en-US", plan, 194), "48.2 px apart").toEqual(kept);
+  expect(axisWords("pt-BR", plan, 270), "67 px apart").toEqual([
+    "06:00",
+    "12:00",
+    "18:00",
+    "26 de nov.",
+  ]);
+});
+
+test("a date that would stand on the hour before it takes the next step", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 194), "48.2 px apart").toEqual(["12:00", "26 de nov."]);
+});
+
+test("dates of months that would touch take the multiple of 28 days that gives them room", () => {
+  const years = ["2025-01-01T12:00:00Z", "2026-11-24T19:00:00Z"] as const;
+  expect(axisWords("en-US", years, 228), "196 days").toEqual([
+    "Jan 2",
+    "Jul 17",
+    "Jan 29",
+    "Aug 13",
+  ]);
+  expect(axisWords("pt-BR", years, 228), "224 days").toEqual([
+    "2 de jan.",
+    "14 de ago.",
+    "26 de mar.",
+    "5 de nov.",
+  ]);
 });
 
 /** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
@@ -1962,17 +2019,15 @@ function renderChart(
       holdsEscape={false}
       land={undefined}
       layout={layout}
-      onAxisTicks={() => {}}
       onEnterRow={() => {}}
       onFocusRow={() => {}}
       onLand={() => {}}
-      renderCycle={() => null}
-      renderFacts={() => null}
-      renderLabel={(row) => row.label}
       reveal={undefined}
       rowMarks={(key) => ({ "data-node-id": key, "data-node-row": "" })}
       timeZone={timeZone}
-    />
+    >
+      {(part) => (part.kind === "label" ? part.row.label : null)}
+    </GanttChart>
   );
 }
 

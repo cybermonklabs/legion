@@ -9,10 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/redact/credentials"
 	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
@@ -20,7 +21,7 @@ import (
 
 func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 	t.Parallel()
-	check := *api.NewResolvedCheckForTest(api.ResolvedCheckFieldsForTest{CheckBlockRef: api.CheckBlockRefForTest{BlockID: "c1"}})
+	check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "c1"}})
 	check.Attributes.When = "before_merge"
 	const citation = "dispatch://ACME-12/spec"
 	secret := "ds" + "p_" + strings.Repeat("abCdEf1", 6) + "z"
@@ -30,8 +31,8 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 	result := displaymodel.CheckResult{Observed: reading, CommitSHA: apitest.HeadCommit, Verdict: "pass"}
 	ciCheck := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: reading}
 	for _, rows := range []struct{ name, line string }{
-		{"recorded", api.CheckResultLineForTest(check, result)},
-		{"ci", core.CiVerdictLineForTest(ciCheck, "test ACME-12", "pass", apitest.HeadCommit)},
+		{"recorded", issues.CheckResultLineForTest(check, result)},
+		{"ci", checkkit.CiVerdictLineForTest(ciCheck, "test ACME-12", "pass", apitest.HeadCommit)},
 	} {
 		t.Run(rows.name, func(t *testing.T) {
 			for _, planted := range []string{secret, plain} {
@@ -44,7 +45,7 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 			}
 		})
 	}
-	if got := core.CiVerdictLineForTest(ciCheck, "test "+secret, "pass", apitest.HeadCommit); strings.Contains(got, secret) ||
+	if got := checkkit.CiVerdictLineForTest(ciCheck, "test "+secret, "pass", apitest.HeadCommit); strings.Contains(got, secret) ||
 		!strings.Contains(got, "from the CI run the check names.") {
 		t.Error("the publication line did not mask the run name")
 	}
@@ -277,15 +278,15 @@ func TestLineCutKeepsTheSameWordsAfterEarlyStop(t *testing.T) {
 			for count := 5; count <= 28; count++ {
 				body := start + strings.Repeat(word+" ", count) + "done"
 				found := credentials.Spans(body)
-				want := core.LineCutForTest(core.LineWordsThroughForTest(body, found, len(body)))
-				if got := core.LineCutForTest(core.LineWordsThroughForTest(body, found, core.CheckResultReadingRunesForTest)); got != want {
+				want := checkkit.LineCutForTest(checkkit.LineWordsThroughForTest(body, found, len(body)))
+				if got := checkkit.LineCutForTest(checkkit.LineWordsThroughForTest(body, found, checkkit.CheckResultReadingRunesForTest)); got != want {
 					t.Errorf("bounded join loses a word for %d copies of %q", count, word)
 				}
 			}
 		}
 	}
 	body := strings.Repeat("abcd ", 17)
-	if core.LineCutForTest(core.LineWordsThroughForTest(body, nil, core.CheckResultReadingRunesForTest-2)) == core.LineText(body) {
+	if checkkit.LineCutForTest(checkkit.LineWordsThroughForTest(body, nil, checkkit.CheckResultReadingRunesForTest-2)) == checkkit.LineText(body) {
 		t.Fatal("control: an early stop two runes short must change the cut")
 	}
 }
@@ -297,7 +298,7 @@ func TestTheCutShortensNoIssueKey(t *testing.T) {
 		// The pads move the cut through every rune of ACME-1234, and before and after it.
 		for pad := 40; pad <= 65; pad++ {
 			url := "https://example.com/" + strings.Repeat("a", pad) + "/ACME-1234"
-			line := core.LineText(lead + url + " passed")
+			line := checkkit.LineText(lead + url + " passed")
 			if !strings.HasPrefix(strings.TrimPrefix(line, "… "), "https://example.com/") {
 				t.Errorf("pad %d, lead %d bytes: the line lost the link's start: %q", pad, len(lead), line)
 			}
@@ -306,7 +307,7 @@ func TestTheCutShortensNoIssueKey(t *testing.T) {
 			}
 		}
 	}
-	if line := core.LineText("https://example.com/" + strings.Repeat("a", 40) + "/ACME-1234 passed"); !strings.Contains(line, "ACME-1234") {
+	if line := checkkit.LineText("https://example.com/" + strings.Repeat("a", 40) + "/ACME-1234 passed"); !strings.Contains(line, "ACME-1234") {
 		t.Fatalf("control: a link inside the limit keeps its issue key: %q", line)
 	}
 }
@@ -354,7 +355,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 			{"recorded", "unparsed", recordedLine(host.text), recordedPrefix + host.text},
 			{"recorded", "parsed", recordedLine(check.Text), recordedPrefix + host.parsed},
 			{"CI", "parsed", check.CI.Line, ciPrefix + host.parsed},
-			{"CI", "unparsed", core.CiVerdictLineForTest(raw, apitest.CiCheckRun, "pass", apitest.HeadCommit), ciPrefix + host.text},
+			{"CI", "unparsed", checkkit.CiVerdictLineForTest(raw, apitest.CiCheckRun, "pass", apitest.HeadCommit), ciPrefix + host.text},
 		} {
 			t.Logf("%s | %s line | %s -> %q", host.name, pairing.line, pairing.parse, pairing.got)
 			if pairing.got != pairing.want {
@@ -375,6 +376,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		{"literal marks join a dropped run", "Read … " + token + " … paths", "Read … paths"},
 		{"only credential words", token + " " + token, ""},
 		{"only literal marks", "… …", ""},
+		{"a word whose normal form differs stays as written", "The \ufb01le passed.", "The \ufb01le passed."},
 		{"cut ends at a mark", strings.Repeat("a", 76) + " " + token + " ok", strings.Repeat("a", 76) + " …"},
 		// A cut inside a word goes back past the letters, digits, - and _ it would end in.
 		{"a long word after a mark", token + " " + strings.Repeat("a", 90), ""},
@@ -385,7 +387,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			strings.Repeat("z", 200) + " visible", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			check := *api.NewResolvedCheckForTest(api.ResolvedCheckFieldsForTest{CheckBlockRef: api.CheckBlockRefForTest{BlockID: "k1"}})
+			check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "k1"}})
 			check.Attributes.When = "before_merge"
 			result := displaymodel.CheckResult{
 				Role: "implementer", Verdict: "pass", CommitSHA: apitest.HeadCommit, Observed: row.reading,
@@ -396,7 +398,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			} else {
 				recordedWant += row.want
 			}
-			recorded := api.CheckResultLineForTest(check, result)
+			recorded := issues.CheckResultLineForTest(check, result)
 			if recorded != recordedWant {
 				t.Errorf("recorded line = %q, want %q", recorded, recordedWant)
 			}
@@ -405,7 +407,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			if row.want != "" {
 				ciWant += " " + row.want
 			}
-			ci := core.CiVerdictLineForTest(ciCheck, "checks", "pass", apitest.HeadCommit)
+			ci := checkkit.CiVerdictLineForTest(ciCheck, "checks", "pass", apitest.HeadCommit)
 			if ci != ciWant {
 				t.Errorf("CI line = %q, want %q", ci, ciWant)
 			}
@@ -417,7 +419,7 @@ func TestPublicationTextRedactsEachCredentialShape(t *testing.T) {
 	t.Parallel()
 	for _, shape := range credentialstest.Shapes() {
 		t.Run(shape.Name, func(t *testing.T) {
-			body := core.LineText(shape.Text)
+			body := checkkit.LineText(shape.Text)
 			for _, piece := range shape.Pieces() {
 				if strings.Contains(body, piece) {
 					t.Error("publication contains a piece of a synthetic credential")
@@ -425,14 +427,14 @@ func TestPublicationTextRedactsEachCredentialShape(t *testing.T) {
 			}
 			if shape.NearMiss != "" {
 				want := strings.Join(strings.Fields(shape.NearMiss), " ")
-				if body := core.LineText(shape.NearMiss); body != core.LineCutForTest(want) {
+				if body := checkkit.LineText(shape.NearMiss); body != checkkit.LineCutForTest(want) {
 					t.Errorf("publication changed a non-credential: got %q", body)
 				}
 			}
 		})
 	}
 	for _, readable := range credentialstest.Readable() {
-		if got := core.LineText(readable); got != readable {
+		if got := checkkit.LineText(readable); got != readable {
 			t.Errorf("publication changed %q to %q", readable, got)
 		}
 	}

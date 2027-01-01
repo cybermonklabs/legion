@@ -156,7 +156,7 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		answered <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 			map[string]any{"name": "Scratch.md"}, "alice")
 	}()
 	apitest.WaitForLockWait(t, database, `%public.owner_lock(%`, answered)
@@ -293,7 +293,7 @@ func clearAndDeleteArtifact(t *testing.T, ctx context.Context, tx pgx.Tx, artifa
 
 func requireProjectsComplete(t *testing.T, database *store.Store) {
 	t.Helper()
-	incomplete, err := graphcensus.ProjectComplete(context.Background(), database.Pool)
+	incomplete, err := graphcensus.ProjectIncomplete(context.Background(), database.Pool, nil)
 	if err != nil {
 		t.Fatalf("read the incomplete rows: %v", err)
 	}

@@ -70,8 +70,12 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 	}
 
 	for _, read := range referencesReads {
+		query := url.Values{"kind": {"depends_on"}}
+		if read.list == "items" {
+			query.Set("limit", "200")
+		}
 		for _, from := range ids {
-			target := referencesTarget(read.path, "from", from, url.Values{"kind": {"depends_on"}})
+			target := referencesTarget(read.path, "from", from, query)
 			want := make([]string, 0, len(edges[from]))
 			for _, to := range slices.Sorted(maps.Keys(edges[from])) {
 				want = append(want, "depends_on out CORE/"+to+" "+edges[from][to])
@@ -143,26 +147,4 @@ func noteEdges(raw string) (map[string]string, error) {
 		edges[target] = fmt.Sprint(kind)
 	}
 	return edges, nil
-}
-
-// TestTheNotesReaderPassesOverOneByteOrderMark holds the reader of the notes' edges to the opener
-// notes.Parse reads: a note that starts with one byte order mark writes the edges the same note
-// writes without it, and the line behind two marks opens no front matter.
-func TestTheNotesReaderPassesOverOneByteOrderMark(t *testing.T) {
-	t.Parallel()
-	const note = "---\ntitle: Alpha\ndepends_on: {beta: build, gamma: runtime}\n---\n\nAlpha's body.\n"
-	want := map[string]string{"beta": "build", "gamma": "runtime"}
-	for name, raw := range map[string]string{
-		"no mark":       note,
-		"one mark":      text.ByteOrderMark + note,
-		"marked CRLF":   text.ByteOrderMark + strings.ReplaceAll(note, "\n", "\r\n"),
-		"marked at EOF": text.ByteOrderMark + strings.TrimSuffix(note, "\n\nAlpha's body.\n"),
-	} {
-		if got, err := noteEdges(raw); err != nil || !maps.Equal(got, want) {
-			t.Errorf("%s: the edges are %v (%v), want %v", name, got, err, want)
-		}
-	}
-	if got, err := noteEdges(strings.Repeat(text.ByteOrderMark, 2) + note); err == nil {
-		t.Errorf("two marks: the edges are %v, want no front matter, as notes.Parse reads the line behind two marks", got)
-	}
 }

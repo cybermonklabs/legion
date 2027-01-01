@@ -12,8 +12,6 @@ on:
         required: true
         type: boolean
     secrets:
-      PRIVATE_NAME_TERMS:
-        required: true
       DEPLOY_KEY:
         required: true
   workflow_run:
@@ -219,11 +217,6 @@ jobs:
           if [ -z "$held" ]; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           fi
-      - uses: ./.github/actions/private-names-release-notes
-        if: inputs.notes
-        with:
-          artifact: envoy-release-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.version != ''
         with:
@@ -244,12 +237,12 @@ jobs:
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: assets/agent-secrets-*.tar.gz
-      - name: Publish the Listener archives and Dispatch grant
+      - name: Publish the Listener archives and grants
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd assets && sha256sum -- *.tar.gz dispatch-grant.json > SHA256SUMS)
+          (cd assets && sha256sum -- *.tar.gz dispatch-grant.json listener-grant.json > SHA256SUMS)
           mkdir -p notes
           touch notes/release-notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
@@ -293,11 +286,27 @@ jobs:
             exit 1
           fi
           docker buildx imagetools create --tag "$ref" "$IMAGE@$DIGEST"
-          stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
-          if [ "$stored" != "$DIGEST" ]; then
-            printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
-            exit 1
-          fi
+          manifests="https://ghcr.io/v2/${IMAGE#ghcr.io/}/manifests"
+          for attempt in {1..12}; do
+            if stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref" 2>"$errors"); then
+              cat -- "$errors" >&2
+              if [ "$stored" = "$DIGEST" ]; then
+                exit 0
+              fi
+            else
+              cat -- "$errors" >&2
+              if [ "$attempt" -eq 12 ] ||
+                ! [[ $(tail -n 1 "$errors") =~ ^"ERROR: "("$ref"|(.*": ")?"content at $manifests/sha256:"[0-9a-f]{64}" not found")": not found"$ ]]; then
+                exit 1
+              fi
+            fi
+            if [ "$attempt" -lt 12 ]; then
+              printf 'The registry does not show %s at %s yet; the next read follows in 5 seconds.\n' "$ref" "$DIGEST" >&2
+              sleep 5
+            fi
+          done
+          printf '%s holds digest %s after 12 reads; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
+          exit 1
       - name: Advance the previous-release test pin
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
@@ -319,6 +328,10 @@ jobs:
     permissions:
       actions: read
       packages: write
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      envoy: ${{ steps.publish.outputs.envoy }}
+      merge_window: ${{ steps.publish.outputs.merge_window }}
     steps:
       - name: Read the source commit selected by the main workflow
         id: source
@@ -328,19 +341,44 @@ jobs:
           BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
           BUILD_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          title_pattern='^Test images · ([0-9a-f]{40})( · .*)?$'
+          title_pattern='^(Test|Dispatch) images · ([0-9a-f]{40})( · .*)?$'
           if [[ $BUILD_BRANCH != main || ! $BUILD_TITLE =~ $title_pattern ]]; then
             echo "::error::The build run does not identify a test image source selected on main."
             exit 1
           fi
-          printf 'commit=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+          images=all
+          if [[ ${BASH_REMATCH[1]} == Dispatch ]]; then
+            images=dispatch
+          fi
+          printf 'commit=%s\nimages=%s\n' "${BASH_REMATCH[2]}" "$images" >> "$GITHUB_OUTPUT"
+          printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[2]}" >> "$GITHUB_STEP_SUMMARY"
+          target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
+          if [[ $images == all && $BUILD_TITLE =~ $target_pattern ]]; then
+            printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Require the build run's daemon rollback check
+        if: steps.source.outputs.images != 'dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          [[ $BUILD_RUN =~ ^[1-9][0-9]*$ && $BUILD_ATTEMPT =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/attempts/$BUILD_ATTEMPT/jobs" |
+            jq -e '[.[].jobs[] | select(.name == "daemon_rollback")] |
+                   length == 1 and .[0].conclusion == "success"' >/dev/null
       - name: Determine which optional images the selected commit defines
         id: recipes
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
+          IMAGES: ${{ steps.source.outputs.images }}
         run: |
+          if [[ $IMAGES == dispatch ]]; then
+            printf 'postgres=false\nloadtest=false\ndist=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Read only Git object metadata from this public repository, without a token.
           recipe_required() {
             local tree=$RELEASE_SHA component metadata entry kind
@@ -396,9 +434,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Publish only commit-tagged test images
+        id: publish
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
+          IMAGES: ${{ steps.source.outputs.images }}
           POSTGRES_REQUIRED: ${{ steps.recipes.outputs.postgres }}
           LOADTEST_REQUIRED: ${{ steps.recipes.outputs.loadtest }}
           DIST_REQUIRED: ${{ steps.recipes.outputs.dist }}
@@ -429,7 +469,7 @@ jobs:
           }
           staging=$(mktemp -d "$RUNNER_TEMP/checked-images.XXXXXXXX")
           trap 'rm -rf -- "$staging"' EXIT
-          declare -A archive_digests=() archive_sources=()
+          declare -A archive_digests=() archive_sources=() index_digests=()
           stage_archive() {
             local archive=$1 index=$2
             shift 2
@@ -450,9 +490,24 @@ jobs:
           copy_image() {
             skopeo copy --all --preserve-digests "${archive_sources[$1]}" "docker://$2"
           }
+          registry_errors="$staging/registry-errors"
+          await_manifest() {
+            local image=$1 tries=$2 waits=(2 4 8 16 30) manifests
+            manifests="https://ghcr.io/v2/${image#ghcr.io/}/manifests"
+            cat -- "$registry_errors" >&2
+            if ((tries > ${#waits[@]})) ||
+              ! [[ $(tail -n 1 "$registry_errors") =~ ^"ERROR: "("$image"[:@][^[:space:]]+|(.*": ")?"content at $manifests/sha256:"[0-9a-f]{64}" not found")": not found"$ ]]; then
+              return 1
+            fi
+            printf 'The registry does not show a manifest of %s yet; the next try follows in %s seconds.\n' "$image" "${waits[tries - 1]}" >&2
+            sleep "${waits[tries - 1]}"
+          }
           record() {
-            local image=$1 tag=$2 expected=$3 stored
-            stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag")
+            local image=$1 tag=$2 expected=$3 stored tries=0
+            until stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag" 2> "$registry_errors"); do
+              await_manifest "$image" "$((++tries))" || return
+            done
+            cat -- "$registry_errors" >&2
             if [[ $stored != "$expected" ]]; then
               printf '%s holds digest %s; expected %s.\n' "$image:$tag" "$stored" "$expected" >&2
               return 1
@@ -465,7 +520,7 @@ jobs:
             record "$image" "$tag" "${archive_digests[$archive]}"
           }
           publish_index() {
-            local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum
+            local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum tries=0
             local -a refs=()
             for arch in amd64 arm64; do
               path="$artifact-$arch/$archive-$arch.oci.tar"
@@ -474,10 +529,18 @@ jobs:
               copy_image "$path" "$image@$digest"
             done
             annotation="index:org.opencontainers.image.revision=$RELEASE_SHA"
-            manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}")
+            until manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}" 2> "$registry_errors"); do
+              await_manifest "$image" "$((++tries))" || return
+            done
+            cat -- "$registry_errors" >&2
             sum=$(printf '%s' "$manifest" | sha256sum)
-            docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}"
+            tries=0
+            until docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}" 2> "$registry_errors"; do
+              await_manifest "$image" "$((++tries))" || return
+            done
+            cat -- "$registry_errors" >&2
             record "$image" "$tag" "sha256:${sum%% *}"
+            index_digests[$archive]="sha256:${sum%% *}"
           }
 
           worker_archive=worker-oci/worker.oci.tar
@@ -488,16 +551,21 @@ jobs:
             [envoy-merge-window]=merge-window-image-oci
             [envoy-intake-receiver]=intake-receiver-image-oci
           )
-          native_images=(envoy)
+          native_images=(envoy envoy-merge-window)
           case "$LOADTEST_REQUIRED" in
             true) native_images+=(loadtest) ;;
             false) ;;
             *) echo "::error::Loadtest recipe applicability was not determined."; exit 1 ;;
           esac
-          native_images+=(envoy-merge-window envoy-intake-receiver)
-
-          stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
-          stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
+          case "$IMAGES" in
+            all)
+              native_images+=(envoy-intake-receiver)
+              stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
+              stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
+              ;;
+            dispatch) ;;
+            *) echo "::error::The set of images was not determined."; exit 1 ;;
+          esac
 
           postgres_archive=postgres-fixture-oci/postgres-fixture.oci.tar
           case "$POSTGRES_REQUIRED" in
@@ -539,15 +607,54 @@ jobs:
 
           tag="test-$RELEASE_SHA"
           registry="ghcr.io/$GITHUB_REPOSITORY"
-          publish_archive "$registry-worker" "$tag" "$worker_archive"
+          if [[ $IMAGES == all ]]; then
+            publish_archive "$registry-worker" "$tag" "$worker_archive"
+          fi
           if [[ $DIST_REQUIRED == true ]]; then
             publish_archive "$registry-dist" "$tag" "$dist_archive"
           fi
           for image in "${native_images[@]}"; do
             publish_index "$registry/$image" "$tag" "${native_artifacts[$image]}" "$image"
           done
-          publish_archive "$registry/ci" "$tag" "$nats_archive"
+          printf 'envoy=%s\nmerge_window=%s\n' "${index_digests[envoy]}" "${index_digests[envoy-merge-window]}" >> "$GITHUB_OUTPUT"
+          if [[ $IMAGES == all ]]; then
+            publish_archive "$registry/ci" "$tag" "$nats_archive"
+          fi
           # NATS already uses ci:test-<commit>, so the fixture needs its own package.
           if [[ $POSTGRES_REQUIRED == true ]]; then
             publish_archive "$registry/postgres-fixture" "$tag" "$postgres_archive"
           fi
+
+  sign_test_images:
+    needs: publish_test_images
+    if: >-
+      always() && !cancelled() && needs.publish_test_images.result == 'success' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions:
+      attestations: write
+      id-token: write
+    env:
+      STATEMENT: >-
+        {"source": {"repository": "${{ github.repository }}", "commit": "${{ needs.publish_test_images.outputs.commit }}"},
+        "build": "${{ github.event.workflow_run.html_url }}"}
+    steps:
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/envoy
+          subject-digest: ${{ needs.publish_test_images.outputs.envoy }}
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
+          predicate: ${{ env.STATEMENT }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/envoy-merge-window
+          subject-digest: ${{ needs.publish_test_images.outputs.merge_window }}
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
+          predicate: ${{ env.STATEMENT }}

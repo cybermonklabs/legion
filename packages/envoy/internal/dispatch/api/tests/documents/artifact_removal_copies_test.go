@@ -5,11 +5,16 @@ package documents_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
@@ -27,8 +32,13 @@ func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 
 	apitest.RemovedDocument(t, settle.Handler, document.ID)
 	for _, node := range []string{ld.Address, fd.Address, lh.Address} {
-		if state := testserver.StoredNodeOf(t, settle.Database, node).State; state != graphstore.StateGone {
-			t.Errorf("after DELETE /api/v1/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, state)
+		stored := testserver.StoredNodeOf(t, settle.Database, node)
+		if stored.State != graphstore.StateGone {
+			t.Errorf("after DELETE /api/v1/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, stored.State)
+		}
+		states, err := graphstore.History(t.Context(), settle.Database.Pool, stored.Kind, stored.ID, graphstore.AttributeState)
+		if err != nil || len(states) == 0 || states[len(states)-1].ToID != graphstore.StateGone || states[len(states)-1].Who.ID != "alice" {
+			t.Errorf("after DELETE /api/v1/artifacts/%s, %s states %+v (%v), want gone last, by alice who removed the document", document.ID, node, states, err)
 		}
 	}
 	testserver.RequireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
@@ -45,7 +55,7 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 		windows, copies int
 	}{
 		{name: "the removal", windows: 0, copies: 0},
-		{name: "the removal with meaning_vectors_delete disabled", disable: true, windows: 0, copies: 2},
+		{name: "the removal with meaning_vectors_delete and the artifact's hiding trigger disabled", disable: true, windows: 0, copies: 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -74,6 +84,7 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 			}
 			if row.disable {
 				apitest.SeedExec(t, database, "meaning_vectors_delete disabled", `alter table embeddings disable trigger meaning_vectors_delete`)
+				apitest.SeedExec(t, database, "the artifact's hiding trigger disabled", `alter table artifacts disable trigger meaning_vectors_artifact_hidden_delete`)
 			}
 
 			apitest.RemovedDocument(t, handler, document.ID)
@@ -83,5 +94,84 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 					row.name, document.ID, windows, copies, row.windows, row.copies)
 			}
 		})
+	}
+}
+
+// A person removes a document while the marking before its project's first graph build is at the
+// document's first repeat. The removal waits and succeeds, and leaves no copy of the document, and
+// the marking goes on and marks the repeats of the other document.
+//
+// PostgreSQL chooses the order in which each of the two locks the document's copies. The test gives
+// the removal the worst one: it takes every copy that the marking has not reached before the one
+// that the marking holds. So a marking that shares no lock with the removal but the copies' own ends
+// in a deadlock, and since the marking's session never breaks one, PostgreSQL ends the removal.
+func TestARemovalThatMeetsTheFirstMarkingOfRepeatsSucceeds(t *testing.T) {
+	t.Parallel()
+	const windows = 10
+	ctx := testwait.Context(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+	issue := apitest.CreateInteractionIssue(t, handler, "MEAN", "Windows of a removed document", "# Spec\n")
+	removed, kept := apitest.EmptyDocument(t, handler, issue.Key, "Removed notes"), apitest.EmptyDocument(t, handler, issue.Key, "Kept notes")
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, database, "windows of one text in each document", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		select 'document_block', d.id || '#b' || g, 'text', 'text', 'text',
+		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
+		  from unnest($1::text[]) d(id) cross join generate_series(1, $2::int) g`, []string{removed.ID, kept.ID}, windows)
+	apitest.SeedExec(t, database, "hold the marking at the removed document's first repeat", `
+		create function hold_the_marking() returns trigger language plpgsql as $$
+		begin
+		  if new.owner_id = tg_argv[0] then
+		    perform set_config('deadlock_timeout', '1h', true), set_config('lock_timeout', '0', true);
+		    perform pg_advisory_xact_lock_shared(hashtext('hold the marking'));
+		  end if;
+		  return new;
+		end $$;
+		create trigger hold_the_marking before update of text_repeat on meaning_vectors
+		for each row execute function hold_the_marking('`+removed.ID+`')`)
+	apitest.SeedExec(t, database, "let the removal take first each copy that the marking has not reached", `
+		create function take_the_free_copies() returns trigger language plpgsql as $$
+		begin
+		  perform from meaning_vectors where kind = 'document_block' and owner_id = tg_argv[0] for update skip locked;
+		  return null;
+		end $$;
+		create trigger take_the_free_copies before delete on meaning_vectors
+		for each statement execute function take_the_free_copies('`+removed.ID+`')`)
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(hashtext('hold the marking'))`); err != nil {
+		t.Fatal(err)
+	}
+	built := make(chan error, 1)
+	go func() {
+		_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		built <- err
+	}()
+	storetest.WaitForLockWaiters(t, gate, 1)
+	removal := make(chan *httptest.ResponseRecorder, 1)
+	go func() { removal <- apitest.RemoveDocument(t, handler, removed.ID) }()
+	storetest.WaitForLockWaiters(t, gate, 2)
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if response := testwait.Receive(t, "the removal", removal); response.Code != http.StatusNoContent {
+		t.Errorf("the removal that met the marking answered %d %s, want 204", response.Code, response.Body)
+	}
+	if err := testwait.Receive(t, "the marking and the graph builds", built); err != nil {
+		t.Errorf("the marking that met the removal: %v", err)
+	}
+	var left, marked, unmarked int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where owner_id = $1),
+			count(*) filter (where owner_id = $2 and text_repeat), count(*) filter (where owner_id = $2 and not text_repeat)
+		from meaning_vectors where kind = 'document_block'`, removed.ID, kept.ID).Scan(&left, &marked, &unmarked); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 || marked != windows-1 || unmarked != 1 {
+		t.Errorf("the removed document keeps %d copies, and the other has %d marked and %d unmarked, want 0, %d and 1", left, marked, unmarked, windows-1)
 	}
 }

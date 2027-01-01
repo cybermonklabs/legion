@@ -18,7 +18,7 @@ import (
 func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	t.Parallel()
 	documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "spec.md", Version: 2, RequestedVersion: 2}}
-	ask := model.Ask{
+	ask := asks.Ask{
 		ID:       "approval-1",
 		Question: asks.ApprovalQuestion(documents, "Names the rollback plan."),
 		Approval: &model.AskApproval{Name: "spec.md", Version: 2, Documents: documents},
@@ -38,7 +38,7 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	if question != "Approve spec.md (version 3) and verification.md (version 2)? Both describe the live sync." {
 		t.Fatalf("two-document question = %q", question)
 	}
-	ask := model.Ask{ID: "approval-2", Question: question, Approval: &model.AskApproval{Documents: documents}}
+	ask := asks.Ask{ID: "approval-2", Question: question, Approval: &model.AskApproval{Documents: documents}}
 	if summary, err := asks.ApprovalSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("two-document summary = %q, %v", summary, err)
 	}

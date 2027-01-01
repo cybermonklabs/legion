@@ -143,10 +143,15 @@ type heldCall struct {
 // name/value pairs, on a goroutine of its own, under a context of its own inside the rig's test's
 // (testwait.Context), so it runs on across the row's subtests until the row cancels it.
 func startHeld(r *rig, client *http.Client, path string, headers ...string) *heldCall {
+	return startHeldAt(r, client, boundHost, path, headers...)
+}
+
+// startHeldAt is startHeld on host, one of the stand-in service's.
+func startHeldAt(r *rig, client *http.Client, host, path string, headers ...string) *heldCall {
 	ctx, cancel := context.WithCancel(testwait.Context(r.t))
 	done := make(chan called, 1)
 	go func() {
-		request, err := newRequest(ctx, http.MethodGet, "https://"+boundHost+path, "", headers...)
+		request, err := newRequest(ctx, http.MethodGet, "https://"+host+path, "", headers...)
 		if err != nil {
 			done <- called{err: err}
 			return
@@ -311,9 +316,9 @@ func readCounts(watched *watchedGrants, placeholders ...string) map[string]int {
 // call and writes one ERROR line, not one for each call. A grant the read finds ended ends all of
 // its calls and takes its values out of the pod. Ending one call leaves the others and the watch;
 // ending the last takes the watch out, its timer and its count with it, and the next interval
-// reads nothing. Beside the shared rig, two rows of their own: intervals that pass while a read is
-// held queue no read, and a read begun before its grant's values were made again takes nothing of
-// the new generation.
+// reads nothing. Beside the shared rig, two rows of their own: the intervals that pass while a read
+// is held queue one read, and a read begun before its grant's values were made again takes nothing
+// of the new generation.
 //
 // The control: proxy-carried-read-per-call, one watch for each call; the hundred calls cost a
 // hundred reads at one interval, and the rows of the watch's count fail with it.
@@ -487,7 +492,7 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		}
 	})
 
-	t.Run("intervals that pass while a read is held queue no read", func(t *testing.T) {
+	t.Run("the intervals that pass while a read is held queue one read", func(t *testing.T) {
 		r, watched, registry := newCarriedRig(t, testRules())
 		holdCalls(r)
 		fake := r.fake(t)
@@ -502,13 +507,13 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		fake.Advance(3 * watchInterval)
 		gate.open()
 		r.watchTick(t)
-		reads := testwait.Until(t, "the watch's read after the held one", func() ([]time.Time, bool) {
+		reads := testwait.Until(t, "the watch's second read after the held one", func() ([]time.Time, bool) {
 			reads := watched.readsOf(workerPlaceholder)[from:]
-			return reads, len(reads) >= 2
+			return reads, len(reads) >= 3
 		})
-		want := []time.Time{start.Add(watchInterval), start.Add(5 * watchInterval)}
-		if !slices.EqualFunc(reads[:2], want, time.Time.Equal) {
-			t.Fatalf("the watch read the grant at %v; want %v: the held read, and the read at the grid's next moment after it", reads, want)
+		want := []time.Time{start.Add(watchInterval), start.Add(4 * watchInterval), start.Add(5 * watchInterval)}
+		if !slices.EqualFunc(reads, want, time.Time.Equal) {
+			t.Fatalf("the watch read the grant at %v; want %v: the held read, one read as it ends, and the read at the grid's next moment", reads, want)
 		}
 		stillOpen(t, "while the grant carries it", []*heldCall{call})
 	})

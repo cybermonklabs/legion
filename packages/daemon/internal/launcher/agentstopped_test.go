@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,8 @@ const unshownAgentArgument = "--unshown"
 const (
 	unshownPrompt = "the message of the stopped turn"
 	waitingPrompt = "the message after the stop"
+	heldFile      = "held"
+	releaseFile   = "release"
 )
 
 func unshownAgentProgram() {
@@ -31,12 +34,15 @@ func unshownAgentProgram() {
 	agent := &agentruntest.Agent{ConfigDir: config, Play: func(turn *agentruntest.Turn) agentruntest.Outcome {
 		switch {
 		case strings.Contains(turn.Text(), unshownPrompt) && held.CompareAndSwap(nil, turn):
-			return turn.Hold()
+			if err := errors.Join(os.MkdirAll(config, 0o700), os.WriteFile(filepath.Join(config, heldFile), nil, 0o600)); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+			return turn.Hold().WithoutRow()
 		case strings.Contains(turn.Text(), waitingPrompt):
 			held.Load().Show()
 			turn.Show()
 			for turnRuns(turn) {
-				if _, err := os.Stat(filepath.Join(config, "release")); err == nil {
+				if _, err := os.Stat(filepath.Join(config, releaseFile)); err == nil {
 					turn.Say("OK")
 					return agentruntest.Outcome{}
 				}
@@ -172,11 +178,15 @@ func (a *agentLive) shows(t *testing.T, conversation, text string) int {
 }
 
 // TestAStoppedMessageIsKeptAndArrivesOnceWithTheNextMessage holds the launcher's side of the
-// contract for a message whose turn a person stops before the conversation shows it. The message is
-// refused as stopped, and so is its repeat while no turn has started since. The next message gets a
-// turn at once, and the program writes the first one with it, as Claude Code 2.1.355 does. From then
-// on a repeat of the first one gets the turn it already had, starts no other, and the message stands
-// in the conversation once.
+// contract for a message that the program took, and whose turn a person stops before the conversation
+// shows it. The message is refused as stopped, and so is its repeat while no turn has started since.
+// The next message gets a turn at once, and the program writes the first one with it, as Claude Code
+// 2.1.355 does. From then on a repeat of the first one gets the turn it already had, starts no other,
+// and the message stands in the conversation once.
+//
+// The launcher tells an open turn before it sends the prompt. A stop in between ends the turn, and the
+// program never gets the message. So the test stops the turn only after the program says that it holds
+// the message.
 func TestAStoppedMessageIsKeptAndArrivesOnceWithTheNextMessage(t *testing.T) {
 	t.Parallel()
 	a := newAgentLive(t)
@@ -204,8 +214,17 @@ func TestAStoppedMessageIsKeptAndArrivesOnceWithTheNextMessage(t *testing.T) {
 
 	first.send(conversation, m, unshownPrompt)
 	stopped := a.openTurn(t)
-	if state := person.stop(conversation, stopped); state != launcherwire.StopOutcomeStopped {
-		t.Fatalf("the stop of the turn %s = %q, want %q", stopped, state, launcherwire.StopOutcomeStopped)
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		_, err := os.Stat(filepath.Join(a.configDir(), heldFile))
+		return err == nil
+	}) {
+		t.Fatalf("the program never took the message of the turn %s; the launcher's log:\n%s", stopped, a.log.String())
+	}
+	asked := time.Now()
+	state, took := person.stop(conversation, stopped), time.Since(asked)
+	if state != launcherwire.StopOutcomeStopped && (state != launcherwire.StopOutcomeNotKnown || took < launcherwire.StopTimeout) {
+		t.Fatalf("the stop of the turn %s = %q after %s, want %q, or %q where the disk is so slow that the launcher's %s pass",
+			stopped, state, took, launcherwire.StopOutcomeStopped, launcherwire.StopOutcomeNotKnown, launcherwire.StopTimeout)
 	}
 	wantStopped("on the request that was open during the stop", first.turnAnswer())
 	wantEnd(stopped, launcherwire.EndReasonStopped)
@@ -214,9 +233,10 @@ func TestAStoppedMessageIsKeptAndArrivesOnceWithTheNextMessage(t *testing.T) {
 	}
 	wantStopped("before a turn started since the stop", first.turn(conversation, m, unshownPrompt))
 
-	after, ok := next.turn(conversation, n, waitingPrompt).(launcherwire.TurnStarted)
+	answer := next.turn(conversation, n, waitingPrompt)
+	after, ok := answer.(launcherwire.TurnStarted)
 	if !ok || after.Turn == stopped {
-		t.Fatalf("the message after the stop got %#v, want a turn of its own", after)
+		t.Fatalf("the message after the stop got %#v, want a turn other than %s; the launcher's log:\n%s", answer, stopped, a.log.String())
 	}
 	wantItsTurn := func(when string) {
 		t.Helper()
@@ -226,7 +246,7 @@ func TestAStoppedMessageIsKeptAndArrivesOnceWithTheNextMessage(t *testing.T) {
 		}
 	}
 	wantItsTurn("while the next turn runs")
-	if err := os.WriteFile(filepath.Join(a.configDir(), "release"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(a.configDir(), releaseFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(after.Turn, launcherwire.EndReasonCompleted)

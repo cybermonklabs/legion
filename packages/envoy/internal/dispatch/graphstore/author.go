@@ -153,7 +153,7 @@ func ActingCredential(actor model.Actor) any {
 // proved an author: nil and false for a credential that proves none. AuthorIsSQL and
 // AuthorCredentialIsSQL read nothing of the bound value but these bytes, so two actors that answer
 // the same bytes are answered alike by every predicate, and a value kept for one reader is keyed
-// by them (api's readerCredential) rather than by an assertion of what type ActingCredential binds.
+// by them (api's ReaderCredential) rather than by an assertion of what type ActingCredential binds.
 func ActingCredentialBytes(actor model.Actor) ([]byte, bool) {
 	proved, ok := provedAuthor(actor)
 	if !ok {

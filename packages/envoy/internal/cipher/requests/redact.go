@@ -7,12 +7,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
-
-// redactedArgument is what a release records in place of each run of an argument that holds a
-// secret.
-const redactedArgument = "[redacted]"
 
 // minRedactedBytes is the shortest handed-out value, and the shortest string of a stored JSON
 // value, that a release redacts wherever it occurs. A shorter one is left as written: marking
@@ -24,8 +21,8 @@ const minRedactedBytes = 8
 
 // loggedCommand is command as a release records it: its first record.MaxCommandArguments
 // arguments, each cut by record.ClipArgument, then with every secret redactArgument names
-// replaced by redactedArgument and a NUL byte by U+FFFD, then cut again, since a marker can be
-// longer than what it replaced; an argument a curl reads as a credential is redactedArgument
+// replaced by credentialform.Mark and a NUL byte by U+FFFD, then cut again, since a marker can be
+// longer than what it replaced; an argument a curl reads as a credential is credentialform.Mark
 // whole. It cuts first so the redaction reads no more of a session's body than a release records,
 // however large the body; the rule at the cut catches a secret the cut ran through. A NUL byte is
 // in no argument a process runs with, and the JSON a grant.used row holds refuses one, so a
@@ -45,7 +42,7 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 	logged := make([]string, 0, len(command))
 	for i, arg := range command {
 		if hidden[i] {
-			logged = append(logged, redactedArgument)
+			logged = append(logged, credentialform.Mark)
 			continue
 		}
 		arg = strings.ReplaceAll(redact(record.ClipArgument(arg), values), "\x00", "\uFFFD")
@@ -95,30 +92,25 @@ func curlCredentialArguments(command []string) []bool {
 	return hidden
 }
 
-// redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
-// place a value of values occurs, overlapping ones included; every credential credentials.Spans
-// finds; and, in an argument that record.ReachesTheCut, its last word (credentials.CutSpans), where
-// the cut may have run through a credential that no rule finds until it is whole, and an end that
-// is the start of a value. It marks every such byte before it writes anything, so two secrets that
-// overlap are one run with no tail of either left over, and a marker the replacement writes is
-// never matched again.
+// redactArgument is arg with each run that holds a secret replaced by one credentialform.Mark: every
+// place a value of values occurs, a credential of a known form stands (credentialform.Spans) or the
+// detector finds a credential (credentials.Spans), overlapping ones included; and, in an argument
+// that record.ReachesTheCut, its last word (credentials.CutSpans), where the cut may have run
+// through a credential that no rule finds until it is whole, and an end that is the start of a
+// value or of a known form (credentialform.BegunAtEnd), which is what a cut leaves of a secret it
+// ran through. It finds every such run before it writes anything, so two secrets that overlap are
+// one run with no tail of either left over, and a marker the replacement writes is never matched
+// again.
 func redactArgument(arg string, values []string) string {
-	var covered []bool
-	mark := func(from, to int) {
-		if covered == nil {
-			covered = make([]bool, len(arg))
-		}
-		for i := from; i < to; i++ {
-			covered[i] = true
-		}
-	}
+	ends := make([]int, len(arg))
+	hide := func(from, to int) { ends[from] = max(ends[from], to) }
 	for _, value := range values {
 		for at := 0; at < len(arg); {
 			found := strings.Index(arg[at:], value)
 			if found < 0 {
 				break
 			}
-			mark(at+found, at+found+len(value))
+			hide(at+found, at+found+len(value))
 			at += found + 1
 		}
 	}
@@ -128,31 +120,25 @@ func redactArgument(arg string, values []string) string {
 		for _, value := range values {
 			for k := min(len(value)-1, len(arg)); k > 0; k-- {
 				if strings.HasSuffix(arg, value[:k]) {
-					mark(len(arg)-k, len(arg))
+					hide(len(arg)-k, len(arg))
 					break
 				}
 			}
 		}
+		if begun, ok := credentialform.BegunAtEnd(arg); ok {
+			hide(begun.From, begun.To)
+		}
 	}
+	secrets := credentialform.Spans(arg)
 	for _, span := range spans(arg) {
-		mark(span[0], span[1])
+		secrets = append(secrets, credentialform.Span{From: span[0], To: span[1]})
 	}
-	if covered == nil {
-		return arg
-	}
-	var out strings.Builder
-	for i := 0; i < len(arg); {
-		if !covered[i] {
-			out.WriteByte(arg[i])
-			i++
-			continue
-		}
-		out.WriteString(redactedArgument)
-		for i < len(arg) && covered[i] {
-			i++
+	for from, to := range ends {
+		if to > 0 {
+			secrets = append(secrets, credentialform.Span{From: from, To: to})
 		}
 	}
-	return out.String()
+	return credentialform.Replace(arg, secrets)
 }
 
 // handedOut is every value a session's release handed out or read, for loggedCommand to redact:

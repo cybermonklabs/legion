@@ -15,7 +15,6 @@ import {
   LauncherStartTaskAnswerSchema,
   LauncherStopAnswerSchema,
   LauncherTurnAnswerSchema,
-  LauncherWaitBodySchema,
 } from "@legion/contracts/launcher";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
@@ -121,7 +120,6 @@ describe("fixture validation against contract schemas", () => {
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
-    WaitBody: LauncherWaitBodySchema,
   };
 
   for (const entry of fixture.lines) {
@@ -145,7 +143,6 @@ describe("refused fixtures reject through contract schemas", () => {
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
-    WaitBody: LauncherWaitBodySchema,
   };
 
   for (const entry of fixture.refused) {
@@ -2031,33 +2028,13 @@ describe("requestDeclareWait", () => {
     env = undefined;
   });
 
-  test("answered with string body (fixture)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestDeclareWait(socket, "wk-1");
-    const req = await env.received();
-    expect(req.key).toBe("wk-1");
-    env.answerTo(req.id as string, {
-      state: "answered",
-      status: 200,
-      body: '{"id":"0b9f3c0e","current":true}\n',
-    });
-    const r = await p;
-    expect(r.state).toBe("answered");
-    if (r.state === "answered") {
-      expect(r.status).toBe(200);
-      expect(typeof r.body).toBe("string");
-    }
-    socket.destroy();
-  });
-
   test("saved", async () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
     socket.connect();
     const p = requestDeclareWait(socket, "wk-2");
     const req = await env.received();
+    expect(req.key).toBe("wk-2");
     env.answerTo(req.id as string, { state: "saved" });
     expect((await p).state).toBe("saved");
     socket.destroy();
@@ -2071,33 +2048,6 @@ describe("requestDeclareWait", () => {
     const req = await env.received();
     env.answerTo(req.id as string, { state: "refused", code: "version", supported: [1] });
     await expect(p).rejects.toThrow("declare-wait refused");
-    socket.destroy();
-  });
-
-  test("answered with object body rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestDeclareWait(socket, "wk-obj");
-    const req = await env.received();
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: { ok: true } });
-    await expect(p).rejects.toThrow();
-    socket.destroy();
-  });
-
-  test("answered with large string body passes", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestDeclareWait(socket, "wk-big");
-    const req = await env.received();
-    const bigBody = `${"x".repeat(70_000)}\u03bb`;
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: bigBody });
-    const r = await p;
-    expect(r.state).toBe("answered");
-    if (r.state === "answered") {
-      expect(r.body).toBe(bigBody);
-    }
     socket.destroy();
   });
 });
@@ -2297,8 +2247,8 @@ describe("createLauncherClient", () => {
     const c = createLauncherClient({ socketPath: env.socketPath });
     const p = c.declareWait("wk-1");
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "answered", status: 200, body: "ok" });
-    expect((await p).state).toBe("answered");
+    env.answerTo(req.id as string, { state: "saved" });
+    expect((await p).state).toBe("saved");
     c.destroy();
   });
 
@@ -3129,7 +3079,7 @@ import {
   LauncherTurnRequestSchema,
   LauncherTurnStartedSchema,
   LauncherVersionRefusedSchema,
-  LauncherWaitAnsweredSchema,
+  LauncherWaitRefusedSchema,
   LauncherWaitSavedSchema,
 } from "@legion/contracts/launcher";
 import type { ZodTypeAny } from "zod";
@@ -3152,9 +3102,8 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   NoTask: LauncherNoTaskSchema,
   VersionRefused: LauncherVersionRefusedSchema,
   DeclareWaitRequest: LauncherDeclareWaitRequestSchema,
-  WaitAnswered: LauncherWaitAnsweredSchema,
   WaitSaved: LauncherWaitSavedSchema,
-  WaitBody: LauncherWaitBodySchema,
+  WaitRefused: LauncherWaitRefusedSchema,
   SavedReport: LauncherSavedReportSchema,
   SavedWait: LauncherSavedWaitSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
@@ -3169,12 +3118,11 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
   Request: LauncherRequestSchema,
   SavedRequest: LauncherSavedRequestSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
-  WaitBody: LauncherWaitBodySchema,
 };
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(51);
+    expect(fixtureData.lines.length).toBe(52);
     expect(fixtureData.refused.length).toBe(26);
   });
 

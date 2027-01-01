@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -112,7 +113,7 @@ func TestBrowserVerificationDisplayAndMergeAuthorityBeforePersistence(t *testing
 			if beforeVersion != afterVersion || beforeUpdates != afterUpdates {
 				t.Fatalf("edit persisted during the probe: versions %d/%d, update rows %d/%d", beforeVersion, afterVersion, beforeUpdates, afterUpdates)
 			}
-			selected, required, err := core.ReadVerificationApprovalForTest(t.Context(), database.Pool, document)
+			selected, required, err := checkkit.ReadVerificationApprovalForTest(t.Context(), database.Pool, document)
 			if err != nil || required != approved || approved && selected != 1 || !approved && selected != 0 {
 				t.Fatalf("approval selector = %d, required=%t, err=%v", selected, required, err)
 			}

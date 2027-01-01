@@ -1,10 +1,12 @@
 import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+import { repositoryIdOf } from "./lib/dispatch-results-rig";
 
 export const project = "RMH";
 export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
 const linkB = "acme/many-heads-linked-b";
 export const repos = [own, linkA, linkB] as const;
+type Repository = (typeof repos)[number];
 
 export const installations: Readonly<Record<string, number>> = {
   [linkA]: 802,
@@ -18,11 +20,8 @@ const repositoryIds: Readonly<Record<string, number>> = {
   [own]: 801_001,
 };
 
-export function repositoryId(repository: string): number {
-  const id = repositoryIds[repository];
-  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
-  return id;
-}
+export const repositoryId = (repository: string): number =>
+  repositoryIdOf(repositoryIds, repository);
 
 const ciRun = "proof";
 
@@ -34,7 +33,7 @@ function sha(label: string): string {
 
 export interface Pull {
   readonly issue: IssueRole;
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly state: "open" | "merged" | "closed";
   readonly announced: boolean;
@@ -429,7 +428,7 @@ export function githubSeedOf(
 }
 
 export interface CIRun {
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly head: string;
   readonly id: number;

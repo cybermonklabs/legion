@@ -57,7 +57,7 @@ type IssueProgress struct {
 // above it. Every read answers entries rather than bare ids, because the two cannot be told
 // apart by an id alone and only an own relation is a write's to retract. A write carries the
 // other shape, a bare list of priority ids, which states the issue's own relations and nothing
-// else (internal/dispatch/api/issue_advances.go).
+// else (internal/dispatch/api/issues/issuekit/issue_advances.go).
 type IssueAdvance struct {
 	ID        string `json:"id"`
 	Inherited bool   `json:"inherited"`
@@ -74,7 +74,8 @@ const (
 	// RouteNoHolder (dispatch://INFRA-392).
 	RouteHolderUnresponsive = "holder_unresponsive"
 	// RouteNoHolder is a role nobody holds (unclaimed, or its holder gone), or a session the
-	// registry holds no live or unresponsive record of.
+	// registry holds no live or unresponsive record of. A read also answers it to a reader who may
+	// not see the session that the route reaches.
 	RouteNoHolder = "no_holder"
 	// RouteUnknown is a route read while the listener gave no list to judge it by; it is never
 	// read as live, nor as no_holder.
@@ -82,9 +83,10 @@ const (
 )
 
 // ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. It is this read's own answer and never a state the
-// registry reports - those are the registry's own three, which a reader names through the
-// listener client (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
+// cannot judge: the listener gave it no list. A reader who may not see that session gets it too,
+// while the claim cannot be taken. It is this read's own answer and never a state the registry
+// reports - those are the registry's own three, which a reader names through the listener client
+// (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
 const ClaimHolderUnknown = "unknown"
 
 // IssueClaimLiveness is what an issue read says about the session holding its claim: its state,
@@ -99,6 +101,9 @@ const ClaimHolderUnknown = "unknown"
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
 // holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+//
+// To a reader who may not see the session that holds the claim, HolderState is gone and TakeableAt the
+// time of the read where the claim can be taken, and else HolderState is unknown. LastSeen is null.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`
@@ -109,7 +114,7 @@ type IssueClaimLiveness struct {
 type DuplicateCandidate struct {
 	Key         string `json:"key"`
 	Title       string `json:"title"`
-	Status      string `json:"status"`
+	Status      string `json:"status" closedset:"issue_status"`
 	Snippet     string `json:"snippet"`
 	SharedTerms int    `json:"shared_terms"`
 	Href        string `json:"href"`
@@ -127,7 +132,7 @@ type DuplicateCandidate struct {
 // null for every other outcome. Force is whether the create asked for `force`.
 //
 // Spec is the spec as sent, held for a refused create alone, which has no issue to hold it ("" for
-// one that sent none); it is absent from a page (NearCopyChecksPage) and from every other row.
+// one that sent none); it is absent from a list of checks and from every other row.
 // SpecSHA256 is the spec's sha256 in hex on every row. Issue is the issue the create wrote, null
 // for a refusal. Candidates are the candidates the gate read at or above NudgeScore, at most
 // five, best score first, with each one's title as it then stood; RefuseScore and NudgeScore are
@@ -170,18 +175,6 @@ type NearCopyCheckCandidate struct {
 	Score float64 `json:"score"`
 }
 
-// NearCopyChecksPage is GET /api/v1/near-copy-checks: one project's near-copy gate answers
-// recorded within [From, To), oldest first, at most the page's limit. Project, From and To echo
-// the query, From and To null when not given. NextAfter is the id to pass as ?after= for the
-// next page, null when this page holds the last row the window selects.
-type NearCopyChecksPage struct {
-	Project   string          `json:"project"`
-	From      *time.Time      `json:"from"`
-	To        *time.Time      `json:"to"`
-	Checks    []NearCopyCheck `json:"checks"`
-	NextAfter *string         `json:"next_after"`
-}
-
 // IssueChild is a child item embedded in an issue detail response. The subtree counts
 // include the child itself, every status (icebox included); done is `status = 'done'`.
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
@@ -193,7 +186,7 @@ type NearCopyChecksPage struct {
 type IssueChild struct {
 	Key           string          `json:"key"`
 	Title         string          `json:"title"`
-	Status        string          `json:"status"`
+	Status        string          `json:"status" closedset:"issue_status"`
 	SubtreeDone   int             `json:"subtree_done"`
 	SubtreeTotal  int             `json:"subtree_total"`
 	ActiveAt      time.Time       `json:"active_at"`
@@ -208,7 +201,7 @@ type IssueChild struct {
 type IssueBlocker struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 }
 
 // IssuePlanNeed is one qualified plan need from a waiting task to another issue or a task of it.

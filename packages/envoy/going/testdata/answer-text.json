@@ -45,7 +45,10 @@
     "name": "the frames of other names add no text and take none back",
     "frames": [
       { "event": "wait", "data": { "until": "2026-12-04T10:05:01Z" } },
-      { "event": "item", "data": { "kind": "issue", "id": "DEMO-12", "href": "/issues/DEMO-12", "title": "Twelve" } },
+      {
+        "event": "item",
+        "data": { "kind": "issue", "id": "DEMO-12", "href": "/issues/DEMO-12", "title": "Twelve" }
+      },
       { "event": "text", "data": { "text": "DEMO\\-12 " } },
       { "event": "changed", "data": { "dropped": 1 } },
       { "event": "text", "data": { "text": "is open" } },
@@ -73,9 +76,7 @@
   },
   {
     "name": "an answer that fails before its first piece has no text",
-    "frames": [
-      { "event": "error", "data": { "code": "NO_MODEL_CONFIGURED" } }
-    ],
+    "frames": [{ "event": "error", "data": { "code": "NO_MODEL_CONFIGURED" } }],
     "text": ""
   }
 ]

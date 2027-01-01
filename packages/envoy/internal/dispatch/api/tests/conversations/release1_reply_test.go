@@ -19,7 +19,7 @@ import (
 // addresses an attempt to may accept it and answer it before any sender names a session on it,
 // as that release would let it, and another session may not.
 //
-// The later release's rows are written by SQL, comments_one_owner dropped in the test's own
+// The later release's rows are written by SQL, comments_one_owner_or_session dropped in the test's own
 // database: three direct posts to S that it carried from messages into comments (a comment with no
 // issue and no document and a message of one id), each with its mention, its comment attempt 1,
 // the message attempt 1 it mirrored and its comment intent addressed to S, both attempts pending
@@ -37,7 +37,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	const addressee, other = "ses_release1_addressee", "ses_release1_other"
 	rig := testserver.NewRoleRouteRepliesPending(t)
 	seed := testserver.SweepRig{T: t, Database: rig.Database}
-	seed.Exec(`alter table comments drop constraint comments_one_owner`)
+	seed.Exec(`alter table comments drop constraint comments_one_owner_or_session`)
 	accepted := seed.UnpinnedCarriedDirectPost(addressee, "Take this as your turn.")
 	answered := seed.UnpinnedCarriedDirectPost(addressee, "Please answer on the message side.")
 	mirrored := seed.UnpinnedMirroredMessage(rig.Issue, "session:"+addressee)
@@ -56,7 +56,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	}
 
 	messageReply := func(session string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+answered+"/reply", map[string]any{
+		return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/messages/"+answered+"/replies", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "Answered by " + session,
 		})
 	}
@@ -77,7 +77,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	}
 
 	commentReply := func(session string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+mirrored+"/reply", map[string]any{
+		return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/comments/"+mirrored+"/replies", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "Answered by " + session,
 		})
 	}
@@ -101,8 +101,8 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	failed := seed.UnpinnedCarriedDirectPost(addressee, "Please fail this on the message side.")
 	failedMirror := seed.UnpinnedMirroredMessage(rig.Issue, "session:"+addressee)
 	for _, side := range []struct{ name, path, table, owner, id string }{
-		{"message", "/api/v1/messages/" + failed + "/reply", "message_deliveries", "message_id", failed},
-		{"comment", "/api/v1/comments/" + failedMirror + "/reply", "comment_deliveries", "comment_id", failedMirror},
+		{"message", "/api/v2/messages/" + failed + "/replies", "message_deliveries", "message_id", failed},
+		{"comment", "/api/v2/comments/" + failedMirror + "/replies", "comment_deliveries", "comment_id", failedMirror},
 	} {
 		report := func(session string) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, rig.Handler, http.MethodPost, side.path, map[string]any{
@@ -157,7 +157,7 @@ func TestTheRolesLiveHolderAnswersAReleaseOneAttempt(t *testing.T) {
 			send := func(session string) *httptest.ResponseRecorder {
 				input := maps.Clone(answer.input)
 				input["actor"], input["attempt"] = map[string]any{"kind": "session", "id": session}, 1
-				return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/"+side.route+"/"+post+"/reply", input)
+				return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/"+side.route+"/"+post+"/replies", input)
 			}
 			requireState := func(when, want string) {
 				t.Helper()

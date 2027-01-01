@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/migrationid"
 
@@ -255,7 +256,7 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 	}
 	assertRetirement := func() {
 		t.Helper()
-		if err := store.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
+		if err := store.RetireObsoleteWorkAtBoot(ctx, "LEGION", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		legacy := rowsAsText(t, store, `select issue || ' ' || (merge_forward is null)::text from pull_requests order by issue`)
@@ -287,7 +288,7 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 		t.Fatalf("write old phase-ended payload after rollback: %v", err)
 	}
 	assertRetirement()
-	if err := store.RetireObsoleteWorkAtBoot(ctx, "CIVIC"); err != nil {
+	if err := store.RetireObsoleteWorkAtBoot(ctx, "CIVIC", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got := rowsAsText(t, store, `select id || ' ' || kind || ' ' || (payload = $1::jsonb)::text
@@ -338,11 +339,10 @@ func TestIssueStopSourceMigrationKeepsTheDonorColumn(t *testing.T) {
 
 func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
 	t.Parallel()
-	const importStage = taskPreparationRemovedVersion - 1
 	const donor = 20261228153503
 	ctx := t.Context()
 	st := emptyStore(t)
-	migrateThrough(t, st, importStage-1)
+	migrateThrough(t, st, taskWorkflowImportsVersion-1)
 	applyVersion(t, st, donor)
 	if _, err := st.Pool().Exec(ctx, `insert into issues
 		(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
@@ -351,7 +351,7 @@ func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
 		       ('LEGION-903', 'LEGION-901', 'LEGION-902', 'LEGION', 'Stopped descendant', 'testing', 1, 'in_progress', 'C', 4, 'LEGION-902')`); err != nil {
 		t.Fatal(err)
 	}
-	if got := migrateThrough(t, st, importStage); got != 1 {
+	if got := migrateThrough(t, st, taskWorkflowImportsVersion); got != 1 {
 		t.Fatalf("upgrade applied %d migrations, want only task import staging", got)
 	}
 	if _, err := st.Migrate(ctx); err != nil {

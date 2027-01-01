@@ -19,7 +19,7 @@ const (
 func AnswerValueKinds() []string {
 	return []string{
 		graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
-		graphstore.TupleAnsweredAt, graphstore.TupleResolution,
+		graphstore.TupleAnsweredAt, graphstore.TupleAnswerAct, graphstore.TupleResolution,
 	}
 }
 
@@ -37,10 +37,8 @@ func AnswerKinds() []string {
 // IssueIsOpen is the test that the issue of an ask, joined as i, is open, or that the ask has none.
 const IssueIsOpen = `i.key is null or i.closed_at is null`
 
-// RowOpenOf and RowAnsweredOf are the tests of an ask's state by its row alone.
+// RowOpenOf is the test of an open ask by its row alone.
 func RowOpenOf(ask string) string { return ask + `.state = '` + StateOpen + `'` }
-
-func RowAnsweredOf(ask string) string { return ask + `.state = '` + StateAnswered + `'` }
 
 func nodeOpenOf(ask string) string { return NodeStateOf(ask) + ` = '` + StateOpen + `'` }
 
@@ -51,12 +49,6 @@ func OpenOf(ask string) string { return RowOpenOf(ask) + ` and ` + nodeOpenOf(as
 // RowAnswererOf is the person whom the answer in an ask's row names, or an empty text.
 func RowAnswererOf(ask string) string {
 	return `coalesce(user_threads_login(` + ask + `.answer->>'user'), '')`
-}
-
-// NodeAnsweredOf is the test of an answered ask by its node alone. An ask whose row names no node
-// fails it.
-func NodeAnsweredOf(ask string) string {
-	return nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `'`
 }
 
 func nodeAnswerTuplesIn(table, id string) string {
@@ -116,6 +108,19 @@ func nodeAnsweredAtTextOf(ask string) string {
 	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'at' when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then ` +
 		nodeValueOf(ask, graphstore.TupleAnsweredAt) + ` end`
+}
+
+func firstAnsweredAtTextOf(ask string) string {
+	answeredAt := func(alias string) string {
+		return alias + `.from_kind = '` + graphstore.KindAsk + `' and ` + alias + `.from_id = ` + ask + `.id::text and ` +
+			alias + `.kind = '` + graphstore.TupleAnsweredAt + `' and ` + alias + `.to_kind = '` + graphstore.KindValue + `'`
+	}
+	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'at' when ` +
+		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then (
+		select f.to_id from graph_tuples f
+		where ` + answeredAt("f") + ` and f.asserted
+			and f.seq > coalesce((select max(r.seq) from graph_tuples r where ` + answeredAt("r") + ` and not r.asserted), 0)
+		order by f.seq limit 1) end`
 }
 
 func NodeResolutionOf(ask string) string {

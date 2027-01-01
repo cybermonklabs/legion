@@ -55,11 +55,12 @@ func failedMark(kinds []string) string {
 const failedKindsText = "`restart`: a container of the copy restarted during the step; " +
 	"`loadgen_exit`: loadgen run exited non-zero; " +
 	"`copy_back`: the step's files could not be copied back from the runner, so they are missing here; " +
-	"`pg_disk`: the Postgres data volume had less free space than the step needs, so the step sent no load or its load was stopped"
+	"`pg_disk`: the Postgres data volume had less free space than the step needs, so the step sent no load or its load was stopped; " +
+	"`open_docs`: the open-documents drive beside the load did not hold its documents before the load, which was then not sent, or it failed, missed a limit or has no verdict once the load had run"
 
 func failedNote(md *markdown, marked bool) {
 	if marked {
-		md.line("\n(failed: <kinds>): the step directory holds step-failed.json, whose `reasons[].kind` say why the step failed ("+failedKindsText+"; `sampler_gap`: loadgen cgroup-merge found a role over %s without a good cgroup sample in the window), so its row, in every table here, does not measure the load.", seconds(cgroupMaxGap))
+		md.line("\n(failed: <kinds>): the step directory holds step-failed.json, whose `reasons[].kind` say why the step failed ("+failedKindsText+"; `sampler_gap`: loadgen cgroup-merge found a role over %s without a good cgroup sample in the window). The row of a failed step, in every table here, is no result; after `open_docs` or `sampler_gap` alone, the load itself can have run whole.", seconds(cgroupMaxGap))
 	}
 }
 
@@ -144,7 +145,7 @@ func (c cgroupResources) mark() string {
 
 func cgroupNotes(md *markdown, present, failed, unmeasured bool) {
 	if present {
-		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch, Postgres, listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
+		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch (the sum of its pods), Postgres, listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file, of the highest pod) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
 	}
 	if failed {
 		md.line("\n%s: cgroup.json marks the step failed (`failed`, `failures`: a role went over %s without a good sample in the window, or had none), so every cell taken from cgroup.json shows `-`, not a measured number.", cgroupFailedMark, seconds(cgroupMaxGap))

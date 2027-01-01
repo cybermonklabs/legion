@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,13 +35,9 @@ func CreateReferenceAPIProject(t *testing.T, handler http.Handler, key string) {
 
 func CreateReferenceAPIIssue(t *testing.T, handler http.Handler, project string) model.Issue {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	return CreateIssue(t, handler, map[string]string{
 		"project": project, "title": "Reference issue",
 	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create reference issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
 }
 
 func CreateReferenceAPIComment(t *testing.T, handler http.Handler, issueKey, body string) model.Comment {
@@ -131,11 +130,73 @@ func WholeSinceRead(
 func UnderTheSharedWait(t *testing.T, what string, handler http.Handler) http.Handler {
 	ctx := testwait.Context(t)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(ctx))
-		if ctx.Err() != nil {
+		requestContext := ctx
+		if counted := r.Context().Value(CountedRead{}); counted != nil {
+			requestContext = context.WithValue(requestContext, CountedRead{}, counted)
+		}
+		over := ctx.Err()
+		handler.ServeHTTP(w, r.WithContext(requestContext))
+		switch {
+		case over != nil:
+			t.Errorf("%s: the shared wait had given up before the read began (%v), so the read could not wait for the horizon", what, over)
+		case ctx.Err() != nil:
 			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
 		}
 	})
+}
+
+func CutHorizonRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) *httptest.ResponseRecorder {
+	t.Helper()
+	due := fake.Now().Add(core.ReferencesSinceWaitForTest)
+	answered := StartRead(t, handler, target)
+	answeredEarly := func() {
+		select {
+		case early := <-answered:
+			t.Fatalf("%s answered (status=%d body=%s) before the server's clock reached the end of its wait for the horizon, %s: it did not wait for the horizon",
+				what, early.Code, early.Body.String(), due)
+		default:
+		}
+	}
+	testwait.Until(t, fmt.Sprintf("%s to arm its wait for the horizon on the server's clock, due at %s", what, due), func() ([]time.Time, bool) {
+		answeredEarly()
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, due.Equal)
+	})
+	answeredEarly()
+	fake.Set(due)
+	response := testwait.Receive(t, what+", once the server's clock reached the end of its wait for the horizon", answered)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+	}
+	return response
+}
+
+func RequireLateEventOnceInOrder(
+	t *testing.T, fake *clocktest.Fake, handler http.Handler, low, high int64, commitLow func(),
+	target func(after int64) string, positions func(*httptest.ResponseRecorder) []int64,
+) {
+	t.Helper()
+	after := low - 1
+	what := fmt.Sprintf("GET %s while event %d is open", target(after), low)
+	if held := positions(CutHorizonRead(t, fake, handler, target(after), what)); len(held) != 0 {
+		t.Fatalf("%s answered events %v, want none, not even the committed %d: a reader that moved past it would never be answered %d", what, held, high, low)
+	}
+
+	commitLow()
+	for _, want := range [][]int64{{low}, {high}, nil} {
+		what := fmt.Sprintf("GET %s once event %d has committed", target(after), low)
+		response := DispatchRequest(t, UnderTheSharedWait(t, what, handler), http.MethodGet, target(after), nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+		got := positions(response)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s answered events %v, want %v", what, got, want)
+		}
+		if len(got) > 0 {
+			after = got[len(got)-1]
+		}
+	}
 }
 
 func AwaitHorizonRead[T any](t *testing.T, database *store.Store, what string, read func() T, holds func(T) bool, show func(T) string) T {

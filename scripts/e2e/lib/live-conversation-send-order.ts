@@ -2,12 +2,12 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_STREAM_LIMITS, DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts";
+import type { DeliveryMode } from "./delivery-mode";
 import type {
   ConversationPage,
   HeldAnswer,
   Row,
   SendBinding,
-  SendMode,
   SendWatch,
   StoredSend,
 } from "./live-conversation-browser";
@@ -294,7 +294,7 @@ async function press(
   view: ConversationPage,
   runner: Runner,
   body: string,
-  mode: SendMode,
+  mode: DeliveryMode,
   baseline: boolean,
   held?: HeldAnswer
 ): Promise<Pressed> {
@@ -988,16 +988,20 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
           steeringQueue(state).includes(send.stored.body)
         )
       );
-      const handled = await seenAfter(
+      const accepted = await seenAfter(
         runner,
         view,
         heldLine,
-        "the Send's attempt recorded handled in the journal",
+        "the waiting Send's acceptance recorded in the journal",
         (row) =>
-          custom("envoy-dispatch-handled-attempt")(row) &&
-          fields(row.data).message_id === send.stored.id
+          custom("envoy-host-record")(row) &&
+          blocks(fields(row.data).records).some(
+            (record) =>
+              record.kind === "acceptance-attempt" &&
+              fields(fields(fields(record.payload).identity).person).id === send.stored.id
+          )
       );
-      evidence.handledLine = handled.line;
+      evidence.acceptanceLine = accepted.line;
     } else {
       evidence.accepted = await waitFor(
         "Dispatch's record that the session accepted the Send",

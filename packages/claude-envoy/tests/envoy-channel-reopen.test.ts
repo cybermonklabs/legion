@@ -1,11 +1,24 @@
 import { expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { nkeys } from "@nats-io/nats-core"
+import {
+  MOD_INSTANCE_HEADER,
+  MOD_ROUTE_EVENTS,
+  MOD_ROUTE_REQUESTS,
+  MOD_ROUTE_RESULTS,
+  MOD_URL_BASE,
+  type ModRequestsBody,
+} from "../hooks/mod-protocol"
+import { claudeHostRecordsFile } from "../src/claude-session"
+import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
+import { sessionModSocket } from "./mod-socket-scratch"
 import {
   count,
   prepareTranscript,
@@ -47,9 +60,10 @@ function startServer(
 async function sessionMod(
   run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
   writeGate?: Promise<void>,
+  transcriptSession = SESSION,
 ) {
-  const transcript = await prepareTranscript(run.stateDirectory, SESSION)
-  const result = await startSessionMod(run, SESSION, transcript, writeGate)
+  const transcript = await prepareTranscript(run.stateDirectory, transcriptSession)
+  const result = await startSessionMod(run, transcriptSession, transcript, writeGate)
   releases.push(result.mod.stop)
   const notices = (heading: string) =>
     result.mod
@@ -57,6 +71,102 @@ async function sessionMod(
       .filter((args) => args.eventId === undefined && args.message.text.includes(heading))
   return { mod: result.mod, notices, transcriptWritten: result.transcriptWritten.bind(result) }
 }
+
+function deliversCard(broker: ReopenServer["broker"], eventId: string): () => readonly string[] {
+  const reply = `_INBOX.${eventId}`
+  broker.deliverRelay(SESSION, {
+    subject: DIRECT,
+    seq: 1,
+    payload: JSON.stringify({
+      event_id: eventId,
+      source: "agent",
+      source_session: "ses_peer",
+      topic: DIRECT,
+      dedupe_key: `delivery-of-${eventId}`,
+      issued_at: 1_760_000_000_000,
+      payload_summary: "peer message",
+    }),
+    reply,
+  })
+  return () =>
+    broker.published.filter(({ subject }) => subject === reply).map(({ payload }) => payload)
+}
+
+test("a session without records, served under another id than its transcript's, answers done once its card's line is stored", async () => {
+  useRowGuard(60_000)
+  const transcriptSession = "ses_transcript"
+  const run = await startServer({
+    env: { CLAUDE_CODE_SESSION_ID: transcriptSession, ENVOY_SESSION_ID: SESSION },
+  })
+  const { broker, state } = run
+  const writeGate = Promise.withResolvers<void>()
+  const { mod, transcriptWritten } = await sessionMod(run, writeGate.promise, transcriptSession)
+  await waitFor(async () => run.relaySubscriptions() === 1, "the relay subscription", state)
+  const answers = deliversCard(broker, "evt-without-records")
+  await waitFor(
+    async () =>
+      mod.madeOf("session.message").some((args) => args.eventId === "evt-without-records"),
+    "the mod to show the card",
+    state,
+  )
+  expect(answers()).toEqual(["received"])
+  writeGate.resolve()
+  await transcriptWritten()
+  await waitFor(async () => answers().includes("done"), "the frame to be answered done", state)
+  const records = claudeHostRecordsFile(join(run.stateDirectory, ".claude"), SESSION)
+  expect(existsSync(records)).toBe(false)
+}, 60_000)
+
+test("a card that waits at the mod of a terminal goes back to the relay once that mod is gone", async () => {
+  useRowGuard(30_000)
+  const transcriptSession = "ses_transcript"
+  const run = await startServer({
+    env: {
+      CLAUDE_CODE_SESSION_ID: transcriptSession,
+      ENVOY_SESSION_ID: SESSION,
+      [MOD_POLL_HOLD_VARIABLE]: "250",
+    },
+  })
+  const { broker, state, stateDirectory } = run
+  await prepareTranscript(stateDirectory, transcriptSession)
+  const unix = sessionModSocket(transcriptSession, { XDG_RUNTIME_DIR: stateDirectory })
+  const posts = async (mod: string, route: string, body: unknown): Promise<Response> =>
+    await fetch(`${MOD_URL_BASE}${route}`, {
+      unix,
+      method: "POST",
+      headers: { [MOD_INSTANCE_HEADER]: mod },
+      body: JSON.stringify(body),
+    })
+  const isAdmitted = async (mod: string): Promise<boolean> => {
+    const named = { events: [{ kind: "session-id", sessionId: transcriptSession }] }
+    return (await posts(mod, MOD_ROUTE_EVENTS, named).catch(() => undefined))?.ok === true
+  }
+  await waitFor(() => isAdmitted("closed"), "the server to take the first mod", state)
+  await waitFor(async () => run.relaySubscriptions() === 1, "the relay subscription", state)
+  const eventId = "evt-of-a-closed-terminal"
+  const answers = deliversCard(broker, eventId)
+  const takesCard = async (): Promise<boolean> => {
+    const polled = await posts("closed", MOD_ROUTE_REQUESTS, {})
+    const { requests } = (await polled.json()) as ModRequestsBody
+    const card = requests.find(
+      ({ args, call }) => call === "session.message" && args.eventId === eventId,
+    )
+    if (card === undefined) return false
+    const value = { as: "row", uuid: "row-1", waits: true }
+    await posts("closed", MOD_ROUTE_RESULTS, { results: [{ id: card.id, ok: true, value }] })
+    return true
+  }
+  await waitFor(takesCard, "the mod to take the card", state)
+  const before = answers()
+  await waitFor(() => isAdmitted("next"), "the server to take the next mod", state)
+  for (let poll = 0; poll < 8 && !answers().includes("nak"); poll += 1) {
+    await posts("next", MOD_ROUTE_REQUESTS, {})
+  }
+  expect({ before, isBack: answers().includes("nak") }).toEqual({
+    before: ["received"],
+    isBack: true,
+  })
+})
 
 // If this test fails because it is brittle, delete it.
 test(

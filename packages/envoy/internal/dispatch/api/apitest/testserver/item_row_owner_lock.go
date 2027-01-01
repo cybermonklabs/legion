@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ItemRowFixture struct {
@@ -168,7 +169,17 @@ func (f ItemRowFixture) AnchorBlockID(t *testing.T, commentID string) string {
 	return *blockID
 }
 
-func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, uint32) {
+func (f ItemRowFixture) AskAnchorArtifactID(t *testing.T, askID string) string {
+	t.Helper()
+	var artifactID string
+	if err := f.Database.Pool.QueryRow(context.Background(),
+		`select anchor->>'artifact_id' from asks where id = $1`, askID).Scan(&artifactID); err != nil {
+		t.Fatalf("read the document the ask's anchor names: %v", err)
+	}
+	return artifactID
+}
+
+func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, storetest.CurrentPID) {
 	t.Helper()
 	return apitest.OneConnectionStoreOn(t, deps.Store.Pool.Config())
 }

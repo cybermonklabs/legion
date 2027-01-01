@@ -1,0 +1,15 @@
+# nats-native-grant-of-another-session: a session on native gets the rights of another session.
+# package: ./internal/cipher/natscallout/
+# must fail: TestNoAdmittedKindPublishesACatchupSession
+# must fail: TestASessionOnNativeHasTheNativeGrantAlone
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -131,7 +131,7 @@
+ 	if err != nil {
+ 		return unknown(fmt.Errorf("natscallout: no context for a session on the path native: %w", err))
+ 	}
+-	grant, err := deps.NativeGrant(session, contextID)
++	grant, err := deps.NativeGrant("ses_b", contextID)
+ 	if err != nil {
+ 		return unknown(err)
+ 	}

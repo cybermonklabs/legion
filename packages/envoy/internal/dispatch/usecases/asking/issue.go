@@ -2,9 +2,7 @@ package asking
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -28,33 +26,32 @@ func WithdrawnReason(issueKey string) string {
 }
 
 // PrepareWithdrawal reads the open asks of the issue that lock holds, and shows them as closed in
-// the issue's documents.
+// the documents that ask them. A document that only copies one owes its settlement, which shows it.
 func (a *Asks) PrepareWithdrawal(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor) (*Withdrawal, error) {
-	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil, false)
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil, docs.CopiesAtSettlement)
 }
 
-// PrepareLateWithdrawal is PrepareWithdrawal for an issue that closed before. The documents show
-// ended as closed too, the asks that closed with the issue or before it.
+// PrepareLateWithdrawal is PrepareWithdrawal for an issue that closed before. The documents that it
+// opens show ended as closed too, the asks that closed with the issue or before it.
 func (a *Asks) PrepareLateWithdrawal(
 	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask,
 ) (*Withdrawal, error) {
-	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, ended, true)
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, &docs.LateStates{Ended: ended}, docs.CopiesNow)
 }
 
 func (a *Asks) prepareWithdrawal(
-	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask, late bool,
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, late *docs.LateStates, copies docs.CopyWrite,
 ) (*Withdrawal, error) {
 	open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, issue)
 	if err != nil {
 		return nil, err
 	}
-	shown := slices.Clone(ended)
-	for _, stored := range open {
-		closing := stored.Ask
-		closing.State = asks.StateResolved
-		shown = append(shown, closing)
+	shown := make([]asks.Ask, len(open))
+	for index, stored := range open {
+		shown[index] = stored.Ask
+		shown[index].State = asks.StateResolved
 	}
-	if err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late); err != nil {
+	if err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late, copies); err != nil {
 		return nil, err
 	}
 	return &Withdrawal{asks: a, lock: lock, issue: issue, who: who, open: open}, nil
@@ -69,60 +66,19 @@ func (w *Withdrawal) AskIDs() []string {
 }
 
 // Write closes the asks and appends their events.
-func (w *Withdrawal) Write(ctx context.Context, ledger *docs.Ledger) ([]asks.Ask, []*model.Event, error) {
-	withdrawn := make([]asks.Ask, len(w.open))
+func (w *Withdrawal) Write(ctx context.Context, ledger *docs.Ledger) ([]*model.Event, error) {
 	appended := make([]*model.Event, len(w.open))
 	for index, stored := range w.open {
-		ask, event, err := asks.Settle(ctx, ledger.Asks, w.lock, stored.Ask.ID, asks.NowWithdrawn(
+		_, event, err := asks.Settle(ctx, ledger.Asks, w.lock, stored.Ask.ID, asks.NowWithdrawn(
 			asks.Resolution(model.AskResolutionWithdrawn, WithdrawnReason(w.issue), w.who, time.Now())))
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		withdrawn[index] = ask
 		if appended[index], err = w.asks.appendAskEvent(ledger, event); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return withdrawn, appended, nil
-}
-
-// ClosedIssue is an issue that closed, for the sweep of its documents.
-type ClosedIssue struct {
-	Key string
-	// Withdrawn are the asks that the close closed.
-	Withdrawn []asks.Ask
-	// Hold takes the issue's lock and returns whether the issue is still closed.
-	Hold func(ctx context.Context, tx store.Tx) (closed bool, err error)
-}
-
-var errOpenAgain = errors.New("usecases: the issue opened again before its documents were swept")
-
-// SweepClosed shows in the documents of an issue how its asks ended, once its close committed: a
-// page that had not heard of the close can have written a block in between. An issue that opened
-// again stays as it is.
-func (a *Asks) SweepClosed(ctx context.Context, issue ClosedIssue, who model.Actor) error {
-	err := a.withDocuments(ctx, nil, func(joined context.Context, tx store.Tx, _ *docs.Ledger) error {
-		closed, err := issue.Hold(joined, tx)
-		if err != nil {
-			return err
-		}
-		if !closed {
-			return errOpenAgain
-		}
-		withdrawn := make([]string, len(issue.Withdrawn))
-		for index, ask := range issue.Withdrawn {
-			withdrawn[index] = ask.ID
-		}
-		ended, err := a.Reads.In(tx).EndedUnchecked(joined, issue.Key, withdrawn)
-		if err != nil {
-			return err
-		}
-		return a.Docs.WriteIssueAskStates(joined, issue.Key, ended, who, true)
-	})
-	if errors.Is(err, errOpenAgain) {
-		return nil
-	}
-	return err
+	return appended, nil
 }
 
 // Restoration is what a reopen of an issue did to the asks that its close closed.
@@ -149,8 +105,10 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 	}
 	var questions []asks.Ask
 	var questionIDs []string
+	var requested []model.AskApprovalDocument
 	for index, stored := range withdrawn {
 		if stored.Ask.Approval != nil {
+			requested = append(requested, stored.Ask.Approval.Documents...)
 			continue
 		}
 		question, err := reopen(index)
@@ -161,14 +119,14 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 	}
 	// A copy that shows an earlier wording of a question names its source only while the source
 	// is open, so the questions open before the documents are written.
-	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, false); err != nil {
+	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, nil, docs.CopiesNow); err != nil {
+		return Restoration{}, err
+	}
+	versions, err := a.Docs.ClosedIssueVersions(ctx, issue, requested)
+	if err != nil {
 		return Restoration{}, err
 	}
 	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {
-		return Restoration{}, err
-	}
-	versions, err := a.Docs.ClosedIssueVersions(ctx, issue)
-	if err != nil {
 		return Restoration{}, err
 	}
 	var left []*asks.Event

@@ -1,0 +1,3 @@
+kind: Changed
+body: Keep each Dispatch module's boot settings, their rows and their reader cases in files of their own.
+time: 2026-12-28T18:52:00Z
