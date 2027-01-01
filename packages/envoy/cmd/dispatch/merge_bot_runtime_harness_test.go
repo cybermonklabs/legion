@@ -141,6 +141,8 @@ type runtimeScenario struct {
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
 	RedAgain                  bool
+	SecondRun                 bool
+	AdvanceUnasked            bool
 	Members                   int
 	Stacked                   bool
 	Gates                     map[int]bool
@@ -689,6 +691,11 @@ func (h *mergeBotRuntime) startServer() {
 	}
 	if h.scenario.Scratch {
 		// The scratch case waits the start grace and both waits for a check that still runs.
+		env["DISPATCH_MERGE_BOT_CHECK_WAIT"] = "2s"
+	}
+	if h.scenario.SecondRun {
+		// A failed listed check reruns its Actions run's failed jobs before the bot judges (spec R5).
+		env["DISPATCH_MERGE_BOT_SECOND_RUN"] = "on"
 		env["DISPATCH_MERGE_BOT_CHECK_WAIT"] = "2s"
 	}
 	if !h.scenario.BuildService {

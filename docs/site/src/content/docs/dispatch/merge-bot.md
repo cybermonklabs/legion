@@ -702,6 +702,17 @@ They also leave out a second run whose plan Job's intent does not name its targe
 A failure of the build service itself in either run runs the same run again, as before.
 In a second run, a part that failed before any test attempt runs the second run again with the same targets, also when another part failed a test.
 
+A GitHub-tested group takes its second run from GitHub Actions, under the same setting.
+When a listed check fails at the staging commit, the bot journals each Actions run behind a failed listed check, with its attempt, and then asks GitHub to rerun that run's failed jobs (`rerun-failed-jobs`) with the repository's write profile: the stage profile in stage mode, the land profile in land and drain mode.
+GitHub's rerun names a run and no attempt, so the bot reads the run again just before it asks: it asks only while the journaled attempt is the newest one and has ended, and when GitHub already holds a newer attempt, the bot takes that attempt and does not ask.
+When each newer attempt has ended, the listed checks at the staging commit decide as after the first run, with both waits for a check counted from the last of those ends, and no further second run follows.
+A failed status, a failed check run of another App, or a failed check with no Actions run behind it gets no rerun of jobs: the bot pushes the same commit to a new test branch, and that run of the full list decides.
+A failure that gave no result runs again as before and gets no second run.
+GitHub's failed-test files name no failure of the base, so every other failure runs once more, also one that no member can have caused.
+A rerun that has not ended 6 hours after the bot journaled it gives the push no result, and one that has not ended 30 minutes after that stalls the staging, as does no verdict 30 minutes after the last rerun ended.
+A flaky test of a GitHub-tested group is a test that failed at the attempt behind the failed check and not in its rerun. After the staging ends, the record worker writes it on the document, with the link to that failed attempt as its evidence.
+With `attempts=true`, the staging API gives each push's attempt and its reruns.
+
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
 When the bot first compares a failed build-service result with the base, and `main`'s list of full runs at the base stays unreadable for 30 minutes after the result, the bot judges the failures without the base.
 A second-run journal entry that the bot reads again does not take this fallback; it stalls as above.

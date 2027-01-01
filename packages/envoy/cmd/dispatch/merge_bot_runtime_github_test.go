@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -79,6 +80,96 @@ func (h *mergeBotRuntime) attemptJobID(run runtimeRun, name string, attempt int)
 // again (ReRun), passes: it does unless the scenario's failure fails it again (RedAgain).
 func (h *mergeBotRuntime) laterAttemptPasses(attempt int) bool {
 	return attempt > 1 && h.scenario.Failure != "" && !h.scenario.RedAgain
+}
+
+// rerunJournaled is whether the bot journaled a rerun of the failed jobs of Actions run id (spec
+// R5), which it does before it asks GitHub for one.
+func (h *mergeBotRuntime) rerunJournaled(ctx context.Context, id int64) bool {
+	var journaled bool
+	err := h.database.Pool.QueryRow(ctx, "select exists (select from merge_bot_staging_reruns where run = $1)", id).Scan(&journaled)
+	return err == nil && journaled
+}
+
+// runtimeStagingRerun is a rerun of a push in the staging API's answer with attempts=true.
+type runtimeStagingRerun struct {
+	Run          int64      `json:"run"`
+	Attempt      int        `json:"attempt"`
+	Commit       string     `json:"commit"`
+	RequestedAt  *time.Time `json:"requested_at"`
+	RerunAttempt int        `json:"rerun_attempt"`
+	Advanced     bool       `json:"advanced"`
+	CompletedAt  *time.Time `json:"completed_at"`
+}
+
+// runtimeStagingPush is a push in the staging API's answer.
+type runtimeStagingPush struct {
+	N       int                   `json:"n"`
+	Attempt *int                  `json:"attempt"`
+	Reruns  []runtimeStagingRerun `json:"reruns"`
+}
+
+// stagingPushesRead is the pushes of staging s as GET /api/v2/merge-bot/staging gives them, with
+// attempts=true or without it.
+func (h *mergeBotRuntime) stagingPushesRead(s mergebot.Staging, attempts bool) []runtimeStagingPush {
+	h.t.Helper()
+	path := fmt.Sprintf("/api/v2/merge-bot/staging?repo=%s&day=%s", runtimeRepo, s.StartedAt.UTC().Format(time.DateOnly))
+	if attempts {
+		path += "&attempts=true"
+	}
+	var answer struct {
+		Stagings []struct {
+			ID     string               `json:"id"`
+			Pushes []runtimeStagingPush `json:"pushes"`
+		} `json:"stagings"`
+	}
+	if err := json.Unmarshal(h.process.call(h.t, http.MethodGet, path, "", http.StatusOK), &answer); err != nil {
+		h.t.Fatalf("decode %s: %v", path, err)
+	}
+	for _, staging := range answer.Stagings {
+		if staging.ID == s.ID.String() {
+			return staging.Pushes
+		}
+	}
+	h.t.Fatalf("%s gives no staging %s", path, s.ID)
+	return nil
+}
+
+// assertSecondRun proves the second run of staging s's failed push run (spec R5): the bot asked
+// GitHub once to rerun the run's failed jobs, through the stage profile, or not at all where GitHub
+// already held a newer attempt (advanced); the staging API with attempts=true gives the push's one
+// rerun as the bot journaled it, ended at the newer attempt, and without attempts=true gives none.
+func (h *mergeBotRuntime) assertSecondRun(s mergebot.Staging, advanced bool) {
+	h.t.Helper()
+	run := s.Pushes[0].Run
+	rerun := fmt.Sprintf("%s/actions/runs/%d/rerun-failed-jobs", runtimeRepoPath, run)
+	want := 1
+	if advanced {
+		want = 0
+	}
+	asks := 0
+	for _, call := range h.recorder.all() {
+		if path, _, _ := strings.Cut(call.URL, "?"); path == rerun && call.Method == http.MethodPost && call.Status == http.StatusCreated {
+			asks++
+		}
+	}
+	h.assert("rerun-asked", "c-second-run", nil, asks == want, map[string]int{"asks": asks, "want": want})
+	profiles := []string{}
+	for _, seen := range h.broker.Seen() {
+		if seen.Method == http.MethodPost && seen.Path == rerun {
+			profiles = append(profiles, seen.Profile)
+		}
+	}
+	h.assert("rerun-profile", "c-second-run", nil, len(profiles) == want && (want == 0 || profiles[0] == brokertokens.GITHUB_MERGE_BOT_STAGE), profiles)
+	pushes := h.stagingPushesRead(s, true)
+	ok := len(pushes) == 1 && len(pushes[0].Reruns) == 1
+	if ok {
+		got := pushes[0].Reruns[0]
+		ok = got.Run == run && got.Attempt == 1 && got.Commit == s.SHA && got.RerunAttempt == 2 && got.Advanced == advanced &&
+			(got.RequestedAt == nil) == advanced && got.CompletedAt != nil
+	}
+	h.assert("rerun-journaled", "c-second-run", nil, ok, pushes)
+	plain := h.stagingPushesRead(s, false)
+	h.assert("reruns-behind-attempts", "c-second-run", nil, !slices.ContainsFunc(plain, func(p runtimeStagingPush) bool { return len(p.Reruns) > 0 || p.Attempt != nil }), plain)
 }
 
 func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
@@ -558,6 +649,19 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		run, ok := h.runs[id]
 		if !ok {
 			return 404, []byte(`{}`)
+		}
+		if method == http.MethodPost && len(parts) == 2 && parts[1] == "rerun-failed-jobs" {
+			// GitHub starts the run's next attempt with its failed jobs (spec R5); that attempt
+			// passes unless the scenario fails it again (RedAgain).
+			run.Attempt++
+			h.runs[id] = run
+			return http.StatusCreated, []byte(`{}`)
+		}
+		if method == http.MethodGet && len(parts) == 1 && h.scenario.AdvanceUnasked && run.Attempt == 1 && h.rerunJournaled(r.Context(), id) {
+			// Someone else reran the run after the bot journaled its rerun and before the bot
+			// asked: GitHub already holds the next attempt, which the bot reads without asking.
+			run.Attempt++
+			h.runs[id] = run
 		}
 		if parts[len(parts)-1] == "jobs" {
 			attempt := run.Attempt

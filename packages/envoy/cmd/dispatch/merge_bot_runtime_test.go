@@ -657,6 +657,15 @@ func runtimeRed(t *testing.T) {
 		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingPassed},
 		// The control: the later attempt failed as the first did, and the group fails.
 		{runtimeScenario{Name: "attempt-two-red", Failure: "one", ReRun: true, RedAgain: true}, mergebot.StagingLeaves},
+		// Second runs on (spec R5): the bot reruns the failed jobs of the Actions run behind the
+		// failed listed check, through the stage profile, and the newer attempt's checks decide: it
+		// passed, and the group passes with its one push.
+		{runtimeScenario{Name: "second-run", Failure: "one", SecondRun: true}, mergebot.StagingPassed},
+		// The control: the rerun failed as the first attempt did, and the member leaves.
+		{runtimeScenario{Name: "second-run-red", Failure: "one", SecondRun: true, RedAgain: true}, mergebot.StagingLeaves},
+		// GitHub already held a newer attempt when the bot came to ask: the bot reads that attempt
+		// and asks for none.
+		{runtimeScenario{Name: "second-run-advanced", Failure: "one", SecondRun: true, AdvanceUnasked: true}, mergebot.StagingPassed},
 	}
 	for _, c := range cases {
 		if !runtimeSelect(t, "red", c.scenario.Name) {
@@ -696,6 +705,12 @@ func runtimeRed(t *testing.T) {
 					return strings.HasPrefix(call.URL, fmt.Sprintf("%s/actions/runs/%d/attempts/2/jobs", runtimeRepoPath, s.Pushes[0].Run)) && call.Status == http.StatusOK
 				})
 				h.assert("later-attempt-failures-read", "c-red", nil, read, s.Pushes)
+			}
+			if c.scenario.SecondRun {
+				h.assertSecondRun(s, c.scenario.AdvanceUnasked)
+				if !c.scenario.RedAgain {
+					h.assert("rerun-turns-green", "c-second-run", nil, h.sawChecksTurnGreen(s, mergebot.CIOKCheck), s.SHA)
+				}
 			}
 		})
 	}

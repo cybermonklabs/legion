@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  With `DISPATCH_MERGE_BOT_SECOND_RUN=on`, a GitHub-tested group whose listed checks fail gets a second run before the merge bot judges a cause: the bot journals each Actions run behind a failed listed check, with its attempt, in `merge_bot_staging_reruns`, and asks GitHub to rerun its failed jobs with the write profile of the repository's mode (stage in stage mode, land in land and drain mode). It asks only while the journaled attempt is the newest and has ended, and takes a newer attempt that GitHub already holds without asking. When each newer attempt has ended, the listed checks decide with no further second run.
+  A failed status, a failed check run of another App, or a failed check with no Actions run pushes the same commit to a new test branch instead, and that run of the full list decides. A failure that gave no result gets no second run. Every other failure runs once more, also one that no member can have caused, because GitHub's failed-test files name no failure of the base.
+  A rerun that has not ended 6 hours after its journal gives the push no result; 30 minutes later, or 30 minutes after the last rerun ended with no verdict, the staging stalls. A test that failed at the attempt behind a failed check and not in its rerun is flaky: after the staging ends, it goes on the document of `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` with that attempt as its evidence.
+time: 2027-01-01T19:10:04Z
+custom:
+  Issue: INFRA-7964
