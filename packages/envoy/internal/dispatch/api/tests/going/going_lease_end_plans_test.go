@@ -37,11 +37,25 @@ func TestEveryReadOfARunsLeaseEndReadsItsRowsByKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apitest.SeedExec(t, rig.Database, "live run nodes whose rows are deleted, and gone ones", `
+	apitest.SeedExec(t, rig.Database, "gone, expired live, and recent live run nodes", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select $1, gen_random_uuid()::text, $1, $2, case when n % 2 = 0 then $3 else $4 end, jsonb_build_object($5::text, $6::text),
-		       now() - n * interval '1 minute', '{"kind":"user","id":"alice"}', 0
-		from generate_series(1, 4000) n`,
+		select $1, '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), $1, $2,
+		       case when n <= 2048 then $3 else $4 end,
+		       jsonb_build_object('source', $5::text),
+		       now() - case
+		         when n <= 2048 then interval '1 day'
+		         when n <= 2056 then interval '2 hours'
+		         else interval '30 minutes'
+		       end,
+		       '{"kind":"user","id":"alice"}'::jsonb, 0
+		from generate_series(1, 2064) as history(n)`,
+		graphstore.KindInteraction, graphstore.VisibilityAuthor, graphstore.StateGone, graphstore.StateLive, graphstore.SourceGoingRequests)
+	analyzeForPlans(t, ctx, pool, "graph_nodes")
+	apitest.SeedExec(t, rig.Database, "runs for the planner to weigh the index against", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select $1, gen_random_uuid()::text, $1, $2, case when n % 10 = 0 then $3 else $4 end,
+		       jsonb_build_object($5::text, $6::text), now() - n * interval '1 minute', '{"kind":"user","id":"alice"}', 0
+		  from generate_series(1, 2000) n`,
 		graphstore.KindInteraction, graphstore.VisibilityAuthor, graphstore.StateLive, graphstore.StateGone,
 		graphstore.AttributeSource, graphstore.SourceGoingRequests)
 	analyzeForPlans(t, ctx, pool, "graph_nodes")
