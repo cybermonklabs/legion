@@ -89,7 +89,6 @@
 ["TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn"]	300
 ["TestTheSizingCountsEveryTupleTheWritersAppend"]	300
 ["TestTheSizingPrintsNoDateWhereNothingIsOwed"]	300
-["TestTheSizingReadsADatabaseBeforeTheVersionForm"]	300
 ["TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares"]	300
 ["TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements"]	300
 ["TestTheSizingReportsTheOwedDocumentsAndTheAgeOfTheOldest"]	300
@@ -101,4 +100,3 @@
 ["TestTheStoreCensusRefusesAKindThatCheckedNoRow"]	300
 ["TestTheStoreCensusReportsARowWhoseNodeIsGone"]	300
 ["TestTwoSizingRunsOverAnUnchangedDatabaseAgree"]	300
-["TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy"]	300

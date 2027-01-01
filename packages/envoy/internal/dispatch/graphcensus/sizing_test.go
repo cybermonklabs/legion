@@ -1169,9 +1169,6 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 }
 
-// owedDocumentsLine is the sizing's count of the documents owed a block index.
-var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
-
 // The two versions TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares writes of its document: a
 // claim, a typed block the store declares and the file this binary embeds does not, holding two
 // paragraphs beside one of the document's own; then the same document with the claim's second

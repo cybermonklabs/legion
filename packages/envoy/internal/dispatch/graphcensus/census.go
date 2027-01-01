@@ -443,8 +443,8 @@ func statedOutOfNodes(name string, nearKinds, kinds []string) string {
 
 // relationNodes is the item name_near of a `with recursive` list: every node of a kind of
 // nearKinds that states a relation, once each, as (from_kind, from_id), which currentOutOfNodes
-// and statedOutOfNodes read their tuples out of. No index of the store's set
-// (20261109013400_graph_store.up.sql) leads with a tuple's kind, so a read of every tuple of a
+// and statedOutOfNodes read their tuples out of. No index of the store's set leads with a tuple's
+// kind, so a read of every tuple of a
 // kind starts from the nodes the kind leaves: the walk takes one probe of graph_tuples_current per
 // node on its leading (from_kind, from_id) for the next from_id past the last one. It reads the
 // nodes off the log rather than off graph_nodes: a writer states these kinds without stating the

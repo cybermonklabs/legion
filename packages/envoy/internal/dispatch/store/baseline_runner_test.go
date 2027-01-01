@@ -298,8 +298,8 @@ func TestASetWithoutItsCoveredFilesAsksForTheirVersions(t *testing.T) {
 		}
 		before := readVersionRows(t, store)
 		err := store.migrate(ctx, gone)
-		if err == nil || !strings.Contains(err.Error(), "the first 60") || !strings.Contains(err.Error(), lastReleaseWithCoveredFiles) {
-			t.Fatalf("migrate = %v, want a refusal that names version 60 and %s", err, lastReleaseWithCoveredFiles)
+		if err == nil || !strings.Contains(err.Error(), "the first 60") || !strings.Contains(err.Error(), releasesWithCoveredFiles) {
+			t.Fatalf("migrate = %v, want a refusal that names version 60 and %s", err, releasesWithCoveredFiles)
 		}
 		if after := readVersionRows(t, store); !reflect.DeepEqual(after, before) {
 			t.Errorf("the refused run changed schema_migrations from %v to %v", versionsOfRows(before), versionsOfRows(after))

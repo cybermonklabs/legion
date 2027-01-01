@@ -106,8 +106,8 @@ func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 		delete(gone, "migrations/20261221100611_a.up.sql")
 		delete(gone, "migrations/20261221100612_a_index.up.sql")
 		recorded := recordedVersions(t, earlier)
-		if err := held(openStoreAt(t, url)).migrate(ctx, gone); err == nil || !strings.Contains(err.Error(), "public.a_index") || !strings.Contains(err.Error(), lastReleaseWithCoveredFiles) {
-			t.Fatalf("migrate a set without the owed build's file = %v, want a refusal that names public.a_index and %s", err, lastReleaseWithCoveredFiles)
+		if err := held(openStoreAt(t, url)).migrate(ctx, gone); err == nil || !strings.Contains(err.Error(), "public.a_index") || !strings.Contains(err.Error(), releasesWithCoveredFiles) {
+			t.Fatalf("migrate a set without the owed build's file = %v, want a refusal that names public.a_index and %s", err, releasesWithCoveredFiles)
 		}
 		if got := recordedVersions(t, earlier); !slices.Equal(got, recorded) {
 			t.Fatalf("the refused run changed schema_migrations from %v to %v", recorded, got)

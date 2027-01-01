@@ -311,7 +311,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
-	migrateCoveredVersions(t, r.dispatch)
+	migrateCoveredVersions(t, r.dispatch.scratchDispatch)
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,

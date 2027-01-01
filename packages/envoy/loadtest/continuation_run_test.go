@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -361,17 +359,6 @@ func continuationShellCommand(t *testing.T, bin, dsn, body string) (*exec.Cmd, s
 	if err := os.WriteFile(pgfile, []byte(dsn+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	migration, err := fs.ReadFile(store.Migrations(), "migrations/20261218234549_issues_rank_list_order.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrationDir := filepath.Join(work, "src", "packages", "envoy", "internal", "dispatch", "store", "migrations")
-	if err := os.MkdirAll(migrationDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(migrationDir, "20261218234549_issues_rank_list_order.up.sql"), migration, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	script := scriptDefinitions(t, continuationRunScript) + `
 work=$TEST_WORK out=$TEST_WORK/out src=$TEST_WORK/src head_commit=fixture mode=copy
 pg_bin=$TEST_PGBIN pgfile=$TEST_WORK/pg-url
@@ -423,7 +410,7 @@ create table issues (rank text, created_at timestamptz, key text, project_key te
 insert into issues select n::text, now(), 'P-' || n, 'P', 'open' from generate_series(1, 1000) n;
 create index issues_rank_list_order on issues (rank, created_at, key collate "C") include (project_key, status);
 create table schema_migrations (version bigint primary key);
-insert into schema_migrations values (20261218234549);
+insert into schema_migrations values (1);
 alter schema public owner to postgres;
 revoke create on schema public from public;
 grant usage, create on schema public to copy_probe;

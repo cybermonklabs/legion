@@ -158,7 +158,7 @@ Set `owner` to the login or team responsible for the run.
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
   done
-  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_down_files_7_test store_down_files_8_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
+  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_down_files_7_test store_down_files_8_test store_bm25_ranker_test store_builtin_ranker_test \
     store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"

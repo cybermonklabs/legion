@@ -388,6 +388,25 @@ type countingHandler struct {
 	records []string
 }
 
+func (h *countingHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelError
+}
+
+func (h *countingHandler) Handle(_ context.Context, record slog.Record) error {
+	var source string
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key == "id" {
+			source = attr.Value.String()
+		}
+		return true
+	})
+	h.records = append(h.records, record.Message+" ["+source+"]")
+	return nil
+}
+
+func (h *countingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *countingHandler) WithGroup(string) slog.Handler      { return h }
+
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault), which Reader.failed writes to.
 func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
 	database := storetest.Open(t)

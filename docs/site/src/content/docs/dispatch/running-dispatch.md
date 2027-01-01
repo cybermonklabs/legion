@@ -1719,7 +1719,7 @@ project's delivery-rank setting: `deliveryrank`, the merge window and
 follow that one order. The release before it ranks each project by its row of
 `project_rank_orders` and refuses to rank a project whose value it does not know. While the
 release rolls, a server of each release answers by its own rule until the delivery-rank cutover
-(`api.DeliveryRankCutover`); from the cutover on, a server of the earlier release answers no
+(`issues.DeliveryRankCutover`); from the cutover on, a server of the earlier release answers no
 rank.
 
 The startup announcer makes the cutover in the transaction of the pass that holds the announcer's
@@ -1848,14 +1848,18 @@ The fold reads only the 14,210 oldest of those rows, through `embeddings_write_c
 So the last two hours keep a row for each write statement and class, and once the sweep has caught up, each older hour holds one row for each class.
 Only the sweep reads the table among the server's code; the hourly read above is an operator's.
 It is a new-table migration: the release before it neither reads nor writes the table, and the triggers are the table's, so from the coverage start the release before's writes are counted too while it serves beside this one.
-`20261224022140_embeddings_write_counts.down.sql` removes the counts altogether, by hand: it drops the triggers, the function and the table, and deletes the migration's row of `schema_migrations`, so the next boot of a build that holds the migration applies it again and its sweep installs the triggers.
-Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends.
 
 ## Migrations
 
-**Before this version's migrations first run on a database that a release before `legion-envoy-v51.5.9` created, run the query on the one-time fills below, and go on only when it answers `0`.**
-They run in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
-They drop the tables that record the fills, and after that no release can finish a fill.
+**After you restore an older backup, run `legion-envoy-v80.1.0`, or a later release before this one, on the database until it owes no index build, and then this version.**
+This version holds no file of the migrations that its newest baseline names.
+`envoy-dispatch migrate`, and a start with the migrate step off, refuse a database that records some migrations but lacks one of those, or that still owes the index build of one.
+They refuse it before they change anything, and the message names the version or the index, and the release to run.
+A process of that release whose roles include `worker` builds the indexes that the database owes.
+An empty database needs no other release.
+
+**Before `legion-envoy-v80.1.0` or a later release first runs on a database that a release before `legion-envoy-v51.5.9` created, run the query on the one-time fills below, and go on only when it answers `0`.**
+Its migrations drop the tables that record the fills, and after that no release can finish a fill.
 
 To run migrations separately from serving, use the new image and the same database, dashboard
 files and configuration that its servers will use:
@@ -1879,7 +1883,7 @@ files and configuration that its servers will use:
    So with no broker settings, a merge bot in stage, land or drain mode, or a CI gate beside the GitHub App key, also stops the migrate Job of a split deployment (`roles` on `envoy-infra`'s `gcp:Dispatch`), which runs with the settings of the entry that has `api`.
    Then it applies pending migrations.
    It refuses a `text_trees` that a rollback left a plain
-   table under its recorded partitioning migrations, printing the recovery, and makes this build's
+   table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
    the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
@@ -1915,7 +1919,6 @@ On a database that already holds rows, the [key fill](/legion/dispatch/server/ba
 With the step off or unset, a server runs migrations and release passes before it listens.
 A migration baseline takes the place of the files it covers on an empty database only.
 A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
-The files a baseline covers stay in the release.
 Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), or up to the bound that the migration sets for itself.
 A concurrent index build or drop of a migration run waits up to five minutes for each lock.
@@ -1924,19 +1927,19 @@ The `owed index build` job below waits for its builds' locks with the longest bo
 If a lock holder outlasts the attempts of any other migration, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
+`legion-envoy-v80.1.0` reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
 A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
-Before you upgrade any other database that still has those tables, stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)): its next pass replaces an older release with the newest image, which drops the tables even while the fills are unfinished.
+Before you upgrade any other database that still has those tables, stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)): its next pass replaces an older release with the newest image, which refuses the database.
 Then take a backup of the database and run the query on it.
 If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
-After that, upgrade, or start the auto-deployer's service again, which does it for you.
+After that, run `legion-envoy-v80.1.0` as above, and then upgrade, or start the auto-deployer's service again, which does it for you.
 Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 That release, like every later one before this version, also gives the asks and followers of older releases their nodes before it serves.
 This version no longer does.
 A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
-A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches can fail once this version's migrations have dropped them.
-Stop that release before this version's migrations run, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
+A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches can fail once `legion-envoy-v80.1.0` has dropped them.
+Stop that release before the migrations of `legion-envoy-v80.1.0` run, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
 The migration that drops the tables does not check the fills.
 If a release that drops them has already run on unfinished fills, no release can finish the fills there: go back to the backup from before the upgrade, with the restore steps below.
 
@@ -2016,6 +2019,8 @@ An email can hold a `'`: write it twice in the SQL statements below, and as `'\'
 
 A backup from before the migration `20261201141645_project_rank_order` lacks a table that these steps use, and an older one lacks more.
 On such a backup, take step 4 first, run `envoy-dispatch migrate` from the release that you start next, and then begin with step 1.
+
+For a backup that this version refuses, the release that you start next is the one that [Migrations](#migrations) names.
 
 1. Where you can still read the database that the backup replaces, run this query there and on the restored database, and compare the answers:
 
@@ -2102,6 +2107,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
 
 7. Start Dispatch, then the auto-deployer's service.
    Where you start `legion-envoy-v51.1.1`, start that service only once [the query on the one-time fills](#migrations) answers `0`.
+   Where you start another earlier release because this version refuses the backup, start that service only once the database owes no index build.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
@@ -2179,7 +2185,6 @@ What most of the release passes leave, and how some of them fail:
   publisher migration's commit log sequence number before migrating that subscriber. PostgreSQL
   cannot apply table changes to a view. Restore a data-only backup that contains the old tables
   at the schema version it was taken from, then migrate the restored database.
-  See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
 - The workflow task attempt keys fill prepares the metadata that issue lists use for steps.
   The triggers update the metadata as earlier server versions continue serving.
   The pass locks up to 256 source rows at a time and commits each batch with its cursor.
@@ -2584,22 +2589,13 @@ the table takes and narrows nothing, so the earlier release serves beside this o
 rolls: that release writes no value, since its create's row holds the column's default, null, and
 reads the two values it knows, which the check still takes.
 
-A database on which someone ran the migration's `.down.sql` holds the narrower check, so every
-announcer pass that finds the fleet agreeing on the build that served when the script ran fails to
-make the cutover and rolls back. A server restarted on that build reports `fleet_commit` as `null` on
-`/healthz` until one of its passes commits without making the cutover and reads an earlier
-announcement, as when another server holds the announcer's lock. With one server whose heartbeat is
-live that never happens.
-Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
-build that serves:
-
-```sh
-PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
-  psql '<the database URL, with no search_path or options parameter>' -v ON_ERROR_STOP=1 \
-  -f packages/envoy/internal/dispatch/store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql
-```
-
-The next announcer pass then makes the cutover.
+A database on which someone ran the migration's down file by hand holds the narrower check, so every
+announcer pass that finds the fleet agreeing on a build fails to make the cutover and rolls back.
+A server restarted on that build reports `fleet_commit` as `null` on `/healthz` until one of its
+passes commits without making the cutover and reads an earlier announcement, as when another server
+holds the announcer's lock. With one server whose heartbeat is live that never happens.
+Run `legion-envoy-v80.1.0`, or a later release before this one: it widens the check and makes the cutover.
+Then run this one again.
 
 ### Moving the search fills to `worker`
 

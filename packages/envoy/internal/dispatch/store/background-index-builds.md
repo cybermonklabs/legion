@@ -22,10 +22,8 @@ On that session alone it sets `application_name` to `store.IndexBuildApplication
 The connection never goes back to the pool: the round frees the key and closes the connection, so the session that set the name serves nothing else.
 The name alone does not mark the job's session, since a connection setting or a role's default (`ALTER ROLE ... SET application_name`) can give it to any session: a migration run's cancel takes a session for the job's only where it also holds the job's key (below).
 Each build is the migration's own statement, through the runner's concurrent build and its build settings (`pgmigrate.Locking.ExecNonTransactionalWith`), with each lock wait bounded at 2147483647 ms, the largest `lock_timeout` Postgres takes, so a build that waits behind a long transaction keeps its place and its scans.
-It builds in version order, except that two indexes go before every other (`buildFirst`).
-`check_states_artifact` is the first: until it stands, each new document reads the whole of `check_states`, and its build is short, since that table is small.
-`events_pull_request_finalized` is the second: until it stands, the first write of a large repository's default branch can reach its time limit, and that repository's pull request writes wait behind it.
-An index whose build failed in a way a retry may fix, each of those two included, goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
+It builds in version order.
+An index whose build failed in a way a retry may fix goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
 It logs `dispatch: building an owed index` (`index`, `table`, `owed_since`) right before the build's statement, and `dispatch: built an owed index` (`index`, `table`, `took`).
 While the build waits, its lock watch reads once a minute what it waits for, and logs `dispatch: a session holds up an owed index build` at INFO (`migration`, `index`, `table`, `mode`, `object`, `pid`, `holder`) once for each session it finds in the way.
 A round that another session held off or that deferred an index logs `dispatch: the owed index build waits; trying again later` at INFO, with why.
@@ -96,7 +94,8 @@ Where the table does not stand, as on a database no migration run of this build 
 A migration declaration goes only when a release retires its index: the retirement (`Store.RetireIndexes`) deletes the rows of the indexes its build retires, by schema and name, before its drops.
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
 A database migrated from empty starts from the set's newest baseline, which covers all four landed marked builds whose indexes later migrations drop, and those drops: none of the four builds runs there.
-A test that applies the set's files without their baselines runs them all, and the step writes no row for one, since the set retires its index (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
+The step writes no row for an index that the set retires (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
+A database that still owes the build of a version that the baseline names, and whose file is gone from the set, is refused before a run changes anything ([Migration guardrails](README.md#migration-guardrails)).
 
 **Search and meaning-vector builds record their first try.**
 The row has version zero, and `owed_since` is the time of that first try.

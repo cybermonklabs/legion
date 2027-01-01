@@ -3,9 +3,7 @@
 package issues_test
 
 import (
-	"fmt"
 	"io/fs"
-	"slices"
 	"strings"
 	"testing"
 
@@ -20,13 +18,6 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 		t.Fatalf("read the migrations: %v", err)
 	}
 	read, upCount, downCount := 0, 0, 0
-	expectedDynamic := []string{
-		"20261221081301_text_trees_legacy_validate.down.sql: alter table public.text_trees add constraint text_trees_legacy_versions %s not valid",
-		"20261221081302_text_trees_partitioned.down.sql: alter table public.text_trees add constraint text_trees_legacy_versions %s",
-		"20261221081302_text_trees_partitioned.down.sql: drop table public.%I",
-	}
-	var actualDynamic []string
-	var dynamicInventory []string
 	type migration struct{ name, sql string }
 	var suspects []migration
 	var texts []string
@@ -72,21 +63,12 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			}
 			t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
 		}
-		for _, dyn := range report.dynamicResolved {
-			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
-			actualDynamic = append(actualDynamic, name+": "+dyn.command)
-		}
-		for _, unresolved := range unresolvedDynamicSQL(name, suspect.sql, report) {
+		for _, unresolved := range report.unresolved {
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
 	}
 	if read == 0 || upCount == 0 || downCount == 0 {
 		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
 	}
-	slices.Sort(actualDynamic)
-	if !slices.Equal(actualDynamic, expectedDynamic) {
-		t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
-	}
-	t.Logf("%d migrations read (%d up, %d down), %d of them parsed, %d dynamic DDL commands verified and accounted for:\n  %s",
-		read, upCount, downCount, len(suspects), len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))
+	t.Logf("%d migrations read (%d up, %d down), %d of them parsed", read, upCount, downCount, len(suspects))
 }

@@ -475,25 +475,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
 
-- **Retiring the owner lock gate.**
-  Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and those of each build that it names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
-  A stop can start a new window, so a second refusal can give a later time.
-  The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
-  Once the migration has applied, a protocol-0 server that publishes its web files is refused at that publish, before such writes; one that does not (no web files, or a build before `0136`) can still write before its registration is refused.
-  The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
-  A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, a process with no retained dashboard row, or a build whose dashboard row a protocol-1 build stored first.
-  Migration `20261229070052_owner_lock_gate_contract` removes `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark`.
-  It first waits for transactions that could still execute the pre-retirement body of `owner_lock`; an absent registry row or expired heartbeat does not prove that a call ended.
-  The wait counts transactions whose start PostgreSQL hides, but not a visible transaction that began after the recorded upper bound on retirement's commit.
-  It takes no lock on `server_processes` or `dashboard_builds`.
-  After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
-  Let the transactions its error lists finish, then retry the same migrate or boot command.
-  A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
-  Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
-  An isolated fresh copy needs no newer tool.
-
-
 - **Operator commands.**
   Run subcommands from an image at or above the rollback floor because they do not register and fleet admission cannot exclude an unsafe operator binary.
   The one exception is `legion-envoy-v51.1.1`, whose own `migrate` runs while that release finishes the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)).

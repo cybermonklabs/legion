@@ -181,7 +181,7 @@ The prompt control among them reads source at the pre-raise checkout rather than
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
 - Make size creatable at version 16, below the reader's 18:
-  set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+  set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in the newest baseline of `packages/envoy/internal/dispatch/store/migrations`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
   Keep the build versions at 18 and 19, as in the recipe.
   Neither build version comes from the mutated creation threshold.
   The reader then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.

@@ -81,7 +81,7 @@ After a change of the password, its open connections go on, and Postgres refuses
 ## Default statement timeout
 
 A session that the server's database role opens in Dispatch's database starts with a `statement_timeout` of 30 seconds.
-Migration `20261224031500_role_statement_timeout` sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
+A migration sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
 A statement that runs or waits past it ends with SQLSTATE `57014`, and its caller fails.
 
 A statement that is known to need longer sets a bound of its own; any other ends at 30 seconds.

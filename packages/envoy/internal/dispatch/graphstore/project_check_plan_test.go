@@ -110,3 +110,24 @@ func (c *projectCheckStatement) read() (string, []any) {
 	defer c.mu.Unlock()
 	return c.sql, c.args
 }
+
+func (*projectCheckStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*projectCheckStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*projectCheckStatement) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (c *projectCheckStatement) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if !strings.Contains(data.SQL, "as incoming(kind, id, project_key)") {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sql, c.args = data.SQL, data.Args
+}
+
+func (*projectCheckStatement) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

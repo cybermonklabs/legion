@@ -258,8 +258,6 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{Name: "ask catch-up", Site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", Route: "no HTTP route",
 			Reason: "the boot step replays another build's settled ask rather than accepting an answer"},
-		{Name: "previous release's Send", Site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", Route: "no HTTP route (storetest)",
-			Reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},

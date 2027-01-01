@@ -3,14 +3,8 @@ package pgmigrate
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
-
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const giveWayMessage = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"

@@ -84,7 +84,7 @@ const analyzeSampleRows = `300 * current_setting('default_statistics_target')::i
 // longValueBytes is the size of the value this test writes and reads back. A btree key is
 // bounded at about 2,704 bytes on an 8 KiB page, so an index keying to_id would refuse a value
 // of this size at the insert; the three indexes carrying to_id are partial on to_kind <>
-// 'value' for exactly that reason (20261109013400_graph_store.up.sql).
+// 'value' for exactly that reason.
 const longValueBytes = 3 * 1024
 
 // planCacheModes are the two plans Postgres holds one prepared statement to, and every read

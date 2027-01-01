@@ -705,9 +705,7 @@ github_tests=(./internal/dispatch/githubapp/)
 [ ! -d "$envoy/internal/dispatch/github" ] || github_tests+=(./internal/dispatch/github/)
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
-  -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
-step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
-  -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
+  "${store_tests[@]}"
 step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub \
   ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ \
   ./internal/dispatch/api/tests/github/ \
