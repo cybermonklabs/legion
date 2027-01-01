@@ -6,12 +6,15 @@ export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-mul
   readonly multiple?: boolean;
 };
 
+export const LISTBOX_ROOM =
+  "any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2";
+
 export function Listbox({ multiple = false, className = "", ...props }: ListboxProps) {
   return (
     <div
       {...props}
       aria-multiselectable={multiple ? "true" : undefined}
-      className={`any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2 ${className}`}
+      className={`${LISTBOX_ROOM} ${className}`}
       role="listbox"
     />
   );
