@@ -10,13 +10,14 @@ import (
 
 var (
 	continuedIssueList = apitest.StatementOf(`\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`)
-	plainIssueList     = apitest.StatementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+	continuedNextPage  = []apitest.VolatileMember{{Path: "next", Reason: "each read with continuation=true keeps a list of its own, which its next page names"}}
+	plainIssueList     = apitest.StatementOf(`^\s*select\s+i\.key,\s*array\[.*\]\s+from\s*\(\s*select\b.*\bfrom\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
 )
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v2/issues": {Target: "/api/v2/issues?project=$project&continuation=true&limit=1", Statement: continuedIssueList,
+	"GET /api/v2/issues": {Target: "/api/v2/issues?project=$project&continuation=true&limit=1", Statement: continuedIssueList, Volatile: continuedNextPage,
 		Plain: &apitest.RowDrive{Target: "/api/v2/issues?project=$project&limit=1", Statement: plainIssueList}},
-	"GET /api/v2/projects/{key}/issues": {Target: "/api/v2/projects/$project/issues?continuation=true&limit=1", Statement: continuedIssueList,
+	"GET /api/v2/projects/{key}/issues": {Target: "/api/v2/projects/$project/issues?continuation=true&limit=1", Statement: continuedIssueList, Volatile: continuedNextPage,
 		Plain: &apitest.RowDrive{Target: "/api/v2/projects/$project/issues?limit=1", Statement: plainIssueList}},
 	"GET /api/v2/projects/{key}/labels": {Target: "/api/v2/projects/$project/labels",
 		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
