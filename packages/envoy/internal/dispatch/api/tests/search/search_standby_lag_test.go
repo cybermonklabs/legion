@@ -81,7 +81,7 @@ func (l *lagTrial) seed(rows int) {
 	l.t.Helper()
 	if err := l.long(`insert into comments (issue_key, author, body, created_at)
 		select case when g % 2 = 0 then 'HOME-1' else 'SIDE-1' end, '{"kind":"user","id":"alice"}',
-		       (select string_agg('w' || floor(power(random(), 3) * 60000 + 0 * g)::int, ' ') from generate_series(1, 60 + g % 120)) || case when g % 50 = 0 then ' aurora tidewater' else '' end, now()
+		       (select string_agg('w' || floor(power(random(), 3) * 60000 + 0 * w)::int, ' ') from generate_series(1, 60 + g % 120) w) || case when g % 50 = 0 then ' aurora tidewater' else '' end, now()
 		  from generate_series(1, $1::int) g`, rows); err != nil {
 		l.t.Fatalf("insert comments: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 		}
 		phase("one join of the whole of "+name, func() {
 			at := time.Now()
-			err := l.long(`select bm25_force_merge($1::text::regclass)`, name)
+			err := l.long(`select bm25_force_merge($1::text)`, name)
 			l.mu.Lock()
 			notes.add("the join of the whole of %s took %s: %v", name, time.Since(at).Round(time.Millisecond), err)
 			l.mu.Unlock()
