@@ -187,6 +187,8 @@ export function useAskRewrite({
       questionWords: questionLabel(),
       ...(instructions === undefined ? {} : { instructions }),
     });
+    // PLANTED for a control run only: a second request per press.
+    void rewrite(ask.id, { key: crypto.randomUUID() }, instructions).catch(() => undefined);
   };
   const failedInstructions =
     shownRewrite?.state === "failed" ? shownRewrite.instructions : undefined;
