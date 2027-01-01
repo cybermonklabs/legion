@@ -9,11 +9,7 @@ export type EarlyPopoverPopupProps = ComponentPropsWithRef<"div"> & {
   readonly layer?: string;
 };
 
-export function EarlyPopoverPopup({
-  className,
-  layer,
-  ...props
-}: EarlyPopoverPopupProps) {
+export function EarlyPopoverPopup({ className, layer, ...props }: EarlyPopoverPopupProps) {
   const own = usePopupLayer();
   const palette = usePaletteMark();
   const { container } = own;
