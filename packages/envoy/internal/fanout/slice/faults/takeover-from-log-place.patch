@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/stretch.go b/packages/envoy/internal/fanout/slice/stretch.go
+--- a/packages/envoy/internal/fanout/slice/stretch.go
++++ b/packages/envoy/internal/fanout/slice/stretch.go
+@@ -23,7 +23,7 @@
+ const stretchReads = 16
+ 
+ func lookStart(p native.FanoutPlace) look.Known {
+-	if p.LookSum == "" {
++	if p.LookSum == "" || p.LogSeq > p.LookSeq {
+ 		return look.Known{LogID: p.LogID, Seq: p.LogSeq, StoredAt: p.LogAt}
+ 	}
+ 	return look.Known{LogID: p.LogID, Seq: p.LookSeq, StoredAt: p.LookAt}

@@ -1,0 +1,25 @@
+diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
+--- a/packages/envoy/internal/fanout/slice/takeover.go
++++ b/packages/envoy/internal/fanout/slice/takeover.go
+@@ -178,7 +178,7 @@
+ 		}
+ 	}
+ 	at, err := judge.Place(ctx, look.Place{
+-		Known: look.Known{LogID: s.Place.LogID, Seq: s.Place.LogSeq, StoredAt: s.Place.LogAt}, EmptyAt: s.Place.EmptyAt,
++		Known: lookStart(s.Place), EmptyAt: s.Place.EmptyAt,
+ 	})
+ 	switch {
+ 	case err != nil:
+diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
+--- a/packages/envoy/internal/fanout/slice/compare.go
++++ b/packages/envoy/internal/fanout/slice/compare.go
+@@ -190,9 +190,6 @@
+ 	}
+ 	if s.limit != nil {
+ 		add(readMessage{Known: *s.limit})
+-	}
+-	if s.Place.LogAt > 0 {
+-		add(readMessage{Known: look.Known{LogID: s.Place.LogID, Seq: s.Place.LogSeq, StoredAt: s.Place.LogAt}})
+ 	}
+ 	if start.StoredAt > 0 && start.Seq != s.Stores.Log.LossThrough {
+ 		add(readMessage{Known: start})

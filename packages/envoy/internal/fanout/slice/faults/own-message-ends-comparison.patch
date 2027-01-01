@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/internal/fanout/slice/slice.go b/packages/envoy/internal/fanout/slice/slice.go
+--- a/packages/envoy/internal/fanout/slice/slice.go
++++ b/packages/envoy/internal/fanout/slice/slice.go
+@@ -200,6 +200,7 @@
+ 	NotReadable []string
+ 
+ 	placed      bool
++	ownEnded    bool
+ 	fresh       bool
+ 	lost        bool
+ 	written     time.Time
+diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
+--- a/packages/envoy/internal/fanout/slice/takeover.go
++++ b/packages/envoy/internal/fanout/slice/takeover.go
+@@ -209,6 +209,7 @@
+ 	case at.Verdict == look.Sign:
+ 		return signAt(start, ""), nil
+ 	}
++	s.ownEnded = at.Verdict == look.EndedByAge
+ 	s.Unread = at.Unread
+ 	return nil, nil
+ }
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -148,6 +148,7 @@
+ 	c.logID, c.mailboxID = start.Place.LogID, start.Place.MailboxID
+ 	c.stores, c.bucket = start.Stores, start.bucket
+ 	c.stretch, c.mailServed = newStretch(start.Place, start.Unread, start.next), start.Place.MailboxSeq
++	c.stretch.reached = c.stretch.reached || start.ownEnded
+ 	if start.lost {
+ 		c.mailServed = everyEntry
+ 	}

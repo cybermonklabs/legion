@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -435,6 +435,11 @@
+ 	for name, copies := range bySession(m, verdict.Copies) {
+ 		c.takeLive(c.session(name), work, copies)
+ 	}
++	if verdict.Forged != "" {
++		for _, s := range c.sessions {
++			c.takeLive(s, work, c.noCopy(s, m))
++		}
++	}
+ 	var impossible error
+ 	for _, drop := range verdict.Dropped {
+ 		if drop.Reason == route.DropUnreadable {

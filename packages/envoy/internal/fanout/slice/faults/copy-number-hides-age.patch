@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/slice/stood.go b/packages/envoy/internal/fanout/slice/stood.go
+--- a/packages/envoy/internal/fanout/slice/stood.go
++++ b/packages/envoy/internal/fanout/slice/stood.go
+@@ -143,6 +143,10 @@
+ 		return
+ 	}
+ 	if s.proof != nil && c.spares(s, a) {
++		c.stoodTold(s)
++		return
++	}
++	if s.row.Copy != 0 && !s.row.Gap && s.row.LogSeq >= a.last {
+ 		c.stoodTold(s)
+ 		return
+ 	}

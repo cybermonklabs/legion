@@ -139,12 +139,6 @@ Each must fail in the case named below; the release source contains no fault swi
 `gap-number-without-its-time.patch` takes a gap's number into the row without a time.
 `TestALateWordLeavesTheRowAtTheHigherNumber` must fail: the row's form refuses it.
 
-`gap-clears-row-time.patch` drops the row's time beside each gap that leaves its number.
-`TestWhatEachEntryLeavesOfTheRowsNumber` must fail for `copy_missing` and for `row_lost`.
-
-`gap-time-beside-higher-number.patch` gives the row's higher number the stored time of a gap.
-`TestWhatEachEntryLeavesOfTheRowsNumber` must fail.
-
 `gap-number-covers-later.patch` takes each message at or below a gap's number for covered.
 `TestAGapsNumberCoversNoMessageThatTheLogStoredAfterIt` must fail: none of the new messages at those numbers is copied.
 
@@ -353,3 +347,186 @@ The same test must fail for each.
 
 `start-line-at-first-start-only.patch` and `end-line-at-first-start-only.patch` each log one of an owner's two lines only where the slice had no place.
 `TestEachOwnerLogsWhereItBeginsAndWhenItHasReadToTheEnd` must fail for each.
+
+`rewrite-without-look.patch` writes a place with nothing new to read although the last good look is more than half an hour old.
+`TestAPlaceWaitsForALookWithinHalfAnHour/by_the_wall_clock` must fail.
+
+`new-mail-spares-look.patch` does so for a place that new mail moved.
+`TestAPlaceWaitsForALookWithinHalfAnHour/by_the_wall_clock` must fail.
+
+`stopped-without-look.patch` does so for the place that says why the slice stands still.
+`TestAPlaceWaitsForALookWithinHalfAnHour/by_the_wall_clock` must fail.
+
+`overdue-reading-writes-place.patch` writes the place although the eight places' times were last read more than an hour ago.
+`TestWhenTheOwnerMayWriteThePlace/the-eight-times-read-an-hour-ago` must fail.
+
+`place-before-good-look.patch` writes the place over mail of more than half an hour without a good look.
+`TestWhenTheOwnerMayWriteThePlace/old-mail-above-the-start` must fail.
+
+`place-by-young-lead.patch` takes a look in a lead's first minute for a good one.
+`TestNoPlaceIsWrittenOverOldMailInALeadsFirstMinute` must fail.
+
+`look-of-earlier-lead-counts.patch` lets a good look under an earlier lead count under the present one.
+`TestNoPlaceIsWrittenOverOldMailInALeadsFirstMinute` must fail.
+
+`young-place-over-old-mail.patch` takes mail for old only after 71 hours.
+`TestNoPlaceIsWrittenOverOldMailInALeadsFirstMinute` must fail.
+
+`place-before-owed-gaps.patch` writes the place while a session still waits for its gap.
+`TestNoPlaceIsWrittenBeforeEachSessionIsTold` must fail.
+
+`emptied-log-place-at-once.patch` writes the place over ended mail without a good look where the next message is young.
+`TestNoPlaceNamesTheFirstMessageOfAnEmptiedLogBeforeAGoodLook` must fail.
+
+`lost-place-silent.patch` tells a session of a lost place only where its list stands below the first number that is read.
+`TestALostPlaceIsToldAndWaitsForAGoodLook` must fail.
+
+`sign-ends-without-the-times.patch` goes on after a sign by the times that it read before the sign.
+`TestASliceThatGoesOnAfterASignReadsTheEightTimesAgain` must fail.
+
+`lost-place-written-at-once.patch` writes the first place after a lost one without a good look.
+`TestALostPlaceIsToldAndWaitsForAGoodLook` must fail.
+
+`gap-forgotten.patch` lets no gap of a former owner spare a session.
+`TestWhatSparesASessionItsGap` must fail.
+
+`stood-still-by-old-gap.patch` lets a gap of 40 hours and more spare a session by its number.
+`TestWhatSparesASessionItsGap` must fail.
+
+`copy-number-hides-age.patch` leaves the gap out where the session's newest copy has a later number.
+`TestTheStartOfAnOwnerTellsMissingListsAndMailThatEnded` must fail.
+
+`own-place-only.patch` asks for the age of the slice's own place alone.
+`TestAPlaceThatNobodyWroteForADayTellsEachSession` must fail.
+
+`still-slice-by-ended-mail.patch` asks for a gap for an old place only where mail ended unread.
+`TestAPlaceThatNobodyWroteForADayTellsEachSession` must fail.
+
+`since-of-one-cause.patch` keeps the start of the first cause where two ask for a gap.
+`TestEndedMailIsToldFromTheStartOfTheLook/beside_an_old_place` must fail.
+
+`later-gap-ends-debt.patch` lets any answered gap end the debt in a mark.
+`TestAnAnsweredGapThatBeginsTooLateLeavesTheEarlierOneOwed` must fail.
+
+`refused-gap-forgotten.patch` keeps no debt in the mark after a refused gap.
+`TestARefusedGapStaysOwedUntilItIsAnswered` must fail.
+
+`young-gap-spares-mark.patch` lets a gap from before the mark's last write end the mark's debt.
+`TestARefusedGapStaysOwedUntilItIsAnswered` must fail.
+
+`rewrite-drops-owed-gap.patch` drops the debt of a mark from before a recovery.
+`TestARefusedGapStaysOwedUntilItIsAnswered` must fail.
+
+`age-by-log-place.patch` looks for ended mail from the log place on and not from the start of the look.
+`TestEndedMailIsToldFromTheStartOfTheLook/between_the_start_and_the_place` must fail.
+
+`ended-sum-tells-nobody.patch` tells nobody of mail that ended between the start and the log place.
+`TestEndedMailIsToldFromTheStartOfTheLook/between_the_start_and_the_place` must fail.
+
+`ended-sum-never-done.patch` waits for the stored sum over messages that have ended.
+`TestThePlaceKeepsItsStartUntilItsSumIsConfirmed` must fail.
+
+`own-message-ends-comparison.patch` leaves the sum out once the start's own message has ended.
+`TestTheSumIsComparedOnceTheStartsOwnMessageEnded` must fail.
+
+`takeover-checks-start-only.patch` leaves the stored log place out at a takeover.
+`TestATakeoverChecksTheStartThePlaceAndTheStretchBetween/place` must fail.
+
+`takeover-ignores-sum.patch` leaves the stored sum out.
+`TestATakeoverChecksTheStartThePlaceAndTheStretchBetween/stretch` must fail.
+
+`takeover-from-log-place.patch` starts the look of a takeover at the log place.
+`TestATakeoverChecksTheStartThePlaceAndTheStretchBetween/start` must fail.
+
+`look-leaves-start-out.patch` compares only the numbers above the start.
+`TestATakeoverChecksTheStartThePlaceAndTheStretchBetween/start` must fail.
+
+`start-from-own-place.patch` stores the log place as the start.
+`TestTheStartFollowsTheLogPlaceOnlyAfterAGoodLook` must fail.
+
+`start-under-young-lead.patch` raises the start after a look in a lead's first minute.
+`TestTheStartFollowsTheLogPlaceOnlyAfterAGoodLook` must fail.
+
+`mailbox-place-ahead.patch` lets the mailbox place pass copies of messages above the start.
+`TestTheStartFollowsTheLogPlaceOnlyAfterAGoodLook` must fail.
+
+`start-past-owed.patch` raises the start past a message that a session is still owed.
+`TestTheStartGoesOnPastASessionsMarkAndNotPastAnOpenCopy` must fail.
+
+`start-waits-for-marks.patch` holds the start until no session is behind.
+`TestTheStartGoesOnPastASessionsMarkAndNotPastAnOpenCopy` must fail.
+
+`mark-beyond-start.patch` leaves a mark above the start where it is at a takeover.
+`TestAMarkAboveTheStartGoesBackToIt` must fail.
+
+`mark-waits-for-pass.patch` lets the place go on before such a mark is stored again.
+`TestAMarkAboveTheStartGoesBackToIt` must fail.
+
+`gap-silent.patch` passes a message that the mailbox hides without a gap.
+`TestADueMessageWithoutACopyIsToldOnceInItsPlace` must fail.
+
+`gap-without-older-copy.patch` ends the way down a mailbox by the number that an entry names before it, so a lost place hides what was served.
+`TestALostPlaceBringsNoGapForServedMail` must fail.
+
+`unanswered-gap-forgotten.patch` does not judge a message again whose gap was refused.
+`TestARefusedGapForAMissingCopyIsJudgedAgain` must fail.
+
+`no-copy-silent.patch` passes a message of which no copy can be made without a gap.
+`TestAMessageOfWhichNoCopyCanBeMadeIsToldOnce` must fail.
+
+`no-copy-told-twice.patch` does not find the gap that a former owner wrote for such a message.
+`TestAMessageOfWhichNoCopyCanBeMadeIsToldOnce` must fail.
+
+`no-copy-forged-told.patch` gives a gap for a forged message.
+`TestAMessageOfWhichNoCopyCanBeMadeIsToldOnce` must fail.
+
+`withheld-told.patch` gives a gap for a message that the session may not see.
+`TestAMessageOfWhichNoCopyCanBeMadeIsToldOnce` must fail.
+
+`earlier-copy-by-number-alone.patch` takes a copy under an earlier log for the message's own by its number alone.
+`TestWhatAMailboxProvesOfACopy/another-time-under-an-earlier-log` must fail.
+
+`earlier-copy-never-counts.patch` takes no copy under an earlier log for the message's own.
+`TestWhatAMailboxProvesOfACopy/the-message-under-an-earlier-log` must fail.
+
+`earlier-copy-time-as-sign.patch` takes another stored time in a copy under an earlier log for a contradiction.
+`TestWhatAMailboxProvesOfACopy/another-time-under-an-earlier-log` must fail.
+
+`no-key-count.patch` begins with a reading of the rows and marks that misses a key.
+`TestANewOwnerBeginsOnlyWithEveryRowAndMark/a_mark` must fail.
+
+`takeover-writes-unchecked.patch` takes the slice although nobody answered for the message at its start.
+`TestATakeoverWaitsForAnAnswerAboutItsStart` must fail.
+
+`pass-takes-short-cut.patch` lets an entry below the mailbox place count as service for a session that is behind.
+`TestAPassThatStoppedBeforeItsMarkTellsNoGapTwice` must fail.
+
+`pass-by-row-number.patch` skips, in a new owner's first pass, what the row's number seems to cover.
+`TestAPassThatStoppedBeforeItsMarkTellsNoGapTwice` must fail.
+
+`later-pass-by-row-number.patch` does so in the later passes.
+`TestARefusedGapForAMissingCopyIsJudgedAgain` must fail.
+
+`start-time-from-log.patch` takes the time of the start after a recovery from the log and not from the loss value.
+`TestTheLowerResumePointOfTheTwoKeysWins` must fail.
+
+`missing-row-by-start.patch` looks for lost rows only up to the start of the look.
+`TestAMissingRowOfAListAboveTheStartIsTold` must fail.
+
+`loss-key-by-starts.patch` takes the number of a lost loss value from the starts of the looks.
+`TestALostLogKeyGoesByTheMessageThatThePlacesName/the_same_message` must fail.
+
+`move-mark-before-gap.patch` stores the mark of a moved session before its gap is answered.
+`TestAMoveMissesOnlyMailThatEndedAfterItsStart` must fail.
+
+`stopped-over-sign.patch` writes why the slice stands still into a place whose own message shows a sign.
+`TestATakeoverWaitsWhileTheStoresCannotBeTrusted` must fail.
+
+`sessions-above-place-silent.patch` gives the gap for an old place only to sessions whose list stands below the place.
+`TestAPlaceThatNobodyWroteForADayTellsEachSession` must fail.
+
+`reset-trusts-first-delivery.patch` lets the first delivery say where a reading begins.
+`TestTheReadingGoesOnFromItsPlaceWhereverTheReaderBegins` must fail.
+
+`short-count-taken.patch` takes the count of a server that has just started.
+`TestANewOwnerBeginsOnlyWithEveryRowAndMark/a_mark_and_a_server_that_has_just_started` must fail.

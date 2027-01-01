@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -403,9 +403,7 @@
+ 		mark.List, mark.ListLogSeq, mark.ListLogID = list.Raw, list.Entry.Seq, c.logID
+ 		mark.ListWriteID, mark.ListCountFrom = list.Entry.WriteID, list.counts()
+ 	}
+-	w.open++
+ 	s.behind.mark = mark
+-	c.changeMark(s, func(stands native.FanoutBehind) native.FanoutBehind { return stands }, func(error) { c.front.complete(w) })
+ }
+ 
+ func (c *core) endServed(s *session) {

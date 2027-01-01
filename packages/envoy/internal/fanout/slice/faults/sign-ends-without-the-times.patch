@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -175,7 +175,6 @@
+ 		c.unlooked = false
+ 		if c.signed != found.signs {
+ 			if c.signed {
+-				c.ages = nil
+ 			}
+ 			c.signed = found.signs
+ 			slog.WarnContext(c.ctx, "fanout: the notes of a loss sign changed", "slice", c.cfg.Slice, "stands", found.signs)

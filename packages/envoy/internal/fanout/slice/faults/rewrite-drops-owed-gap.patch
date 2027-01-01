@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -179,7 +179,7 @@
+ 		if owed != mark.LogSeq {
+ 			mark.LogAt = 0
+ 		}
+-		mark.LogID, mark.LogSeq = c.logID, owed
++		mark.LogID, mark.LogSeq, mark.OwesSince = c.logID, owed, 0
+ 	}
+ 	return mark
+ }

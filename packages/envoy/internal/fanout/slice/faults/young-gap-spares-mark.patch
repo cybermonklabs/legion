@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -209,7 +209,7 @@
+ 	c.passedOfOthers(passed)
+ 	for name, mark := range start.Behind {
+ 		if s := c.sessions[name]; mark.OwesSince != 0 {
+-			c.ask(s, look.Asked{Since: mark.OwesSince, Written: uint64(s.behind.written.UnixMilli())}, 0, nil)
++			c.ask(s, look.Asked{Since: mark.OwesSince, Written: 0}, 0, nil)
+ 			c.keepDebt(s)
+ 		}
+ 	}

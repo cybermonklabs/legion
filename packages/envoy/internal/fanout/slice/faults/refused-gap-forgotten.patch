@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/stood.go b/packages/envoy/internal/fanout/slice/stood.go
+--- a/packages/envoy/internal/fanout/slice/stood.go
++++ b/packages/envoy/internal/fanout/slice/stood.go
+@@ -231,7 +231,6 @@
+ 		return
+ 	}
+ 	c.changeMark(s, func(mark native.FanoutBehind) native.FanoutBehind {
+-		mark.OwesSince = min(cmp.Or(mark.OwesSince, since), since)
+ 		return mark
+ 	}, kept)
+ }

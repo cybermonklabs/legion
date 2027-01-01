@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/stood.go b/packages/envoy/internal/fanout/slice/stood.go
+--- a/packages/envoy/internal/fanout/slice/stood.go
++++ b/packages/envoy/internal/fanout/slice/stood.go
+@@ -259,7 +259,7 @@
+ }
+ 
+ func (c *core) takeAges(read agesRead) {
+-	if asked, asks := look.Unchecked(read.written, read.began.wall); asks {
++	if asked, asks := look.Unchecked(read.written, read.began.wall); asks && c.stretch.endedThrough != 0 {
+ 		slog.ErrorContext(c.ctx, "fanout: a slice's place was not written for a day, so each session is told that its mail stood still",
+ 			"slice", c.cfg.Slice, "since", asked.Since, "written", asked.Written)
+ 		c.askEach(asked, everyEntry, 0, nil)

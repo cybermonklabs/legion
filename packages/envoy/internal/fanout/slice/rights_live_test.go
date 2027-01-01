@@ -72,6 +72,7 @@ func (r *running) holdFirstAnswer() (held <-chan struct{}, give func()) {
 
 func TestARemovedProjectIsToldOnceBeforeLaterCopies(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	both, one, names := rig.twoRights(session)
 	first := rig.listWith(session, both)
@@ -94,6 +95,7 @@ func TestARemovedProjectIsToldOnceBeforeLaterCopies(t *testing.T) {
 
 func TestAStopBeforeTheWordOfARemovedProjectLeavesItOwed(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	both, one, names := rig.twoRights(session)
 	first := rig.listWith(session, both)
@@ -133,6 +135,7 @@ func TestAStopBeforeTheWordOfARemovedProjectLeavesItOwed(t *testing.T) {
 
 func TestACopyThatWaitsKeepsTheListThatJudgedIt(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	both, one, names := rig.twoRights(session)
 	first := rig.listWith(session, both)

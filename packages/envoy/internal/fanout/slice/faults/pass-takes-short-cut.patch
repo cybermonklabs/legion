@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
+--- a/packages/envoy/internal/fanout/slice/proof.go
++++ b/packages/envoy/internal/fanout/slice/proof.go
+@@ -236,7 +236,7 @@
+ 		return reach{above: s.proof.above, known: max(s.proof.newest, s.row.Copy)}
+ 	}
+ 	if s.behind != nil {
+-		return reach{above: min(c.stretch.start.Seq, max(s.behind.mark.LogSeq, 1)-1)}
++		return reach{above: min(c.stretch.start.Seq, max(s.behind.mark.LogSeq, 1)-1), place: c.mailServed}
+ 	}
+ 	return reach{above: c.stretch.start.Seq, place: c.mailServed}
+ }

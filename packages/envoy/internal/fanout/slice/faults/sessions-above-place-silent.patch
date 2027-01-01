@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/stood.go b/packages/envoy/internal/fanout/slice/stood.go
+--- a/packages/envoy/internal/fanout/slice/stood.go
++++ b/packages/envoy/internal/fanout/slice/stood.go
+@@ -262,7 +262,7 @@
+ 	if asked, asks := look.Unchecked(read.written, read.began.wall); asks {
+ 		slog.ErrorContext(c.ctx, "fanout: a slice's place was not written for a day, so each session is told that its mail stood still",
+ 			"slice", c.cfg.Slice, "since", asked.Since, "written", asked.Written)
+-		c.askEach(asked, everyEntry, 0, nil)
++		c.askEach(asked, c.applied, 0, nil)
+ 	}
+ 	c.ages = &read.began
+ }

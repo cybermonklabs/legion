@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
+--- a/packages/envoy/internal/fanout/slice/takeover.go
++++ b/packages/envoy/internal/fanout/slice/takeover.go
+@@ -209,7 +209,6 @@
+ 	case at.Verdict == look.Sign:
+ 		return signAt(start, ""), nil
+ 	}
+-	s.Unread = at.Unread
+ 	return nil, nil
+ }
+ 

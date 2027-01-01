@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/stood.go b/packages/envoy/internal/fanout/slice/stood.go
+--- a/packages/envoy/internal/fanout/slice/stood.go
++++ b/packages/envoy/internal/fanout/slice/stood.go
+@@ -104,7 +104,7 @@
+ 		s.stood = &asking{asked: asked, last: last}
+ 		c.untold[s] = true
+ 	} else {
+-		merged := s.stood.asked.And(asked)
++		merged := s.stood.asked
+ 		if merged != s.stood.asked || last > s.stood.last {
+ 			s.stood.kept = false
+ 			c.untold[s] = true

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/slice/stood.go b/packages/envoy/internal/fanout/slice/stood.go
+--- a/packages/envoy/internal/fanout/slice/stood.go
++++ b/packages/envoy/internal/fanout/slice/stood.go
+@@ -178,11 +178,7 @@
+ 		return
+ 	}
+ 	a.gap = nil
+-	if told := a.sent; told.Since <= a.asked.Since && told.Written >= a.asked.Written {
+-		c.stoodTold(s)
+-		return
+-	}
+-	c.tellStood(s)
++	c.stoodTold(s)
+ }
+ 
+ func (c *core) stoodTold(s *session) {

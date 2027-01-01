@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
+--- a/packages/envoy/internal/fanout/slice/first.go
++++ b/packages/envoy/internal/fanout/slice/first.go
+@@ -274,6 +274,10 @@
+ 	c.read, c.applied = unread.Last, unread.Last
+ 	c.stretch.endedThrough = unread.Last
+ 	c.stretch.passed(unread.Last)
++	if unread.Last <= c.stretch.found.LogSeq {
++		c.front.complete(work)
++		return
++	}
+ 	c.askEach(c.endedAsks(), max(c.applied, c.stretch.found.LogSeq), unread.Last, func() func() {
+ 		work.open++
+ 		return func() { c.front.complete(work) }
