@@ -123,6 +123,7 @@ import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { errors, nkeys } from "@nats-io/nats-core";
+import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect as realConnect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -162,6 +163,7 @@ import {
   rowShutdown,
   sessionContext,
   sessionRoleLines,
+  setNatsConnectForTests,
   settle,
   TIMER_HORIZON_MS,
   targetedDispatchEnvelope,
@@ -174,6 +176,7 @@ import {
   currentRow,
   fromEndedRow,
   heldUntilAborted,
+  natsStandIn,
   natsState,
   originalFetch,
   pushNatsStatus,
@@ -186,6 +189,7 @@ import {
 } from "../test/listener-stand-in";
 import { runSessionPod } from "../test/session-pod-report";
 import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
+import { captureStallPings } from "../test/stall-nats-pings";
 import {
   type BranchEntry,
   type CommandContext,
@@ -29292,12 +29296,33 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext(sessionID);
+    const pings = captureStallPings();
+    const stall: { connection?: NatsConnectionImpl } = {};
+    setNatsConnectForTests(async (options) => {
+      const opened = await natsStandIn(options);
+      const servers = options?.servers;
+      if (Array.isArray(servers) && servers.length === 1 && servers[0] === proxy.url) {
+        if (!(opened instanceof NatsConnectionImpl)) {
+          throw new Error("the stall proxy's connection must use the real NATS client");
+        }
+        stall.connection = opened;
+      }
+      return opened;
+    });
     try {
       await fixture.handlers.get("session_start")?.({}, context);
       await until(
         "the session's registration",
         async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok
       );
+      const connection = stall.connection;
+      if (connection === undefined) throw new Error("no NATS connection reached the stall proxy");
+      expect(connection.options).toMatchObject({
+        pingInterval: 10_000,
+        maxPingOut: 2,
+        timeout: 10_000,
+        reconnectTimeWait: 2_000,
+      });
       const registration = {
         session_id: sessionID,
         plugin: "@sjawhar/pi-envoy",
@@ -29314,6 +29339,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
         stack,
         sessionID,
         proxy,
+        afterSendingWhileFrozen: () => pings.drive(connection),
         shown: (marker) =>
           fixture.deliveries
             .filter(
@@ -29324,6 +29350,8 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
         waitFor,
       });
     } finally {
+      pings.restore();
+      setNatsConnectForTests(natsStandIn);
       await fixture.handlers.get("session_shutdown")?.({}, context);
       await proxy.close();
       if (originalHeartbeat === undefined) delete process.env.ENVOY_HEARTBEAT_MS;
