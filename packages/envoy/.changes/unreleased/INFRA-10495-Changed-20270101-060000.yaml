@@ -1,13 +1,14 @@
 kind: Changed
 body: |-
-  Three texts of Dispatch that named a message command name `dispatch comment`, since the message
-  commands are removed: the refusal of an answer to a direct post that an agent writes on an issue or
-  a document, which says to run `dispatch comment --reply-to <id>`, the description of
-  `POST /api/v2/definitions`, and the check of a `dispatch comment --under` of a message.
+  Two texts of Dispatch no longer name a message, since the message commands are removed: the refusal of
+  an answer to a direct post that an agent writes on an issue or a document says to run
+  `dispatch comment --reply-to <id>`, and the description of `POST /api/v2/definitions` names
+  `POST /api/v2/comments/{id}/replies`.
 
-  `GET /api/v2/going-actions` lists no `dispatch message`, `dispatch edit-message`,
-  `dispatch delete-message` or `dispatch send-to-agent`, and `POST /api/v2/me/capability-checks`
-  answers for each of them that no command has this name.
+  `GET /api/v2/going-actions` no longer lists `dispatch_message`, `dispatch_edit_message`,
+  `dispatch_delete_message` or `dispatch_send_to_agent`. `POST /api/v2/me/capability-checks` answers for
+  each of them that no command has this name, and judges a `dispatch_comment` under a message as any
+  other comment.
 
   The Envoy listener passes on a message that comes late as an event, and the plugins show it as a
   plain card.

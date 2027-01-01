@@ -493,6 +493,7 @@ var agentCommentRootsCTE = `
 		union
 		select d.comment_id from comment_deliveries d join comments c on c.id = d.comment_id
 		where c.reply_to is null and d.session_id = $3::text
+		  and ` + access.DeliveryClause("d.target", "d.session_id", "$4") + `
 	),
 	roots as (
 		select c.id,
@@ -551,6 +552,7 @@ func (s *Server) agentCommentReads(
 	if err != nil {
 		return nil, 0, err
 	}
+	access.KeepReader(ctx, viewer)
 	args[3] = access.VisibilityArgument(viewer)
 	var total int
 	if count != "" {

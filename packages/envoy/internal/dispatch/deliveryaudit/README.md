@@ -8,8 +8,9 @@ sessions they were owed to (sjawhar/legion#2366):
   addressed to: one row per (comment, target). Its output, `comments.csv`, is the input of
   `tq receipts` (example-org/deployment `transcript-store/`).
 - `trace.sql` shows everything Dispatch recorded about one comment's delivery. Its
-  `transaction_events` rows give each event's `published_destinations`, the subjects the outbox
-  sent it to, and `refused_destinations`, the subjects it could not send to, each with its reason.
+  `transaction_events` rows give each event's `published_destinations`, the destinations recorded as
+  reached when the outbox published it, and `refused_destinations`, the subjects it could not send
+  to, each with its reason.
   For a direct post, which belongs to one agent session and to no issue or document, `error` and
   `resolve_error` are empty: a session's error report is a text of that conversation. `comments.sql`
   lists no direct post.

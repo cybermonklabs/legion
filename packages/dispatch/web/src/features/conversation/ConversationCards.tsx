@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { invalidateWaitingForPaused } from "../../api/query-client";
@@ -13,7 +13,11 @@ import { linkText, surfaceMutedBg } from "../../theme/shell-classes";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
-import type { Thread as CommentThread, ThreadComment } from "../margin/useMarginItems";
+import {
+  type Thread as CommentThread,
+  type ThreadComment,
+  useMarginCommentEdit,
+} from "../margin/useMarginItems";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
@@ -209,20 +213,15 @@ export function CommentTurn({
 }): ReactNode {
   const queryClient = useQueryClient();
   const agentText = useAgentText(item);
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  const editComment = useCallback<SaveCommentEdit>(
+  const saveComment = useCallback<SaveCommentEdit>(
     async (id, save) => {
-      setSavingCommentEditId(id);
-      try {
-        const comment = await save();
-        await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
-        return comment;
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
+      const comment = await save();
+      await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
+      return comment;
     },
     [issueKey, queryClient]
   );
+  const { onEdit, savingCommentEditId } = useMarginCommentEdit(saveComment);
   const replySendKey = useMemo(
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]
@@ -300,7 +299,7 @@ export function CommentTurn({
         editingCommentId={editingCommentId}
         savingCommentEditId={savingCommentEditId}
         onAction={onAction}
-        onEdit={editComment}
+        onEdit={onEdit}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
         onQuoteReply={replyDisabled ? null : quoteReply}

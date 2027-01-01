@@ -664,6 +664,12 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			pathArgs: map[string]any{"release": true},
 			refused:  otherActor,
 		},
+		"POST /api/v2/issues/{key}/close": {
+			tool:     "dispatch_issue_update",
+			pathArgs: map[string]any{"status": "done", "ended": true, "reason": "The work was superseded.", "expected_sequence": 1},
+			noRefusedReason: "the close route's caller rule runs in its late layer, inside the sight layer that reads the issue, " +
+				"and judgeIssueClose reads the issue before any rule of its own",
+		},
 		"PUT /api/v2/results/{id}/state": {
 			tool:     "dispatch_result",
 			pathArgs: map[string]any{"reason": "The run was stale."},

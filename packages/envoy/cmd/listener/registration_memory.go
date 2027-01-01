@@ -91,7 +91,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the registering listener, in its own full registration (confirmRegistered, or sendCreate for a create still in flight)", reaches: reachLocal | reachRevision},
 	{cause: causeDeleteRepairUnanswered, what: "a repair after a delete whose Ensure did not answer",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (tryDelete), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
-	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed, or found no record on a replica that lags",
+	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed or found no record",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (registeredTarget), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
 	{cause: causeFormerHolderUnnarrowed, what: "a former holder's consumer filter left unnarrowed by a takeover",
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},

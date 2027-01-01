@@ -30,11 +30,13 @@ select coalesce(string_agg(input.rel || '.' || input.col, ', ' order by input.re
  where not exists (select 1 from pg_attribute a
                     where a.attrelid = to_regclass(input.rel) and a.attname = input.col and not a.attisdropped)`
 
-type searchTermStatsSkip struct {
+// SearchTermStatsSkip remembers whether a refresh has logged that an input is gone, so that a caller
+// that repeats the refresh logs it once.
+type SearchTermStatsSkip struct {
 	logged bool
 }
 
-func (skip *searchTermStatsSkip) gone(ctx context.Context, pool *store.Pool) (string, error) {
+func (skip *SearchTermStatsSkip) gone(ctx context.Context, pool *store.Pool) (string, error) {
 	var gone string
 	if err := pool.QueryRow(ctx, searchTermStatsInputsGone).Scan(&gone); err != nil {
 		if ctx.Err() == nil {
@@ -57,11 +59,7 @@ type SearchTermStatsRefreshOutcome struct {
 	MissingInputs string
 }
 
-func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) (SearchTermStatsRefreshOutcome, error) {
-	return refreshEverySearchTermStats(ctx, pool, &searchTermStatsSkip{})
-}
-
-func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *searchTermStatsSkip) (SearchTermStatsRefreshOutcome, error) {
+func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *SearchTermStatsSkip) (SearchTermStatsRefreshOutcome, error) {
 	gone, err := skip.gone(ctx, pool)
 	if err != nil {
 		return SearchTermStatsRefreshOutcome{}, err
@@ -125,9 +123,9 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) (int64, error) 
 }
 
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	skip := &searchTermStatsSkip{}
+	skip := &SearchTermStatsSkip{}
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
-		_, _ = refreshEverySearchTermStats(ctx, pool, skip)
+		_, _ = RefreshEverySearchTermStats(ctx, pool, skip)
 	})
 }
 

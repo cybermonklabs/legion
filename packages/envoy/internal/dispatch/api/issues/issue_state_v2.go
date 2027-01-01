@@ -138,6 +138,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]requestkit.IssueStateCheck),
 	}
+	reads := store.WithBackgroundPass(ctx)
 	rounds, contentions, lookups, stale := 0, 0, 0, false
 	for {
 		answer, discovery, err := run.attempt(ctx, preparation)
@@ -193,7 +194,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			if preparation.checks[key].Read != nil {
 				delete(run.facts, key)
 			}
-			read, err := issuekit.Of(run.server).ReadProjectedCloseChecks(run.facts.Under(ctx, key), key, nil, run.change.DryRun, projection)
+			read, err := issuekit.Of(run.server).ReadProjectedCloseChecks(run.facts.Under(reads, key), key, nil, run.change.DryRun, projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err
 			}

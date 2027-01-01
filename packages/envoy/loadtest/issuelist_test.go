@@ -29,10 +29,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1279,11 +1280,15 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 	if err := bindIssueList(corpus, "the test's corpus", mix); err != nil {
 		t.Fatal(err)
 	}
-	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	const readers = 4
+	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, readers)
 	tokens, err := mintTokens(ctx, a)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var reads errgroup.Group
+	reads.SetLimit(readers)
+	defer func() { _ = reads.Wait() }()
 	for _, aggregate := range mix.Routes {
 		requests := []route{aggregate}
 		if aggregate.cycle != nil {
@@ -1297,18 +1302,19 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 			if rt.Identity == identityToken {
 				as = who{token: tokens[issuelistseed.Login(0)]}
 			}
-			path := rt.render(seedIssue{}, "", nil, "")
-			res := rt.call(ctx, a, path, as, "")
-			var page struct {
-				Total *int64 `json:"total"`
-			}
-			if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
-				t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
-				continue
-			}
-			if want := count(rt.Caller); *page.Total != want {
-				t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
-			}
+			path, want := rt.render(seedIssue{}, "", nil, ""), count(rt.Caller)
+			reads.Go(func() error {
+				res := rt.call(ctx, a, path, as, "")
+				var page struct {
+					Total *int64 `json:"total"`
+				}
+				if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
+					t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
+				} else if *page.Total != want {
+					t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
+				}
+				return nil
+			})
 		}
 	}
 }
@@ -1678,7 +1684,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
 	}
 
-	if bound := apiMoveIssues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
+	if bound := apiissues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
 		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want above the stream's %v bound (api.DefaultIssueStreamBound), and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout, bound)
 	}
 }

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Back from another page, such as the Inbox, returns to the line that was read. A written spec, a
+  verification and a document opened at their top, the Plan view opened too low by the height of
+  the plan's text, and the conversation scrolled to the reader's own row. A link to a block, a plan
+  step, a row or a comment still lands where it points; only Back to such an address returns to the
+  line that was read.
+time: 2027-01-01T02:30:15Z
+custom:
+  Issue: INFRA-1253

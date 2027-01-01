@@ -30,11 +30,12 @@ type cachedPerson struct {
 	counts accesscount.Counts
 }
 
-// personUse is what one reader takes from a person's answer: how long an answer is young, and whether it
-// refuses the person what the reader asks for.
+// personUse is what one reader takes from a person's answer: how long an answer is young, whether it
+// refuses the person what the reader asks for, and whether no loss of access can make it untrue.
 type personUse struct {
-	keep    func(cachedPerson) time.Duration
-	refuses func(cachedPerson) bool
+	keep      func(cachedPerson) time.Duration
+	refuses   func(cachedPerson) bool
+	lossproof bool
 }
 
 type failedRead struct {
@@ -74,7 +75,8 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 			}
 			return CacheTTL
 		},
-		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
+		refuses:   func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
+		lossproof: endedWithToken(ctx),
 	})
 	if err == nil && !knownKind(answer.kind) {
 		err = fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
@@ -111,8 +113,9 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 		return PersonAnswer{}, errors.New("projectaccess: a person's answer is asked of a person, and none was named")
 	}
 	answer, err := c.personAnswer(ctx, person, personUse{
-		keep:    func(cachedPerson) time.Duration { return CacheTTL },
-		refuses: func(answer cachedPerson) bool { return answer.held != nil && *answer.held },
+		keep:      func(cachedPerson) time.Duration { return CacheTTL },
+		refuses:   func(answer cachedPerson) bool { return answer.held != nil && *answer.held },
+		lossproof: true,
 	})
 	switch {
 	case err != nil:
@@ -130,7 +133,11 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 }
 
 func (c *Client) personAnswer(ctx context.Context, person string, use personUse) (cachedPerson, error) {
-	basis := c.basisOf(ctx, accesscount.Person(person))
+	var basis basis
+	if !use.lossproof || accesscount.From(ctx) != nil {
+		ctx = Expect(ctx, person)
+		basis = c.basisOf(ctx, accesscount.Person(person))
+	}
 	if isAskedNow(ctx) {
 		return c.personAnswerNow(ctx, person, use, basis)
 	}
@@ -165,8 +172,12 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse)
 	}
 	select {
 	case <-flight.done:
-		if flight.err == nil && !basis.takes(flight.answer.counts, use.refuses(flight.answer)) {
+		switch {
+		case flight.err != nil, basis.takes(flight.answer.counts, use.refuses(flight.answer)):
+		case basis.decision != nil:
 			basis.decision.Move()
+		case joined:
+			return c.personAnswerNow(ctx, person, use, basis)
 		}
 		return flight.answer, flight.err
 	case <-ctx.Done():

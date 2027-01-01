@@ -212,7 +212,7 @@ func TestARoleCopyLostClaimIsBackInTheSessionsRowsAndTheRegistryWithinTheBound(t
 	rig.seed(t, holder, role)
 	rolesNamed := func(when string) (listed, entry []string) {
 		t.Helper()
-		row, ok := sessionRows(t, rig.deps.registry, rig.deps)[holder]
+		row, ok := sessionRows(t, rig.deps)[holder]
 		if !ok {
 			t.Fatalf("%s: GET /v1/sessions lists no row for %s", when, holder)
 		}

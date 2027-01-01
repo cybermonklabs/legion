@@ -51,6 +51,6 @@ func TestARequestsVersionOfAPrimaryDocumentQueuesItsIssueForSearch(t *testing.T)
 	}, "drop trigger artifact_versions_search_items_queue on artifact_versions")
 	asRequest(func(tx pgx.Tx) {
 		_, err := tx.Exec(t.Context(), queueSQL(write))
-		wantQueueRefusal(t, "the version while the trigger has the rights of its caller", err)
+		wantInsufficientPrivilege(t, "the version while the trigger has the rights of its caller", err)
 	}, "alter function public.artifact_versions_search_items_queue() security invoker")
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
@@ -44,7 +43,7 @@ func NewSendOutcomeForTest(f SendOutcomeFieldsForTest) *SendOutcome {
 	return &SendOutcome{envelopeID: f.EnvelopeID, queued: f.Queued}
 }
 
-func NewSettlementTxForTest(f apiMoveCore.SettlementTxFieldsForTest) *settlementTx {
+func NewSettlementTxForTest(f core.SettlementTxFieldsForTest) *settlementTx {
 	return &settlementTx{Tx: f.Tx, cutoff: f.Cutoff}
 }
 

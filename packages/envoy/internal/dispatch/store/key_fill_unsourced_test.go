@@ -289,7 +289,7 @@ func TestATableWhoseSourceIsFilledLaterIsCountedAfterIt(t *testing.T) {
 }
 
 func unlessForeignKeyHolds(err error) error {
-	if refusal := ReadSQLState(err).PgError(); refusal != nil && refusal.Code == pgerrcode.ForeignKeyViolation && refusal.ConstraintName != "" {
+	if refusal := ReadSQLState(err); refusal.Is(pgerrcode.ForeignKeyViolation) && refusal.PgError().ConstraintName != "" {
 		return nil
 	}
 	return err

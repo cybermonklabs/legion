@@ -546,6 +546,8 @@ export interface DocumentTransport {
   hold(): void;
   holdServerFrames(select?: (frame: DocumentFrame) => boolean): void;
   release(): Promise<number>;
+  holdOpenings(): void;
+  releaseOpenings(): void;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
   severAfter(select: (frame: DocumentFrame) => boolean): void;
@@ -594,6 +596,8 @@ export async function documentTransport(
   let holdsServerFrame: ((frame: DocumentFrame) => boolean) | undefined;
   let severAfterFrame: ((frame: DocumentFrame) => boolean) | undefined;
   let releasing = !holding;
+  let openings = Promise.resolve();
+  let releaseOpenings = () => {};
   let nextSocket = 0;
   let nextFrame = 0;
   const send = (socket: Socket, frame: DocumentFrame): boolean => {
@@ -620,7 +624,7 @@ export async function documentTransport(
     socket.closed = true;
     await socket.route.close({ code: 1012, reason: "transport blip" });
   };
-  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
+  await page.routeWebSocket(/\/ws\/doc\//u, async (route) => {
     const id = nextSocket++;
     const socket: Socket = {
       answers: new Map(),
@@ -697,6 +701,7 @@ export async function documentTransport(
     };
     if (releasing) connect();
     else connects.push(connect);
+    await openings;
   });
   return {
     clientFrames: () => clientFrames,
@@ -744,6 +749,12 @@ export async function documentTransport(
     hold: () => {
       releasing = false;
     },
+    holdOpenings: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      openings = promise;
+      releaseOpenings = resolve;
+    },
+    releaseOpenings: () => releaseOpenings(),
     holdServerFrames: (select = ({ type }) => type === MessageType.SyncStatus) => {
       holdsServerFrame = select;
     },

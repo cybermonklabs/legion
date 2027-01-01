@@ -68,8 +68,13 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog } from "../shell/AppDialog";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
+import {
+  doubtAfterReason,
+  endedWithoutVerdict,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
@@ -125,10 +130,13 @@ function refusalWords(
   method: WriteMethod
 ): string {
   const { made, what } = SEND_KIND_WORDS[kind];
-  const note = stoppedWriteNote(what, made, { method, stopped: refusal });
-  if (refusal instanceof SendStoppedError) return note;
+  if (refusal instanceof SendStoppedError) {
+    return stoppedWriteNote(what, made, { method, stopped: refusal });
+  }
   const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  return endedWithoutVerdict(refusal) ? `${refused}. ${note}` : refused;
+  return endedWithoutVerdict(refusal)
+    ? `${refused}. ${doubtAfterReason(what, made, method, refusal)}`
+    : refused;
 }
 
 type Outcome =
@@ -593,12 +601,12 @@ export function ComposeDialog({
           />
         </BroadcastComposer>
         {outWrite?.status === "late" ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className={`text-sm ${textMutedOnSurface}`} role="status">
-              {KEYED_SEND_LATE_TEXT}
-            </p>
-            <StopTrying onStop={() => writes.stop(outWrite.id)} stopping={outWrite.stopping} />
-          </div>
+          <LateStatus
+            onStop={() => writes.stop(outWrite.id)}
+            stopping={outWrite.stopping}
+            text={KEYED_SEND_LATE_TEXT}
+            tone={textMutedOnSurface}
+          />
         ) : null}
         {refusal === null ? null : (
           <p className={`text-sm ${dangerText}`} role="alert">

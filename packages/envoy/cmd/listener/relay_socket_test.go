@@ -311,7 +311,6 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 				probeClock = fake
 			}
 			prober := rig.client
-			logger := logging.NewWithWriter("prober", &logtest.Buffer{})
 			var probes chan *natsgo.Msg
 			var probeSubscription *natsgo.Subscription
 			if fake != nil {
@@ -328,8 +327,15 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(testnats.Context(t))
 			defer cancel()
-			connected := make(chan bool, 1)
-			go func() { connected <- probeSessionConnection(ctx, probeClock, prober, session, logger) }()
+			type probe struct {
+				heard relayProbe
+				err   error
+			}
+			probed := make(chan probe, 1)
+			go func() {
+				heard, err := probeRelaySubject(ctx, probeClock, prober, nil, session)
+				probed <- probe{heard, err}
+			}()
 			if fake != nil {
 				testwait.Receive(t, "the connection probe to reach the silent socket's subject", probes)
 				if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(fake.Now().Add(time.Second)) {
@@ -343,14 +349,14 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 				}
 				fake.Advance(999 * time.Millisecond)
 				select {
-				case <-connected:
+				case <-probed:
 					t.Fatal("the silent socket's probe completed before one second")
 				default:
 				}
 				fake.Advance(time.Millisecond)
 			}
-			if !testwait.Receive(t, "the silent socket to read connected after one second", connected) {
-				t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
+			if got := testwait.Receive(t, "the silent socket's probe to end after one second", probed); got.heard != relaySilent {
+				t.Fatalf("the probe of a session whose socket subscribes its relay subject heard %d (%v), want silence", got.heard, got.err)
 			}
 			client.none(500*time.Millisecond, "the connection probe")
 			publishRelayFrame(t, rig.owner.url, session, natsgo.Header{bus.ConnectionProbeHeader: []string{"1"}})
@@ -362,8 +368,8 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 			waitFor(t, "the replica to drop the socket's subscription", func() bool {
 				return rig.client.Connection().NumSubscriptions() == held
 			})
-			if probeSessionConnection(ctx, probeClock, prober, session, logger) {
-				t.Fatal("the probe of a session whose socket closed read connected, want stopped")
+			if heard, err := probeRelaySubject(ctx, probeClock, prober, nil, session); heard != relayNoResponders {
+				t.Fatalf("the probe of a session whose socket closed heard %d (%v), want no responders", heard, err)
 			}
 		})
 	}

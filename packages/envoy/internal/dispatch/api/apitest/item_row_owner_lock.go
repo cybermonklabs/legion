@@ -25,7 +25,7 @@ type LockedItemWrite struct {
 	Database  *store.Store
 	Owner     store.Owner
 	Post      string
-	Pid       uint32
+	Pid       storetest.CurrentPID
 	Writes    string
 	Call      func() string
 	Meanwhile func(t *testing.T, holder pgx.Tx)
@@ -61,7 +61,7 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 			"main's row lock did. Take %s before the write.",
 			writer, answer, held, write.Writes, take)
 	}
-	if HoldsTransactionID(t, holder, write.Pid) {
+	if HoldsTransactionID(t, holder, write.Pid()) {
 		t.Fatalf("%s waits for %s, the lock of %s, with a transaction id already open: it "+
 			"wrote before it locked, so what it wrote landed under a writer holding that lock. "+
 			"Take %s in the read phase, before the first write.",
@@ -146,12 +146,12 @@ func ItemRowSessionListener(t *testing.T, capabilities ...string) *httptest.Serv
 	return listener
 }
 
-func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {
+func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, storetest.CurrentPID) {
 	t.Helper()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0
-	opened, err := pgxpool.NewWithConfig(context.Background(), config)
+	opened, pid, err := storetest.OpenFollowed(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
@@ -160,5 +160,8 @@ func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, u
 		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
 			callStore.Pool.Close)
 	})
-	return callStore, SingleConnectionBackend(t, context.Background(), callStore)
+	if backend := SingleConnectionBackend(t, context.Background(), callStore); backend != pid() {
+		t.Fatalf("the call's one connection is on backend %d, and the one followed is %d", backend, pid())
+	}
+	return callStore, pid
 }

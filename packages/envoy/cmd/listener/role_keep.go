@@ -440,12 +440,12 @@ type roleKeepGuards struct {
 	cancel    context.CancelFunc
 	running   inflight
 	awaiting  func()
-	walked    atomic.Pointer[keptCopyWalk]
+	walks     keptWalks
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
 	handovers, cancel := context.WithCancel(context.Background())
-	return &roleKeepGuards{handovers: handovers, cancel: cancel}
+	return &roleKeepGuards{handovers: handovers, cancel: cancel, walks: keptWalks{asked: make(chan struct{}, 1)}}
 }
 
 func (g *roleKeepGuards) keepSearch(lane keptLane, searched bus.KeptSearch) {
@@ -795,10 +795,10 @@ var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so noth
 
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
 
-func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, reason roleKeepReason, holder string) bool {
+func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, sequence uint64, reason roleKeepReason, holder string) bool {
 	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
 	if originCopyTooLarge(err) {
-		endLaneMessage(cfg, role, origin, item, err)
+		endLaneMessage(cfg, role, origin, sequence, item, err)
 		return true
 	}
 	if err != nil {
@@ -853,6 +853,7 @@ func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
 	if _, waits := asleep.LoadOrStore(role, true); waits {
 		return true
 	}
+	cfg.sweeping = false
 	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 		defer cancel()
@@ -943,6 +944,7 @@ const (
 	roleKeepHolderMoved
 	roleKeepCopyWaits
 	roleKeepDrainFailed
+	roleKeepAwaitsWalk
 )
 
 type roleKeepDrainResult struct {
@@ -952,6 +954,7 @@ type roleKeepDrainResult struct {
 	waiting     uint64
 	unconfirmed bool
 	searched    bus.KeptSearch
+	awaited     *keptWalkAwaited
 }
 
 func roleKeepDrainBackoff(last time.Duration) time.Duration {
@@ -1081,6 +1084,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		result.searched = searched
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			result.end = roleKeepLaneDrained
+			return result, nil
+		}
+		if errors.As(err, &result.awaited) {
+			result.end, result.waiting = roleKeepAwaitsWalk, kept+1
 			return result, nil
 		}
 		if err != nil {

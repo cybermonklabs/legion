@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -30,7 +30,7 @@ import (
 // positional acceptance and the applicable Verification checks. It also records
 // a proven forward-merge carry for a standing task receipt.
 type GateReader struct {
-	S          *apiMoveCore.Server `json:"-" dispatch:"private"`
+	S          *core.Server `json:"-" dispatch:"private"`
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
@@ -81,6 +81,7 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // that write commits makes Dispatch decide again.
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	return restartOnNewOwners(func() (mergebot.IssueResults, error) {
 		return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (mergebot.IssueResults, error) {
 			return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)

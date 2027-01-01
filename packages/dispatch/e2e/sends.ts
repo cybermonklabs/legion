@@ -1,7 +1,8 @@
 import { retriesUnderKey } from "@legion/contracts";
-import type { Locator, Page, Request } from "@playwright/test";
+import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { readPresses } from "./press-areas";
 
 export async function navigateInApp(page: Page, path: string): Promise<void> {
   await page.evaluate((to) => {
@@ -56,6 +57,30 @@ export async function holdPosts(
       await Promise.all(ends);
     },
   };
+}
+
+export async function expectRoomOfLateLine(
+  stop: Locator,
+  room: number,
+  where: string
+): Promise<void> {
+  await expect(stop, where).toBeVisible();
+  const [read] = await readPresses(stop);
+  expect.soft(read?.press.height, `the press of ${where}`).toBeGreaterThanOrEqual(44);
+  expect.soft(read?.faults, `what the press of ${where} lies over`).toEqual([]);
+  const { above, below } = await stop.evaluate((button) => {
+    const line = button.parentElement;
+    if (line === null) throw new Error("Stop trying stands in no line");
+    const boxes = [...line.children].map((part) => part.getBoundingClientRect());
+    const own = line.getBoundingClientRect();
+    return {
+      above: Math.min(...boxes.map(({ top }) => top)) - own.top,
+      below: own.bottom - Math.max(...boxes.map(({ bottom }) => bottom)),
+    };
+  });
+  expect
+    .soft([above, below], `the room above and below the line of ${where}`)
+    .toEqual([room, room]);
 }
 
 export interface Refusal {

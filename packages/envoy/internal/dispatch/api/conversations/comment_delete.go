@@ -141,7 +141,7 @@ func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model
 		return model.Comment{}, err
 	}
 	var settled *docs.VersionResult
-	if rejectedInsert && !s.DeleteLeavesSettlement {
+	if rejectedInsert {
 		written, err := s.Deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
 		if err != nil {
 			return model.Comment{}, err

@@ -137,6 +137,7 @@ begin
   return v_saved;
 end;
 $$;
+revoke execute on function public.message_bridge_enter() from public;
 
 create function message_thread_head(p_message uuid) returns uuid language plpgsql stable as $$
 declare
@@ -152,6 +153,7 @@ begin
   end loop;
 end;
 $$;
+revoke execute on function public.message_thread_head(uuid) from public;
 
 create or replace function user_threads_message() returns trigger language plpgsql
   security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -171,11 +173,13 @@ create function message_thread_session(p_head uuid) returns text language sql st
   select case when h.issue_key is null and h.target like 'session:_%' then substring(h.target from 9) end
   from public.messages h where h.id = p_head
 $$;
+revoke execute on function public.message_thread_session(uuid) from public;
 
 create function message_retry_mention_added(p_id uuid, p_attempted timestamptz) returns timestamptz language sql stable as $$
   select p_attempted from public.comments c
   where c.id = p_id and c.answer_target is not null and c.created_at < p_attempted
 $$;
+revoke execute on function public.message_retry_mention_added(uuid, timestamptz) from public;
 
 create function message_comments_make(p_ids uuid[]) returns void language plpgsql as $$
 declare
@@ -311,6 +315,7 @@ begin
   perform pg_catalog.set_config('dispatch.mirroring', v_saved, true);
 end;
 $$;
+revoke execute on function public.message_comments_make(uuid[]) from public;
 
 create function message_comment_delete(p_comment uuid, p_at timestamptz, p_by jsonb) returns void language plpgsql as $$
 begin
@@ -330,6 +335,7 @@ begin
   delete from public.refs where from_kind = 'comment' and from_id = p_comment::text;
 end;
 $$;
+revoke execute on function public.message_comment_delete(uuid, timestamptz, jsonb) from public;
 
 create function comment_message_delete(p_message uuid, p_at timestamptz, p_by jsonb) returns void language plpgsql as $$
 begin
@@ -348,6 +354,7 @@ begin
   delete from public.refs where from_kind = 'message' and from_id = p_message::text;
 end;
 $$;
+revoke execute on function public.comment_message_delete(uuid, timestamptz, jsonb) from public;
 
 create function write_comment_of_message() returns trigger language plpgsql
   security definer set search_path = pg_catalog, public, pg_temp as $$

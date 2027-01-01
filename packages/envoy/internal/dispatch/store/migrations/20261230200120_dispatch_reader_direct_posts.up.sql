@@ -23,7 +23,7 @@ begin
   grant select (comment_id) on outbox_role_undelivered_notes to dispatch_reader;
   grant select (reads_no_message_table) on server_build_announcements to dispatch_reader;
   grant select (comment_id) on comment_acceptances to dispatch_reader;
-  grant select (comment_id, send_request_key) on comment_send_request_keys to dispatch_reader;
+  grant select (comment_id) on comment_send_request_keys to dispatch_reader;
   grant select (comment_id, login, dismissed_at) on user_agent_comment_thread_dismissed to
     dispatch_reader;
   grant select (singleton, direct_session_id, created_at, id) on comment_parties_cursor to

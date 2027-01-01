@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -97,14 +98,14 @@ func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 		}
 	}
 
-	embedder := &countedEmbedder{texts: map[string]int{}}
-	for batches := 1; embedPendingBatch(t, database, embedder) > 0; batches++ {
+	embedding, asked := embedqueue.CountedDepsForTest(database)
+	for batches := 1; embedPendingBatch(t, embedding) > 0; batches++ {
 		if batches == 100 {
 			t.Fatal("the embed queue never emptied")
 		}
 	}
 	var twice []string
-	for text, calls := range embedder.texts {
+	for text, calls := range asked {
 		if calls > 1 {
 			twice = append(twice, fmt.Sprintf("%q x%d", text, calls))
 		}
@@ -112,7 +113,7 @@ func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 	if len(twice) != 0 {
 		t.Errorf("the embedder was asked for these window texts more than once: %v", twice)
 	}
-	if len(embedder.texts) == 0 {
+	if len(asked) == 0 {
 		t.Error("the embedder was asked for no window text, want each pending window's once")
 	}
 }

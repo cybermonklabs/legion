@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,11 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
@@ -239,4 +242,72 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 					"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
 		})
 	}
+}
+
+// TestNoCommentTellsASenderOfARoleThatTheyMayNotSee ends deliveries to a role of project OTHER, each written or asked for by a person
+// who is not on its list. Dispatch comments on each while every project is public, on none while OTHER is private, and on each again once
+// that person is on the list.
+func TestNoCommentTellsASenderOfARoleThatTheyMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPostRig(t)
+	const role, login, sender = "legion-other-other-7-tester", "sender@example.com", `{"kind":"user","id":"sender@example.com"}`
+	deps := *api.ServerDepsForTest(rig.server)
+	apitest.SeedExec(t, rig.database, "another project", `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`)
+	testserver.SeedMember(t, rig.database, deps, login, "full", "")
+	post := func(kind string) listenerwire.DispatchPost {
+		return testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+role).Post
+	}
+	written, sent, again, sentAgain := post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage), post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage)
+	rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, written.ID, sender)
+	rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, sent.ID, sender)
+	rig.Exec(t, `update comment_deliveries set requested_by = $2::text::jsonb where comment_id = $1`, again.ID, sender)
+	rig.Exec(t, `update comment_deliveries set requested_by = $2::text::jsonb where comment_id = $1`, sentAgain.ID, sender)
+	var event int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+		values ($1, 1000, 'issue.updated', $2::text::jsonb, '{}', false) returning id`, rig.issue, sender).Scan(&event); err != nil {
+		t.Fatalf("record an event of the sender: %v", err)
+	}
+	known := rolesend.TellExpiry("", false)
+	ends := map[string]rolesend.End{
+		"an event of theirs":                 {Role: role, Known: known, EventID: event},
+		"a mention of theirs":                {Role: role, Known: known, Post: written, Attempts: []int{1}},
+		"a message of theirs":                {Role: role, Known: known, Post: sent, Attempts: []int{1}},
+		"a mention that they sent once more": {Role: role, Known: known, Post: again, Attempts: []int{1}},
+		"a message that they sent once more": {Role: role, Known: known, Post: sentAgain, Attempts: []int{1}},
+	}
+	seen := errors.New("the comments are read")
+	require := func(when string, comments bool) {
+		t.Helper()
+		for what, end := range ends {
+			t.Run(when+", "+what, func(t *testing.T) {
+				tx, err := rig.database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatalf("begin the end: %v", err)
+				}
+				defer tx.Rollback(t.Context())
+				commit, err := api.ServerQueueUndeliveredForTest(rig.server, t.Context(), tx, end)
+				if err != nil || commit == nil {
+					t.Fatalf("the end leaves its caller to commit: %t, %v, want a commit of its own", commit == nil, err)
+				}
+				told := false
+				err = commit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					if err := tx.QueryRow(ctx, `select exists (select from comments where author ->> 'kind' = 'system')`).Scan(&told); err != nil {
+						return err
+					}
+					return seen
+				})
+				if !errors.Is(err, seen) {
+					t.Fatalf("the end: %v, want it undone once the comments are read", err)
+				}
+				if told != comments {
+					t.Errorf("the end leaves a comment: %t, want %t", told, comments)
+				}
+			})
+		}
+	}
+	require("while every project is public", true)
+	testserver.MakeProjectPrivate(t, rig.database, deps, "OTHER")
+	require("while the role's project is private", false)
+	testserver.SeedMember(t, rig.database, deps, login, "full", "OTHER")
+	require("once they are on its list", true)
 }

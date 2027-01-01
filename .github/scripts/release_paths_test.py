@@ -48,6 +48,18 @@ def plugin_packages(family):
     return set(found.values())
 
 
+def with_called(workflow, seen=None):
+    """The workflow's text and the text of each local workflow it calls, through further calls:
+    a called workflow's jobs build in the caller's run."""
+    seen = set() if seen is None else seen
+    if workflow in seen:
+        return []
+    seen.add(workflow)
+    text = (SCRIPTS.parent / "workflows" / workflow).read_text()
+    called = re.findall(r"^\s*uses: \./\.github/workflows/([\w.-]+)\s*$", text, re.MULTILINE)
+    return [text, *(part for name in called for part in with_called(name, seen))]
+
+
 class ReleasePathsTest(unittest.TestCase):
     def test_go_families_cover_every_package_their_programs_are_built_from(self):
         for family in ("legion", "legion_envoy"):
@@ -62,7 +74,11 @@ class ReleasePathsTest(unittest.TestCase):
             ("legion_envoy", "packages/envoy", ("scripts/release-build-agent-secrets.sh", "workflows/release.yaml")),
         ):
             with self.subTest(family=family):
-                text = "\n".join((SCRIPTS.parent / source).read_text() for source in sources)
+                text = "\n".join(
+                    part for source in sources
+                    for part in (with_called(source.removeprefix("workflows/")) if source.startswith("workflows/")
+                                 else [(SCRIPTS.parent / source).read_text()])
+                )
                 built = {f"{module}/cmd/{program}" for program in re.findall(r"(?:\./cmd/|\bagent-secrets[\w-]*=)([\w-]+)", text)}
                 self.assertEqual({package for package in go_packages(family) if package.rpartition("/")[0] == f"{module}/cmd"}, built)
 

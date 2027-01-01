@@ -430,15 +430,8 @@ func (w *requestWindow) report(lg latencyLog, refused []string) latencyReport {
 func validSubscriberMode(mode string) bool { return mode == "judged" || mode == "reported" }
 
 func reportOnly(route, mode string) bool {
-	if mode != "reported" {
-		return false
-	}
-	switch route {
-	case "GET /api/v1/issues/{key}/subscribers", "GET /api/v1/artifacts/{id}/subscribers",
-		"GET /api/v2/issues/{key}/subscribers", "GET /api/v2/artifacts/{id}/subscribers":
-		return true
-	}
-	return false
+	return mode == "reported" &&
+		(route == "GET /api/v2/issues/{key}/subscribers" || route == "GET /api/v2/artifacts/{id}/subscribers")
 }
 
 func readLatencyRoutes(path string) ([]routeKey, error) {

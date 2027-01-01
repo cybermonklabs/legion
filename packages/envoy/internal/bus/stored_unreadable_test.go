@@ -1099,12 +1099,13 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	reads := bustest.StartUnreadableReads(t, infos.URL())
 	logs, registry := &loggedLines{}, metrics.New()
-	client, err := bus.ConnectOwningStream([]string{infos.URL()}, bus.WithKeepInterval(time.Hour),
+	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour),
 		bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
 		bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
 	if err != nil {
-		t.Fatalf("connect through the state's relay: %v", err)
+		t.Fatalf("connect through the relays: %v", err)
 	}
 	t.Cleanup(client.Close)
 	responder := testnats.Connect(t, url)
@@ -1171,6 +1172,17 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 			t.Fatalf("store the first message the server can read: %+v, %v; want it at %d", stored, err, want)
 		}
 	}
+	startAt := func(t *testing.T, first uint64) {
+		t.Helper()
+		js, err := responder.JetStream()
+		if err != nil {
+			t.Fatalf("open JetStream in the leader's place: %v", err)
+		}
+		if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: first}, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("drop every message below %d: %v", first, err)
+		}
+		store(first)
+	}
 	store(1)
 	infos.Misdirect(0, 1<<10, replySubject)
 
@@ -1201,16 +1213,11 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		{"others are removed", leader, streamState{First: 1, Last: 100, NumDeleted: 2, Deleted: []uint64{asked - 1, asked + 1}}, bus.ErrUnreadableSubject, true, nil, nil},
 		{"as many are removed as one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax, Deleted: []uint64{asked}}, natsgo.ErrMsgNotFound, true, nil, nil},
 		{"more are removed than one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1, Deleted: []uint64{asked}}, bus.ErrUnreadableSubject, false, nil, nil},
-		{"more are removed, and the first message the server can read lies past it", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, natsgo.ErrMsgNotFound, false, func(t *testing.T) {
-			js, err := responder.JetStream()
-			if err != nil {
-				t.Fatalf("open JetStream in the leader's place: %v", err)
-			}
-			if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: asked + 1}, natsgo.Context(testwait.Context(t))); err != nil {
-				t.Fatalf("drop every message below %d: %v", asked+1, err)
-			}
-			store(asked + 1)
+		{"more are removed, and it is the first message the server can read", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, bus.ErrUnreadableSubject, false, func(t *testing.T) {
+			startAt(t, asked)
+			reads.FailAt(asked, -1)
 		}, nil},
+		{"more are removed, and the first message the server can read lies past it", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, natsgo.ErrMsgNotFound, false, func(t *testing.T) { startAt(t, asked+1) }, nil},
 		{"more are removed, and it is the stream's first", leader, streamState{First: asked, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, bus.ErrUnreadableSubject, false, nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = core.DeclareRoute(core.RouteDecl{
+var RouteDeleteV1MessagesId = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/messages/{id}",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
@@ -17,14 +17,13 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"\n\n" +
 		"DELETE /api/v2/messages/{id} succeeds this route and uses the same delete. The v2 route gives 404 " +
 		"MESSAGE_NOT_FOUND for a missing message.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).deleteMessage(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).deleteMessage(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodDelete, "/messages/{id}"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
-	HidesRow:    core.MissingRowV1,
+	Successor:  core.SuccessorIs(http.MethodDelete, "/messages/{id}"),
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:   core.MissingRowV1,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.Message{}, Request: core.ActorInput{}, OptionalRequest: true,
 	},

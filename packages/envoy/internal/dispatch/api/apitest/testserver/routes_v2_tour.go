@@ -36,6 +36,7 @@ import (
 type TourStep struct {
 	Method            string
 	Pattern           string
+	Internal          bool
 	Name              string
 	Setup             func(t *testing.T, tour *RouteTour) TourRequest
 	SetupIsolated     func(t *testing.T) (*RouteTour, TourRequest)
@@ -174,13 +175,19 @@ func (tour *RouteTour) Serve(sending *http.Request) *httptest.ResponseRecorder {
 
 func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTest {
 	t.Helper()
-	return tour.RequireMounted(t, step.Method, step.Pattern)
+	return tour.requireRoute(t, step.Route())
+}
+
+// Toured says that the route tour walks the route: a bound one of version 2, but for the second address
+// of a row, which TestASecondAddressAnswersEachCallerAsThePublicOne holds to the first.
+func Toured(route core.ApiRouteForTest) bool {
+	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress()
 }
 
 func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range table {
-		if core.ApiRouteV2BoundForTest(route) {
+		if Toured(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -219,6 +226,15 @@ type TourContract struct {
 	mu       sync.Mutex
 	Compiler *jsonschema.Compiler
 	Compiled map[string]*jsonschema.Schema
+	internal *TourContract
+}
+
+// At is the document that describes the route of pattern: the one of /api/internal has its own.
+func (contract *TourContract) At(pattern string) *TourContract {
+	if contract.internal != nil && strings.HasPrefix(pattern, core.InternalPrefix+"/") {
+		return contract.internal
+	}
+	return contract
 }
 
 func NewTourContract(t *testing.T) *TourContract {
@@ -228,7 +244,14 @@ func NewTourContract(t *testing.T) *TourContract {
 
 func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
 	t.Helper()
-	return NewDocumentContract(t, api.OpenAPIDocumentPathOfForTest(version))
+	if version != core.ApiV2ForTest {
+		return NewDocumentContract(t, api.OpenAPIDocumentPathOfForTest(version))
+	}
+	contract, err := loadTourContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contract
 }
 
 func NewDocumentContract(t *testing.T, path string) *TourContract {
@@ -240,7 +263,14 @@ func NewDocumentContract(t *testing.T, path string) *TourContract {
 	return contract
 }
 
-func loadTourContract() (*TourContract, error) { return loadTourContractAt(api.OpenAPIV2DocumentPath) }
+func loadTourContract() (*TourContract, error) {
+	contract, err := loadTourContractAt(api.OpenAPIV2DocumentPath)
+	if err != nil {
+		return nil, err
+	}
+	contract.internal, err = loadTourContractAt(api.OpenAPIInternalDocumentPath)
+	return contract, err
+}
 
 func loadTourContractAt(path string) (*TourContract, error) {
 	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
@@ -279,6 +309,7 @@ func (contract *TourContract) Hold(t *testing.T, route core.ApiRouteForTest, res
 }
 
 func (contract *TourContract) answerHeld(method, pattern string, status int, header http.Header, body []byte, refusal bool) error {
+	contract = contract.At(pattern)
 	operation := apitest.OpenAPIAt(contract.Document, "paths", pattern, strings.ToLower(method))
 	at := strconv.Itoa(status)
 	declared := apitest.OpenAPIAt(operation, "responses", at)

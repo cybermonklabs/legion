@@ -37,14 +37,14 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	apitest.ProcessAllPending(t, database, embedder)
 	graph := searchkit.MeaningGraphKindForTest("ask")
 	apitest.SeedExec(t, database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_ask_part`)
-	setEmbeddingsTriggers(t, t.Context(), database, "disable", "meaning_vectors_insert")
+	setTableTriggers(t, t.Context(), database, "embeddings", "disable", "meaning_vectors_insert")
 	apitest.SeedExec(t, database, "the long question's windows", `insert into embeddings
 		  (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		select 'ask_part', 'ask/' || $1 || '#w' || n, 'A long question, window ' || n,
 		       md5('w' || n), md5('w' || n), $2, $3::vector, now(),
 		       (select covers from embeddings where kind = 'ask_part' and id like 'ask/' || $1 || '#%' limit 1)
 		  from generate_series(1, $4) n`, ask, embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 3)), graph.ExactBound+100)
-	setEmbeddingsTriggers(t, t.Context(), database, "enable", "meaning_vectors_insert")
+	setTableTriggers(t, t.Context(), database, "embeddings", "enable", "meaning_vectors_insert")
 	apitest.SeedExec(t, database, "the copies of the long question's windows", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'BIG', kind, id, $1, 'user', model, embedding::halfvec(1536) from embeddings where kind = 'ask_part' and id like 'ask/' || $1 || '#w%'`, ask)
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {

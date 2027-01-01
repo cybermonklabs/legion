@@ -7,6 +7,7 @@ import {
   type AgentStreamTurnFrame,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  IDEMPOTENCY_KEY_HEADER,
   isAgentStreamTurnFrame,
   legacyAgentSubject,
   parseAgentStreamInterruptAnswer,
@@ -212,7 +213,8 @@ async function openSession<H>(
   let heldAccept:
     | { asked: PromiseWithResolvers<string>; released: PromiseWithResolvers<void> }
     | undefined;
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
+  const refused = new Set<string>();
+  const { requests, base } = serveStandin(cleanup, async (url, body, incoming) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
       const sse = { headers: { "content-type": "text/event-stream" } };
@@ -247,6 +249,13 @@ async function openSession<H>(
     if (take?.[1] !== undefined) {
       const post = stored.get(take[1]);
       if (post === undefined) return Response.json({ code: "DELIVERY_NOT_FOUND" }, { status: 404 });
+      if (refused.has(take[1])) {
+        const key = incoming.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        return Response.json(
+          { code: "UNAUTHENTICATED", error: "the take is refused" },
+          { status: 401, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+        );
+      }
       const held = heldAccept;
       heldAccept = undefined;
       held?.asked.resolve(take[1]);
@@ -440,8 +449,9 @@ async function openSession<H>(
     async card(text: string) {
       await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
     },
-    async send(body: string) {
+    async send(body: string, { isAccepted = true }: { readonly isAccepted?: boolean } = {}) {
       const { createdAt, frame, id } = directPost("send", body);
+      if (!isAccepted) refused.add(id);
       written.unshift({
         kind: "message",
         relation: "sent_you_a_message",

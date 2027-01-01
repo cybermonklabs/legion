@@ -2047,21 +2047,67 @@ describe("the live view's stop", () => {
     }
   );
 
-  test("agent_end keeps the id and held reply through a continuation, then answers on settlement", async () => {
+  test("agent_end keeps the id of a turn that nobody stopped through a continuation, then settles it", async () => {
     const { emit } = await bootStop("continue", { abort: () => undefined });
     await watch();
     await emit("agent_start");
     const id = running();
-    await interrupt(id, "continuing");
     await emit("agent_end", { willContinue: true });
     await emit("agent_start");
-    expect(answers("continuing")).toEqual([]);
     expect(running()).toBe(id);
     expect(frames()).toHaveLength(2);
     await emit("agent_end");
-    expect(answers("continuing")).toEqual([stopped]);
     expect(frames().at(-1)?.running).toBe(false);
   });
+
+  test("a turn whose abort failed keeps its id through a continuation", async () => {
+    const { emit } = await bootStop("failed-continue", {
+      abort: () => {
+        throw new Error("the host refused");
+      },
+    });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "failed");
+    await emit("agent_end", { willContinue: true });
+    await emit("agent_start");
+    expect(running()).toBe(id);
+    expect(frames()).toHaveLength(2);
+    expect(answers("failed").map(({ outcome }) => outcome)).toEqual(["cannot_stop"]);
+  });
+
+  test.each([
+    { order: "before", names: ["agent_end", "agent_start"] },
+    { order: "after", names: ["agent_start", "agent_end"] },
+  ])(
+    "a run that starts after a Stop is a new turn and answers that Stop, where the host reports the stopped run's end $order its start",
+    async ({ order, names }) => {
+      const abort = mock(() => undefined);
+      const { emit } = await bootStop(`next-run-${order}`, { abort });
+      await watch();
+      await emit("agent_start");
+      const first = running();
+      await interrupt(first, "first-stop");
+      const end = {
+        messages: [{ role: "assistant", stopReason: "aborted" }],
+        willContinue: true,
+      };
+      for (const name of names) await emit(name, name === "agent_end" ? end : {});
+      expect(answers("first-stop")).toEqual([stopped]);
+      const second = running();
+      expect(second).not.toBe(first);
+      expect(frames().map((frame) => frame.running)).toEqual([false, true, false, true]);
+
+      await interrupt(second, "second-stop");
+      expect(abort).toHaveBeenCalledTimes(2);
+      expect(answers("second-stop")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("second-stop")).toEqual([stopped]);
+      expect(answers("first-stop")).toEqual([stopped]);
+      expect(frames().at(-1)?.running).toBe(false);
+    }
+  );
 
   test("agent_end awaiting async work settles even with willContinue, and a repeated end sends nothing", async () => {
     const { emit } = await bootStop("async-settled", { abort: () => undefined });
@@ -7216,7 +7262,13 @@ describe("envoy OMP extension", () => {
         return responseWithRegistration(input, init, {});
       });
       const entries: unknown[] = saved
-        ? [{ type: "custom", customType: "envoy-replay-state", data: { topics: [`${short}.>`] } }]
+        ? [
+            {
+              type: "custom",
+              customType: "envoy-replay-state",
+              data: { topics: [short, `${short}.>`] },
+            },
+          ]
         : [];
       const context = sessionContext(sessionID);
       const resumed = {
@@ -7298,14 +7350,16 @@ describe("envoy OMP extension", () => {
           })
         );
       }
+      const followsAgain = savedCanonical ? competingTopics : [];
+      const rowOnly = savedCanonical ? [] : competingTopics;
+      const stillOwed = saved ? [full, `${full}.>`] : [];
+      const shortLeft = pruned ? [] : [short, `${short}.>`];
       const second = await start("resumed");
       try {
-        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...competingTopics]);
-        expect([...held]).toEqual([...keptRow, ...competingTopics]);
+        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...followsAgain]);
+        expect([...held]).toEqual([...keptRow, ...followsAgain]);
         expect(releases.slice(1)).toEqual(
-          pruned || firstRemoval.endsWith("succeeds")
-            ? []
-            : [saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`]]
+          firstRemoval.endsWith("succeeds") ? [] : [[...rowOnly, ...stillOwed, ...shortLeft]]
         );
         expect(followsIn(entries)).not.toHaveProperty("unreleasedShortKeys");
       } finally {
@@ -7374,7 +7428,7 @@ describe("envoy OMP extension", () => {
     };
     await fixture.handlers.get("session_start")?.({}, resumed);
     expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91.>")).toBe(true);
-    expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91")).toBe(true);
+    expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91")).toBe(false);
 
     expect(natsState.controls.has("notifications.role.legion-controller")).toBe(false);
     expect(roleClaims).toEqual([{ session_id: "ses_omp", role: "legion-controller" }]);
@@ -14721,11 +14775,11 @@ describe("envoy OMP extension", () => {
       return h;
     };
 
-    for (const [answer, failedClaims] of [
-      ["lands", 0],
-      ["fails at first", 2],
+    for (const [when, failedClaims] of [
+      ["with its claim", 0],
+      ["with the next heartbeat's claim, where its own failed", 2],
     ] as const) {
-      test(`a session that comes back after the listener failed its release keeps launch role ${launchRole}, held as ${heldRole}, when its claim ${answer}`, async () => {
+      test(`a session that comes back after the listener failed its release of ${heldRole} releases it once more, and holds launch role ${launchRole} again ${when}`, async () => {
         const session = "ses_pod_back";
         const h = await holdInOtherSpelling(`session-role-back-${failedClaims}`, session);
         const own = [...h.manager.branch()];
@@ -14746,16 +14800,18 @@ describe("envoy OMP extension", () => {
         expect(new Set(h.claimSessions.slice(claimed))).toEqual(
           new Set([`${launchRole}@${session}`])
         );
-        expect(h.handedBack).toEqual([]);
-        expect(h.holders.get(heldRole)).toBe(session);
+        const repeated = [`notifications.role.${heldRole}@${session}`];
+        expect(h.handedBack).toEqual(repeated);
+        expect(h.holders.get(heldRole)).toBeUndefined();
+        expect(h.holders.get(launchRole)).toBe(failedClaims === 0 ? session : undefined);
 
         const reclaimed = h.claimSessions.length;
         h.tick();
         await until("the heartbeat's claim", () => h.claimSessions.length > reclaimed);
         await settle();
-        expect(h.claimSessions.slice(reclaimed)).toEqual([`${heldRole}@${session}`]);
-        expect(h.handedBack).toEqual([]);
-        expect(h.holders.get(heldRole)).toBe(session);
+        expect(h.claimSessions.slice(reclaimed)).toEqual([`${launchRole}@${session}`]);
+        expect(h.handedBack).toEqual(repeated);
+        expect(h.holders.get(launchRole)).toBe(session);
       });
     }
 
@@ -15589,9 +15645,10 @@ describe("envoy OMP extension", () => {
       const subscribing = subscribeTool.execute("", { topics: [`${kept}.>`] });
       await until("the tool's registration in flight", () => held.length === 1);
       const unsubscribing = unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
-      await until("the unsubscribe to reach the listener", () => unsubscribed);
+      await settle();
       for (const release of held.splice(0)) release();
       await unsubscribing;
+      expect(unsubscribed).toBe(true);
       const subscribed = await subscribing;
 
       expect(subscribed.details).toMatchObject({ added: [kept, `${kept}.>`] });
@@ -25628,6 +25685,7 @@ describe("envoy OMP extension", () => {
               payload: JSON.stringify({
                 issue_key: "LEGION-1",
                 type: "subscription.removed",
+                created_at: new Date().toISOString(),
                 actor: { kind: "user", id: "alice" },
                 notify: true,
                 payload: {
@@ -27495,6 +27553,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: { kind: "user", id: "alice" },
           notify: true,
           payload: {
@@ -27543,6 +27602,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: { kind: "user", id: "alice" },
           notify: true,
           payload: { session_id: "ses_target", by: { kind: "user", id: "alice" }, topics: [topic] },
@@ -27581,6 +27641,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: by,
           notify: true,
           payload: { session_id: "ses_unnamed", by, topics: [topic] },
