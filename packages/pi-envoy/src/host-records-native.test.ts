@@ -1971,6 +1971,22 @@ function subagentOf(
 }
 
 test(
+  "a new conversation whose program dies before its record names the one before it names that one at its next start",
+  inRow(async () => {
+    const { host } = await start("new-conversation-dies");
+    const next = new ConfirmedJournal([], NEXT_SESSION);
+    next.hold((row) => JSON.stringify(row).includes('"native-session"'));
+    void host.switchTo(next, "new");
+    await until(
+      "the record to wait",
+      rowProbe(() => next.waiting().length > 0)
+    );
+    const { envoy } = await startAgain("new-conversation-again", host);
+    expect(envoy.requests.map(({ replaces }) => replaces)).toEqual([[RECORDED_SESSION]]);
+    expect(envoy.library.options.start.replaced).toEqual([{ session: RECORDED_SESSION }]);
+  })
+);
+test(
   "a new conversation gets what the one before it left open or unread, and nothing that it handled",
   inRow(async () => {
     const { host, envoy } = await start("new-conversation");

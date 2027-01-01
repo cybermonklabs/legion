@@ -57,6 +57,9 @@ This package has no `AGENTS.md`.
   Where the loss comes with a list, the line names the topics of that list, so it leaves out one that Envoy has put off.
   Where a corrected return of a project comes before the agent has read the first one, the host takes that line back.
 
+- A card carries a mark for each name of its message (`marksOf` in `src/host/card-correlation.ts`), and Claude Code's mod tells two cards with one event id apart by the first mark alone.
+  Only the native path knows the digest of the publication, so its mark comes last: else a card that one path is still writing has another name on the other path, and is written twice.
+
 - For session mail, one place says whether the agent has a message: its row in the conversation, then an answer that is owed, then a saved end, then the records of the sessions that this one replaced.
   A start, a repeat and a Stop all ask it.
   So a command whose card stood when a crash came before its answer is still answered, and a Stop never says of a message with a row that it did not run.

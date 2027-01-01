@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where Claude Code's plugin server dies in the middle of a `/clear`, the new session now still gets
+  the role, the unread messages and the waiting cards of the session before it. Before, the role
+  could stay with the old session, and its messages did not arrive.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-8612
