@@ -47,8 +47,13 @@ func tapPostgresAwareness(t *testing.T, pair processPair) <-chan string {
 			if err != nil {
 				return
 			}
+			body, ok := openPostgresAwareness(testRoomSeal, notification.Payload, pair.taskA.clock.Now())
+			if !ok {
+				t.Errorf("a process sent %q on %s, which its seal does not open", notification.Payload, notification.Channel)
+				return
+			}
 			select {
-			case payloads <- notification.Payload:
+			case payloads <- body:
 			case <-ctx.Done():
 				return
 			}

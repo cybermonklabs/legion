@@ -78,6 +78,10 @@ func (s State) SyntaxErrorOrAccessRuleViolation() bool {
 	return pgerrcode.IsSyntaxErrororAccessRuleViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.SyntaxErrorOrAccessRuleViolation[:2])
 }
 
+func (s State) PLpgSQLError() bool {
+	return pgerrcode.IsPLpgSQLError(s.code) || strings.HasPrefix(s.code, pgerrcode.PLpgSQLError[:2])
+}
+
 type Cancellation int
 
 const (

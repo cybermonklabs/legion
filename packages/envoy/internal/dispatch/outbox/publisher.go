@@ -518,6 +518,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	settled := map[string]struct{}{}
 	var recordErr error
 	lostHold := false
+	ctx = store.WithBackgroundPass(ctx)
 	// releasedEarly is a release an early settle wrote (settleOwners), which blocks the
 	// batch as one the batch's final settle wrote does. A batch a send of which met the hold's
 	// deadline (result.fenced before the final settle) returns before the blocked flag is set;

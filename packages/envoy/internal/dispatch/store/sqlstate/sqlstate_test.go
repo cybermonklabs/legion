@@ -78,6 +78,7 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 		{pgerrcode.OperatorIntervention, State.OperatorIntervention, pgerrcode.IsOperatorIntervention, []string{pgerrcode.QueryCanceled, pgerrcode.AdminShutdown}, "ZZZ"},
 		{pgerrcode.SystemError, State.SystemError, pgerrcode.IsSystemError, []string{pgerrcode.IOError}, "P03"},
 		{pgerrcode.SyntaxErrorOrAccessRuleViolation, State.SyntaxErrorOrAccessRuleViolation, pgerrcode.IsSyntaxErrororAccessRuleViolation, []string{pgerrcode.UndefinedColumn, pgerrcode.InsufficientPrivilege}, "ZZZ"},
+		{pgerrcode.PLpgSQLError, State.PLpgSQLError, pgerrcode.IsPLpgSQLError, []string{pgerrcode.RaiseException}, "ZZZ"},
 	} {
 		t.Run(tt.class, func(t *testing.T) {
 			prefix := tt.class[:2]

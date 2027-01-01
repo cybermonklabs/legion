@@ -830,13 +830,16 @@ func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
 }
 
 type MeaningItemAnswerFieldsForTest struct {
-	Flag bool
-	Rows string
-	Held bool
+	Flag       bool
+	Rows       string
+	Held       bool
+	Timeout    time.Duration
+	Left       time.Duration
+	RolledBack bool
 }
 
 func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemAnswer {
-	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held}
+	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held, timeout: f.Timeout, left: f.Left, rolledBack: f.RolledBack}
 }
 
 type MeaningItemArmFieldsForTest struct {

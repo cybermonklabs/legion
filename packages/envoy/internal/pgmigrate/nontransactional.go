@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -223,7 +224,7 @@ func StatementCanceledBeforeBound(err error) bool {
 
 func statementCancellation(err error, beforeBound bool) error {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
 		return err
 	}
 	return &statementCanceledError{err: err, beforeBound: beforeBound}
@@ -435,14 +436,12 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 	return cmp.Or(m.StatementTimeout, override, IndexBuildStatementTimeout)
 }
 
-const uniqueViolation = "23505"
-
 // UniqueBuildError adds the duplicate key's detail and repair to a unique build's failure.
 // Other errors are returned unchanged. Where callerDrops, the caller and no next attempt of the
 // runner drops the INVALID index.
 func UniqueBuildError(err error, index string, callerDrops bool) error {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
 		return err
 	}
 	detail := pgErr.Detail

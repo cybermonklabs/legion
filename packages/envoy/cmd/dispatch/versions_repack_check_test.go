@@ -96,13 +96,9 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 		t.Fatalf("write the source's URL file: %v", err)
 	}
 	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
-	home := t.TempDir()
 
-	command := exec.Command(binary, "versions-repack-check", "--source-url-file", urlFile,
-		"--pg-bin", pgBin, "--min-versions", "100")
-	command.Dir = home
-	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + tmp}
-	output, err := command.CombinedOutput()
+	output, err := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
+		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--min-versions", "100").CombinedOutput()
 	out := string(output)
 	t.Logf("versions-repack-check printed:\n%s", out)
 	var exit *exec.ExitError
@@ -288,13 +284,9 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 		t.Fatalf("write the source's URL file: %v", err)
 	}
 	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
-	home := t.TempDir()
 
-	command := exec.Command(binary, "versions-repack-check", "--source-url-file", urlFile,
-		"--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions), "--batch-bytes", "1")
-	command.Dir = home
-	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + tmp}
-	output, err := command.CombinedOutput()
+	output, err := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
+		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions), "--batch-bytes", "1").CombinedOutput()
 	out := string(output)
 	t.Logf("versions-repack-check printed:\n%s", out)
 	var exit *exec.ExitError
