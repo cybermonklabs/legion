@@ -91,14 +91,13 @@ func (t *WriteAttemptTraces) Start(number int, attempt *store.Attempt) {
 	}
 }
 
-func (t *WriteAttemptTraces) End(status int, attempt *store.Attempt) (struck bool) {
-	struck = attempt.ConflictFired()
+func (t *WriteAttemptTraces) End(status int, attempt *store.Attempt) {
 	if t == nil {
-		return struck
+		return
 	}
 	trace := t.current
 	trace.EndedAt, trace.Status = t.now(), status
-	if !struck {
+	if !attempt.ConflictFired() {
 		trace.CaseID = ""
 	}
 	trace.WritingTransactions = attempt.WritingTransactions()
@@ -111,7 +110,6 @@ func (t *WriteAttemptTraces) End(status int, attempt *store.Attempt) (struck boo
 	if excess := len(t.hook.Traces) - writeAttemptTracesKept; excess > 0 {
 		t.hook.Traces = slices.Delete(t.hook.Traces, 0, excess)
 	}
-	return struck
 }
 
 func (t *WriteAttemptTraces) Recovered(attempt *store.Attempt) {
