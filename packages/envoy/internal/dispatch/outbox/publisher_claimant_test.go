@@ -537,6 +537,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			event, slug := tc.arrange(t, database)
 			written := event
 			event.ID = 100
+			event.Project = "TT"
 			event.CreatedAt = fixtureTime
 			event.Notify = tc.forceNotify || events.NewBroker().Notify(event)
 			raw, err := json.Marshal(event.Payload)

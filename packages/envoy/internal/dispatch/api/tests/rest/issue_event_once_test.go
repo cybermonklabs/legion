@@ -43,9 +43,9 @@ func TestAnIssueEventReachesEachFollowerOnce(t *testing.T) {
 		listener.Follow(t, sessions.present(t, token), session, topic)
 		followers[id] = session
 	}
-	const durable = "every-issue-event"
+	const durable, everyIssue = "every-issue-event", contracts.DispatchIssueTopicPrefix + ">"
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
-		Durable: durable, FilterSubject: contracts.DispatchIssueTopicPrefix + ">", AckPolicy: natsgo.AckExplicitPolicy,
+		Durable: durable, FilterSubject: everyIssue, AckPolicy: natsgo.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("make the durable that reads every issue event: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestAnIssueEventReachesEachFollowerOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read what the durable holds: %v", err)
 	}
-	sub, err := client.JS().PullSubscribe("", "", natsgo.Bind(testnatsstream.NotificationsStream, durable))
+	sub, err := client.JS().PullSubscribe(everyIssue, "", natsgo.Bind(testnatsstream.NotificationsStream, durable))
 	if err != nil {
 		t.Fatalf("bind to the durable: %v", err)
 	}

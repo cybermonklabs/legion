@@ -449,7 +449,6 @@ func walkEveryTypeOnEveryOwner(t *testing.T) {
 		record *recordIssue
 	}{
 		{name: "an issue", event: model.Event{IssueKey: new("T-1"), Project: "TT"}},
-		{name: "an issue with no stored project", event: model.Event{IssueKey: new("T-1")}},
 		{name: "a document", event: model.Event{ArtifactID: new("00000000-0000-0000-0000-00000000e003"), Project: "TT"}, slug: "guide"},
 		{name: "a project", event: model.Event{ProjectKey: new("TT"), Project: "TT"}},
 		{name: "no owner, as a record of an issue", record: &recordIssue{key: "T-1", project: "TT"}},

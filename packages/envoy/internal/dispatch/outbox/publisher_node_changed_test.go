@@ -163,6 +163,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			}
 			event := tc.event
 			event.ID = 100
+			event.Project = "TT"
 			event.CreatedAt = fixtureTime
 			event.Notify = events.NewBroker().Notify(event)
 			if got := events.Quiet(event); got != tc.quieted {

@@ -157,8 +157,8 @@ func TestPayloadDecodeFailurePublishesAndAdvancesItsOwner(t *testing.T) {
 			}
 		}
 	}
-	if found[first.ID] != 2 || found[next.ID] != 2 {
-		t.Fatalf("published event copies = %v, want both owner subjects for %d and %d", found, first.ID, next.ID)
+	if found[first.ID] != 1 || found[next.ID] != 1 {
+		t.Fatalf("published event copies = %v, want the owner subject once for %d and %d", found, first.ID, next.ID)
 	}
 	var done bool
 	var attempts int

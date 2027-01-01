@@ -1021,7 +1021,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		unmark(t, database, replied.ID)
 		if _, err := database.Pool.Exec(context.Background(),
 			`update events set published_destinations = array['notifications.dispatch.issue.TT.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
-			t.Fatalf("record both of the reply's owner subjects reached: %v", err)
+			t.Fatalf("record the reply's owner subject reached: %v", err)
 		}
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}

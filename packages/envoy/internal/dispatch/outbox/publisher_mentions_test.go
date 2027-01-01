@@ -348,7 +348,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 			publisher := &recordingPublisher{}
 			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
 			event := model.Event{
-				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, commentID)
@@ -395,7 +395,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 			seedDelivery(t, database, commentID, "role:reviewer", sessionID, tc.delivery)
 			publisher := &recordingPublisher{}
 			event := model.Event{
-				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Mentions: []model.Mention{{Target: "role:reviewer", Delivery: "steer"}}}, SuppressRoute: true, SuppressedRoute: "role:reviewer"},
 				Notify:  true, CreatedAt: fixtureTime,
 			}
@@ -755,7 +755,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				payload.SuppressedRouteSessionID = new("mentioned")
 			}
 			event := model.Event{
-				ID: 106, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: 106, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, tc.commentID)
