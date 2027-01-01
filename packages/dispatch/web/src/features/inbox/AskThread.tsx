@@ -59,6 +59,7 @@ import {
 import { RepliesHead } from "../threads/RepliesHead";
 import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
+import { emptyDraftRefusal } from "../writes/draft-store";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -66,7 +67,6 @@ import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
-import { emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
