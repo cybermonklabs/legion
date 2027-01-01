@@ -2123,7 +2123,7 @@ Without the second, an index build that sets nothing itself can run in several p
 With their default error handling, `pg_restore` reports each failed grant and exits `1`, `psql` reports them and exits `0`, and both leave the data restored without the grants.
 A restore that leaves the grants out loses the grants of every migration the database already records.
 Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
-A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
+A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and the error of `envoy-dispatch migrate` says that the deployment must make the role first: make it as a login that may, then run `envoy-dispatch migrate` again.
 
 **After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
 The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.

@@ -1471,8 +1471,8 @@ and `POST /api/v2/session-moves/assign`. Each entry has the form
 in `DISPATCH_SESSION_MOVE_CONSUMERS`.
 
 `projectOwnerFallback` (plain) renders `DISPATCH_PROJECT_OWNER_FALLBACK`: the lowercase email of a
-full member, whom Dispatch makes, at boot, the owner of every project the migration left without
-one. Unset, nothing renders.
+full member, whom `envoy-dispatch migrate` makes the owner of every project that has none. Unset,
+nothing renders, and that step fails while a project has no owner.
 
 ### Broker-backed GitHub reads
 
