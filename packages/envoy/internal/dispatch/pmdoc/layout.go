@@ -141,6 +141,7 @@ func WalkAskBlocks(node *Node, visit func(id string)) {
 	if node == nil {
 		return
 	}
+	countTreeWork(1)
 	if TypeWaitsOnPerson(node.Type) {
 		visit(node.ID())
 	}

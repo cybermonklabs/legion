@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -83,6 +84,52 @@ func TestAnotherOperationOfABatchReadsLittleOfALargeDocument(t *testing.T) {
 			t.Logf("each further operation reads %d nodes, and the document holds %d", each, nodes)
 			if each*10 > nodes {
 				t.Fatalf("each further operation reads %d nodes of a document of %d, want no more than a tenth", each, nodes)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // The count is of the whole process's work.
+func TestTheChecksOfAnEditGoThroughNoWholeDocument(t *testing.T) {
+	const sections = 430
+	var markdown strings.Builder
+	for section := range sections {
+		fmt.Fprintf(&markdown, "## Section %[1]d\n\nParagraph %[1]d says **what** it says.\n\n- item %[1]d one\n- item %[1]d two\n\n", section)
+		if section%10 == 0 {
+			fmt.Fprintf(&markdown, ":::ask{#ask-%[1]d urgency=\"med\" multiple=\"false\"}\nQuestion %[1]d?\n\n- one: First.\n- two: Second.\n:::\n\n", section)
+		}
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, markdown.String())
+	nodes := 0
+	pmdoc.Walk(liveTree(t, service, artifactID), func(*pmdoc.Node) bool {
+		nodes++
+		return true
+	})
+	for _, test := range []struct {
+		name string
+		ops  []model.EditOp
+		most float64
+	}{
+		{"a replace", []model.EditOp{{Op: "replace", Find: "Paragraph 200 says", With: "Paragraph 200 said"}}, 12.2},
+		{"replaces far apart", []model.EditOp{
+			{Op: "replace", Find: "Paragraph 20 says", With: "Paragraph 20 said"}, {Op: "replace", Find: "Paragraph 400 says", With: "Paragraph 400 said"},
+		}, 13.3},
+		{"a replace in a question", []model.EditOp{{Op: "replace", Find: "Question 210", With: "Another question 210"}}, 13},
+		{"an insert", []model.EditOp{{Op: "insert", After: "end", Markdown: "More."}}, 14.2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var read atomic.Int64
+			stop := pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })
+			defer stop()
+			if _, err := joinedApplyOps(service, artifactID, test.ops, model.Actor{Kind: "session", ID: "writer"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			times := float64(read.Load()) / float64(nodes)
+			t.Logf("the edit reaches %.2f times the %d nodes of its document", times, nodes)
+			if times > test.most {
+				t.Errorf("the edit reaches %.2f times the nodes of its document, want at most %.2f", times, test.most)
 			}
 		})
 	}
