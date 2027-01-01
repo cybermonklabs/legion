@@ -410,6 +410,25 @@ func TestAListingReadsAStoppedRootAtMostOnce(t *testing.T) {
 	}
 }
 
+func TestAListingThatReopensARootAfterItsParentsStopReadsItOnce(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, rootEdit{field: "title", before: liveParent, after: liveParent})
+	h.deliver(h.store(otherClose))
+	h.admit()
+	reopened := h.board.revision(xpRoot) + 4
+	h.storeAll([]rootStep{todoRoot, stopFromAbove, begunBySome, todoRoot})
+	closed := h.issue().Generation
+	before := h.served.workflows.Load()
+	h.readListing(false)
+	reads := h.served.workflows.Load() - before
+	h.settle()
+	h.admit()
+	if got := h.issue(); reads != 1 || got.ReadmittedSeq != reopened || got.Generation != closed+1 || got.StoppedBy != "" || !record.InWorkflow(got) || !h.slotted() {
+		t.Errorf("the listing reads the root %d times, and the admission after it leaves the root in phase %s at generation %d, reopened at %d and stopped by %q, with a slot %t; want one read, and the root reopened once, at %d, with a slot and no stop",
+			reads, got.Phase, got.Generation, got.ReadmittedSeq, got.StoppedBy, h.slotted(), reopened)
+	}
+}
+
 func TestAListingOfAParkedParentAndItsQueuedRootLeavesTheRootStopped(t *testing.T) {
 	t.Parallel()
 	queued := map[string]struct {

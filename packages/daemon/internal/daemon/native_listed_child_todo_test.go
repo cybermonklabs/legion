@@ -1534,7 +1534,7 @@ func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
 					closeFields = map[string]any{"disposition": "verified", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}
 				}
 				closed := showRoot(record.DoneStatus, "issue.closed", closeActor, []string{"status", "closed_at"},
-					map[string]any{"closed_at": time.Now(), "close": closeFields})
+					map[string]any{"closed_at": time.Now().UTC().Truncate(time.Microsecond), "close": closeFields})
 				r.read(closed)
 				settle()
 				admit()
@@ -1573,10 +1573,14 @@ func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
 				settle()
 				admit()
 				admit()
+				generation := before.Generation + 2
+				if verified {
+					generation = before.Generation + 1
+				}
 				got := r.issue()
-				if got.Generation != before.Generation+1 || got.ReadmittedSeq != 6 || got.StoppedBy != "" || !r.slotted() {
+				if got.Generation != generation || got.ReadmittedSeq != 6 || got.StoppedBy != "" || !r.slotted() {
 					t.Fatalf("the linked root after the last todo was listed: phase=%s generation=%d cursor=%d readmitted=%d stopped by %q slotted=%t; want generation %d readmitted at 6 with a slot and no stop",
-						got.Phase, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq, got.StoppedBy, r.slotted(), before.Generation+1)
+						got.Phase, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq, got.StoppedBy, r.slotted(), generation)
 				}
 			})
 		}
