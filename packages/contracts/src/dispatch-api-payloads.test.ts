@@ -19,8 +19,8 @@ import {
   NodeChangedEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
-  WrittenAskOpenedEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
+  WrittenAskOpenedEventPayloadSchema,
   WrittenCommentDeliverySchema,
   WrittenCommentEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -157,7 +157,9 @@ describe("an ask event reads the same with and without the document of its quest
       { schema: WrittenAskEditEventPayloadSchema, payload: edited },
     ]) {
       expect(schema.safeParse(payload).success).toBe(true);
-      expect(schema.safeParse({ ...payload, withdrawn_answer: answered.answer }).success).toBe(false);
+      expect(schema.safeParse({ ...payload, withdrawn_answer: answered.answer }).success).toBe(
+        false
+      );
     }
 
     for (const { schema, payload } of [
@@ -276,7 +278,11 @@ describe("ask.opened and comment.created keep under, and read a payload without 
     artifact_name: "",
   };
   const readers = [
-    { name: "ask.opened's written schema", schema: WrittenAskOpenedEventPayloadSchema, payload: opened },
+    {
+      name: "ask.opened's written schema",
+      schema: WrittenAskOpenedEventPayloadSchema,
+      payload: opened,
+    },
     { name: "ask.opened's bus reading", schema: AskOpenedEventPayloadSchema, payload: opened },
     {
       name: "comment.created's written schema",

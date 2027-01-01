@@ -285,7 +285,8 @@ export type AskEventPayload = z.output<typeof WrittenAskEventPayloadSchema>;
 export const WrittenAskOpenedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenAskOpenedEventPayloadSchema",
   () =>
-    z.strictObject({ ...askEventPayloadFields, withdrawn_answer: AskAnswerSchema.optional() })
+    z
+      .strictObject({ ...askEventPayloadFields, withdrawn_answer: AskAnswerSchema.optional() })
       .readonly()
 );
 

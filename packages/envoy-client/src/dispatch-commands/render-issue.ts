@@ -561,11 +561,7 @@ export function issueSummary(
 }
 
 export function logSummary(issue: IssueDetails, events: readonly DispatchEvent[]): string {
-  return [
-    `Key: ${issue.key}`,
-    "Events:",
-    ...eventLines(events),
-  ].join("\n");
+  return [`Key: ${issue.key}`, "Events:", ...eventLines(events)].join("\n");
 }
 
 function eventLines(events: readonly DispatchEvent[]): string[] {
@@ -579,7 +575,8 @@ function eventLines(events: readonly DispatchEvent[]): string[] {
   }
   return events.map((event) => {
     const line = eventLine(event);
-    if (event.type !== "ask.answered" || !event.payload.id || event.payload.answer == null) return line;
+    if (event.type !== "ask.answered" || !event.payload.id || event.payload.answer == null)
+      return line;
     const { id, answer } = event.payload;
     const withdrawnAt = withdrawals.get(JSON.stringify([id, answer.user, answer.at]));
     return withdrawnAt === undefined ? line : `${line} (withdrawn at ${withdrawnAt})`;

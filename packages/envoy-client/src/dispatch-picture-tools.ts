@@ -183,9 +183,10 @@ export function eventTexts(event: DispatchEvent): DatedText[] {
   switch (event.type) {
     case "ask.opened": {
       const { question, withdrawn_answer: withdrawn } = event.payload;
-      const words = typeof question === "string" && question !== ""
-        ? [{ text: question, at: event.created_at }]
-        : [];
+      const words =
+        typeof question === "string" && question !== ""
+          ? [{ text: question, at: event.created_at }]
+          : [];
       if (withdrawn?.text) words.push({ text: withdrawn.text, at: withdrawn.at });
       return words;
     }

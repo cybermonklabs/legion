@@ -192,7 +192,12 @@ describe("pictures of a body an event carried only in part", () => {
         asked_of: null,
         asked_of_by: null,
         asked_of_at: null,
-        withdrawn_answer: { user: "alice", at: message.created_at, selected: [], text: STORED_BODY },
+        withdrawn_answer: {
+          user: "alice",
+          at: message.created_at,
+          selected: [],
+          text: STORED_BODY,
+        },
       },
     };
 
