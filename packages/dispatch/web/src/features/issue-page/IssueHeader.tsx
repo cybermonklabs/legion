@@ -69,7 +69,7 @@ export function IssueHeader({
   state: UserIssueState;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const { drafts, pendingStatus, statusWrite, updateIssue } = writes;
+  const { drafts, pendingStatus, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
   const titleBox = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
@@ -84,8 +84,8 @@ export function IssueHeader({
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
-  const closing = pendingStatus === "done" && statusWrite.isPending;
-  const reopening = pendingStatus === "backlog" && statusWrite.isPending;
+  const closing = pendingStatus === "done";
+  const reopening = pendingStatus === "backlog";
   useIssuePalette({
     isClosed,
     priorityWrite,

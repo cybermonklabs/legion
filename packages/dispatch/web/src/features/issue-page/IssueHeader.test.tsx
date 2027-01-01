@@ -3498,6 +3498,44 @@ test("a close whose dry run is refused for another reason says why, and the stat
   }
 });
 
+test("Close issue says Closing… while its dry run is out, keeps the focus, and a second Enter sends nothing", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issueWithOpenChild);
+  const check = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerStatusChanges().mockImplementation(() => check.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issueWithOpenChild,
+    status: "done",
+  });
+  const view = renderHeader();
+
+  try {
+    const close = await screen.findByRole("button", { name: CONTROL_LABELS.close_issue });
+    close.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
+    expect(close).toHaveTextContent(/^Closing…$/);
+    expect(close).toHaveAttribute("aria-disabled", "true");
+    expect(close).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(statusChanges).toHaveBeenCalledTimes(1);
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await act(async () => {
+      check.resolve(fixtureAnswer("dry-run"));
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(patchIssue.mock.calls.map(([, input]) => input)).toEqual([{ status: "done" }]);
+    expect(statusChanges).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
 test("a status pick while a close's dry run is out shows at once, and both are written in order", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issueWithOpenChild);
