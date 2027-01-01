@@ -1529,7 +1529,9 @@ On a copy of production without uploaded files, two such searches then took 12 s
 With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, the table, the long texts and `search_items_search`, in this order.
 It reads them with the mode `read` of `pg_prewarm`, which fills the memory of the machine and leaves shared buffers to the graphs.
 `search_items_search` comes last, because a phrase reads only a few hundred of its pages.
-The pass reads no more than `effective_cache_size`: it reads the relation that no longer fits from its start as far as there is room, and none after it.
+The pass reads no more than `DISPATCH_SEARCH_PAGES_WARM_BYTES`, or than `effective_cache_size` where that is not set: it reads the relation that no longer fits from its start as far as there is room, and none after it.
+`effective_cache_size` counts shared buffers too, and these pages have no place there, so it can be more than the machine has for them.
+Then the last pages read push out the first ones: set the setting to the memory that the machine has left for its page cache, less a reserve.
 It stops after 10 minutes, or where it has more than 24 GB to read, after the time that they take at 40 MB/s.
 It holds its lease as long as it runs: the lease belongs to its session and has no limit of time, and no other process begins a pass meanwhile.
 A pass in which a read fails is not recorded: the process tries again a minute later, three times at most for one start of the database.
@@ -1539,7 +1541,7 @@ The pass needs the extension `pg_prewarm`, as the prewarm below does.
 Where Dispatch's login may not create it, the pass logs that and reads nothing.
 At its end it logs `dispatch: read the pages of search_items into the memory of the database's machine`, with the bytes and the seconds.
 Its field `complete` is true when the pass read all four relations to their ends.
-Otherwise `left_out` names each relation that it did not, with the bytes left and the reason: `no room in memory` where `effective_cache_size` leaves them out, `out of time` where the limit does.
+Otherwise `left_out` names each relation that it did not, with the bytes left and the reason: `no room in memory` where the limit of bytes leaves them out, `out of time` where the limit of time does.
 A pass in which a read failed does not write this line.
 After the third failed pass the process logs `dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one`.
 
