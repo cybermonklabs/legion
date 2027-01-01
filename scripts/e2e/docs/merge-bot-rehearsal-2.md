@@ -48,6 +48,21 @@ The runner does not open it.
 It refuses when a staging of today or yesterday already holds that pull request at that head, and it posts the comment with the time from the clock.
 Then the pull request may become ready.
 
+While the groups run:
+
+Give each rehearsal group's base exactly one accepted run of `main` that ends before the bot decides on the group's first run (BOT, 2027-01-01).
+The bot reads `main`'s runs at the base only at that decision, and takes exactly one accepted run or none, so a run that ends later does not count; with no such run the judge reads the train comparison as UNKNOWN.
+Nobody holds merges to `main` for a rehearsal: the bot stages at whatever head `main` has, so the base is known only when the staging appears.
+So start the run at the staging's `base_sha` the moment the staging appears, or keep one started at each new head of `main` while the rehearsal waits for its groups.
+
+- The release that holds `t-build-cache` serves `t-main-full-run`'s recovery start, the operator route `POST /api/v2/merge-bot/main-run-recovery` with the repository and the commit; the plan puts `t-build-cache` in the same release as `t-second-run-build`.
+An operator session calls it with the staging's `base_sha`, and Dispatch writes an audit row with the caller and the commit.
+
+- In a release without that route, BOT's fallback is the train's full workflow at `base_sha`.
+On 2027-01-01 that path had two gaps: `.github/workflows/ci-full.yaml` at `origin/main` `7c025339` starts only on `pull_request`, with no `workflow_dispatch`, and the judge counts only a `main` run of the build service with a result in Dispatch's staging answer, not a GitHub run.
+
+If the judge reads UNKNOWN for the base, the rehearsal takes the next group of the same kind.
+
 After both groups ended:
 
 4. Keep the stagings of each day since `T0`: `python3 -I $R stagings --day <YYYY-MM-DD>`.
@@ -77,8 +92,13 @@ It writes `train-runs.json` and prints the `--train-run` arguments.
 `python3 -I $R judge --name real --judge-bin <binary> --group <2a sha> --planted <2b sha> --train-runs $W/train/<2a sha 12>/train-runs.json --objects gs://theorem-build-io/out/legion/ --query-dir $W/qd --cluster theorem-multikueue --project theorem-agent-infra --namespace builds --principal 'serviceAccount:theorem-agent-infra.svc.id.goog[dispatch/dispatch]'`.
 That principal follows the form the audit log gives other Workload Identity accounts; before the run, read the identity of the first bot Job create with `gcloud logging read 'protoPayload.methodName="io.k8s.batch.v1.jobs.create" AND protoPayload.resourceName:"namespaces/builds/jobs/mbb-"' --project theorem-agent-infra --format='value(protoPayload.authenticationInfo.principalEmail)'`, and use what it prints if it differs.
 `judge-real.json` keeps the exit, the output and the judge's `--record`, which `merge-bot-check build-shadow --from-file` replays.
+The judge reads Dispatch with `DISPATCH_URL` and `DISPATCH_TOKEN`; without a token, `judge` runs itself again under `dispatch proxy`, whose socket [`dispatch-tcp.py`](../merge-bot-rehearsals/dispatch-tcp.py) serves on a loopback port.
 
 ## The dry run of 2026-12-31
 
 No build-tester staging existed yet, so the dry run takes a recorded GitHub-tester staging of the largest size, `01a2ccbb-8fa2-7685-a4b5-db04f1e7dc1b` (commit `99ad2770`, base `bf4433ed`, 8 members, verdict `splits`).
 The judge fails such a staging with "tested by github, not the build service", and its Job, object and audit lines read UNKNOWN or FAIL; the dry run proves the runner's half: the query files, the full suite's parts and their coverage.
+
+On 2027-01-01 the full suite at `99ad2770` ran in 38 parts, and `status` read 38 run records that cover the 4,896 tests of `//...` once each.
+The preview judge at lane Checkers5's `83f747c0` exited 1 with "tested by github" for both stagings, and its `--from-file` replay gave the same exit and the same output.
+Its controls: leaving one part out gave "no read part tested ... a --train-run may be missing" (UNKNOWN), and a `--planted` staging that passed gave "the bot passed the planted group" (FAIL).
