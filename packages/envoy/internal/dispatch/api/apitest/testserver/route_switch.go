@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"iter"
 	"net/http"
 	"reflect"
 	"slices"
@@ -70,6 +71,30 @@ func RegistriesInPlaceOf(gone []string, rows ...func(*core.Server) core.RouteRow
 	*core.RouteRegistryDeclsForTest(withRow) = *core.RouteRegistryDeclsForTest(registries.Api)
 	registries.Api = withRow
 	return registries
+}
+
+// ServedWithRows is each of routes with itself as its row, and a route with cases once with the
+// entry of each of its cases, which holds the rules that the route does not state.
+func ServedWithRows(routes []core.ApiRouteForTest) iter.Seq2[core.ApiRouteForTest, core.ApiRouteForTest] {
+	return func(yield func(served, row core.ApiRouteForTest) bool) {
+		for index, served := range routes {
+			for row := range core.AnsweringRoutes(routes[index : index+1]) {
+				if !yield(served, *row) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// RunningInstead is route with handler in place of its own, and of that of each entry of its cases.
+func RunningInstead(route core.ApiRouteForTest, handler http.HandlerFunc) core.ApiRouteForTest {
+	route.Handler = handler
+	route.Entries = slices.Clone(route.Entries)
+	for index := range route.Entries {
+		route.Entries[index].Route.Handler = handler
+	}
+	return route
 }
 
 // BesideRows serves rows beside what old serves, through the server that old runs on. It panics for
