@@ -183,7 +183,6 @@
 ["TestMergeBotStackLandsSquashed"]	300
 ["TestMergeBotStackLandsThroughItsTopLayerAlone"]	300
 ["TestMergeBotStackLandsWithNoMergeQueueAction"]	300
-["TestMergeBotStackLeavesNoRoomForALowerRankedUnit"]	300
 ["TestMergeBotStackTakesAPlainPullRequestOnlyWithinN"]	300
 ["TestMergeBotStackTakesNoLayerAboveALayerThatIsNotReady"]	300
 ["TestMergeBotStackTakesNoPullRequestWhoseTrunkIsAnotherBranch"]	300

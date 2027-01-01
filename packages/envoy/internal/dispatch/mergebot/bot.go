@@ -27,8 +27,9 @@ type GitHubReads interface {
 }
 
 // PullRequestState is a pull request as GitHub holds it now: its head and base branch, whether it
-// merged and when (MergedAt, zero where it did not), and the commit its merge made on the base
-// branch (MergeCommit, empty where it did not merge).
+// merged and when (MergedAt, zero where it did not), the commit its merge made on the base
+// branch (MergeCommit, empty where it did not merge), and the GitHub stack that holds it
+// (StackNumber, 0 where none, and the stack's trunk StackTrunk).
 type PullRequestState struct {
 	Head        string
 	Base        string
@@ -37,6 +38,8 @@ type PullRequestState struct {
 	Closed      bool
 	MergedAt    time.Time
 	MergeCommit string
+	StackNumber int
+	StackTrunk  string
 }
 
 // RemovalEvent is GitHub's authoritative queue-removal reason and time. Its

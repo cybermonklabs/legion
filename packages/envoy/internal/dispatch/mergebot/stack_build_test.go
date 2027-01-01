@@ -120,11 +120,13 @@ func TestMergeBotStackHoldsMoreThanTwelveOnlyAsOneUnit(t *testing.T) {
 	})
 }
 
-func TestMergeBotStackLeavesNoRoomForALowerRankedUnit(t *testing.T) {
+func TestMergeBotStackSkipsAUnitThatDoesNotFitForTheNextUnitThatDoes(t *testing.T) {
 	t.Parallel()
 	runStackCases(t, []stackCase{
 		{name: "after a unit of 9 that does not go in", prs: slices.Concat(plainPulls(1, 7), githubStack(8, 9), plainPulls(17, 1), githubStack(18, 2)),
-			members: numbers(1, 7), beyond: numbers(8, 19)},
+			members: slices.Concat(numbers(1, 7), numbers(17, 19)), beyond: numbers(8, 16)},
+		{name: "after a unit of 9, a unit of 6 that does not go in either", prs: slices.Concat(plainPulls(1, 7), githubStack(8, 9), githubStack(17, 6), plainPulls(23, 1)),
+			members: slices.Concat(numbers(1, 7), []int{23}), beyond: numbers(8, 22)},
 	})
 }
 

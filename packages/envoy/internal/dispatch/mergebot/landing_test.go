@@ -161,7 +161,12 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 	if _, err := fmt.Sscanf(p.base, "branch-%d", &lower); err == nil && g.pulls[lower] != nil {
 		sha = g.pulls[lower].head
 	}
-	return mergebot.PullRequestState{Head: p.head, Base: p.base, BaseSHA: sha, Merged: p.merged, Closed: p.closed, MergedAt: p.mergedAt, MergeCommit: p.mergeCommit}, nil
+	state := mergebot.PullRequestState{Head: p.head, Base: p.base, BaseSHA: sha, Merged: p.merged, Closed: p.closed, MergedAt: p.mergedAt, MergeCommit: p.mergeCommit}
+	if _, layers := g.stackHolding(number); layers != nil && !p.merged && !p.closed {
+		state.StackNumber = stackNumber(layers)
+		state.StackTrunk = g.stackTrunk(state.StackNumber)
+	}
+	return state, nil
 }
 
 func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.HeadCheck, error) {
@@ -318,6 +323,8 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 		return "", &mergebot.MergeRefusal{Reason: "Pull Request is not mergeable"}
 	case p.head != head:
 		return "", &mergebot.MergeRefusal{Reason: "Head branch was modified. Review and try the merge again."}
+	case g.stackedOpen(number):
+		return "", &mergebot.MergeRefusal{Reason: "Merging stacked PRs via this endpoint is not supported. Use the asynchronous merge endpoint instead."}
 	case g.checks[head] != "success":
 		return "", &mergebot.MergeRefusal{Reason: `Required status check "merge-bot" was not set by the expected GitHub app.`}
 	case g.refuse[number] != "":
@@ -375,6 +382,11 @@ func (g *landingGitHub) stackHolding(number int) (int, []int) {
 		}
 	}
 	return 0, nil
+}
+
+func (g *landingGitHub) stackedOpen(number int) bool {
+	_, layers := g.stackHolding(number)
+	return slices.ContainsFunc(layers, func(n int) bool { p := g.pulls[n]; return n != number && p != nil && !p.merged && !p.closed })
 }
 
 func (g *landingGitHub) stackNumbered(stack int) (int, []int) {

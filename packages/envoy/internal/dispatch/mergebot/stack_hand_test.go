@@ -62,17 +62,6 @@ func addHandLayer(r *stagingRig, g *landingGitHub, number, lower int, head strin
 	g.pulls[number] = &landingPull{head: head, base: base}
 }
 
-type stackReadHook struct {
-	mergebot.LandWrites
-	afterRead func()
-}
-
-func (w stackReadHook) StackOf(ctx context.Context, repo string, number int) (mergebot.GitHubStack, error) {
-	stack, err := w.LandWrites.StackOf(ctx, repo, number)
-	w.afterRead()
-	return stack, err
-}
-
 // TestMergeBotStackMadeByHand is c-stack's chain made by hand (Verification v164): the bot takes
 // a chain of pull requests, each based on the head branch of the one below, as one unit, and right
 // before the merge makes it a GitHub stack, posts merge-bot on each layer, and makes one squash
@@ -147,9 +136,18 @@ func TestMergeBotStackMadeByHand(t *testing.T) {
 		t.Parallel()
 		prs := slices.Concat(plainPulls(1, 1), handChain(2, 2), plainPulls(4, 1))
 		requireGroup(t, mergebot.Build(windowRead(prs)), []int{1, 2, 3, 4}, nil)
-		prs[1].BaseRef = "feature-x"
-		prs[3].BaseRef = "release-x"
-		requireGroup(t, mergebot.Build(windowRead(prs)), []int{1}, nil)
+		for i, branch := range map[int]string{1: "feature-x", 3: "release-x"} {
+			prs[i].BaseRef = branch
+			setStagingGitHubInputs(&prs[i], branch+"-head")
+		}
+		in := windowRead(prs)
+		trunks := mergewindow.Trunks(mergewindow.HandChains(in.Snapshot))
+		for n, branch := range map[int]string{2: "feature-x", 3: "feature-x", 4: "release-x"} {
+			if trunks[n].Branch != branch {
+				t.Fatalf("#%d's trunk = %+v, want %q", n, trunks[n], branch)
+			}
+		}
+		requireGroup(t, mergebot.Build(in), []int{1}, nil)
 	})
 }
 
@@ -178,8 +176,8 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 			[]string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2", "read stack #2"}, merged, ""},
 		{"with the layer made by hand above it", func(r *stagingRig, g *landingGitHub) { addHandLayer(r, g, 5, 3, "head-5") },
 			[]string{"read stack #2", "create stack [2 3 5]", "read stack #2", "read stack #2"}, merged, ""},
-		{"without a layer above whose head moved on GitHub", func(r *stagingRig, g *landingGitHub) { addHandLayer(r, g, 5, 3, "head-5-new") },
-			[]string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2"}, merged, ""},
+		{"with a layer above whose head moved on GitHub", func(r *stagingRig, g *landingGitHub) { addHandLayer(r, g, 5, 3, "head-5-new") },
+			[]string{"read stack #2", "create stack [2 3 5]", "read stack #2", "read stack #2", "read stack #2"}, merged, ""},
 		{"without either branch of a fork above the unit", func(r *stagingRig, g *landingGitHub) {
 			addHandLayer(r, g, 5, 3, "head-5")
 			addHandLayer(r, g, 6, 3, "head-6")
@@ -206,7 +204,7 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 			addHandLayer(r, g, 5, 3, "head-5")
 			g.pulls[9] = &landingPull{head: "head-9", base: "branch-3"}
 			g.stacks[9] = []int{2, 3, 9}
-		}, []string{"read stack #2", "read stack #2", "read stack #2"}, merged, ""},
+		}, []string{"read stack #2", "read stack #2", "read stack #2", "read stack #2"}, merged, ""},
 		{"a stack whose trunk is another stack branch", func(_ *stagingRig, g *landingGitHub) {
 			g.stacks[2] = []int{2}
 			g.stackTrunks = map[int]string{1002: "branch-9"}
@@ -322,8 +320,8 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 		if got := g.merges(); !slices.Equal(got, merged[:2]) {
 			t.Fatalf("merges with only the tested layers read by the window = %v, want %v", got, merged[:2])
 		}
-		if got, want := g.stackCalls(), []string{"read stack #2", "read stack #2"}; !slices.Equal(got, want) {
-			t.Fatalf("stack calls after the window read the tested layers = %v, want the reads before the successes and before the merge alone, %v", got, want)
+		if got, want := g.stackCalls(), []string{"read stack #2", "read stack #2", "read stack #2"}; !slices.Equal(got, want) {
+			t.Fatalf("stack calls after the window read the tested layers = %v, want the read of the whole chain's stack, then the reads before the successes and before the merge, %v", got, want)
 		}
 	})
 	t.Run("a singleton bottom already stacked below a moved upper layer", func(t *testing.T) {
@@ -346,11 +344,59 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 		r, g := newLandingRig(t)
 		addHandLayer(r, g, 5, 1, "head-5-new")
 		r.landSteps(t, g, 1)
-		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
-			t.Fatalf("merges with no live stack = %v, want a direct merge of #1", got)
+		if got := g.merges(); len(got) != 0 {
+			t.Fatalf("merges before the window reads the stack = %v, want none", got)
 		}
-		if got := g.stackCalls(); !slices.Equal(got, []string{"read stack #1"}) {
-			t.Fatalf("stack calls with no live stack = %v, want only the stack read", got)
+		if got, want := g.stackCalls(), []string{"read stack #1", "create stack [1 5]"}; !slices.Equal(got, want) {
+			t.Fatalf("stack calls with no live stack = %v, want %v", got, want)
+		}
+		landHandStack(t, r, g)
+		want := []string{"merge-async #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
+			t.Fatalf("merges after the window reads the stack = %v, want %v; failure=%q", got, want, landingFailure(t, r))
+		}
+	})
+	t.Run("a GitHub stack of the unit below a layer made by hand", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t, 2, 3)
+		addHandLayer(r, g, 5, 3, "head-5")
+		landHandStack(t, r, g)
+		added, merged := callIndex(g, "add to stack 1002 [5]"), callIndex(g, "merge-async #3 head-3")
+		if added < 0 || merged < added || !landed(t, r) {
+			t.Fatalf("the layer made by hand above a GitHub stack: added at call %d, merge call at %d, landed=%t failure=%q; want #5 added to the stack before the merge call; calls=%v",
+				added, merged, landed(t, r), landingFailure(t, r), g.calls)
+		}
+	})
+	t.Run("a pull request GitHub put in a stack after the window read it", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t)
+		g.mu.Lock()
+		g.pulls[5] = &landingPull{head: "head-5", base: "branch-1"}
+		g.stacks[5] = []int{1, 5}
+		g.mu.Unlock()
+		r.landSteps(t, g, 1)
+		if got := g.merges(); len(got) != 0 {
+			t.Fatalf("merges before the window reads #1's stack = %v, want none: GitHub refuses a direct merge of a stacked pull request", got)
+		}
+		landHandStack(t, r, g)
+		want := []string{"merge-async #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
+			t.Fatalf("merges after the window reads #1's stack = %v, want %v; failure=%q", got, want, landingFailure(t, r))
+		}
+	})
+	t.Run("a chain of 31 layers made by hand", func(t *testing.T) {
+		t.Parallel()
+		s := mergewindow.HandChains(mergewindow.Snapshot{DefaultBranch: botBranch, BaseSHA: botBaseSHA, PullRequests: handChain(1, 31)})
+		prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
+		for _, p := range s.PullRequests {
+			prs[p.Number] = p
+		}
+		unit := make([]mergebot.Member, 30)
+		for i := range unit {
+			unit[i] = mergebot.Member{Number: i + 1, Head: prs[i+1].Head}
+		}
+		if chain := mergebot.HandChainOfForTest(unit, prs); !slices.Equal(chain, numbers(1, 31)) {
+			t.Fatalf("the chain above a unit of the 30 lowest layers = %v, want the 31 layers", chain)
 		}
 	})
 	t.Run("a refused optional extension is not repeated while preparing the merge", func(t *testing.T) {

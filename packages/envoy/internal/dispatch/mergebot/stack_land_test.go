@@ -42,6 +42,17 @@ func (stackGrants) Grant(_ context.Context, profile string) (brokertokens.Grant,
 	return brokertokens.Grant{Profile: profile, Placeholder: "stack-placeholder-" + profile}, nil
 }
 
+type stackReadHook struct {
+	mergebot.LandWrites
+	afterRead func()
+}
+
+func (w stackReadHook) StackOf(ctx context.Context, repo string, number int) (mergebot.GitHubStack, error) {
+	stack, err := w.LandWrites.StackOf(ctx, repo, number)
+	w.afterRead()
+	return stack, err
+}
+
 type stackGitHub struct {
 	t *testing.T
 	g *landingGitHub
@@ -450,4 +461,89 @@ func TestMergeBotStackLandsOnlyAGitHubStackThatStillHoldsTheUnit(t *testing.T) {
 				landed(t, r), landingFailure(t, r), g.check("head-3"), g.calls)
 		}
 	})
+	t.Run("a lower layer merges at another head after the successes", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		g.onPost = func(post githubapp.CheckRunPost) {
+			if post.HeadSHA == "head-3" && post.Conclusion == "success" && !g.pulls[2].merged {
+				g.pulls[2].head = "head-2-new"
+				g.apply(2)
+			}
+		}
+		g.pending = 1
+		r.landSteps(t, g, 4)
+		if landed(t, r) || callIndex(g, "merge-async #3 head-3") >= 0 || g.check("head-3") == "success" {
+			t.Fatalf("a lower layer merged at another head before the merge call: landed=%t failure=%q head-3=%q; want no merge call and head-3's success taken back; calls=%v",
+				landed(t, r), landingFailure(t, r), g.check("head-3"), g.calls)
+		}
+	})
+	t.Run("a lower layer merges onto another main after the successes", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		g.onPost = func(post githubapp.CheckRunPost) {
+			if post.HeadSHA == "head-3" && post.Conclusion == "success" && !g.pulls[2].merged {
+				g.commitN++
+				sha := fmt.Sprintf("outside-%d", g.commitN)
+				g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+				g.main = sha
+				g.apply(2)
+			}
+		}
+		g.pending = 1
+		r.landSteps(t, g, 4)
+		if landed(t, r) || callIndex(g, "merge-async #3 head-3") >= 0 || g.check("head-3") == "success" {
+			t.Fatalf("a lower layer merged onto another main before the merge call: landed=%t failure=%q head-3=%q; want no merge call and head-3's success taken back; calls=%v",
+				landed(t, r), landingFailure(t, r), g.check("head-3"), g.calls)
+		}
+	})
+	t.Run("a lower layer that auto-merges at its tested head lands with the unit", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		g.autoMerge[2] = true
+		g.pending = 1
+		r.landSteps(t, g, 6)
+		if !landed(t, r) || callIndex(g, "auto-merge #2") < 0 || callIndex(g, "merge-async #3 head-3") < 0 {
+			t.Fatalf("a lower layer auto-merged at its tested head on main: landed=%t failure=%q; want the merge call on #3 and the landing to finish; calls=%v",
+				landed(t, r), landingFailure(t, r), g.calls)
+		}
+	})
+}
+
+// TestMergeBotStackCallsMergeOnlyWhileItsJudgmentStandsAfterTheLastStackRead changes the window's
+// input while the landing reads the stack for the last time before the merge call: the landing
+// makes no call and takes its successes back, and lands once the window judges again.
+func TestMergeBotStackCallsMergeOnlyWhileItsJudgmentStandsAfterTheLastStackRead(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	reads := 0
+	r.b.Writes = stackReadHook{LandWrites: g, afterRead: func() {
+		if reads++; reads == 2 {
+			if _, err := r.p.Exec(context.Background(), `update merge_window_passes set completed='changed' where repo=$1`, r.group.Repo); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	g.pending = 1
+	r.landSteps(t, g, 2)
+	if reads < 2 || callIndex(g, "merge-async #3 head-3") >= 0 || g.check("head-3") != "failure" || landed(t, r) {
+		t.Fatalf("the window's input changed during the last stack read: reads=%d landed=%t head-3=%q; want no merge call and head-3's success taken back; calls=%v",
+			reads, landed(t, r), g.check("head-3"), g.calls)
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_window_passes set completed=$2 where repo=$1`, r.group.Repo, r.readiness.Evaluation.InputFingerprint); err != nil {
+		t.Fatal(err)
+	}
+	r.landSteps(t, g, 4)
+	if !landed(t, r) || callIndex(g, "merge-async #3 head-3") < 0 {
+		t.Fatalf("once the window's input is the judged one again: landed=%t failure=%q; want the merge call and the landing to finish; calls=%v",
+			landed(t, r), landingFailure(t, r), g.calls)
+	}
+}
+
+// TestMergeBotStackStandInReadsAStackWithNoOpenLayerAsNone reads the stack of a landed unit
+// through the stand-in, as GitHub answers it: no layer is open, so the stack is closed.
+func TestMergeBotStackStandInReadsAStackWithNoOpenLayerAsNone(t *testing.T) {
+	r, g, _ := newStackLandRig(t)
+	landStack(t, r, g)
+	if !landed(t, r) {
+		t.Fatalf("setup: the unit did not land: failure=%q calls=%v", landingFailure(t, r), g.calls)
+	}
+	if stack, err := r.b.Writes.StackOf(t.Context(), stagingRepo, 2); err != nil || stack.Number != 0 {
+		t.Fatalf("the stack of a landed unit reads %+v, %v; want none", stack, err)
+	}
 }
