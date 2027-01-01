@@ -67,6 +67,11 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
   const current =
     held !== undefined && held.owner === owner && held.wide === wide ? held : undefined;
   const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), 1200);
+    return () => clearTimeout(timer);
+  }, []);
   const readerClose = useRef<{
     closed: boolean;
     following: string;
@@ -81,7 +86,7 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
   visit.owner = owner;
   const open =
     owner !== undefined &&
-    (current?.open ?? (wide && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
+    (current?.open ?? (wide && late && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
   return useMemo(
     () => ({
       closedByReader: () => visit.following === following && visit.closed,
