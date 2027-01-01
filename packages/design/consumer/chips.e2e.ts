@@ -239,6 +239,17 @@ for (const width of [390, 1440]) {
   });
 }
 
+test("text in a table's cell is as wide as its words, however little room the table has", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const words = page.locator('[data-row="cell"] td:first-child > span > span');
+  await expect(words).toHaveText("Awaiting approval");
+  const [room, whole] = await words.evaluate((node) => [node.clientWidth, node.scrollWidth]);
+  expect(whole).toBeGreaterThan(50);
+  expect(room).toBe(whole);
+});
+
 test("the words of a chip that is wider than they are stand in its middle", async ({ page }) => {
   await open(page, 1440);
   const room = await row(page, "page", "wide").evaluate((chip) => {

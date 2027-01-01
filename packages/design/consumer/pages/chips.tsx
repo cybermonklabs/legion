@@ -145,6 +145,16 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         <ChipText label={LONG_NAME} tone="waiting" />
         <ChipText label={LONG_NAME} tone="waiting" wrap />
       </div>
+      <table className="w-48 text-sm" data-row="cell">
+        <tbody>
+          <tr>
+            <td>
+              <ChipText label="Awaiting approval" tone="waiting" />
+            </td>
+            <td>{`${LONG_NAME}, ${LONG_NAME}`}</td>
+          </tr>
+        </tbody>
+      </table>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
         <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />

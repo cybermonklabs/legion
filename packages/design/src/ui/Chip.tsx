@@ -56,7 +56,7 @@ const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPING = "min-w-0 text-left wrap-anywhere";
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
 const IN_LINE =
-  "inline-grid max-w-full grid-cols-[minmax(0,1fr)] items-center rounded-xl px-2 py-1 *:col-start-1 *:row-start-1";
+  "inline-grid max-w-full items-center rounded-xl px-2 py-1 *:col-start-1 *:row-start-1";
 const EDGE_WITHOUT_ROOM =
   "after:pointer-events-none after:col-start-1 after:row-start-1 after:-mx-2 after:-my-1 after:self-stretch after:rounded-[inherit] after:border after:[border-color:inherit] after:[border-style:inherit]";
 const CHOICE_WORDS = "px-3 text-sm";
