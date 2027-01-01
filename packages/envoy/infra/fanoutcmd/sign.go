@@ -1,6 +1,7 @@
 package fanoutcmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -39,7 +40,7 @@ const (
 	wrongPause = time.Second
 )
 
-const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting + `=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] --kubeconfig <path> --namespace <ns> --statefulset <name> [--native-namespace <ns> --native-statefulset <name>] [--freeze-ends <time>]
+const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting + `=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] --kubeconfig <path> --namespace <ns> --statefulset <name> [--native-namespace <ns> --native-statefulset <name> [--native-stepdown-token-file <path>]] [--freeze-ends <time>]
   checks each note of a lost message (sign.<slice> in the bucket ` + native.FanoutBucket + `). While one stands, every slice
     of fan-out stops. The command lets each server lead the note's stream in turn and compares what it
     shows with the note. It removes a note when all three show the right messages, or all three show
@@ -50,6 +51,8 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
     static user. Exactly one is required.
   --inbox-prefix is the prefix of the command's reply inboxes, where the user may take no other. With
     --token-file it is an operator's, ` + natsgrant.OperatorInbox + `, unless it is given.
+  --native-stepdown-token-file holds a token for the login ` + natscred.StepDownUser + `, which then moves the lead on the servers
+    of ` + nativeURLsSetting + `. It is needed where those have the account layout native: no operator may move a lead there.
   --namespace and --statefulset name the StatefulSet of the servers of ` + logURLsSetting + `, and
     --native-namespace and --native-statefulset that of the servers of ` + nativeURLsSetting + `. Each has three
     servers, and each set stands in a namespace of its own.
@@ -69,6 +72,7 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
 type options struct {
 	logURLs, nativeURLs            string
 	tokenFile, seedFile, inbox     string
+	nativeStepDownFile             string
 	kubeconfig, namespace          string
 	statefulSet, nativeStatefulSet string
 	nativeNamespace                string
@@ -81,6 +85,7 @@ func readOptions(args []string, getenv func(string) string) (o options, err erro
 	flags.StringVar(&o.tokenFile, "token-file", "", "the operator's token file")
 	flags.StringVar(&o.seedFile, "seed-file", "", "the static user's nkey seed file")
 	flags.StringVar(&o.inbox, "inbox-prefix", "", "the prefix of the reply inboxes")
+	flags.StringVar(&o.nativeStepDownFile, "native-stepdown-token-file", "", "the token file of the login that moves the lead on the mailboxes' servers")
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "the kubeconfig file whose current context is the hub's cluster")
 	flags.StringVar(&o.namespace, "namespace", "", "the namespace of the log's servers")
 	flags.StringVar(&o.nativeNamespace, "native-namespace", "", "the namespace of the mailboxes' servers")
@@ -113,6 +118,8 @@ func readOptions(args []string, getenv func(string) string) (o options, err erro
 		return o, errors.New(logURLsSetting + " is required")
 	case (o.nativeURLs == "") != (o.nativeStatefulSet == ""), (o.nativeURLs == "") != (o.nativeNamespace == ""):
 		return o, errors.New(nativeURLsSetting + ", --native-namespace and --native-statefulset go together")
+	case o.nativeStepDownFile != "" && o.nativeURLs == "":
+		return o, errors.New("--native-stepdown-token-file is for the servers of " + nativeURLsSetting)
 	case o.nativeNamespace == o.namespace:
 		return o, errors.New("--namespace and --native-namespace name one namespace, and each set of servers has one of its own")
 	}
@@ -176,12 +183,13 @@ func (c *check) open(ctx context.Context, o options) error {
 	type set struct {
 		urls, namespace, statefulSet string
 		holds                        []topology.ServerSet
+		stepDownFile                 string
 	}
-	sets := []set{{o.logURLs, o.namespace, o.statefulSet, []topology.ServerSet{topology.LogServers, topology.NativeServers}}}
+	sets := []set{{o.logURLs, o.namespace, o.statefulSet, []topology.ServerSet{topology.LogServers, topology.NativeServers}, ""}}
 	if o.nativeURLs != "" {
 		sets = []set{
-			{o.logURLs, o.namespace, o.statefulSet, []topology.ServerSet{topology.LogServers}},
-			{o.nativeURLs, o.nativeNamespace, o.nativeStatefulSet, []topology.ServerSet{topology.NativeServers}},
+			{o.logURLs, o.namespace, o.statefulSet, []topology.ServerSet{topology.LogServers}, ""},
+			{o.nativeURLs, o.nativeNamespace, o.nativeStatefulSet, []topology.ServerSet{topology.NativeServers}, o.nativeStepDownFile},
 		}
 	}
 	for _, set := range sets {
@@ -193,9 +201,14 @@ func (c *check) open(ctx context.Context, o options) error {
 		if err != nil {
 			return fmt.Errorf("connect to the servers of %s: %w", set.statefulSet, err)
 		}
-		opened := &side{conn: conn, servers: servers, sets: set.holds, record: record{client: client, namespace: set.namespace, servers: servers}}
+		opened := &side{conn: conn, mover: conn, servers: servers, sets: set.holds, record: record{client: client, namespace: set.namespace, servers: servers}}
 		for _, held := range set.holds {
 			c.hub[held] = opened
+		}
+		if set.stepDownFile != "" {
+			if opened.mover, err = connectByToken(set.urls, natscred.StepDownUser, set.stepDownFile, "--native-stepdown-token-file", natsgrant.StepDownInbox); err != nil {
+				return fmt.Errorf("connect to the servers of %s to move a lead: %w", set.statefulSet, err)
+			}
 		}
 		if opened.js, err = conn.JetStream(); err != nil {
 			return err
@@ -205,26 +218,30 @@ func (c *check) open(ctx context.Context, o options) error {
 }
 
 func connect(urls string, o options) (*nats.Conn, error) {
-	options := []nats.Option{nats.Name("envoy-infra-fanout-sign"), nats.Timeout(10 * time.Second), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {})}
-	inbox := o.inbox
-	if inbox == "" && o.tokenFile != "" {
-		inbox = natsgrant.OperatorInbox
+	if o.seedFile == "" {
+		return connectByToken(urls, natscred.ServiceUser, o.tokenFile, "--token-file", cmp.Or(o.inbox, natsgrant.OperatorInbox))
 	}
-	if inbox != "" {
-		options = append(options, nats.CustomInboxPrefix(inbox))
+	credential, err := nats.NkeyOptionFromSeed(o.seedFile)
+	if err != nil {
+		return nil, fmt.Errorf("--seed-file names a seed file that could not be read: %w", redact.File(err))
 	}
-	if o.seedFile != "" {
-		credential, err := nats.NkeyOptionFromSeed(o.seedFile)
-		if err != nil {
-			return nil, fmt.Errorf("--seed-file names a seed file that could not be read: %w", redact.File(err))
-		}
-		return natsconn.Connect(urls, append(options, credential)...)
-	}
-	token, err := natscred.ServiceFile(o.tokenFile, "--token-file").Read()
+	return natsconn.Connect(urls, connectOptions(o.inbox, credential)...)
+}
+
+func connectByToken(urls, user, file, named, inbox string) (*nats.Conn, error) {
+	token, err := natscred.ServiceFile(file, named).Read()
 	if err != nil {
 		return nil, err
 	}
-	return natsconn.Connect(urls, append(options, nats.UserInfo(natscred.ServiceUser, token))...)
+	return natsconn.Connect(urls, connectOptions(inbox, nats.UserInfo(user, token))...)
+}
+
+func connectOptions(inbox string, credential nats.Option) []nats.Option {
+	options := []nats.Option{credential, nats.Name("envoy-infra-fanout-sign"), nats.Timeout(10 * time.Second), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {})}
+	if inbox != "" {
+		options = append(options, nats.CustomInboxPrefix(inbox))
+	}
+	return options
 }
 
 func (c *check) printf(format string, values ...any) {
