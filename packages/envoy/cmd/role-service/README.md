@@ -228,7 +228,7 @@ envoy-role-service change-group --group rest --side listener
   Only the program that moves a group gives it another side.
   Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
 
-- `--number` gives the record a higher `number` than it gets by itself, and the command refuses one that is not higher.
+- `--number` gives the record a higher `number` than it gets by itself, and the command refuses a lower one.
   Use it where a process has read a `number` above the present time, as one from a clock that was wrong, and both buckets have lost that record: the process follows no lower one until it starts again.
   The log names that number as `remembered`.
   It needs `--group`.
@@ -371,6 +371,7 @@ The caller's inbox beside that prefix is refused too, because what reads it may 
 `projects` in a request decides nothing.
 
 Where this service serves the role, it stores the message and answers `delivered`, with the holder, if an agent that runs holds the role and may see it, and else `stored`.
+It leaves the holder out where the sender may not see it, and in the answer to a repeat also where that session holds the role no more.
 Four sends are kept only for a holder that runs: a `connected_only` one, a daemon's, an operator's that names no session to tell of its end, and an unnamed sender's.
 To anyone else they are `refused`, as a listener refuses them.
 
@@ -378,6 +379,9 @@ If a store fails while the service serves a send, the answer is `unavailable`, a
 `maybe_stored` stands from the moment that the service hands the message to its stream of role mail: the caller sends the same words again under the same id, and hears what became of them.
 Without that reason, this call stored nothing.
 A caller that heard `maybe_stored` for an earlier try keeps its id whatever a later try answers, since a store that does not answer cannot say what the earlier one left.
+
+An id counts for one sender and one role.
+So a sender that tells two roles of one thing under one id reaches both, and another summary or payload to the same role under that id is `refused` with `key_taken`.
 
 A message can ask in its payload to be given to the agent in one mode (`delivery.mode`: `aside`, `btw` or `steer`).
 Where the role's holder does not take that mode, or the mode cannot be read, the send is `refused` with `forbidden_mode` and nothing is stored.
@@ -506,7 +510,7 @@ Such a caller is served as when it calls itself, but for these points:
 - A send for a caller that names no session has the kind `unnamed`.
   Nobody hears that such a message ended unread.
   Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
-  The service knows a repeat by the sender and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
+  The service knows a repeat by the sender, the role and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
   So a second text under the same id is refused with `key_taken`, also if it comes from another of them.
   Whoever passes such a send on puts a digest of the text into the id.
 

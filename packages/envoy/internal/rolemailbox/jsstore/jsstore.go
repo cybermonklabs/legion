@@ -198,6 +198,7 @@ const (
 type answer struct {
 	Error   *nats.APIError `json:"error"`
 	Stream  string         `json:"stream"`
+	Stored  uint64         `json:"seq"`
 	Purged  uint64         `json:"purged"`
 	Message struct {
 		Subject  string    `json:"subject"`
@@ -393,8 +394,15 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	}
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
 	stored, err := s.write(ctx, msg)
-	if stored.Stream != s.name && (err == nil || stored.Stream != "") {
-		return fmt.Errorf("%w: %s: %w", rolemailbox.ErrTryAgain, subject, bus.RefuseCrossed(s.name, stored.Stream))
+	var crossed error
+	switch {
+	case err == nil:
+		crossed = bus.RefuseCrossedAck(&jetstream.PubAck{Stream: stored.Stream, Sequence: stored.Stored}, s.name, 0)
+	case stored.Stream != "":
+		crossed = bus.RefuseCrossed(s.name, stored.Stream)
+	}
+	if crossed != nil {
+		return fmt.Errorf("%w: %s: %w", rolemailbox.ErrTryAgain, subject, crossed)
 	}
 	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
@@ -425,7 +433,11 @@ func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, er
 		if !bus.LeaderReturnedNoMessage(err) {
 			return rolemailbox.Copy{}, err
 		}
+		failed := bus.LeaderFailedToRead(err)
 		listed, err := s.info(ctx, infoRequest{Subjects: subject})
+		if err == nil && listed.Total == 0 && failed {
+			listed, err = s.info(ctx, infoRequest{Subjects: subject})
+		}
 		if err != nil {
 			return rolemailbox.Copy{}, err
 		}

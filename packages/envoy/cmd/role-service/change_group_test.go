@@ -40,7 +40,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 		{name: "a loss", args: []string{"--store-lost"}, stop: never, took: 30 * time.Second,
 			out: []string{"group.small: written: ", "group.rest: written: ", mayBeMade}},
 		{name: "a stop during the wait", args: []string{"--leases-lost"}, stop: 29 * time.Second, code: 1, took: 29 * time.Second,
-			out: []string{"group.small: written: ", "group.rest: written: "}, err: []string{"The loss is noted. Do not make the store before 2000-01-01T00:00:30Z."}},
+			out: []string{"group.small: written: ", "group.rest: written: "}, err: []string{"The loss is noted. Do not make the store before 2000-01-01T00:00:31Z."}},
 		{name: "a group that is refused", args: []string{"--leases-lost"}, refused: bus.RoleGroupSmall, stop: never, code: 1,
 			out: []string{"group.rest: written: "}, err: []string{"group.small: ", "a spoiled record", "Do not make the store yet"}},
 		{name: "a side", args: []string{"--group", "rest", "--side", "service"}, stop: never, out: []string{"group.rest: written: "}},
@@ -51,6 +51,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				asked, err := readGroupChange(row.args, nil)
 				require.NoError(t, err)
+				time.Sleep(time.Millisecond)
 				ctx, cancel := context.WithTimeout(t.Context(), row.stop)
 				defer cancel()
 				began := time.Now()
@@ -87,7 +88,8 @@ func TestTheCommandRefusesAChangeThatItCannotRead(t *testing.T) {
 		{"--roles ACME.reviewer", "--roles needs --group small"},
 		{"--store-lost now", `unexpected argument "now"`},
 		{"--number 7", "--side and --number need --group"},
-		{"--group rest --number 0", "say what changes"},
+		{"--group rest --number 0", "--number is above 0"},
+		{"--group rest --side service --number 0", "--number is above 0"},
 		{"--store-lost", "NATS_URLS is required"},
 	} {
 		var out, errs bytes.Buffer

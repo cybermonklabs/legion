@@ -6,7 +6,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// StoreFailureSubject is where AnswerStoreFailure answers.
 const StoreFailureSubject = "store.failure"
 
 // AnswerStoreFailure answers each request on StoreFailureSubject, which it returns, as a JetStream leader

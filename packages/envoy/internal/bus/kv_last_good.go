@@ -37,7 +37,11 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 		if err != nil && !LeaderReturnedNoMessage(err) || isGood(now) {
 			return now, now.Revision, err
 		}
+		failed := LeaderFailedToRead(err)
 		listed, most, err := kv.valuesListed(ctx, key)
+		if err == nil && listed == 0 && failed {
+			listed, most, err = kv.valuesListed(ctx, key)
+		}
 		if err != nil {
 			return LeaderEntry{}, 0, err
 		}

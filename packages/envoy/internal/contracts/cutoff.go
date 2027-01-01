@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // CutoffGroup is a group of roles that moves from the listeners to the role service in one step.
@@ -39,7 +40,7 @@ func RoleMailboxCutoffFilter(stream uint64, group CutoffGroup, number uint64) st
 }
 
 func roleMailboxCutoff(stream uint64, group CutoffGroup, number uint64) string {
-	return fmt.Sprintf("%s%d.%s%s-%d.n.", native.RoleMailboxPrefix, stream, cutoffWord, group, number)
+	return fmt.Sprintf("%s%s%s-%d.n.", topology.RoleMailStream(stream).Prefix(), cutoffWord, group, number)
 }
 
 // IsRoleMailboxCutoff says whether a message in a stream of role mail is one of a cutoff. A copy for a role

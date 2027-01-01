@@ -557,12 +557,14 @@ func TestAClaimThatHearsACrossedAcknowledgementIsUnavailable(t *testing.T) {
 
 func TestANoticeIsNotStoredByACrossedAcknowledgement(t *testing.T) {
 	r := start(t)
-	testnats.RespondOn(t, r.conn, "crossed.notice", `{"stream":"OTHER","seq":9}`)
 	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), storetest.NoticeSubject)
 	stores := r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
-	relay.Misdirect(0, 1, "crossed.notice")
-	if err := stores.Notices.Store(testwait.Context(t), storetest.NoticeSubject, "notice.role.1", nil); !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
-		t.Errorf("a notice that hears of another stream: %v after %d sends, want %v after 1", err, relay.Sent(), bus.ErrOtherAnswer)
+	for name, acknowledged := range map[string]string{"other": `{"stream":"OTHER","seq":9}`, "empty": `{"stream":"` + bus.Stream + `"}`} {
+		testnats.RespondOn(t, r.conn, "crossed.notice."+name, acknowledged)
+		relay.Misdirect(0, 1, "crossed.notice."+name)
+		if err := stores.Notices.Store(testwait.Context(t), storetest.NoticeSubject, "notice.role.1", nil); !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+			t.Errorf("a notice that hears %s: %v after %d sends, want %v after 1", acknowledged, err, relay.Sent(), bus.ErrOtherAnswer)
+		}
 	}
 }
 

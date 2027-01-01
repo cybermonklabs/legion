@@ -132,7 +132,6 @@ func (w *World) LosePresence() {
 	w.since, w.presence = w.time(), map[roleservice.Process]rolelease.Presence{}
 }
 
-// WriterAway says that the writer of the presences is away.
 func (w *World) WriterAway(away bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

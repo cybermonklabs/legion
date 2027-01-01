@@ -3028,7 +3028,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A watch says nothing of what its server cannot read either, so the leader's own list of the leases says which ones are missing, and one that the leader does not return leaves the whole list unknown.
   The text of a lease or a link counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
   A group's record counts if this release can read it or a later one wrote it (`roles.DecodeGroup`), so that none without a number hides the good one under it.
-  What lies in a stream of role mail under no copy's subject, or under one of a role whose mail lies in another stream, would never end, so a pass deletes it, but for the barrier of an operator's hold.
+  What lies in a stream of role mail under no copy's subject, or under one of a role whose mail lies in another stream, would never end, so a pass deletes it, but for the barrier of an operator's hold and the cutoffs of a group that moves.
   One that has the header of a copy stays, and the log and a gauge count it: a release that places copies otherwise can have stored it.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.

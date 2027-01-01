@@ -554,6 +554,19 @@ func TestACopyThatTheStoreFailsToReadIsUnreadableAndNoOutage(t *testing.T) {
 			t.Errorf("after %d failed reads of %s Read = %q, %v; want the error %v", row.failures, row.id, got.Body, err, row.want)
 		}
 	}
+
+	lists := 0
+	crossed := testnats.StartPublishRewriteRelayOn(t, relay.URL(), "$JS.API.STREAM.INFO."+ofAB.Name(), func(request []byte) ([]byte, error) {
+		if lists++; lists > 1 {
+			return request, nil
+		}
+		return bytes.Replace(request, []byte(placed(mailboxAB+".1")), []byte(placed(mailboxAB+".2")), 1), nil
+	})
+	store = jsstore.New(connect(t, crossed.URL()))
+	relay.Misdirect(0, 1, failing)
+	if got, err := store.Read(testwait.Context(t), mailboxAB+".1"); err != nil || string(got.Body) != "mail" {
+		t.Errorf("after a failed read and a list that names another copy Read = %q, %v; want the copy", got.Body, err)
+	}
 }
 
 func TestAListThatCountsLessThanItsStreamIsNoAnswer(t *testing.T) {
@@ -632,13 +645,14 @@ func TestACrossedAnswerOfAPutIsNoAnswer(t *testing.T) {
 	store := jsstore.New(connect(t, relay.URL()))
 	for name, answer := range map[string]string{
 		"acknowledgement": `{"stream":"OTHER","seq":1}`,
+		"empty-answer":    `{"stream":"` + ofAB.Name() + `"}`,
 		"refusal":         `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 1"},"stream":"OTHER","seq":0}`,
 	} {
 		testnats.RespondOn(t, direct, "crossed."+name, answer)
 		relay.Misdirect(0, 1, "crossed."+name)
 		err := store.Put(testwait.Context(t), subject, nil, []byte("x"))
 		if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) || errors.Is(err, rolemailbox.ErrThere) || relay.Sent() != 1 {
-			t.Errorf("a put that hears the %s of another stream: %v after %d sends, want %v and %v after 1", name, err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrOtherAnswer)
+			t.Errorf("a put that hears the %s of another request: %v after %d sends, want %v and %v after 1", name, err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrOtherAnswer)
 		}
 	}
 	if err := store.Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {

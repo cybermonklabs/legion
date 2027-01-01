@@ -110,7 +110,6 @@ type RoleHeldBy struct {
 	ClientInstanceID string
 }
 
-// RoleName is a role by its project and its name.
 type RoleName struct {
 	Project string
 	Role    string

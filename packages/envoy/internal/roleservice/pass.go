@@ -161,10 +161,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role, group.Side))
 		e.signals.ended.Add(int64(ended), endedByAge)
 	}
-	switch {
-	case group.Side == SideListener:
-		box = rolemailbox.Mailbox{Unreadable: box.Unreadable}
-	case ends:
+	if ends && group.Side != SideListener {
 		var err error
 		if box, err = e.mailboxOf(ctx, role); err != nil {
 			return mailSight{unreadable: untold}, errors.Join(expired, err)
@@ -173,6 +170,9 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	sight := mailSight{unreadable: max(box.Unreadable, untold)}
 	if sight.unreadable > 0 {
 		e.logger.ErrorContext(ctx, "copies of a role cannot be read", "role", role.Key(), "copies", sight.unreadable)
+	}
+	if group.Side == SideListener {
+		return sight, expired
 	}
 	mail, err := unread(box)
 	if err != nil || len(mail) == 0 {

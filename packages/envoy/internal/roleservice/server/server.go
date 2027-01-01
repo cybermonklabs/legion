@@ -44,11 +44,14 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
 		},
 		Stores: func() (*nats.Conn, error) { return ConnectStores(values, logger) },
-		Hub: func(ctx context.Context, conn *nats.Conn) error {
-			return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
-		},
-		Open: rolestore.Open,
+		Hub:    HubServes,
+		Open:   rolestore.Open,
 	}, failing, logger)
+}
+
+// HubServes is the refusal of the hub's rule for the server that conn is on, and nil where the service may use it.
+func HubServes(ctx context.Context, conn *nats.Conn) error {
+	return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
 }
 
 // ConnectStores signs in to NATS by the login that writes the role stores. The connection is never made again.

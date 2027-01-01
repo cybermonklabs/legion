@@ -23,9 +23,7 @@ var ErrGroupExists = errors.New("the group has a record already")
 type GroupCopy uint8
 
 const (
-	// CopyWritten is a second store that holds the record too.
 	CopyWritten GroupCopy = iota
-	// CopyMissing is a second store that does not exist.
 	CopyMissing
 	// CopyBehind is a second store that exists and did not take the write.
 	CopyBehind

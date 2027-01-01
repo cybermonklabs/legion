@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -40,7 +41,15 @@ func TestLastGoodGoesByTheListWhereTheStoreFailsToReadAValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	failing := testnats.AnswerStoreFailure(t, client.Conn)
-	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+stream)
+	crossed := 0
+	lists := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+stream, func(request []byte) ([]byte, error) {
+		if crossed == 0 || !bytes.Contains(request, []byte(key)) {
+			return request, nil
+		}
+		crossed--
+		return bytes.Replace(request, []byte(key), []byte("group.rest"), 1), nil
+	})
+	relay := testnats.StartUnansweredRelayOn(t, lists.URL(), "$JS.API.STREAM.MSG.GET."+stream)
 	read, err := Connect([]string{relay.URL()})
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +74,11 @@ func TestLastGoodGoesByTheListWhereTheStoreFailsToReadAValue(t *testing.T) {
 	relay.Misdirect(0, 4, failing)
 	if got, newest, err := kv.LastGood(testwait.Context(t), "group.rest", good); err != nil || got.Kind != LeaderAbsent || newest != 0 {
 		t.Errorf("of a key that nobody wrote LastGood = %+v, %d, %v; want nothing", got, newest, err)
+	}
+	crossed = 1
+	relay.Misdirect(0, 1, failing)
+	if got, _, err := kv.LastGood(testwait.Context(t), key, good); err != nil || string(got.Value) != "good" {
+		t.Errorf("after a failed read and a list of another key LastGood = %+v, %v; want the good value", got, err)
 	}
 }
 

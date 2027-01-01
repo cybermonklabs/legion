@@ -48,6 +48,10 @@ func runChangeGroup(ctx context.Context, args, environ []string, stdout, stderr 
 		return 1
 	}
 	defer conn.Close()
+	if err := server.HubServes(ctx, conn); err != nil {
+		fmt.Fprintf(stderr, "%s %s: nothing is written: %v\n", name, changeGroup, err)
+		return 1
+	}
 	return asked.apply(ctx, func(ctx context.Context, key string) (rolestore.GroupWrite, error) {
 		return rolestore.ChangeGroup(ctx, conn, key, asked.change)
 	}, stdout, stderr)
@@ -61,7 +65,7 @@ func readGroupChange(args []string, stdout io.Writer) (groupChange, error) {
 	storeLost := flags.Bool("store-lost", false, "note that another store was lost or has to be restored: the time is now")
 	side := flags.String("side", "", "the side of the group, `listener` or service, for a record that has to be written again since none counts; it moves no group; name the group")
 	list := flags.String("roles", "", "the roles of the small group, as `project.role` with a comma between two, or \"\" for none; refused while the two groups are on different sides; name the group")
-	number := flags.Uint64("number", 0, "a higher `number` for the record than it gets by itself, for a process that has read a higher one and follows no lower one; name the group")
+	number := flags.Uint64("number", 0, "the `number` of the record, for a process that has read a higher one than the record gets by itself and follows no lower one; refused if it is lower than that; name the group")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stdout, "usage: %s %s [flags]\n\nChange the record that says who serves a group of roles, and keep what no flag names.\nIt takes the settings of the service. After it has noted a loss it waits %s, and then says that the store can be made.\n\n", name, changeGroup, roleservice.ActLimit)
@@ -96,7 +100,9 @@ func readGroupChange(args []string, stdout io.Writer) (groupChange, error) {
 	switch {
 	case flags.NArg() > 0:
 		return groupChange{}, fmt.Errorf("unexpected argument %q", flags.Arg(0))
-	case !asked.notesALoss() && !given["side"] && !given["roles"] && *number == 0:
+	case given["number"] && *number == 0:
+		return groupChange{}, errors.New("--number is above 0")
+	case !asked.notesALoss() && !given["side"] && !given["roles"] && !given["number"]:
 		return groupChange{}, errors.New("say what changes: --leases-lost, --store-lost, --side, --roles or --number")
 	case given["side"] && *side != string(roles.GroupListener) && *side != string(roles.GroupService):
 		return groupChange{}, fmt.Errorf("--side is %s or %s, not %q", roles.GroupListener, roles.GroupService, *side)
@@ -135,12 +141,12 @@ func (c groupChange) apply(ctx context.Context, change func(ctx context.Context,
 	case !c.notesALoss():
 		return 0
 	}
-	until := time.Now().Add(roleservice.ActLimit)
-	fmt.Fprintf(stdout, "The loss is noted. Waiting until %s, since a process can go by the old record for %s.\n", until.UTC().Format(time.RFC3339), roleservice.ActLimit)
+	until := time.Now().Add(roleservice.ActLimit + time.Second - 1).UTC().Format(time.RFC3339)
+	fmt.Fprintf(stdout, "The loss is noted. Waiting until %s, since a process can go by the old record for %s.\n", until, roleservice.ActLimit)
 	select {
 	case <-time.After(roleservice.ActLimit):
 	case <-ctx.Done():
-		fmt.Fprintf(stderr, "Stopped during the wait. The loss is noted. Do not make the store before %s.\n", until.UTC().Format(time.RFC3339))
+		fmt.Fprintf(stderr, "Stopped during the wait. The loss is noted. Do not make the store before %s.\n", until)
 		return 1
 	}
 	fmt.Fprintln(stdout, "The store can be made now.")
