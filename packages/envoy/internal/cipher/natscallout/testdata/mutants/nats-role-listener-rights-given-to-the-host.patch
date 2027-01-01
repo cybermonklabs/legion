@@ -8,17 +8,17 @@
 # must fail: TestOnlyAnAllProjectListenerTakesAHandOver/as-answered/host
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -892,9 +892,11 @@
+@@ -924,9 +924,11 @@
  	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {
  		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
  	})
 +	scope, _ := RoleListenerScope(machineID, true, nil)
 +	calls, _ := RoleListener(machineID, scope)
  	return built(Permissions{
--		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
+-		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), notForHost),
 -		Subscribe:     union(subscribe, outside),
-+		Publish:       append(slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream), calls.Publish...),
++		Publish:       append(slices.DeleteFunc(union(listener.Publish, agent.Publish), notForHost), calls.Publish...),
 +		Subscribe:     append(union(subscribe, outside), native.RolePassReadSubject+" "+native.RolePassQueue),
- 		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
+ 		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects(), bus.KeptSweepSubject),
  		SubscribeDeny: listener.SubscribeDeny,
  	})

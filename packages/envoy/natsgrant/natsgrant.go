@@ -130,7 +130,7 @@ func Presence() []string {
 // It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane.
 // The listener grant ends with the publish of the kept notices to Dispatch (keptNoticesPublish) and
 // holds no other call of their stream, ENVOY_KEPT_NOTICES: no stream info, no stored-message get and
-// no consumer call. Host, whose user a host's sessions share, holds the publish too.
+// no consumer call. Host, whose user a host's sessions share, leaves the publish out (notForHost).
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // It subscribes the listener's own reply prefix of each store account (ListenerAccountReplyPrefix),
@@ -915,6 +915,9 @@ func Daemon() Permissions {
 
 const githubRateLane = contracts.GithubRateTopicPrefix + ">"
 
+// Host is the grant of one host's user, which its listener and sessions share. It holds no write of
+// the listeners' kept notices (notForHost), and it denies the record of the listeners' kept-role
+// sweep (bus.KeptSweepSubject), which only the listeners write.
 func Host(machineID string) Permissions {
 	listener, agent := listenerGrant(machineID), SessionPattern()
 	subscribe := union(listener.Subscribe, []string{bus.NotificationTopicPrefix + ">"})
@@ -922,11 +925,18 @@ func Host(machineID string) Permissions {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
 	return built(Permissions{
-		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
+		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), notForHost),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects(), bus.KeptSweepSubject),
 		SubscribeDeny: listener.SubscribeDeny,
 	})
+}
+
+// notForHost names the entries of the listener's grant that Host leaves out: the stream configuration,
+// and the write of the kept notices. A machine's sessions share the Host login, and login level 4
+// denies it the notices' old subject too. ListenerHost keeps the write.
+func notForHost(entry string) bool {
+	return configuresStream(entry) || entry == keptNoticesPublish()
 }
 
 func configuresStream(entry string) bool {

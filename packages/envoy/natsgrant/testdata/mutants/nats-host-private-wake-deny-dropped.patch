@@ -3,12 +3,12 @@
 # must fail: TestHostWakeLaneGrantDeniesEachProjectsLane
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -734,7 +734,7 @@
+@@ -927,7 +927,7 @@
  	return built(Permissions{
- 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
+ 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), notForHost),
  		Subscribe:     union(subscribe, outside),
--		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
-+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes),
+-		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects(), bus.KeptSweepSubject),
++		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.KeptSweepSubject),
  		SubscribeDeny: listener.SubscribeDeny,
  	})
  }

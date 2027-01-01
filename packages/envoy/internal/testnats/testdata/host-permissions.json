@@ -84,7 +84,6 @@
       "$KV.envoy_last_seen.seen.*",
       "$JS.API.STREAM.PURGE.KV_envoy_interests",
       "$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
-      "envoy.kept.notices.>",
       "_INBOX.>",
       "agentstream.*.frames"
     ],
@@ -96,7 +95,8 @@
       "notifications.envoy.mailbox.hold.barrier",
       "notifications.legion.*.wake",
       "private.*.notifications.legion.*.wake",
-      "private.*.notifications.legion.wake"
+      "private.*.notifications.legion.wake",
+      "notifications.envoy.kept.sweep"
     ]
   },
   "subscribe": {

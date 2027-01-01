@@ -1632,10 +1632,13 @@ its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that adds the listeners' kept notices to Dispatch adds the publish
 `envoy.kept.notices.>` to `ListenerPermissions`, and so to `ListenerHostPermissions`,
-`WebhookListenerHostPermissions`, `HostPermissions` and `DispatchPermissions`, and the info,
-create, pull and acknowledgements of the durable `dispatch-kept-notices` on `ENVOY_KEPT_NOTICES`
-to `DispatchPermissions` alone, while `EdgePermissions`, `SessionPermissions` and
-`DaemonPermissions` gain nothing; it changes the rendered users of every hub with a `listener`, a
+`WebhookListenerHostPermissions` and `DispatchPermissions`, and the info, create, pull and
+acknowledgements of the durable `dispatch-kept-notices` on `ENVOY_KEPT_NOTICES` to
+`DispatchPermissions` alone, while `EdgePermissions`, `SessionPermissions` and `DaemonPermissions`
+gain nothing. `HostPermissions` gains none of it either (a machine's sessions share the `machineId`
+user, which login level 4 denies the notices' old subject too), and the same release denies it the
+publish of `notifications.envoy.kept.sweep`, the record of the listeners' kept-role sweep, which
+only the listeners write. It changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
 replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
 hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)). The

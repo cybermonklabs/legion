@@ -40,14 +40,14 @@ func keptNoticeEntries(grant natsgrant.Permissions) []string {
 }
 
 // Every grant natsgrant.Grants builds is held to the calls of ENVOY_KEPT_NOTICES: the sets built on
-// the listener grant, main's DispatchListener among them, publish a notice and make no other call of
-// the stream, Dispatch alone pulls and acknowledges its durable and creates it on the subject that
-// names no filter token, and the topology Job's grant makes the stream and the durable. The controls
-// break the table on purpose: an edge grant given the publish and a Dispatch grant without the pull
-// each fail the walk by name.
+// the listener grant, DispatchListener among them, publish a notice and make no other call of the
+// stream, but Host, whose login a machine's sessions share, holds no call of it. Dispatch alone pulls
+// and acknowledges its durable and creates it on the subject that names no filter token, and the
+// topology Job's grant makes the stream and the durable. The controls break the table on purpose: an
+// edge grant given the publish and a Dispatch grant without the pull each fail the walk by name.
 func TestOnlyTheListenerSetsPublishAKeptNoticeAndOnlyDispatchPullsOne(t *testing.T) {
 	const durable = topology.KeptNoticesStream + "." + topology.KeptNoticesDurable
-	listeners := []string{"Listener", "ListenerHost", "Host", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
+	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
 	expiry := keptNoticeCall{"an expiry notice", topology.KeptNoticesSubjectPrefix + "expired.example-role", listeners}
 	pull := keptNoticeCall{"the durable's pull", "$JS.API.CONSUMER.MSG.NEXT." + durable, []string{"Dispatch"}}
 	calls := []keptNoticeCall{
@@ -69,7 +69,7 @@ func TestOnlyTheListenerSetsPublishAKeptNoticeAndOnlyDispatchPullsOne(t *testing
 		fn, _, _ := strings.Cut(name, "(")
 		built = append(built, fn)
 	}
-	require.Subset(t, built, append([]string{"Edge", "Topology", "Measure", "JSRead"}, listeners...), "the grants the walk reads")
+	require.Subset(t, built, append([]string{"Edge", "Host", "Topology", "Measure", "JSRead"}, listeners...), "the grants the walk reads")
 	for _, call := range calls {
 		t.Run(call.name, func(t *testing.T) {
 			require.Empty(t, keptNoticeMismatches(table, call), "the grants that publish %s are not %q", call.subject, call.holders)

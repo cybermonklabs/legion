@@ -3,15 +3,15 @@
 # must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/accounts-of-today/host-reads-refused
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -60,6 +60,7 @@
- 	publish = append(publish, Refusals(machineID)...)
+@@ -61,6 +61,7 @@
  	publish = append(publish, LastSeen()...)
  	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
+ 	publish = append(publish, keptNoticesPublish())
 +	publish = append(publish, TransferReads()...)
  	return Permissions{
  		Publish: publish,
  		Subscribe: []string{
-@@ -168,7 +169,6 @@
+@@ -172,7 +173,6 @@
  	grant.Publish = append(grant.Publish, bus.EdgeWaitingReplyPrefix+"*.>")
  	grant.Publish = append(grant.Publish, Presence()...)
  	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
