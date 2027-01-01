@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -15,6 +16,7 @@ const refusalReadLimit = 64 << 10
 type tokenTransport struct {
 	client *Client
 	signed http.RoundTripper
+	held   atomic.Pointer[Token]
 }
 
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
@@ -29,12 +31,15 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if token == nil {
 		var err error
 		if token, err = t.client.Token(r.Context()); err != nil {
-			if r.Body != nil {
-				r.Body.Close()
+			if token = t.held.Load(); token == nil {
+				if r.Body != nil {
+					r.Body.Close()
+				}
+				return nil, err
 			}
-			return nil, err
 		}
 	}
+	t.held.Store(token)
 	presented := r.Clone(r.Context())
 	presented.Header.Set("Authorization", "DPoP "+token.AccessToken)
 	resp, err := t.signed.RoundTrip(presented)
