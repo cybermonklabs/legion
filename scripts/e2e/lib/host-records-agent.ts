@@ -84,7 +84,7 @@ const config = `${root}/config`;
 writeFileSync(
   `${config}/envoy.json`,
   JSON.stringify({
-    envoy: { url: listener, natsUrls: [nats] },
+    envoy: { url: listener, natsUrls: [nats], ...launch.envoyFile },
     dispatch: { enabled: true, serverUrl: dispatch, token: agentToken },
   }),
   { mode: 0o600 }

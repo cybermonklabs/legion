@@ -36,6 +36,7 @@ import {
 } from "./host-records-codex-rollout";
 import type { DispatchGate } from "./host-records-dispatch-gate";
 import { newRegistration, type Rig, registeredProcess } from "./host-records-host";
+import { type NativeServers, nativeServersFor } from "./host-records-native-servers";
 import type { Relay } from "./host-records-relay-wire";
 import {
   cleanEnvironment,
@@ -252,11 +253,16 @@ export class CodexHost {
   reachListenerBy(url: string): void {
     this.writeEnvoyConfig(this.rig.dispatch, url);
   }
+  private namedServers: NativeServers | undefined;
+  private native(): NativeServers {
+    this.namedServers ??= nativeServersFor(this.dir);
+    return this.namedServers;
+  }
   private writeEnvoyConfig(dispatch: string, listener = this.rig.listener): void {
     writeFileSync(
       join(this.home, ".config", "legion", "envoy.json"),
       JSON.stringify({
-        envoy: { enabled: true, url: listener, natsUrls: [this.natsUrl] },
+        envoy: { enabled: true, url: listener, natsUrls: [this.natsUrl], ...this.native().file },
         dispatch: { enabled: true, serverUrl: dispatch },
       }),
       { mode: 0o600 }
@@ -291,6 +297,7 @@ export class CodexHost {
       AGENT_SECRETS_MACHINE_TOKEN_FILE: this.machineTokenFile,
       DISPATCH_TOKEN_BROKER: "1",
       NATS_AUTH: "broker",
+      ...this.native().environment,
       PERSON_SIGNIN_TRADE: "off",
       LEGION_HOST_RECORDS_PROOF_DIR: this.proofDir,
       HOST_RECORDS_CODEX_RUN: this.run,

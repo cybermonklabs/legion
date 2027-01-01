@@ -17,6 +17,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { DispatchGate } from "./host-records-dispatch-gate";
 import type { Model } from "./host-records-model";
+import { type NativeServers, nativeServersFor } from "./host-records-native-servers";
 import {
   bounded,
   cleanEnvironment,
@@ -299,6 +300,11 @@ export class Host {
       return `unreadable: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
+  private namedServers: NativeServers | undefined;
+  protected native(): NativeServers {
+    this.namedServers ??= nativeServersFor(this.dir);
+    return this.namedServers;
+  }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     return {
       session: this.id,
@@ -327,7 +333,8 @@ export class Host {
         this.placement === "pod" ? "/opt/legion/bin/legion" : (this.legion ?? this.rig.legion),
       bind: "127.0.0.1",
       controlPort: this.placement === "pod" ? 8787 : 0,
-      environment: this.environment,
+      environment: { ...this.native().environment, ...this.environment },
+      envoyFile: this.native().file,
       files: this.files,
       recordsFile: this.recordsFile(),
     };

@@ -95,7 +95,7 @@ assert(address && typeof address !== "string");
 writeFileSync(
   `${root}/agent/envoy.json`,
   JSON.stringify({
-    envoy: { enabled: true, url: launch.listener, natsUrls: [`nats://127.0.0.1:${address.port}`] },
+    envoy: { enabled: true, url: launch.listener, natsUrls: [`nats://127.0.0.1:${address.port}`], ...launch.envoyFile },
     dispatch: { enabled: true, serverUrl: launch.dispatch, token: launch.agentToken },
   }),
   { mode: 0o600 }
