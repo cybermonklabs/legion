@@ -1565,7 +1565,8 @@ fn of_a_unit_that_failed_no_run_says_that_what_it_sees_in_part_changed() {
         let units = vec![Unit { sees: Some(list), ..unit(NAME) }, unit("kept"), needs("writer", &["kept"])];
         let mut plugin = Closures::new(units, |_, asked| yes(asked), runs);
         let (rounds, ends) = rounds(&scratch, &mut plugin);
-        assert_eq!((rounds, starts.take()), (1, [NAME, "kept", "writer"].map(str::to_owned).to_vec()), "{when}");
+        // `writer` waits for `kept`, so `kept` has the longer chain and starts first. `writer` still starts after `NAME`.
+        assert_eq!((rounds, starts.take()), (1, ["kept", NAME, "writer"].map(str::to_owned).to_vec()), "{when}");
         assert!(matches!(ends[NAME], End::Failed(..)), "{when}: {ends:?}");
         assert_eq!(said_of(NAME), wanted, "{when}: {ends:?}");
         looks_back(&scratch, &mut plugin);
