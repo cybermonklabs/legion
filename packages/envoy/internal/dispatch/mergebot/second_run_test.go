@@ -8,16 +8,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const testerBuildTarget = "//pkg:gen"
@@ -198,10 +191,10 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 		}
 	})
 
-	t.Run("flaky_test_recorded_with_owner", func(t *testing.T) {
+	t.Run("flaky_test_recorded", func(t *testing.T) {
 		r, g, _, finish := testerBuildStaging(t)
 		r.b.Modes[stagingRepo] = mergebot.ModeStage
-		document := wireFlakyTestDocument(t, r, "flaky-owner@example.test")
+		written := captureMainFailureWrites(t, r)
 		r.step(t)
 		first := r.first(t)
 		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
@@ -223,18 +216,14 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 		}
 		job := failedPartJob(t, events)
 		evidence := testerFailureLink(t, r.b.BuildTester.Settings, events, job)
-		text := document.text(t)
-		var rows []string
-		for line := range strings.Lines(text) {
-			if strings.HasPrefix(line, "|") && strings.Contains(line, "`"+testerReachedTarget+"`") {
-				rows = append(rows, line)
-			}
+		wrong := func(w writtenMainFailures) bool {
+			b := w.batch
+			return w.repo != stagingRepo || !b.Flaky || b.Run.Staging != s.ID || b.Run.Push != s.Pushes[1].N || b.Commit != s.SHA ||
+				b.FirstRun != s.Pushes[0].N || b.BaseSHA != s.BaseSHA || !maps.Equal(w.failures, map[string]string{testerReachedTarget: evidence})
 		}
-		run := fmt.Sprintf("%s %s/%d", stagingRepo, s.ID, s.Pushes[1].N)
-		if len(rows) != 1 || !strings.Contains(rows[0], "flaky-owner@example.test") || !strings.Contains(rows[0], evidence) ||
-			!strings.Contains(rows[0], "`"+s.SHA+"`") || !strings.Contains(rows[0], "`"+run+"`") || !strings.Contains(rows[0], "Flaky") {
-			t.Fatalf("main's failure document rows for %s = %q; want one flaky row with its owner, the second run %s, the staging commit %s and the first run's object %s\n%s",
-				testerReachedTarget, rows, run, s.SHA, evidence, text)
+		if len(*written) == 0 || slices.ContainsFunc(*written, wrong) {
+			t.Fatalf("writes to main's failure document = %+v; want only the flaky batch of the second run, push %d, at the staging commit %s, with first run %d, the base %s and the first run's object %s for %s",
+				*written, s.Pushes[1].N, s.SHA, s.Pushes[0].N, s.BaseSHA, evidence, testerReachedTarget)
 		}
 		requireNoTesterGitHubWrites(t, g)
 	})
@@ -542,62 +531,23 @@ func failedPartJob(t *testing.T, events []mergebot.BuildEvent) string {
 	return ""
 }
 
-type flakyTestDocument struct {
-	documents *docs.Service
-	id        string
+type writtenMainFailures struct {
+	repo     string
+	batch    mergebot.MainFailureBatch
+	failures map[string]string
 }
 
-func (d flakyTestDocument) text(t *testing.T) string {
+func captureMainFailureWrites(t *testing.T, r *stagingRig) *[]writtenMainFailures {
 	t.Helper()
-	text, err := d.documents.Text(t.Context(), d.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
-}
-
-func wireFlakyTestDocument(t *testing.T, r *stagingRig, owner string) flakyTestDocument {
-	t.Helper()
-	ctx := t.Context()
-	const issue = "TEST-90"
-	if _, err := r.p.Exec(ctx, `insert into projects (key,name,default_assignee,visibility,owner) values('TEST','Test','alice','public','alice')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.p.Exec(ctx, `insert into issues (key,project_key,number,title,status,repo,created_by,rank,assignee)
-		values ('TEST-90','TEST',90,'Failures of main','todo','acme/widgets','{"kind":"user","id":"alice"}','U',$1)`, owner); err != nil {
-		t.Fatal(err)
-	}
-	database := &store.Store{Pool: r.p}
-	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	tx, err := r.p.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := documents.Join(ctx, tx)
-	defer ledger.Discard()
-	created, _, err := docs.CreateDocument(joined, documents, docs.NewArtifact{
-		Project: new("TEST"), IssueKey: new(issue), RefPrefix: issue, Slug: "main-failures-md", Name: "main-failures.md", CreatedBy: actor,
-	}, "# Failures of main\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := created.ID
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	teller := apiMoveDelivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: events.NewBroker()})
-	noPackageOwner := func(context.Context, string, string, string) (string, error) { return "", nil }
 	records, ok := r.b.Stagings.(*testerMainFailureStore)
 	if !ok {
 		t.Fatalf("the rig's bot holds %T, not the main failure store of testerBuildStaging", r.b.Stagings)
 	}
-	records.Store = r.s.WithMainFailureWriter(teller.MainFailureWriter(id, noPackageOwner))
+	var written []writtenMainFailures
+	records.Store = r.s.WithMainFailureWriter(func(_ context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
+		written = append(written, writtenMainFailures{repo: repo, batch: batch, failures: maps.Clone(failures)})
+		return nil
+	})
 	records.realWriter = true
-	return flakyTestDocument{documents: documents, id: id}
+	return &written
 }
