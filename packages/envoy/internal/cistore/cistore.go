@@ -55,7 +55,9 @@ const recordBackoffCap = 50 * time.Millisecond
 // sent under the write's context (write), so each KV call is waited for only until this wait, or
 // the caller's context, ends (kvCall): a silent bus fails the record then rather than holding it,
 // and every caller queued behind it, for the MaxWait. Within that wait a call is still waited for
-// past its write's own budget, so a server that stalls for less and then answers loses nothing.
+// past its write's own budget, so a put that a stalled server takes late still counts. Where the late
+// answer is that another store wrote the record first, the write has no time left for another try, and
+// it fails for each caller it carries.
 // A write whose create of a record may have landed then has one more such wait, which its caller's
 // end does not cut short, to take in the commit's pending job attempts (takePendingJobs): a message
 // delivered again finds the record, creates nothing and takes in none.
