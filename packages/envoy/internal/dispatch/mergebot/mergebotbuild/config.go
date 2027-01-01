@@ -23,7 +23,9 @@ import (
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
 // Workers holds each worker cluster where the Job templates place Dispatch's Jobs, by its name
 // as the manager's Workloads give it. RemoteCAFile names the file of the build service's
-// certificate authority, whose PEM text each Job's command carries.
+// certificate authority, whose PEM text each Job's command carries. MainSuite, where a deployment
+// gives it, says where main's full suite runs its tests, whose client values the native parts
+// then give theirs.
 type Config struct {
 	Namespace            string                        `json:"namespace"`
 	TokenLabel           string                        `json:"token_label"`
@@ -45,6 +47,7 @@ type Config struct {
 	RemoteExecImage      string                        `json:"remote_exec_image"`
 	MaxRunningParts      int                           `json:"max_running_parts"`
 	WriterPin            map[string]mergebot.WriterPin `json:"writer_pin"`
+	MainSuite            *MainSuiteFile                `json:"main_suite"`
 	NativeJobFile        string                        `json:"native_job_file"`
 	ArmJobFile           string                        `json:"arm_job_file"`
 	KataJobFile          string                        `json:"kata_job_file"`
@@ -53,6 +56,17 @@ type Config struct {
 	LegacyKataWorker     json.RawMessage               `json:"kata_worker"`
 	GoogleServiceAccount string                        `json:"google_service_account"`
 	WorkloadAPIVersion   string                        `json:"workload_api_version"`
+}
+
+// MainSuiteFile is where main's full suite runs its tests: its checkout, Bazel's output root, the
+// home of its Go caches, the suffix of its LEGION_PLATFORM after the container image, and the
+// checkout's helper that gives the Go SDK's path under Bazel's output base.
+type MainSuiteFile struct {
+	Checkout       string `json:"checkout"`
+	OutputRoot     string `json:"output_root"`
+	Home           string `json:"home"`
+	PlatformSuffix string `json:"platform_suffix"`
+	GoSDKHelper    string `json:"go_sdk_helper"`
 }
 
 // EndpointFile is one cluster's API server and the file of its certificate authority.
@@ -89,6 +103,10 @@ func LoadConfig(path string) (Loaded, error) {
 		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, RemoteExecutor: c.RemoteExecutor, RemoteInstanceName: c.RemoteInstanceName,
 		RemoteAudience: c.RemoteAudience, RemoteExecImage: c.RemoteExecImage, MaxRunningParts: c.MaxRunningParts, WriterPin: c.WriterPin,
+	}
+	if m := c.MainSuite; m != nil {
+		s.MainSuite = &mergebot.BuildMainSuite{Checkout: m.Checkout, OutputRoot: m.OutputRoot, Home: m.Home, PlatformSuffix: m.PlatformSuffix,
+			GoSDKHelper: m.GoSDKHelper}
 	}
 	if c.RemoteCAFile != "" {
 		ca, err := os.ReadFile(c.RemoteCAFile)

@@ -1195,10 +1195,6 @@ func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
 	r.run(run, jobRun{objects: objects})
 }
 
-// inventory is the target inventory of r's plan: each listed target on the platform of the part
-// the plan gives it, an Arm target on arm64 unless a Kata part runs it, each target dropped as
-// incompatible on none, and each other dropped target, a manual target or a test suite, with no
-// platform, as the inventory Job gives them.
 func (r *buildRig) inventory() []buildTarget {
 	p := r.plan()
 	inventory := make([]buildTarget, 0, len(p.Targets)+len(p.Dropped))
@@ -1223,8 +1219,6 @@ func (r *buildRig) planObjects() map[string][]byte {
 	return map[string][]byte{BuildPlanObject: mustJSON(r.plan()), BuildInventoryObject: mustJSON(r.inventory())}
 }
 
-// inventorySHA256 is the list digest that an inventory Job's manifest gives: that of the labels of
-// the inventory the Job stores, or of r's inventory where it stores none that decodes.
 func (r *buildRig) inventorySHA256(object []byte) string {
 	inventory := r.inventory()
 	var stored []buildTarget
@@ -1238,8 +1232,6 @@ func (r *buildRig) inventorySHA256(object []byte) string {
 	return targetsSHA256(labels)
 }
 
-// splitPlanObjects gives the plan Job every object of objects but the inventory, and the inventory
-// Job the inventory alone, or nil where objects hold none.
 func splitPlanObjects(objects map[string][]byte) (plan, inventory map[string][]byte) {
 	plan = map[string][]byte{}
 	for name, object := range objects {
@@ -1252,15 +1244,11 @@ func splitPlanObjects(objects map[string][]byte) (plan, inventory map[string][]b
 	return plan, inventory
 }
 
-// runPlan ends the run's planning with objects: the plan Job stores all of them but the inventory,
-// which the inventory Job stores, and both complete.
 func (r *buildRig) runPlan(objects map[string][]byte) {
 	r.t.Helper()
 	r.runPlanJob(jobRun{objects: objects})
 }
 
-// runPlanJob ends the run's plan Job with run, less the inventory among its objects, and then the
-// run's inventory Job with that inventory, or with r's where run holds none.
 func (r *buildRig) runPlanJob(run jobRun) {
 	r.t.Helper()
 	var inventory map[string][]byte
@@ -1271,13 +1259,10 @@ func (r *buildRig) runPlanJob(run jobRun) {
 	r.runInventory(jobRun{objects: inventory})
 }
 
-// planJobObjects is what r's plan Job stores: the plan alone.
 func (r *buildRig) planJobObjects() map[string][]byte {
 	return map[string][]byte{BuildPlanObject: mustJSON(r.plan())}
 }
 
-// runInventory ends the run's inventory Job with run, where run stores no objects with r's
-// inventory.
 func (r *buildRig) runInventory(run jobRun) {
 	r.t.Helper()
 	if run.objects == nil && run.upload == nil {
@@ -1382,8 +1367,6 @@ func bepIdentity(commit, base string) string {
 	return bepIdentityOn(commit, base, "")
 }
 
-// bepIdentityOn is bepIdentity of a Bazel command that tests on platform, or on Bazel's default
-// platform where platform is empty.
 func bepIdentityOn(commit, base, platform string) string {
 	options := fmt.Sprintf(`{"optionName":"repo_env","optionValue":%q}`, "LEGION_BASE_SHA="+base)
 	if platform != "" {

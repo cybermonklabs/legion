@@ -473,12 +473,6 @@ func (t *BuildTester) forgetStaging(s Staging) {
 	}
 }
 
-// retire runs once, where the bot commits the end of a staging (Bot.retireBuild). It forgets the
-// ended staging's runs, then deletes the plan, inventory and part Jobs that have not ended of each run with
-// no result, by the own-Jobs rules of DeleteOwnJob, so they free MaxRunningParts' slots. It
-// forgets first, so the watch sees each delete as the end of a Job that no run tracks, which makes
-// a run that the cap holds due. A main build's run is not the staging's to end. A read or delete
-// that fails is logged, and the Job runs to its deadline.
 func (t *BuildTester) retire(ctx context.Context, s Staging) {
 	t.forgetStaging(s)
 	for _, push := range s.Pushes {

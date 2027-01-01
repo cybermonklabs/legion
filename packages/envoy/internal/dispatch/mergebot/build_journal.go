@@ -126,7 +126,8 @@ type BuildEvent struct {
 	MainFailureWritten bool   `json:",omitempty"`
 
 	// PlanParts, on a part Job's intent, is the number of parts of the plan it belongs to.
-	PlanParts int `json:"plan_parts,omitempty"`
+	PlanParts int             `json:"plan_parts,omitempty"`
+	Platforms *BuildPlatforms `json:"platforms,omitempty"`
 	// Running, MaxRunningParts and Waiting, on parts_held, are the tester's running part Jobs that
 	// the hold counted, the cap and the run's parts left to send.
 	Running         int `json:"running,omitempty"`
@@ -179,6 +180,14 @@ type buildJobState struct {
 	deleted                          bool
 	// planParts is the number of parts of the plan a part Job belongs to, where its intent says.
 	planParts int
+	platforms *BuildPlatforms
+}
+
+func (j *buildJobState) submittedPlatforms(settings BuildSettings) BuildPlatforms {
+	if j.platforms == nil {
+		return settings.platforms()
+	}
+	return *j.platforms
 }
 
 type buildObservedPod struct {
@@ -219,8 +228,6 @@ func (r buildRunState) first(role string) *buildJobState {
 	return nil
 }
 
-// planned is the run's plan Job, its inventory Job and its part Jobs, in that order; a Job the
-// journal does not hold yet is nil.
 func (r buildRunState) planned() []*buildJobState {
 	return append([]*buildJobState{r.plan(), r.inventory()}, r.parts()...)
 }
@@ -256,7 +263,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		}
 		switch e.Kind {
 		case BuildJobIntent:
-			j.token, j.role, j.part, j.arch, j.planParts = e.Token, e.Role, e.Part, e.Arch, e.PlanParts
+			j.token, j.role, j.part, j.arch, j.planParts, j.platforms = e.Token, e.Role, e.Part, e.Arch, e.PlanParts, e.Platforms
 			r.held = r.held && e.Role != BuildRolePart
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At

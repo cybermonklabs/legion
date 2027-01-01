@@ -4,15 +4,27 @@ body: >-
   from the plan Job, and gives no result where either Job fails or the plan disagrees with the
   inventory. The inventory gives each target that a part may run its platform, and the plan may
   not put a target on a part of another platform, nor drop as manual or as a test suite a target
-  that the inventory gives a platform. With remote execution, a native part gives its tests the
-  environment that main's full suite on the build service gives its own, so a test action with
-  the same inputs as one of main's has the same key and can hit main's action cache.
-  The plan records the platforms it read in `plan.json`, and each part Job tests on them, also where
-  `native_platform` or `arm_platform` changed after the plan. The tester gives no result where a
-  part's BEP tested on another platform, as a Kata part's fixed entrypoint could, or holds no
-  canonical command line. A `--platforms` option in `bazel_options` is refused. A plan Job that ran
-  before this change recorded no platforms, so its run gives no result once and the staging runs
-  again.
+  that the inventory gives a platform. The optional `main_suite` settings block, with remote
+  execution, says where main's full suite runs its tests on the build service (its checkout,
+  Bazel's output root, the home of its Go caches, the suffix of its `LEGION_PLATFORM` and the
+  checkout's Go SDK helper). Where a deployment gives it, a native part gives its tests the
+  environment that main's full suite gives its own, so a test action with the same inputs as one
+  of main's has the same key and can hit main's action cache; without it, or where the checkout has
+  no such helper, a part tests as before. A failed part names the helper among its failed targets'
+  inputs, and the key of its Bazel options leaves out `REGISTRY_BASE_SHA` and `REGISTRY_HEAD_SHA`, so
+  a failure at the base still matches.
+  The tester records in the plan Job's intent the platforms it submits the Job with, and submits the
+  run's inventory Job with them, also after a restart. The plan records the platforms it read in
+  `plan.json`, and each part Job tests on them, also where `native_platform` or `arm_platform`
+  changed after the plan; a plan that read other platforms than its Job's intent records gives no
+  result. The Arm part tests the share of the stored plan that Dispatch gives it, and selects no
+  targets again on its arm64 host. The tester gives no result where a part's BEP tested on another
+  platform, as a Kata part's fixed entrypoint could, or holds no canonical command line with one
+  `command options` section. A `--platforms` option in `bazel_options` is refused. A run whose plan
+  Job ran before this change gets its inventory Job at the next read, but its plan and the plan
+  Job's intent record no platforms, so it gives no result once and the staging runs again. A
+  result that the previous version accepted and journaled, but whose staging it had not ended, is
+  replayed from the journal and reads no inventory, so it keeps that result.
   `GET /api/v2/merge-bot/staging` shows the inventory Job with the role `inventory`.
 time: 2027-01-01T00:42:03Z
 custom:

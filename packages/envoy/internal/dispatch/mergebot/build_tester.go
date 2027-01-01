@@ -369,57 +369,6 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	return read, nil
 }
 
-// buildPlanRead is the read result of the plan Job and the inventory Job. lost says why the result
-// of lostJob is not that Job's, and rejected says why the plan is refused.
-type buildPlanRead struct {
-	evidence          buildJobResult
-	inventoryEvidence buildJobResult
-	plan              buildPlan
-	inventory         []buildTarget
-	lost              string
-	lostJob           *buildJobState
-	rejected          string
-}
-
-// readPlan reads the plan of the ended plan Job and the target inventory of the ended inventory
-// Job, each bound in bindings, and checks the plan against the inventory.
-func (t *BuildTester) readPlan(ctx context.Context, s Staging, plan, inventory *buildJobState, bindings map[string]buildResultBinding, budget *int64) (buildPlanRead, error) {
-	var out buildPlanRead
-	var err error
-	if out.evidence, out.lost, err = t.readJobResult(ctx, s, plan, bindings[plan.name], []string{BuildPlanObject}, budget); err != nil || out.lost != "" {
-		out.lostJob = plan
-		return out, err
-	}
-	if out.inventoryEvidence, out.lost, err = t.readJobResult(ctx, s, inventory, bindings[inventory.name], []string{BuildInventoryObject}, budget); err != nil || out.lost != "" {
-		out.lostJob = inventory
-		return out, err
-	}
-	if err := json.Unmarshal(out.evidence.objects[BuildPlanObject], &out.plan); err != nil {
-		out.rejected = "plan.json does not decode: " + err.Error()
-		return out, nil
-	}
-	if err := json.Unmarshal(out.inventoryEvidence.objects[BuildInventoryObject], &out.inventory); err != nil {
-		out.rejected = "target inventory does not decode: " + err.Error()
-		return out, nil
-	}
-	if out.evidence.manifest.TargetsSHA256 != out.plan.TargetsSHA256 {
-		out.rejected = "the plan's manifest gives another list digest than plan.json"
-		return out, nil
-	}
-	labels := make([]string, len(out.inventory))
-	for i, target := range out.inventory {
-		labels[i] = target.Label
-	}
-	if out.inventoryEvidence.manifest.TargetsSHA256 != targetsSHA256(labels) {
-		out.rejected = "the inventory's manifest gives another list digest than all-targets.json"
-		return out, nil
-	}
-	if why := checkPlan(s, t.Settings, out.plan, out.inventory, t.Settings.Parts); why != "" {
-		out.rejected = "the plan is inconsistent: " + why
-	}
-	return out, nil
-}
-
 // buildHold is what a read held back for MaxRunningParts: running counts the tester's part Jobs
 // that run on the manager with the ones the read sent, and waiting the run's parts it left unsent.
 type buildHold struct {
@@ -491,11 +440,6 @@ func (t *BuildTester) recordHold(ctx context.Context, s Staging, push int, run b
 	return nil
 }
 
-// runningParts counts the tester's part Jobs that run on the manager, of every run and staging:
-// each Job in the namespace that carries the run-token label, has not completed or failed, and is
-// not being deleted, less the plan and inventory Jobs of the runs that have no result. A Job of the
-// label that the journal does not place, such as one of a staging that ended, counts as a part
-// until it ends.
 func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	intents, err := t.Journal.UnfinishedBuildIntents(ctx)
 	if err != nil {
@@ -520,13 +464,6 @@ func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	return running, nil
 }
 
-// sendHeldParts sends the plan's next parts while the run waits for its Jobs, where
-// MaxRunningParts held them back. It counts from the journal and the manager's Jobs alone, so a
-// new process holds the same parts back. Where the run's journal holds a Job of each of the plan's
-// parts, it reads nothing. Otherwise it reads the results of the plan Job and the inventory Job,
-// which ended before any part was sent, again; where those results or the plan are not accepted, it
-// sends nothing, and the read after the run's Jobs end judges the plan. hold gives the parts left
-// unsent because the tester's part Jobs fill MaxRunningParts.
 func (t *BuildTester) sendHeldParts(ctx context.Context, s Staging, push StagingPush, plan, inventory *buildJobState, parts []*buildJobState, seen map[string]BuildJob, now time.Time) (sent bool, hold buildHold, err error) {
 	limit := t.Settings.MaxRunningParts
 	if limit == 0 || len(parts) == 0 || len(parts) > t.Settings.Parts || !buildPartsLeft(parts) || !t.ended(seen, plan) || !t.ended(seen, inventory) {
@@ -594,40 +531,14 @@ func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob, 
 	return at
 }
 
-// launchPlanning submits the run's plan Job where the journal holds none, and then its inventory
-// Job where the journal holds none, named after the plan Job's run key.
-func (t *BuildTester) launchPlanning(ctx context.Context, s Staging, push int, run buildRunState, now time.Time) error {
-	submit := func(req buildJobRequest) error {
-		job := preparedBuildJob{req: req}
-		if err := t.Settings.bindJobRequest(s, push, &job.req); err != nil {
-			return err
-		}
-		var err error
-		if job.body, job.oneShot, err = t.Settings.renderJob(job.req); err != nil {
-			return err
-		}
-		return t.launch(ctx, s, push, &job, now)
-	}
-	if run.plan() == nil {
-		if err := submit(buildJobRequest{Role: BuildRolePlan, Arch: BuildArchNative}); err != nil {
-			return err
-		}
-		events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push)
-		if err != nil {
-			return err
-		}
-		run = foldBuildEvents(events)
-	}
-	plan := run.plan()
-	if plan == nil || run.lost != "" || run.inventory() != nil {
-		return nil
-	}
-	return submit(buildJobRequest{Role: BuildRoleInventory, Arch: BuildArchNative, PlanJob: plan.name})
-}
-
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
-	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, PlanParts: job.planParts, At: now}); err != nil {
+	intent := BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, PlanParts: job.planParts, At: now}
+	if req.Role != BuildRolePart {
+		platforms := req.Platforms
+		intent.Platforms = &platforms
+	}
+	if err := t.append(ctx, s, push, intent); err != nil {
 		if errors.Is(err, ErrBuildJobIntentExists) {
 			return nil
 		}

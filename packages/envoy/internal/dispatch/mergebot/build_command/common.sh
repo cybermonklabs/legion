@@ -80,51 +80,41 @@ HELPER
 		"--remote_default_exec_properties=container-image=$MB_REMOTE_EXEC_IMAGE")
 }
 
-# mb_main_test_env gives the tests of a part on amd64 the client values and flags that main's full
-# suite (agent-infra cluster-grants/merge-bot-full/runner.sh) gives its own, so that each test action
-# has the key of main's and the build service's action cache answers it: .bazelrc's ci-test-env
-# passes CI, GITHUB_ACTIONS, LEGION_PLATFORM, GOROOT, GOCACHE, GOMODCACHE, GOPATH and GOPROXY from
-# the client into every test. The suite runs in the runner image on Kata with HOME /work, its
-# checkout at /work/run/source and Bazel's output root at /work/run/bazel-root, so its GOROOT is the
-# Go SDK repository that host-go.sh finds, under that output base. It sets no GOPROXY, so a test
-# fetches Go modules from the internet, as main's do. Main tests on Bazel's default platform, so a
-# part that MB_NATIVE_PLATFORM moves to another has other keys.
 mb_main_test_env() {
-	local host_go=.github/actions/setup-bazel/host-go.sh go_env go_path goroot output_base
-	if [[ ! -f $host_go ]]; then
-		echo "merge-bot: the checkout has no $host_go, which gives main's GOROOT" >&2
-		exit 2
+	local helper=$MB_SUITE_GO_SDK_HELPER go_env go_path goroot output_base
+	if [[ ! -f $helper ]]; then
+		echo "merge-bot: the checkout has no $helper, which gives main's GOROOT; the part tests without main's test settings" >&2
+		return 0
 	fi
 	go_env=$(mktemp "$RUNNER_TEMP/mb-go-env.XXXXXX")
 	go_path=$(mktemp "$RUNNER_TEMP/mb-go-path.XXXXXX")
-	GITHUB_WORKSPACE=$PWD GITHUB_ENV=$go_env GITHUB_PATH=$go_path bash "$host_go"
+	GITHUB_WORKSPACE=$PWD GITHUB_ENV=$go_env GITHUB_PATH=$go_path bash "$helper"
 	goroot=$(sed -n 's/^GOROOT=//p' "$go_env")
 	output_base=$(bazel info output_base)
 	if [[ $goroot != "$output_base"/external/* ]]; then
-		echo "merge-bot: $host_go gave GOROOT $goroot, which is not a repository under the output base $output_base" >&2
+		echo "merge-bot: $helper gave GOROOT $goroot, which is not a repository under the output base $output_base" >&2
 		exit 2
 	fi
-	export CI=true LEGION_PLATFORM="$MB_REMOTE_EXEC_IMAGE/kata-amd64" GOTOOLCHAIN=local \
-		GOROOT="/work/run/bazel-root/$(printf '%s' /work/run/source | md5sum | cut -d' ' -f1)/${goroot#"$output_base"/}" \
-		GOCACHE=/work/.cache/go-build GOMODCACHE=/work/go/pkg/mod GOPATH=/work/go
+	export CI=true LEGION_PLATFORM="$MB_REMOTE_EXEC_IMAGE/$MB_SUITE_PLATFORM_SUFFIX" GOTOOLCHAIN=local \
+		GOROOT="$MB_SUITE_OUTPUT_ROOT/$(printf '%s' "$MB_SUITE_CHECKOUT" | md5sum | cut -d' ' -f1)/${goroot#"$output_base"/}" \
+		GOCACHE="$MB_SUITE_HOME/.cache/go-build" GOMODCACHE="$MB_SUITE_HOME/go/pkg/mod" GOPATH="$MB_SUITE_HOME/go"
 	unset GOPROXY
+	executed_entries+=("$helper")
 	bazel_args+=(--repo_env=REGISTRY_MODE=merged-range "--repo_env=REGISTRY_BASE_SHA=$MB_BASE" "--repo_env=REGISTRY_HEAD_SHA=$MB_COMMIT")
 	test_args+=(--test_env=GITHUB_ACTIONS=true --nozip_undeclared_test_outputs)
 }
 
-# bazel starts Bazel's server with the 4 GiB heap that main's hosted CI setup
-# (.github/actions/setup-bazel/home-rc.sh) gives the full CI graph: the 1 GiB heap of the
-# workspace's .bazelrc runs out of memory in the plan's cquery. It is exported, so that the
-# Bazel commands of host-go.sh, which mb_main_test_env runs in a child shell, start the same server.
 bazel() { command bazel --host_jvm_args=-Xmx4g "$@"; }
 export -f bazel
 mb_check_checkout
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=("${options[@]}")
 test_args=()
+executed_entries=()
 base_metadata=()
 base_hook=bazel/stage-change-base.py
 if [[ -f $base_hook ]]; then
+	executed_entries+=("$base_hook")
 	snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")/snapshots
 	python3 "$base_hook" --fetch-missing-blobs "$MB_BASE" "$snapshots"
 	(cd "$snapshots" && find . -type f -print0 | sort -z | xargs -0r sha256sum) |
@@ -132,13 +122,12 @@ if [[ -f $base_hook ]]; then
 	bazel_args=(--config=ci "${bazel_args[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --repo_env=LEGION_BASE_KIND=merged-range
 		"--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
 else
-	base_hook=''
 	printf '{}\n' >"$out/base-files.json"
 	base_metadata=("--build_metadata=BASE_SHA=$MB_BASE")
 fi
 if [[ -n ${MB_REMOTE_EXECUTOR:-} ]]; then
 	mb_remote_execution
-	if [[ $MB_ROLE == part && $MB_ARCH != arm64 ]]; then
+	if [[ -n ${MB_SUITE_GO_SDK_HELPER:-} ]]; then
 		mb_main_test_env
 	fi
 fi

@@ -553,11 +553,12 @@ The job listing supplies separate setup and cancellation evidence.
 The build-service Bazel command runs `bazel/stage-change-base.py` when the checkout contains it.
 That path passes Legion's base snapshot options to Bazel and records the staged file digests.
 For a checkout without the hook, the command uses the configured Bazel options and records the base in the build event metadata.
+A failed part hands the pinned writer's `executed-inputs` each file that the part ran outside Bazel as an entry: the hook, where the checkout has it, and the Go SDK helper that gives its tests `main`'s `GOROOT`, where the part ran one. Each failed target then names the helper and the scripts it runs, such as its `go-version.sh`, among its inputs, so a member that changes them reaches the failure.
 
 For a build-service staging, the bot can compare its failure with evidence it already accepted from a full build-service run at the exact base commit.
 An accepted run is the recorded full run on that commit of `main`. Where more than one is accepted there, the bot uses none.
 Each failed part's file must be readable without an unknown cause.
-The bot matches the target and Bazel options across both runs.
+The bot matches the target and Bazel options across both runs. The key of the options leaves out each value that names the base or the staging: `LEGION_BASE_SHA`, `LEGION_BASE_SNAPSHOTS`, `REGISTRY_BASE_SHA` and `REGISTRY_HEAD_SHA` in `--repo_env`, and the commit, base and repository build metadata. It keeps `REGISTRY_MODE`.
 The target can be in a different part of the base run.
 The bot decides with the evidence available when the staging ends.
 
@@ -1091,18 +1092,25 @@ action-cache write. A Kata template's fixed entrypoint receives `MB_REMOTE_EXECU
 Jobs carry none of these, and a Kata Job sets each empty, even where the template sets them. The
 native and Arm scripts then run Bazel with no remote executor or cache, and a Kata entrypoint must
 do the same for an empty `MB_REMOTE_EXECUTOR`.
-With remote execution, a native part also gives its tests the client environment and flags that
-`main`'s full suite on the build service gives its own: `CI`, `GITHUB_ACTIONS`, `LEGION_PLATFORM`
-(`remote_exec_image` and `/kata-amd64`), `GOROOT` (the Go SDK under `main`'s output root), `GOCACHE`,
-`GOMODCACHE` and `GOPATH`, no `GOPROXY`, the repository environment of a merged-range registry check
-and `--nozip_undeclared_test_outputs`. A test action with the same inputs as one of `main`'s then
-has the same key, and the build service's action cache can answer it with `main`'s result. The part
-finds that Go SDK with the checkout's `.github/actions/setup-bazel/host-go.sh`, to which it gives its
-own checkout as `GITHUB_WORKSPACE`, whatever the Job's launcher sets. A test that fetches Go modules fetches them
-from the internet, as `main`'s tests do. The values follow `main`'s full-suite runner, so a change
-there needs the same change in the part's script. A native part that `native_platform` moves off
-Bazel's default platform has other keys. The Arm part has no `main` test to match and keeps its own
-environment.
+`main_suite` in the settings is optional and needs remote execution. It says where `main`'s full
+suite runs its tests on the build service: `checkout` and `output_root`, the absolute paths of its
+checkout and of Bazel's output root, `home`, the absolute path under which its Go caches are
+(`home/.cache/go-build`, `home/go/pkg/mod`, `home/go`), `platform_suffix`, the part of its
+`LEGION_PLATFORM` after the container image, and `go_sdk_helper`, the path in the checkout of the
+helper that gives the Go SDK's path under Bazel's output base as `GOROOT`. Where the settings give it,
+a native part gives its tests the client environment and flags that `main`'s full suite gives its
+own: `CI`, `GITHUB_ACTIONS`, `LEGION_PLATFORM` (`remote_exec_image`, a slash and `platform_suffix`),
+`GOROOT` (the Go SDK under `main`'s output base, which `output_root` and the MD5 of `checkout` name),
+`GOCACHE`, `GOMODCACHE` and `GOPATH` under `home`, no `GOPROXY`, the repository environment of a
+merged-range registry check and `--nozip_undeclared_test_outputs`. A test action with the same inputs
+as one of `main`'s then has the same key, and the build service's action cache can answer it with
+`main`'s result. The part runs the helper with its own checkout as `GITHUB_WORKSPACE`, whatever the
+Job's launcher sets. A test that fetches Go modules fetches them from the internet, as `main`'s tests
+do. Where the checkout has no such helper, the part tests without `main`'s settings and gives a result
+as before. Without `main_suite`, a native part tests with its own environment and the configured
+Bazel options. The block follows `main`'s full-suite runner, so a change there needs the same change in
+the deployment's settings. A native part that `native_platform` moves off Bazel's default platform has
+other keys. The Arm part has no `main` test to match and keeps its own environment.
 `max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
 it. The tester then runs at most that many part Jobs at once, counted across every run and staging:
 before it creates a part Job, it counts the Jobs in its namespace that carry the run-token label,
@@ -1119,12 +1127,12 @@ run. The read after every Job of the run has ended reads the plan and the invent
 verdict.
 The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is the repository's `//bazel/remote:linux_arm64`; the Arm part tests on it. That platform names an arm64 Linux host and no cgo setting, so cgo targets build with cgo as on an arm64 host; rules_go's `@rules_go//go/toolchain:linux_arm64` names `cgo_off`.
 Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
-The plan records the platforms it read in `plan.json` (`platforms.native`, empty for Bazel's default, and `platforms.arm`), and the tester sends each part Job with those platforms, not with the settings of that moment: where `native_platform` or `arm_platform` changes after the plan, the run's parts still test on the plan's platforms. A plan that names no Arm platform gives the run no result.
-Each part's BEP must hold one canonical command line, and the last `--platforms` value in it must be the plan's platform for the part's architecture (none for Bazel's default); otherwise the run has no result. This also holds a Kata part, whose fixed entrypoint takes no platform from Dispatch, to its plan. The settings give the platforms only as `native_platform` and `arm_platform`: a `--platforms` option in `bazel_options` is refused.
-An Arm part selects its plan's targets again on its arm64 host, whose default platform is arm64: where its plan read no native platform, it reads which targets the native parts run on the repository's `//bazel/remote:linux_x86_64`, which names an amd64 Linux host as the plan's default platform does.
+The tester records in the intent of a run's plan Job the platforms it submits that Job with, the settings' `native_platform` and `arm_platform`, and submits the run's inventory Job with the same platforms, also after a restart whose settings give others. The plan records the platforms it read in `plan.json` (`platforms.native`, empty for Bazel's default, and `platforms.arm`), and the tester sends each part Job with those platforms, not with the settings of that moment: where `native_platform` or `arm_platform` changes after the plan, the run's parts still test on the plan's platforms. A plan that names no Arm platform, or other platforms than its Job's intent records, gives the run no result.
+Each part's BEP must hold one canonical command line with one `command options` section, and the last `--platforms` value in that section must be the plan's platform for the part's architecture (none for Bazel's default); the test filters and `LEGION_BASE_SHA` come from that section too. Otherwise the run has no result. This also holds a Kata part, whose fixed entrypoint takes no platform from Dispatch, to its plan. The settings give the platforms only as `native_platform` and `arm_platform`: a `--platforms` option in `bazel_options` is refused.
+A native part selects its plan's targets again and tests its share of that selection, which Dispatch holds to the plan's. The Arm part selects none: its arm64 host has another default platform than the plan's amd64 host, so it tests the share of the stored plan that Dispatch gives it, with the plan's list digest, and reads only the kinds of those targets.
 Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.
 Each Bazel command of a plan, inventory or part Job starts Bazel's server with a 4 GiB heap, the heap that main's hosted CI setup gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
-The plan and the inventory read each target's label from `str(target)` in their compatibility queries, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label and has the platform of the target it names, and a part runs only targets that the plan's queries listed.
+The plan and the inventory read each target's label from `str(target)` in their compatibility queries, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label and has the platform of the target it names, and a part runs only targets that the plan's queries listed. The inventory's query (`inventory_compatible` in `inventory.sh`) is a copy of the plan's (`compatible` in `select.sh`), so a fault in that text gives the same wrong answer in both lists, and the check of the plan against the inventory cannot see it.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 A Job's `end` is `running` until the journal shows its end: `complete` with its accepted evidence,
 `lost` with `lost_reason`, or `deleted` where the tester deleted the Job and journaled no loss, as at

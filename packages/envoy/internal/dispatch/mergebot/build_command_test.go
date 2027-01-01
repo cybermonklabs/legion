@@ -15,16 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
-// fakeBazel stands in for Bazel in the plan's command. It logs each call to FAKE_LOG where that is
-// set. Like Bazel, it refuses a --platforms label that provides no PlatformInfo, such as one of
-// rules_go's go/platform config settings, and a cquery fails the analysis of //m:manual_library, a
-// manual target that nothing builds, as the repository's manual control_sources targets fail with
-// the default //bazel/control:patch. Like Bazel on the repository, its cquery runs out of memory
-// (exit 33) unless a startup option gives the server a heap of 4 GiB or more: the workspace's
-// .bazelrc gives 1 GiB. In the alias fixture, like Bazel on the repository, its cquery gives an
-// alias's target.label as the label of the target the alias names, here in an external
-// repository, and prints a file label beside a go_control_run_test target; str(target) names the
-// alias itself ("<alias target //t:tool of ...>").
 const fakeBazel = `#!/usr/bin/env bash
 [[ -z ${FAKE_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_LOG"
 heap=1g
@@ -112,11 +102,10 @@ cquery)
 		echo "ERROR: /src/m/BUILD.bazel:1:1: Analysis of target '//m:manual_library' failed" >&2
 		exit 1
 	fi
-	case $expr in
-	'"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)') form=label ;;
-	'("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)') form=verdict ;;
-	*) echo "fake bazel: no answer for --starlark:expr=$expr" >&2; exit 2 ;;
-	esac
+	if [[ $expr != '("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)' ]]; then
+		echo "fake bazel: no answer for --starlark:expr=$expr" >&2
+		exit 2
+	fi
 	arch=${FAKE_HOST_ARCH:-amd64}
 	if [[ -n $platform ]]; then
 		arch=amd64
@@ -126,18 +115,13 @@ cquery)
 		incompatible=0
 		[[ $label == //i:incompat_lib || $label == //i:incompat_test ]] && incompatible=1
 		[[ $label == //r:arm_only_test && ($arch != arm64 || $FAKE_PLAN_CASE == arm_unavailable) ]] && incompatible=1
-		actual=$label repr="<target $label>" beside=""
+		repr="<target $label>" beside=""
 		if [[ $label == //t:tool ]]; then
-			actual="+_repo_rules+tool_linux_$arch//:tool" repr="<alias target $label of @@+_repo_rules+tool_linux_$arch//:tool>"
+			repr="<alias target $label of @@+_repo_rules+tool_linux_$arch//:tool>"
 		fi
 		[[ $label != //c:control_test ]] || beside=//c:faults/control.patch
-		if [[ $form == label ]]; then
-			if ((incompatible)); then echo; else echo "@@$actual"; fi
-			[[ -z $beside ]] || echo "@@$beside"
-		else
-			if ((incompatible)); then echo "incompatible $repr"; else echo "compatible $repr"; fi
-			[[ -z $beside ]] || echo "compatible <input file target $beside>"
-		fi
+		if ((incompatible)); then echo "incompatible $repr"; else echo "compatible $repr"; fi
+		[[ -z $beside ]] || echo "compatible <input file target $beside>"
 	done
 	;;
 *) echo "fake bazel: $*" >&2; exit 2 ;;
@@ -472,85 +456,97 @@ func TestBuildPlanRecordsThePlatformsItRead(t *testing.T) {
 	t.Parallel()
 	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", NativePlatform: "//bazel/remote:linux_x86_64"}.WithDefaults()
 	_, p, _ := planningCommandRunWith(t, "arm", settings)
-	if want := (buildPlatforms{Native: "//bazel/remote:linux_x86_64", Arm: DefaultBuildArmPlatform}); p.Platforms != want {
+	if want := (BuildPlatforms{Native: "//bazel/remote:linux_x86_64", Arm: DefaultBuildArmPlatform}); p.Platforms != want {
 		t.Fatalf("the plan records the platforms %+v, want the ones it read, %+v", p.Platforms, want)
 	}
 }
 
-// An Arm part selects its plan's split on its arm64 host. A part Job selects the targets again and
-// tests its part's share of that selection, which Dispatch holds to the plan's. Without
-// native_platform, the plan reads which targets the native parts run on Bazel's default platform,
-// that of its amd64 host. On an arm64 host that default is arm64, so the Arm part would find the
-// Arm targets compatible with it, give them to the native parts and test another share. Like Bazel,
-// the fake's cquery answers for the host's platform where it gets no --platforms.
-func TestBuildArmPartSelectsItsPlansSplitOnAnArmHost(t *testing.T) {
+// The Arm part tests the share of the stored plan that Dispatch gives it, and selects no targets
+// again: without native_platform the plan reads the native parts' targets on Bazel's default
+// platform, that of its amd64 host, and on the Arm part's arm64 host that default is arm64, so a
+// selection there gives the native parts other targets. The part reads the kinds of its share's
+// targets and names the plan's list digest. Like Bazel, the fake's cquery answers for the host's
+// platform where it gets no --platforms.
+func TestBuildArmPartTestsTheShareItsPlanGave(t *testing.T) {
 	t.Parallel()
 	_, p, _ := planningCommandRun(t, "arm")
-	want := map[string]int{}
-	for _, part := range p.Parts {
-		for _, label := range part.Targets {
-			want[label] = part.Part
-		}
-	}
 	if len(p.Parts) != 3 || p.Parts[2].Arch != BuildArchArm || len(p.Parts[2].Targets) == 0 {
 		t.Fatalf("control: the plan's parts %+v have no Arm part with targets", p.Parts)
 	}
-	if got := armHostPartSplit(t, "arm", len(p.Parts)); !maps.Equal(got, want) {
-		t.Fatalf("the Arm part on an arm64 host splits the targets into the parts %v, want the plan's %v", got, want)
-	}
-}
-
-// armHostPartSplit runs the command of the Arm part, part of fixture's plan, with fakeBazel on an
-// arm64 host up to its selection, and gives the part that its split gives each target.
-func armHostPartSplit(t *testing.T, fixture string, part int) map[string]int {
-	t.Helper()
+	arm := p.Parts[2]
 	bin, checkout, commit := fakeBazelCheckout(t)
-	temp := t.TempDir()
+	temp, log := t.TempDir(), filepath.Join(t.TempDir(), "bazel.log")
 	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults()
 	command := settings.command(buildJobRequest{
-		Name: "mbb-1-part", Role: BuildRolePart, Arch: BuildArchArm, Part: part, Parts: part - 1, Commit: commit, Base: strings.Repeat("b", 40),
-		Platforms: settings.platforms(),
+		Name: "mbb-1-p3", Role: BuildRolePart, Arch: BuildArchArm, Part: arm.Part, Parts: len(p.Parts) - 1, Commit: commit,
+		Base: strings.Repeat("b", 40), Platforms: p.Platforms, Labels: arm.Targets, TargetsSHA256: p.TargetsSHA256,
 	})
 	selection, _, found := strings.Cut(command, buildFailedTargetsScript)
 	if !found {
 		t.Fatal("the part's command holds no failed-targets script after its selection")
 	}
-	cmd := exec.CommandContext(t.Context(), "bash", "-c", selection+"\ncat \"$out/split\"\n")
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", selection+`
+printf 'digest %s\n' "$(cat "$out/targets.sha256")"
+sed 's/^/split /' "$out/split"
+sed 's/^/kind /' "$out/label-kinds"
+`)
 	cmd.Dir = checkout
 	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp,
-		"FAKE_PLAN_CASE="+fixture, "FAKE_HOST_ARCH=arm64")
-	out, err := cmd.Output()
+		"FAKE_PLAN_CASE=arm", "FAKE_HOST_ARCH=arm64", "FAKE_LOG="+log)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the Arm part's selection: %v\n%s", err, out)
 	}
-	split := map[string]int{}
+	var digest string
+	var share []string
+	kinds := map[string]string{}
 	for line := range strings.Lines(string(out)) {
-		var n int
-		var label string
-		if _, err := fmt.Sscan(line, &n, &label); err != nil {
-			t.Fatalf("split line %q: %v", line, err)
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 2 && fields[0] == "digest":
+			digest = fields[1]
+		case len(fields) == 3 && fields[0] == "split":
+			if fields[1] != fmt.Sprint(arm.Part) {
+				t.Errorf("the Arm part's split gives %s to part %s; it tests only its own share, part %d", fields[2], fields[1], arm.Part)
+			}
+			share = append(share, fields[2])
+		case len(fields) >= 3 && fields[0] == "kind":
+			kinds[fields[len(fields)-1]] = fields[1]
 		}
-		split[label] = n
 	}
-	return split
+	if want := slices.Sorted(slices.Values(arm.Targets)); !slices.Equal(slices.Sorted(slices.Values(share)), want) {
+		t.Errorf("the Arm part tests %q, want the share its plan gave, %q", share, want)
+	}
+	if digest != p.TargetsSHA256 {
+		t.Errorf("the Arm part names the list digest %q, want its plan's %q", digest, p.TargetsSHA256)
+	}
+	for _, label := range arm.Targets {
+		if kinds[label] == "" {
+			t.Errorf("the Arm part read no kind of %s, which it tests", label)
+		}
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range strings.FieldsFunc(string(calls), func(r rune) bool { return r == '\n' }) {
+		if _, command, _ := splitBazelCall(call); command == "cquery" || strings.Contains(call, "linux_x86_64") {
+			t.Errorf("the Arm part runs bazel %s; it selects no targets again", call)
+		}
+	}
 }
 
-// planningCommandCalls runs the plan and inventory commands of the arm fixture with fakeBazel and
-// gives each role's Bazel calls.
 func planningCommandCalls(t *testing.T) map[string][]string {
 	t.Helper()
 	calls, _, _ := planningCommandRun(t, "arm")
 	return calls
 }
 
-// planningCommandRun runs the plan and inventory commands of fixture with fakeBazel and gives each
-// role's Bazel calls, the plan the plan Job stored and the inventory the inventory Job stored.
 func planningCommandRun(t *testing.T, fixture string) (map[string][]string, buildPlan, []buildTarget) {
 	t.Helper()
 	return planningCommandRunWith(t, fixture, BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults())
 }
 
-// planningCommandRunWith is planningCommandRun with the commands that settings render.
 func planningCommandRunWith(t *testing.T, fixture string, settings BuildSettings) (map[string][]string, buildPlan, []buildTarget) {
 	t.Helper()
 	bin, checkout, commit := fakeBazelCheckout(t)
@@ -567,6 +563,7 @@ func planningCommandRunWith(t *testing.T, fixture string, settings BuildSettings
 		}
 		cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
 			Name: "mbb-1-" + role, Role: role, Arch: BuildArchNative, Parts: 2, Commit: commit, Base: strings.Repeat("b", 40),
+			Platforms: settings.platforms(),
 		}))
 		cmd.Dir = checkout
 		cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
@@ -593,8 +590,6 @@ func planningCommandRunWith(t *testing.T, fixture string, settings BuildSettings
 	return calls, p, inventory
 }
 
-// fakeBazelCheckout gives a directory with fakeBazel as bazel on PATH, and a checkout with the base
-// hook committed at commit. It skips the test where a tool the commands run is missing.
 func fakeBazelCheckout(t *testing.T) (bin, checkout, commit string) {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "awk", "python3", "sha256sum", "stat"} {
@@ -622,8 +617,6 @@ func fakeBazelCheckout(t *testing.T) (bin, checkout, commit string) {
 	return bin, checkout, partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
 }
 
-// splitBazelCall splits the arguments of one Bazel call into its startup options, its command and
-// the command's arguments.
 func splitBazelCall(call string) (startup []string, command string, args []string) {
 	fields := strings.Fields(call)
 	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
@@ -682,7 +675,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 			}
 		}
 		cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
-			Name: "mbb-1-" + role, Role: role, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base,
+			Name: "mbb-1-" + role, Role: role, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base, Platforms: settings.platforms(),
 		}))
 		cmd.Dir = checkout
 		cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+r.temp, "FAKE_UPLOADS="+r.uploads,
@@ -864,7 +857,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		t.Fatalf("plan %+v", p)
 	}
 
-	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts)
+	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts, new(settings.platforms()))
 	if tc.wantDroppedTest.Reason == "manual" && got == "" {
 		t.Fatalf("accepted coverage without the manual test: %q", got)
 	}

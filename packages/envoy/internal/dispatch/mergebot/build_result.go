@@ -46,22 +46,21 @@ type buildPlan struct {
 	BazelOptions  []string          `json:"bazel_options"`
 	BaseFiles     map[string]string `json:"base_files"`
 	TargetsSHA256 string            `json:"targets_sha256"`
-	Platforms     buildPlatforms    `json:"platforms"`
+	Platforms     BuildPlatforms    `json:"platforms"`
 	Targets       []buildTarget     `json:"targets"`
 	Dropped       []buildDropped    `json:"dropped"`
 	Parts         []buildPlanPart   `json:"parts"`
 }
 
-// buildPlatforms are the platforms a plan read its targets' compatibility on, which its parts test
+// BuildPlatforms are the platforms a plan read its targets' compatibility on, which its parts test
 // on: Native for the native and Kata parts (empty for Bazel's default platform), Arm for the Arm
 // part.
-type buildPlatforms struct {
+type BuildPlatforms struct {
 	Native string `json:"native"`
 	Arm    string `json:"arm"`
 }
 
-// of is the platform that a part on arch tests on.
-func (p buildPlatforms) of(arch string) string {
+func (p BuildPlatforms) of(arch string) string {
 	if arch == BuildArchArm {
 		return p.Arm
 	}
@@ -74,8 +73,6 @@ const (
 	droppedTestSuite    = "test_suite"
 )
 
-// buildPlatformNone is the platform the inventory gives a target that builds for neither the native
-// nor the Arm platform.
 const buildPlatformNone = "none"
 
 type buildDropped struct {
@@ -269,7 +266,7 @@ func (t *BuildTester) readJobResult(ctx context.Context, s Staging, j *buildJobS
 		}
 		reportObject := j.role == BuildRolePart && (o.Name == buildTargetTags || buildXMLPath(o.Name))
 		if !slices.Contains(need, o.Name) && o.Name != BuildFailedObject && !reportObject {
-			return buildJobResult{}, fmt.Sprintf("the manifest names object %s, which no Job of a run stores", o.Name), nil
+			return buildJobResult{}, fmt.Sprintf("the manifest names object %s, which a %s Job does not store", o.Name, j.role), nil
 		}
 		if o.Generation <= 0 {
 			return buildJobResult{}, fmt.Sprintf("object %s gives no positive generation", o.Name), nil
@@ -307,7 +304,7 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int) string {
+func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int, submitted *BuildPlatforms) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
 		labels[i] = target.Label
@@ -327,6 +324,11 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
 	case p.Platforms.Arm == "":
 		return "the plan names no Arm platform"
+	case submitted == nil:
+		return "the plan Job's intent records no platforms"
+	case p.Platforms != *submitted:
+		return fmt.Sprintf("the plan read the native platform %q and the Arm platform %q, and Dispatch submitted its Job with %q and %q",
+			p.Platforms.Native, p.Platforms.Arm, submitted.Native, submitted.Arm)
 	}
 	listed := map[string]bool{}
 	platforms := map[string]string{}
@@ -531,19 +533,18 @@ type bepTargetEvent struct {
 }
 
 type bepRun struct {
-	finished    bool
-	exit        int
-	lastMessage bool
-	commit      string
-	filter      string
-	base        string
-	// canonical is whether the BEP holds Bazel's canonical command line, and platforms the last
-	// --platforms value in it: the platform Bazel built and tested on, or empty for its default.
-	canonical     bool
-	platforms     string
-	setupUnproven bool
-	setupActions  map[string]string
-	setupFinish   string
+	finished       bool
+	exit           int
+	lastMessage    bool
+	commit         string
+	filter         string
+	base           string
+	canonical      bool
+	commandOptions int
+	platforms      string
+	setupUnproven  bool
+	setupActions   map[string]string
+	setupFinish    string
 }
 
 type bepTarget struct {
@@ -800,6 +801,10 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 			}
 			run.canonical = true
 			for _, section := range e.CommandLine.Sections {
+				if section.Label != "command options" {
+					continue
+				}
+				run.commandOptions++
 				for _, option := range section.Options.Options {
 					switch option.Name {
 					case "test_arg", "test_filter", "test_size_filters", "test_tag_filters", "test_lang_filters", "test_timeout_filters":
@@ -955,6 +960,8 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP ran commit %q, want %s", part.Part, run.commit, s.SHA)
 		case !run.canonical:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP has no canonical command line", part.Part)
+		case run.commandOptions != 1:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP's canonical command line has %d command options sections", part.Part, run.commandOptions)
 		case run.platforms != p.Platforms.of(part.Arch):
 			return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel test ran on platform %q, and its plan read %q", part.Part, run.platforms, p.Platforms.of(part.Arch))
 		case run.base != p.Base:
