@@ -71,12 +71,6 @@ type BranchWrite struct {
 	Broker *events.Broker
 }
 
-func (c *Branches) CacheState() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return fmt.Sprintf("branches=%+v", c.known)
-}
-
 // BranchCarry keeps repository metadata learned by one read-only request. Its entries take
 // precedence over the process cache for the rest of that request. A writer passes nil and
 // updates the process cache instead.

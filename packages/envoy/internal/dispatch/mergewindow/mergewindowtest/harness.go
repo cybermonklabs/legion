@@ -1362,7 +1362,7 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	_, err := h.reconcile().Sweep(h.t.Context(), false)
+	_, err := h.reconcile().Sweep(h.t.Context())
 	return err
 }
 

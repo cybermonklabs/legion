@@ -2384,7 +2384,7 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 // A closed pull request at the commit holds no read off. Dispatch holds a row for a pull
 // request closed without merging at the result's commit, and a new pull request is then
 // opened from the same head while no event reaches Dispatch. The closed row is no basis and
-// no pass of Dispatch's ever reads it again (delivery.ListStalePullRequestHeads), so counting
+// no pass of Dispatch's ever reads it again (delivery.StalePullRequestHeads), so counting
 // it as a pull request Dispatch holds would leave the result standing at no basis for good.
 // The read asks GitHub and the result stands at the new head.
 func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
