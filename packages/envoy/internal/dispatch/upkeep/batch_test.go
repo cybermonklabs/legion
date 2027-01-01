@@ -615,7 +615,7 @@ func TestABatchLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 		return err
 	})
 	testwait.Until(t, "the batch to leave the held issue (the sessions that wait for the write counted last)", func() (int, bool) {
-		waiting, err := storetest.LockWaiters(ctx, write)
+		waiting, err := storetest.LockWaiters(f.reading, write)
 		must(t, err)
 		return waiting, waiting > 0 || left.Load()
 	})

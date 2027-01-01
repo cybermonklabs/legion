@@ -275,7 +275,8 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 
 // A queue write whose rows hold a window that another transaction holds, by its document's owner
 // lock alone or by its upkeep slot alone, leaves that window queued and commits the other rows at
-// once. So it never holds one item while it waits for another.
+// once. So it never holds one item while it waits for another. seedSpec's fixed document ids keep the
+// held window's slot apart from the other rows': two random ids can share a slot.
 func TestAQueueWriteLeavesAHeldWindow(t *testing.T) {
 	t.Parallel()
 	for _, held := range []string{"owner", "slot"} {
@@ -374,7 +375,8 @@ func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
 
 // The recount's repair of window ages waits for no window's owner lock and for no upkeep slot, so it
 // never holds one window while it waits for another behind a write. It repairs the windows it took
-// and leaves a held one to a later recount.
+// and leaves a held one to a later recount. seedSpec's fixed document ids keep the two windows'
+// slots apart: two random ids can share a slot.
 func TestTheRecountLeavesAHeldWindow(t *testing.T) {
 	t.Parallel()
 	for _, held := range []string{"owner", "slot"} {
