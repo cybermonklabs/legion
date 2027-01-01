@@ -640,7 +640,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	httpanswer.DeclareReadBound(w, checkResultsReadBound)
+	httpanswer.DeclareReadBound(w, CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return
