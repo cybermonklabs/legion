@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
@@ -90,7 +91,7 @@ func (rig TaskWorkflowRig) HeldWorkflow(t *testing.T, contract *TourContract) wo
 		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK)
 	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
 	workflow := *apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, response).TaskWorkflow
-	workflow.Attempts = apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).Attempts
+	workflow.Attempts = apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response).Attempts
 	return workflow
 }
 

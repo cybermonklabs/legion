@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,10 +29,6 @@ func RefuseAtCut(w http.ResponseWriter, r *http.Request, refusals ...error) bool
 		}
 	}
 	return false
-}
-
-func RefuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
-	return RefuseAtCut(w, r, apiform.RefuseThreadPageAtCut(r))
 }
 
 // IssueSummariesAtTheCut finishes listed issues read at a past time: it counts the task items of each

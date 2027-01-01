@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -64,7 +66,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactAdvance: {
 		places: `k.place`, first: `m.priority_id`, holds: `m.own`, also: `m.inherited`,
-		from: `listed k join priority_members m on m.issue_key = k.key ` + core.PriorityMembersLive, repeats: true,
+		from: `listed k join priority_members m on m.issue_key = k.key ` + PriorityMembersLive, repeats: true,
 	},
 	issueFactAdvanceRevision: {
 		places: `k.place`, number: `t.seq`,
@@ -128,7 +130,7 @@ var issueFactsQuery = func() string {
 	from ` + read.from
 		if read.places != "" {
 			query += `
-	group by k.place / ` + strconv.Itoa(core.IssueRunPart)
+	group by k.place / ` + strconv.Itoa(IssueRunPart)
 		}
 	}
 	return query
@@ -142,13 +144,13 @@ type issueOwnerComponents struct {
 
 type issueRun struct {
 	keys       []string
-	parts      [][issueFactCount]core.IssueFactRows
+	parts      [][issueFactCount]IssueFactRows
 	components map[string]*issueOwnerComponents
 	repos      map[string]*string
 }
 
 func newIssueRun(keys []string) issueRun {
-	return issueRun{keys: keys, parts: make([][issueFactCount]core.IssueFactRows, len(keys)/core.IssueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
+	return issueRun{keys: keys, parts: make([][issueFactCount]IssueFactRows, len(keys)/IssueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
 }
 
 func (run *issueRun) queue(batch *pgx.Batch) {
@@ -157,10 +159,10 @@ func (run *issueRun) queue(batch *pgx.Batch) {
 
 func (run *issueRun) scan(rows pgx.Rows) error {
 	resolved := 0
-	var members core.IssueFactRows
+	var members IssueFactRows
 	for rows.Next() {
 		var fact issueFact
-		var read core.IssueFactRows
+		var read IssueFactRows
 		if err := rows.Scan(&fact, &read.Places, &read.First, &read.Second, &read.Optional, &read.Ids, &read.Number, &read.Holds, &read.Also); err != nil {
 			return err
 		}
@@ -181,8 +183,8 @@ func (run *issueRun) scan(rows pgx.Rows) error {
 		case issueFactResolved:
 			resolved += len(read.Places)
 		}
-		part := int(read.Places[0]) / core.IssueRunPart
-		read.Index(min(core.IssueRunPart, len(run.keys)+1))
+		part := int(read.Places[0]) / IssueRunPart
+		read.Index(min(IssueRunPart, len(run.keys)+1))
 		if issueFactReads[fact].repeats {
 			read.Share()
 		}
@@ -209,11 +211,11 @@ func (run *issueRun) scan(rows pgx.Rows) error {
 }
 
 func (run *issueRun) drop(read int) {
-	clear(run.parts[:(read+1)/core.IssueRunPart])
+	clear(run.parts[:(read+1)/IssueRunPart])
 }
 
-func (run *issueRun) fill(place int, project string, row *core.IssueSummaryRow) {
-	facts := &run.parts[place/core.IssueRunPart]
+func (run *issueRun) fill(place int, project string, row *IssueSummaryRow) {
+	facts := &run.parts[place/IssueRunPart]
 	resolved := &facts[issueFactResolved]
 	at := resolved.At(place)[0]
 	if priority := int(resolved.Number[at]); priority >= 0 {
@@ -226,7 +228,7 @@ func (run *issueRun) fill(place int, project string, row *core.IssueSummaryRow) 
 	row.Repo.Resolved = cmp.Or(resolved.Optional[at], run.repos[project])
 	if owner := &resolved.Second[at]; *owner != "" {
 		if components := run.components[*owner]; components != nil {
-			row.Components = core.ComponentsScan{OwnerKey: owner, Mode: &components.mode, Reason: components.reason, Ids: components.ids, Unknown: components.unknown}
+			row.Components = issuekit.ComponentsScan{OwnerKey: owner, Mode: &components.mode, Reason: components.reason, Ids: components.ids, Unknown: components.unknown}
 		}
 	}
 	specs := &facts[issueFactSpec]
@@ -277,8 +279,8 @@ func (run *issueRun) fill(place int, project string, row *core.IssueSummaryRow) 
 }
 
 var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-	       ` + core.IssueMovedColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at, ` + core.IssueClaimColumns + `,
+	       ` + IssueMovedColumns + `,
+	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at, ` + issuekit.IssueClaimColumns + `,
 	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
 	from (select $1::text[] as keys offset 0) block
 	cross join lateral (
@@ -287,19 +289,19 @@ var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority
 		where i.key = any(block.keys)
 		offset 0
 	) i
-	` + core.IssueMovedJoinWhere("$2")
+	` + IssueMovedJoinWhere("$2")
 
 type IssueBlock struct {
-	row     core.IssueSummaryRow
+	row     IssueSummaryRow
 	project string
 	targets []any
-	actors  core.ActorDecodeCache
+	actors  issuekit.ActorDecodeCache
 	places  map[string]int
 	moved   bool
 }
 
 func newIssueBlock(moved bool) *IssueBlock {
-	block := &IssueBlock{actors: make(core.ActorDecodeCache), places: map[string]int{}, moved: moved}
+	block := &IssueBlock{actors: make(issuekit.ActorDecodeCache), places: map[string]int{}, moved: moved}
 	row := &block.row
 	block.targets = []any{
 		&row.Issue.Key, &block.project, &row.Issue.Title, &row.Issue.Status, &row.Issue.Priority, &row.Issue.Rank, &row.Issue.Labels, &row.Issue.Parent,
@@ -327,7 +329,7 @@ func (block *IssueBlock) scan(rows pgx.Rows, run *issueRun, from, to int, into *
 	*into = issues
 	read := 0
 	for ; rows.Next(); read++ {
-		block.row = core.IssueSummaryRow{}
+		block.row = IssueSummaryRow{}
 		if err := rows.Scan(block.targets...); err != nil {
 			return err
 		}
@@ -368,4 +370,63 @@ func queueIssuesByKey(batch *pgx.Batch, keys []string, moved bool, issues *[]dis
 	run := newIssueRun(keys)
 	run.queue(batch)
 	newIssueBlock(moved).queue(batch, &run, 0, len(keys), issues)
+}
+
+const IssueRunPart = 4000
+
+type IssueFactRows struct {
+	Places        []int32       `json:"-" dispatch:"private"`
+	First, Second []string      `json:"-" dispatch:"private"`
+	Optional      []*string     `json:"-" dispatch:"private"`
+	Ids           []pgtype.UUID `json:"-" dispatch:"private"`
+	Number        []int64       `json:"-" dispatch:"private"`
+	Holds, Also   []bool        `json:"-" dispatch:"private"`
+
+	starts, rows []int32
+}
+
+func (facts *IssueFactRows) Index(places int) {
+	facts.starts = make([]int32, places+1)
+	for _, place := range facts.Places {
+		facts.starts[place%IssueRunPart]++
+	}
+	for place := range places {
+		facts.starts[place+1] += facts.starts[place]
+	}
+	facts.rows = make([]int32, len(facts.Places))
+	for row := len(facts.Places) - 1; row >= 0; row-- {
+		place := facts.Places[row] % IssueRunPart
+		facts.starts[place]--
+		facts.rows[facts.starts[place]] = int32(row)
+	}
+	facts.Places = nil
+}
+
+func (facts *IssueFactRows) At(place int) []int32 {
+	if facts.starts == nil {
+		return nil
+	}
+	place %= IssueRunPart
+	return facts.rows[facts.starts[place]:facts.starts[place+1]]
+}
+
+func (facts *IssueFactRows) Share() {
+	held := map[string]*string{}
+	one := func(text string) *string {
+		if held[text] == nil {
+			kept := text
+			held[text] = &kept
+		}
+		return held[text]
+	}
+	for _, texts := range [][]string{facts.First, facts.Second} {
+		for row, text := range texts {
+			texts[row] = *one(text)
+		}
+	}
+	for row, text := range facts.Optional {
+		if text != nil {
+			facts.Optional[row] = one(*text)
+		}
+	}
 }

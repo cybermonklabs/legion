@@ -46,14 +46,4 @@ type EventListQuery struct {
 	AsOf         string `query:"as_of"`
 }
 
-type ArtifactTextQuery struct {
-	Blocks bool `query:"blocks"`
-}
-
-type ArtifactVersionQuery struct {
-	Download       bool `query:"download"`
-	Blocks         bool `query:"blocks"`
-	TaskIdentities bool `query:"task-identities"`
-}
-
 func (shape RouteShape) Stated() bool { return shape.Status != 0 }

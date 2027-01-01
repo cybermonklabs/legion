@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1566,13 +1568,13 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 			return asks
 		}},
 		{"the issue's own read", issue, func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
-			for _, row := range apitest.DecodeBody[core.IssueDetailForTest](t, response).OpenAsks {
+			for _, row := range apitest.DecodeBody[issues.IssueDetailForTest](t, response).OpenAsks {
 				asks = append(asks, row.ShapedAsk)
 			}
 			return asks
 		}},
 		{"the inbox", "/api/v1/inbox", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
-			for _, row := range apitest.DecodeBody[[]core.InboxAskForTest](t, response) {
+			for _, row := range apitest.DecodeBody[[]inbox.InboxAskForTest](t, response) {
 				asks = append(asks, row.ShapedAsk)
 			}
 			return asks

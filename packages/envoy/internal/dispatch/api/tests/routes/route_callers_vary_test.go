@@ -20,11 +20,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -373,7 +375,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 	if ran > 0 || reply.status != moved.status || reply.code != name {
 		return fmt.Sprintf("%s, and through the route's own chain it was answered %s and ran the handler %d times", wanted, reply, ran), false
 	}
-	if core.KeyedMethodForTest(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, key)) {
+	if usecases.KeyedMethodForTest(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, key)) {
 		return fmt.Sprintf("%s, naming no Idempotency-Key and leaving no row under the key its request sent; through the route's own chain it was answered %s", wanted, reply), false
 	}
 	return "the caller rule's own 403 " + name + " from its late part", true
@@ -544,7 +546,7 @@ func (v callerVary) Send(t *testing.T, send callerSend, target callerTarget) cal
 }
 
 func declaresActor(body core.RequestBodyForTest) bool {
-	return slices.ContainsFunc(core.BodyTypesForTest(body), func(typ reflect.Type) bool {
+	return slices.ContainsFunc(access.BodyTypesForTest(body), func(typ reflect.Type) bool {
 		return core.DeclaresMemberForTest(core.MembersDeclaredByForTest(typ), "actor")
 	})
 }

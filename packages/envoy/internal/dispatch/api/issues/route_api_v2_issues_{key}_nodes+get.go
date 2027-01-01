@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -28,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "nodes", Kind: core.KindCollectionForAPI,
 		Query: issueNodesV2Query{}, List: core.ListBoundsForAPI{Whole: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[proposedNode]{}},
-		Refusals: core.ListRefusals(core.IssueMissingRefusal,
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.NodeListStateUnnamed, Code: apicode.InvalidQuery}),
 	}
 })
