@@ -366,7 +366,7 @@ export function HeaderLabels({
     observer.observe(document.documentElement);
   });
   if (labels.length === 0) return null;
-  const left = labels.length - (drawn?.shown ?? 0);
+  const left = labels.length - (drawn?.shown ?? 0) - 1;
   return (
     <>
       {}
