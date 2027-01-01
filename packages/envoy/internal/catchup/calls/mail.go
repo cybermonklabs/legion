@@ -38,6 +38,9 @@ const (
 // A copy for a session that a host has named as replaced is mail for the caller, whether or not anything proves that name.
 // What an event says of such a session goes out only once a call has followed its handovers to the caller. The caller's
 // names say so then for later calls. Where that is not written the page goes out all the same, and the next call tries it.
+//
+// What the session's last move lost on the old side is judged before the copies, by the reader and the private projects of
+// this page. Where one of these losses cannot be judged now, all of them wait for a later page, and this one goes out.
 func (c *Calls) Mail(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.Mail, new(bus.LeaderAsks))
 	if err != nil {
@@ -322,6 +325,7 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	if r.again, err = m.readAgain(entries, r.now, one, late, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
 		return nil, err
 	}
+	m.readMoves(entries, r.all())
 	closed, err := page.Close(ctx)
 	if err != nil {
 		return nil, &lists.TryAgain{Why: "the mailboxes changed under the page", Err: err}

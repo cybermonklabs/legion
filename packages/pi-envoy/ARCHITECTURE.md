@@ -140,6 +140,8 @@ claude-envoy is the same design for Claude Code.
   The saved list leaves out a topic that Legion's plugin follows only for a role (`subscribeLegionNotice`), so a resume takes it out as well, and it returns with the claim of its role, when the plugin follows it again.
   A notice that was stored on it before then is not shown.
   Where the list has no mark, as an older plugin saved it, or no follow was ever saved, the session also follows what its row holds, so that no follow is lost.
+  Where `envoy-agent` brought the session's messages before this start, the saved list is made new first, from the row and from what the agent asked of that program (`ENVOY_ASKED_FILE`, same document).
+  What the agent followed there by itself is then no longer in `envoy-borrowed-follows`.
   A session that never saved a follow therefore keeps a closed role's topic whose removal got no answer, and gets that topic's messages.
 
 - Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.

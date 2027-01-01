@@ -466,16 +466,19 @@ test("tree-touch-menu-other: with one row's menu open, a tap on another row's bu
   );
 });
 
-async function fitSteps(holder: Locator): Promise<readonly string[]> {
-  return holder.evaluate((element) =>
-    [...element.attributes].flatMap((each) =>
-      each.name.startsWith("data-fit-") ? [each.name.slice("data-fit-".length)] : []
-    )
-  );
+async function partsOutside(label: Locator): Promise<readonly string[]> {
+  return label.evaluate((element) => {
+    const row = element.closest("[data-tree-row]")?.getBoundingClientRect();
+    const right = Math.min(row?.right ?? window.innerWidth, document.documentElement.clientWidth);
+    return ["data-node-tag", "data-node-state", "data-tree-acts"].flatMap((part) => {
+      const box = element.querySelector(`[${part}]`)?.getBoundingClientRect();
+      return box !== undefined && box.right > right + 0.5 ? [part] : [];
+    });
+  });
 }
 
 // SLOW(>=2s): one page load with a requirement and a check that wait.
-test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their waits word and their kind word beside Accept, Edit and Reject", async ({
+test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their kind word and Accept, Edit and Reject whole in their label", async ({
   page,
 }) => {
   const key = await newIssue("Waiting rows that keep their words");
@@ -503,17 +506,12 @@ test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waitin
     [check, "check"],
   ] as const) {
     const row = rowOf(page, nodeRow(written.address));
-    const holder = row.locator("[data-tree-field]:has([data-tree-act])");
-    await expect(holder.locator("[data-tree-act]")).toHaveCount(3);
+    const label = row.locator("[data-tree-label]");
+    await expect(label.locator("[data-tree-acts] [data-tree-act]")).toHaveCount(3);
+    await expect.soft(label.locator("[data-node-tag]"), `${kind}: the kind word`).toHaveText(kind);
     expect
-      .soft(
-        (await fitSteps(holder)).filter((step) => step !== "label"),
-        `${kind}: the status line fits with its waits word and its kind word`
-      )
+      .soft(await partsOutside(label), `${kind}: no part of the label leaves the row`)
       .toEqual([]);
-    const mark = row.locator("[data-tree-narrow-kind]");
-    await expect.soft(mark, `${kind}: the kind word stands in the margin`).toBeVisible();
-    await expect.soft(mark).toHaveText(kind);
   }
 });
 

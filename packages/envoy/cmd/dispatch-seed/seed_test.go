@@ -1064,7 +1064,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 
 func seedStoreOf(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
-	opened, err := openSeedStore(context.Background(), databaseURLOf(t, database))
+	opened, err := openSeedStore(context.Background(), databaseURLOf(t, database), nil)
 	if err != nil {
 		t.Fatalf("open the store the way the seed does: %v", err)
 	}
