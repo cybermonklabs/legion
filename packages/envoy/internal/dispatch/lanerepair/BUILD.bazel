@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "lanerepair.go",
         "publisher.go",
+        "short_body.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
     visibility = ["//packages/envoy:__subpackages__"],
