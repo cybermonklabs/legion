@@ -22,6 +22,10 @@ const ExchangeRolesAccount = internal.ExchangeRolesAccount
 
 const DaemonExchangeAccount = internal.DaemonExchangeAccount
 
+const ExchangePerson = internal.ExchangePerson
+
+const ExchangeAccount = internal.ExchangeAccount
+
 const OtherProjectAccount = internal.OtherProjectAccount
 
 const (
@@ -70,6 +74,10 @@ func NewDelegationRig(t *testing.T, opts ...Option) *DelegationRig {
 
 func PodExchangeForm(token, session string) url.Values {
 	return internal.PodExchangeForm(token, session)
+}
+
+func NewSigningKey(t *testing.T) *ecdsa.PrivateKey {
+	return internal.NewSigningKey(t)
 }
 
 func TokenForm(t *testing.T, baseURL string, key *ecdsa.PrivateKey, form url.Values) TokenResponse {

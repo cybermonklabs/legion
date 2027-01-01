@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,9 +23,9 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 	t.Parallel()
 	const bound, other, public, none = "BOUND", "OTHER", "PUBLIC", ""
 	private := map[string]bool{bound: true, other: true, public: false, none: false}
-	named := model.Credential{ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{bound}}
+	named := model.Credential{ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{bound}}
 	results := model.Credential{ResultsOnly: true, Projects: []string{bound}}
-	daemon := model.Credential{ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{bound}, Scopes: []string{model.ScopeLegionStatus}}
+	daemon := model.Credential{ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{bound}, Scopes: []string{model.ScopeLegionStatus}}
 	seesAll := model.Viewer{Open: true, Sees: []string{bound, other, public}}
 	seesOther := model.Viewer{Open: true, Sees: []string{other, public}}
 	limited := func(reader model.Viewer) model.Viewer {
@@ -149,7 +149,7 @@ func TestATokenThatLostItsProjectReachesNoOtherPrivateProject(t *testing.T) {
 		if person.listed {
 			testserver.SeedMember(t, rig.Database, rig.Deps, login, person.kind, apitest.PrivateTestProject)
 		}
-		for _, scope := range []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePerson} {
+		for _, scope := range []string{cipheroauth.ProjectScopeNamed, cipheroauth.ProjectScopePerson} {
 			who := person.name + ", by a token of scope " + scope
 			token := func(state string, issued, projects []string) string {
 				answer := personsToken(login, scope)(rig.Caller.Jkt)
@@ -169,7 +169,7 @@ func TestATokenThatLostItsProjectReachesNoOtherPrivateProject(t *testing.T) {
 			}
 			reaches(who+" that lost its project", lost, person.kind, open, apitest.BrokerTestProject, person.kind == "full")
 			reaches(who+" that never named one", never, person.kind, open, apitest.BrokerTestProject, true)
-			if scope != ciphertoken.ProjectScopeNamed || person.kind != "full" {
+			if scope != cipheroauth.ProjectScopeNamed || person.kind != "full" {
 				continue
 			}
 			if status, code := newProject(lost, person.projects[0]); status != http.StatusForbidden || code != apicode.ProjectScopeDeployment.V1Name() {
