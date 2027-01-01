@@ -195,6 +195,9 @@ func (s *Server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 		if err == nil {
 			locked, err = ArtifactWriteRow(ctx, tx, artifact.ID, markWrite)
 		}
+		if err == nil && markWrite {
+			err = core.ClaimDocument(tx, artifact)
+		}
 		return err
 	})
 	if err != nil {

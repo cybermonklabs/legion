@@ -46,5 +46,3 @@ func cancelRequested(err error) bool {
 	state := ReadSQLState(err)
 	return state.Is(pgerrcode.QueryCanceled) && state.PgError().Message == "canceling statement due to user request"
 }
-
-func TextNamesSQLState(text string, codes ...string) bool { return sqlstate.InText(text, codes...) }

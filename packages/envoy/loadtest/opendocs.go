@@ -178,7 +178,8 @@ null.
                               (X-Dispatch-Process of the upgrade's answer), opened and closed
   connects, connect_failures  the connections that opened, and the dials that failed, by reason:
                               "http <status>" for a refused upgrade, else "dial"
-  closes                      the connections that the drive did not end, by close code or reason
+  closes                      the connections that the drive did not end, by close code (4503 past
+                              the server's limits) or reason
   updates                     sent; acknowledged and refused, as the room answered; and not_sent, the
                               updates due and not sent, by reason
   urls, markers               each -url, and whether the drive typed markers

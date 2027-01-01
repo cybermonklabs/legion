@@ -83,6 +83,11 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_history_bytes`: the size of the document's stored history, read before the edit waits for its turn.
   A write that commits during that wait is not in it.
 
+- `edit_operations`: the number of operations in its batch.
+
+- `edit_document_bytes`: the size of the document as Markdown, with the edit in it.
+  An edit that was refused, or that changed nothing, has none.
+
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
 `edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.

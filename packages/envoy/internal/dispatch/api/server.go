@@ -105,8 +105,8 @@ type DepsInput struct {
 	// former address keeps its target. Which address a request is answered at is the router's.
 	ServedOrigins []string
 	FormerOrigins []string
-	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
-	// Deps.WhoamiOrigins.
+	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami and GET /api/v2/me name;
+	// see Deps.WhoamiOrigins.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -827,7 +827,7 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
-	handler := s.routeOwnHandler(route)
+	handler := s.routeOwnHandler(route.Handler)
 	if route.Deadline != 0 {
 		handler = withReadBound(route.Deadline, handler)
 	}
@@ -872,9 +872,6 @@ func routeLayerTable() []routeLayer {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		{applies: core.KeyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
-		{applies: func(route core.ApiRoute) bool { return callerRuleRaisesFence(route.Caller) }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return s.refuseFenceInput(next)
-		}, judge: (*server).judgesNothing},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
 		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
 		{applies: func(route core.ApiRoute) bool { return !route.Decoded() }, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
@@ -1181,7 +1178,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
-				s.LiveChecksAwaitingUpgrade.Add(1)
+				s.Hooks.RunBeforeUpgradeWait()
 				select {
 				case <-ctx.Done():
 					return
@@ -1247,7 +1244,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			readIsDue := func() {
 				readAt = s.Clock().Now().Add(roomReadInterval)
 				reads.ResetAt(readAt)
-				s.RoomReadsStarted.Add(1)
+				s.Hooks.RunAfterRoomReadStart()
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
 			}
@@ -1283,7 +1280,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
-					s.RoomReadsAnswered.Add(1)
+					s.Hooks.RunAfterRoomReadAnswer()
 					if err != nil {
 						closeFor(err)
 						return
@@ -1306,7 +1303,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					}
 					// Counted once the check after it is armed, and before a refusal closes the
 					// socket, so a test that waits on the count reads where that check falls.
-					s.HeartbeatChecks.Add(1)
+					s.Hooks.RunAfterHeartbeatCheck()
 					if err != nil {
 						closeFor(err)
 						return

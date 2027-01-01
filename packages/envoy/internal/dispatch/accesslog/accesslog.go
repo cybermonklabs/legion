@@ -625,7 +625,7 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 // route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
 // own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
+	serveLogged(w, r, RefusedRoute, auth.PeerAddress, refuse, clock.Real(), nil, shares)
 }
 
 // BufferBeforeChunkingSize is how many body bytes net/http buffers before it chunks an answer: an
@@ -736,6 +736,16 @@ func Note(ctx context.Context, kind, id string) {
 	caller.kind, caller.id = kind, id
 	caller.tokenID, caller.actingSession = "", ""
 	rec.mu.Unlock()
+}
+
+// Arrived answers when the request of ctx reached its route, before anything read its caller or its
+// body, on the clock the route is logged on. It is false for a request no route logs.
+func Arrived(ctx context.Context) (time.Time, bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return time.Time{}, false
+	}
+	return rec.start, true
 }
 
 // NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
@@ -909,7 +919,7 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
 // NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
-// line masks and cuts it (ClipShown). A search's record reads it, so a broker token whose proved
+// line masks and cuts it (shownID). A search's record reads it, so a broker token whose proved
 // session was noted through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a
 // token whose acting session NoteActingSession noted still reports its own kind and id, until a
 // later Note replaces the caller, keeping search_records' person-visibility rule intact while the
@@ -1758,10 +1768,10 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		slog.String(fieldRoute, route),
 		slog.String(fieldPath, ClipShown(path)),
 		slog.String(fieldCallerKind, kind),
-		slog.String(fieldCaller, ClipShown(id)),
+		slog.String(fieldCaller, shownID(id)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(auth.ForwardedAddress(r))),
-		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -1872,6 +1882,8 @@ const (
 	fieldEditServersWaitMS = "edit_servers_wait_ms"
 	fieldEditDocumentOpen  = "edit_document_open"
 	fieldEditHistoryBytes  = "edit_history_bytes"
+	fieldEditOperations    = "edit_operations"
+	fieldEditDocumentBytes = "edit_document_bytes"
 
 	fieldRequestID = "request_id"
 
@@ -1989,10 +2001,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.String(fieldRoute, rec.route),
 		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
 		slog.String(fieldCallerKind, lineKind),
-		slog.String(fieldCaller, ClipShown(lineID)),
+		slog.String(fieldCaller, shownID(lineID)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(address)),
-		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -2194,13 +2206,6 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-func peerAddress(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return ClipShown(r.RemoteAddr)
-}
-
 func pageBuild(route string, r *http.Request) string {
 	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build
@@ -2227,4 +2232,11 @@ func ClipID(id string) string {
 func ClipShown(text string) string {
 	text, _ = credentialform.MaskCut(text, fieldBytes)
 	return text
+}
+
+func shownID(id string) string {
+	if len(id) == fieldBytes {
+		return credentialform.MaskCutAgain(id, fieldBytes)
+	}
+	return ClipShown(id)
 }

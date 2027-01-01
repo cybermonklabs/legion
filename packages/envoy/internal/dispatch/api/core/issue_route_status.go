@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -31,24 +32,32 @@ type RouteRoster struct {
 	holders    map[string]string
 	newest     []string
 	byID       []string
+	hidden     map[string]bool
 	Err        error `json:"-" dispatch:"private"`
 	sent       time.Time
 }
 
-// SessionIDsIn answers the ids of every listed session, by session_id where order names it and else
-// newest heartbeat first, in a slice of the caller's own: every read until the next fetch shares the roster.
+// SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
+// read until the next fetch shares the roster.
 func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+	ids, reversed := r.newest, !order.Descending
 	if order.Field == "session_id" {
-		return slices.Clone(r.byID)
+		ids, reversed = r.byID, order.Descending
 	}
-	return slices.Clone(r.newest)
+	ids = slices.Clone(ids)
+	if reversed {
+		slices.Reverse(ids)
+	}
+	return ids
 }
 
-// SessionsOf answers the sessions of ids, each of which the roster lists, in the order of ids.
+// SessionsOf answers the sessions of those ids that the roster lists, in the order of ids.
 func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
-	sessions := make([]envoy.Session, len(ids))
-	for index, id := range ids {
-		sessions[index] = r.Sessions[r.entries[id]]
+	sessions := make([]envoy.Session, 0, len(ids))
+	for _, id := range ids {
+		if index, held := r.entries[id]; held {
+			sessions = append(sessions, r.Sessions[index])
+		}
 	}
 	return sessions
 }
@@ -112,7 +121,9 @@ type rosterStorage struct {
 type storedRosterRead func(context.Context) (roster RouteRoster, left time.Duration, now, sent time.Time, err error)
 
 // ReadRouteRoster returns the listener's answer once Dispatch has stored it. Every read that need
-// not wait for that storage uses readRouteRosterOnArrival.
+// not wait for that storage uses readRouteRosterOnArrival. Both mark the sessions that the caller
+// whom ctx names may not see, which Reach and ClaimLiveness then hide; Sessions still holds every
+// one.
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
 	return s.sendRouteRoster(ctx).finish(ctx, s, true)
 }
@@ -330,6 +341,32 @@ func (s *Server) QueueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 }
 
 func (read *queuedRouteRoster) finish(ctx context.Context, s *Server, awaitStorage bool) (RouteRoster, error) {
+	roster, err := read.whole(ctx, s, awaitStorage)
+	if err != nil {
+		return RouteRoster{}, err
+	}
+	return s.hideUnseenSessions(ctx, roster)
+}
+
+func (s *Server) hideUnseenSessions(ctx context.Context, roster RouteRoster) (RouteRoster, error) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) || len(roster.Sessions) == 0 {
+		return roster, nil
+	}
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), roster.byID, viewer)
+	if err != nil {
+		return RouteRoster{}, err
+	}
+	roster.hidden = make(map[string]bool, len(roster.byID)-len(seen))
+	for _, id := range roster.byID {
+		if !seen[id] {
+			roster.hidden[id] = true
+		}
+	}
+	return roster, nil
+}
+
+func (read *queuedRouteRoster) whole(ctx context.Context, s *Server, awaitStorage bool) (RouteRoster, error) {
 	if read == nil {
 		return RouteRoster{Reason: model.RouteReasonUnreachable}, nil
 	}
@@ -645,6 +682,9 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 	case "session":
 		holder = parsed.ID
 	}
+	if r.hidden[holder] {
+		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
+	}
 	switch r.state(holder) {
 	case envoy.StateLive:
 		return model.IssueRouteReach{RouteStatus: new(model.RouteLive), RouteHolder: &holder}
@@ -669,6 +709,12 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 		lastSeen = r.Sessions[index].LastSeen
 	}
 	judged := judgeClaim(held, lastSeen, now)
+	if r.hidden[claim.Actor.ID] {
+		if !judged.takeable {
+			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
+		}
+		return model.IssueClaimLiveness{HolderState: new(envoy.StateGone), TakeableAt: new(now.UTC())}
+	}
 	liveness := model.IssueClaimLiveness{HolderState: new(held)}
 	if !judged.lastSeen.IsZero() {
 		liveness.LastSeen = &judged.lastSeen

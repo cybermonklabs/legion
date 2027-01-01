@@ -6,7 +6,9 @@ import (
 	"context"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,5 +67,45 @@ func TestAMigrationRunRetakesItsSharedKeyAfterItsSessionEnds(t *testing.T) {
 	finish = func() {}
 	if !keyFree(t, connectForTest(t, context.Background(), database), MigrationRunLockKey) {
 		t.Fatal("the completed migration run still holds its key")
+	}
+}
+
+// TestAMigrationRunRenewsItsSharedKey: the session of a run's key ends after 60 idle seconds, and a
+// run can stay in one statement for longer. So every 20 seconds, with no new try of the run, that
+// session answers a statement and keeps its key, and a session that has ended is replaced.
+func TestAMigrationRunRenewsItsSharedKey(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	fake := clocktest.New(time.Now())
+	_, finish := database.guardMigrationRunOn(ctx, fake)
+	defer finish()
+	fake.AwaitArmed(t, "the run's wait before its first renewal", 1)
+	holder := func(when string) (pid int32, answered time.Time) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select a.pid, a.state_change from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where l.database = (select oid from pg_database where datname = current_database())
+			and `+pgmigrate.AdvisoryKeyHeld("l", "$1")+` and l.mode = 'ShareLock'`, MigrationRunLockKey).Scan(&pid, &answered); err != nil {
+			t.Fatalf("read the session that holds the run's key %s: %v", when, err)
+		}
+		return pid, answered
+	}
+	renew := func(which string) {
+		t.Helper()
+		fake.Advance(20 * time.Second)
+		fake.AwaitArmed(t, "the run's wait after its "+which+" renewal", 1)
+	}
+	first, before := holder("at the start")
+	renew("first")
+	if pid, after := holder("after a renewal"); pid != first || !after.After(before) {
+		t.Errorf("20 seconds on, session %d holds the run's key and last answered at %s; want session %d, and an answer after %s", pid, after, first, before)
+	}
+	if _, err := database.Pool.Exec(ctx, "select pg_terminate_backend($1)", first); err != nil {
+		t.Fatal(err)
+	}
+	waitForGoneBackend(t, database, first, "the run's key has its old session")
+	renew("second")
+	if pid, _ := holder("after its session ended"); pid == first {
+		t.Errorf("session %d still holds the run's key after its end", pid)
 	}
 }

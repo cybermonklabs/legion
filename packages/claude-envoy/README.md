@@ -247,6 +247,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   nothing can reach. A plain `envoy_send` names no mode, so the listener stores it, and it
   answers `no_receiver` with no `recipient_state`: the sender reads that the session runs but
   takes no message into its conversation now, and never that it is `live`.
+- Two terminals can have one session open. After a `/clear` or a `/resume` in one of them, each shows
+  the messages of the session that it has open. One case is not covered: a SessionStart hook holds
+  the next session's id back for as long as it runs, and until the first terminal's mod has that id,
+  it can take the second terminal's server. A message for the older session then shows in the first
+  terminal. This needs a hook of more than about 10 seconds, and ends once the mod has the id.
 - A targeted Dispatch delivery the shared renderer rejects is never shown to the model: when it
   names a message, the server posts `Invalid Dispatch targeted delivery frame` to
   `POST /api/v1/messages/{id}/reply` so the attempt fails visibly; otherwise it is logged and dropped.
@@ -696,7 +701,7 @@ its log names the file.
   [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
   selected sessions and what a refusal under `approval_policy = "never"` means.
   A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
-  tools its role uses (`docs/deployment.md`, "Implementer on Codex").
+  tools its role uses.
   The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
@@ -821,11 +826,12 @@ It reads both rosters the moment it reads the app server's exit and prints wheth
 For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
 A Together run confirms its order when the live entries of each thread's own plugin server were in place before the first thread record was written.
 A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
-A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+A Together run that passes its checks but cannot confirm its order is UNKNOWN, and plays again in a new home.
 A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
-On every version, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
+On every version, a Held run that passes its checks with no thread listed at the exit is UNKNOWN, and plays again in a new home.
+A run plays three times at most, in CI too, and is UNKNOWN only where the last play is.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
-A run makes at most four attempts, and only its last attempt is judged.
+The check makes that one further attempt alone, and judges the last one.
 A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
@@ -1012,7 +1018,7 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
 Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+under either runtime. The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
@@ -1208,9 +1214,10 @@ the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
 whose every base passes the bound gets no link, with the reason on stderr, never a base other
 users share. One link serves one mod: the first mod instance to name itself holds it, and a
-second Claude Code process on the same session id is refused and does not ask there again while
-it stays in that session, so one conversation is in the live view and a person's Send has one
-place to go.
+second Claude Code process on the same session id is refused, so a server shows its messages in one
+terminal. That process's own server finds the socket in use, says so once on stderr, and tries
+again every 5 s. The refused mod keeps looking there too, so the second terminal gets its
+messages once the first one has gone on to another session.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
@@ -1229,20 +1236,68 @@ In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since
 Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
 While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
-A server binds the socket of the session in which Claude Code is when the server starts, and it stays there when Claude Code goes on to another session.
-So the mod looks at the socket of each session that it has been in.
-The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
+A server binds the socket of the session in which Claude Code is when the server starts (`take` in `src/mod-link.ts`).
+After a `/clear` or a resume a server that has a mod stays at that socket, and its mod goes on with it there, until another server asks for the socket.
+A server without a mod goes to the socket of its present session at its next look, if that one is free.
+That is for a new mod beside the running server, which knows only the socket of its present session.
+Claude Code starts one after `/reload-plugins` where `hooks/mod.ts` has changed.
+The server refuses it until it has given the old one up, so the new mod gets its messages after about 20 s, and after about 30 s at most.
+Only a server without a socket asks for one, every 5 s: it posts the session that it wants to `/leave` (`MOD_ROUTE_LEAVE`) at that session's socket.
+The server there leaves if its socket is that session's and its own Claude Code is in another session by then.
+An older server answers 404 and stays until it ends.
+A socket is free only where its file is missing or a connection to it is refused, by either name that Bun gives a refusal (`reachedNothing`), so a server that is slow or stopped keeps its socket.
+The question waits 1 s for its answer (`MOD_LEAVE_TIMEOUT_MS`), and a server that gives none keeps its socket too.
+A server reads its present session from the `session-id` file, which the SessionStart hook writes.
+It reads that file every 5 s, at each poll and each question, before it hands out a request, and when its mod names another session.
+It also reads it for the answer to a question for its health, which moves nothing.
+A server that leaves binds the socket of its present session first, and answers each poll at the older one at once, with no request and the new path (`socketPath`).
+The mod goes there if the path is the one of its own session, and asks again after 250 ms where it is not.
+It sends everything after that to the new path, but polls there only once each request that it began at the older path has its answer, a save of a line aside, which it sends again where it fails.
+That poll tells the server that nothing is on its way to the older socket, and the server closes it.
+Without that poll the server closes the older socket 10 s after it moved, and at once where it has no mod when it moves or turns its mod away.
+A server that has a socket and would go to the next one only looks whether that one is in use, with a question for its health, which moves nobody.
+Where it is in use, the server keeps the socket that it has and says so once on stderr.
+So a second terminal waits for as long as another server has the socket of the session to which the first one went.
+Two servers at each other's sockets both stay there, and each mod finds its own server at the older socket.
+A server that shares its session's socket hands out requests only while the session that its mod named last is the one in its file.
+It knows that it shares once another server has asked for its socket or had the one that it wanted, or another mod has posted to it while it had one; before that it compares nothing, so a terminal that is alone with its session gets its messages whatever its mod names.
+While a request waits for the two sessions to be the same, the server reads the file every 250 ms (`MOD_APART_READ_MS`), so the request goes out soon after a slow start hook has written it.
+After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`src/mod-holder.ts`).
+A request that still waits then goes out when the mod connects again or at the next of the reads every 5 s, so up to a few seconds after a start hook that ran longer than that.
+Only a post that names a session gives a mod the server: while no mod has it, every other post gets 428 (`MOD_STATUS_UNNAMED`), a result and a save of a line aside, and the mod then connects again and names its session.
+A server gives a mod up that two looks in a row find gone, which is 15 to 20 s after its last request, as where a terminal was closed.
+One such look is not enough, and each request of the mod starts the count again, so a mod keeps its server after the computer slept.
+The requests that a mod took end once it is given up in this way, and so does a person's message or a card that waits for the mod's next request to the model, also one for a session that the terminal has left since.
+Such a message goes back to Envoy's relay, which sends it again.
+A person's message then says that it may be a repeat where its line was already allowed and is not in the conversation.
+A command and a side question do not run again, and their sender is told that the answer did not come.
+A mod that lost the server for its session is not gone: the poll that waits from it is answered with no request, and its answers to earlier requests still count.
+A mod sends the result of a request to the server that asked, at the socket where that server is now, and only where that fails to the server that it has.
+Where that server is at the socket that the mod uses and the link to it is lost, the mod first connects again and posts the events that it kept, so the server hears them before the answer.
+A server takes a result from any mod, since it names the request's random id.
+A server that can read no session from its file compares nothing and hands out its requests.
+A mod can find its server at an older socket, so it looks at the socket of each session that it has been in.
+A session that ended before the mod had read its id counts too, since the end event names it.
+The server's answer to that look names the session in which its own Claude Code is now (`sessionId`).
+While Claude Code still names the older session after a `/clear` or a resume, as while a SessionStart hook runs, the mod asks for the id again, every 30 ms for 5 s and then about once a second.
+A message for the session that the terminal just left waits 5 s at most for the new id, since a resume of the same session never changes it.
+A message for a session that the terminal left earlier waits until the id changes, the session is over or the next change of session begins.
+The mod remembers a message by the session that the message names, not by the one that it knows at that moment, so a copy that comes after the new id is not written again.
 On the socket of its present session the mod takes any server, also one of another terminal in the same session.
 On each other socket it takes only a server that names the mod's present session, since a server of another terminal can be there.
+A server that it finds in that way goes before one at the socket of its present session, since it is the mod's own and could not move.
 A server that cannot read that file names no session.
 Where the session changes during a look, the mod keeps no server from that look and looks again.
-A mod that a server refuses leaves that socket out of its search, and with no other socket left it waits for the next session.
+A mod never forgets a socket: one that refused it goes behind all others, also behind the one of its present session, and is looked at again.
+Only the socket of its present session is left out after a refusal there, until the session changes or the looks of the first half minute are over, which is at once where the mod knows no other socket.
+A terminal then looks there again every 5 s, and that refusal ends the count of two finds in a row.
 A wait that is cut off does not end the search: the mod looks and waits again, and after two such waits in a row it looks again only at the session's next event.
 Each new connection begins with a `session-id` event that names the session of the oldest waiting event, or the current session where none waits, since the server can be new and the event of a `/clear` can be gone.
 A server leaves out a `session-id` that names the session it already has.
 Then the mod posts the events that it kept, and only after them takes the server's requests, so the server hears of a running turn before it asks what runs.
 A `session-end` among those events does not touch a message that the server handed out after it, even where the server reads the event later (`takeQueued` in `src/mod-link.ts`).
 A headless session stops looking and drops its queued events, since a wait of the mod could hold its exit.
+So a new mod in a headless session stops at its first refusal, and that session gets no message until it is started again.
 The end of a session stops the search and its wait at once; a `/clear` or a resume goes on with it.
 What the mod gives back names the token of each delivery (`tokens`), so a server that started since then does not take it for its own delivery of the same message.
 Where that server has sent the message again, the mod names that delivery.
@@ -1252,8 +1307,9 @@ Claude Code run headless (`claude -p`) waits for the poll in flight before it st
 So the end of a turn answers the held poll at once, and for 1 s after it each poll is held for 50 ms: a message that comes just after a turn starts the next one without waiting for a whole hold.
 An exit at any other moment still waits for up to one hold.
 `CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
+The server reads its `session-id` file at the same pace.
 A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
-A failed event batch is dropped rather than replayed.
+An event batch that a server refuses with 409 or 428 goes back to the front of the queue; one that fails in another way is dropped rather than replayed, since the server can have it.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
