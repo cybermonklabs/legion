@@ -149,6 +149,7 @@ def report_errors(problems):
 #   timeout ratchet loads when the change can move the limit of every Bun test source
 #   (registration_scope), so it parses them all.
 early = []
+signalled = set()
 early_base_rules = None
 EARLY_BASE_GRAPH = """
 import ctypes
@@ -164,17 +165,17 @@ SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 # This process leads a process group of its own, and every process it starts (the Bazel query, and
 # whatever that starts) is in it, also after its parent ends; an unrelated process never is. The
 # inventory passes its signals on here, and where the inventory ends without that, the kernel sends
-# SIGTERM (PR_SET_PDEATHSIG). It leaves the inventory's group only once that is set and the inventory
-# still runs; where it cannot be set, it stays in the inventory's group, where a signal to the group
-# reaches it.
+# SIGTERM (PR_SET_PDEATHSIG). So it starts no query where that cannot be set, or where the inventory
+# has already ended; the size ratchet then queries the base itself.
 try:
     death_signal = ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM) == 0
 except (AttributeError, OSError):
     death_signal = False
+if not death_signal:
+    sys.exit("the kernel does not send this process SIGTERM when the inventory ends (PR_SET_PDEATHSIG)")
 if os.getppid() != int(sys.argv[4]):
-    sys.exit(1)
-if death_signal:
-    os.setpgid(0, 0)
+    sys.exit("the inventory has ended")
+os.setpgid(0, 0)
 
 
 def in_group(pid):
@@ -208,19 +209,18 @@ def kill(pid):
 def stop(signum, frame):
     # On the first signal, end the rest of this process group: SIGTERM, then SIGKILL after 5 s to each
     # that still runs. So the query returns and the worktree is removed below; later signals do not cut
-    # that short. In the inventory's group, the signal to the group has reached the query already.
+    # that short.
     for each in SIGNALS:
         signal.signal(each, signal.SIG_IGN)
-    if death_signal:
-        os.killpg(0, signal.SIGTERM)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and members():
-            time.sleep(0.1)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and members():
-            for pid in members():
-                kill(pid)
-            time.sleep(0.1)
+    os.killpg(0, signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and members():
+        time.sleep(0.1)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and members():
+        for pid in members():
+            kill(pid)
+        time.sleep(0.1)
     raise SystemExit(128 + signum)
 
 
@@ -248,12 +248,20 @@ def start_early(args, log, stop_signal):
     return child
 
 
+def signal_early():
+    # Each process started ahead that still runs gets its stop signal, once. It does not wait, so the
+    # signal handler below calls it too: Popen.send_signal polls without waiting for the lock that an
+    # interrupted wait holds.
+    for child, stop_signal in early:
+        if child not in signalled:
+            signalled.add(child)
+            child.send_signal(stop_signal)
+
+
 def stop_early():
     # Each process started ahead that still runs is stopped, and waited for: the worker of the base
     # graph ends its query and removes its worktree first, and a Bazel client cancels its build on SIGINT.
-    for child, stop_signal in early:
-        if child.poll() is None:
-            child.send_signal(stop_signal)
+    signal_early()
     for child, _ in early:
         try:
             child.wait(timeout=30)
@@ -263,11 +271,12 @@ def stop_early():
 
 def stop_on_signal(signum, frame):
     # The worker of the base graph leads a process group of its own, so a signal to the inventory's
-    # group (a cancelled job, the checker's timeout) does not reach it. The exit unwinds what this
-    # process was doing first (a wait for that worker, for one), then atexit stops the processes
-    # started ahead and waits for them.
+    # group (a cancelled job, the checker's timeout) does not reach it: it gets its stop signal here,
+    # before this process waits for anything else (a query of the tree that ignores SIGTERM, for one).
+    # The exit then unwinds what this process was doing, and atexit waits for the processes started ahead.
     for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(each, signal.SIG_IGN)
+    signal_early()
     raise SystemExit(128 + signum)
 
 

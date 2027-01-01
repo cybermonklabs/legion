@@ -75,7 +75,7 @@ def inventory(words):
 # A stand-in for Bazel: the query of the change base's rule graph (a --batch query) writes its PID and
 # holds, with IGNORE_TERM set deaf to SIGTERM, and with SPAWN_ON_TERM set it starts a new process on
 # SIGTERM and ends. The tree's own query waits until that one runs, then fails, or with HOLD_HEAD set
-# holds too.
+# holds too, with HEAD_IGNORE_TERM also set deaf to SIGTERM.
 STAND_IN = """#!/usr/bin/env bash
 marks=$STAND_IN_MARKS
 case " $* " in
@@ -91,12 +91,37 @@ case " $* " in
     echo $$ > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"; exec sleep 60 ;;
   *" query "*)
     for _ in $(seq 300); do [[ -s $marks/base.pid ]] && break; sleep 0.1; done
-    if [[ -n ${HOLD_HEAD:-} ]]; then echo $$ > "$marks/head.pid"; exec sleep 60; fi
+    if [[ -n ${HOLD_HEAD:-} ]]; then
+      if [[ -n ${HEAD_IGNORE_TERM:-} ]]; then trap '' TERM; fi
+      echo $$ > "$marks/head.pid"; exec sleep 60
+    fi
     echo 'ERROR: the query of this tree fails' >&2
     exit 1 ;;
 esac
 exit 1
 """
+
+
+# A sitecustomize module under which prctl fails, as where the kernel refuses PR_SET_PDEATHSIG.
+NO_DEATH_SIGNAL = """import ctypes
+
+
+class Library:
+    def __init__(self, library):
+        self.library = library
+
+    def __getattr__(self, name):
+        return (lambda *args: -1) if name == "prctl" else getattr(self.library, name)
+
+
+load = ctypes.CDLL
+ctypes.CDLL = lambda *args, **kwargs: Library(load(*args, **kwargs))
+"""
+
+
+def early_worker(pid):
+    """Whether the process is the inventory's worker of the base graph, which writes early/base-rules.jsonl."""
+    return any(arg.endswith(b"/early/base-rules.jsonl") for arg in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"))
 
 
 def parent(pid):
@@ -213,6 +238,7 @@ class EarlyBaseGraphTest(TestCase):
             time.sleep(0.1)
         query = Path(self.marks, "base.pid").read_text().strip()
         worker = parent(query)
+        self.assertTrue(early_worker(worker), "the base graph query is not the early worker's")
         main_process = parent(worker)
         while time.monotonic() < deadline and not waits_for(main_process, worker):
             time.sleep(0.1)
@@ -225,6 +251,46 @@ class EarlyBaseGraphTest(TestCase):
         self.assertFalse(running(main_process), "the inventory's Python process still runs 15 s after the signal")
         inventory.wait(timeout=60)
         self.assert_nothing_left([self.marks / "base.pid"], 0)
+
+    def test_a_signal_ends_the_early_query_while_the_tree_query_ignores_it(self):
+        # The tree's query is deaf to SIGTERM, so the inventory waits for it after the signal; the early
+        # query and its worktree end within seconds all the same.
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh"], cwd=self.root,
+                                     env={**self.env, "HOLD_HEAD": "1", "HEAD_IGNORE_TERM": "1"},
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not (alive(self.marks / "base.pid") and alive(self.marks / "head.pid")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid") and alive(self.marks / "head.pid"))
+        head = int(Path(self.marks, "head.pid").read_text())
+        main_process = parent(head)
+        os.killpg(inventory.pid, signal.SIGTERM)
+        self.assert_nothing_left([self.marks / "base.pid"], 10)
+        self.assertTrue(alive(self.marks / "head.pid"), "the tree's query ended, so nothing held the inventory")
+        os.kill(head, signal.SIGKILL)
+        inventory.wait(timeout=60)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and running(main_process):
+            time.sleep(0.1)
+        self.assertFalse(running(main_process), "the inventory's Python process still runs")
+
+    def test_a_worker_that_cannot_get_sigterm_when_the_inventory_ends_starts_no_query(self):
+        # Where prctl fails, the early worker ends at once, and the size ratchet queries the base itself.
+        hooks = self.enterContext(TemporaryDirectory())
+        Path(hooks, "sitecustomize.py").write_text(NO_DEATH_SIGNAL)
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
+                                     env={**self.env, "PYTHONPATH": hooks}, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid"))
+        self.assertFalse(early_worker(parent(Path(self.marks, "base.pid").read_text().strip())),
+                         "the early worker started the base graph query")
+        os.killpg(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=60)[1]
+        self.assertIn("PR_SET_PDEATHSIG", stderr)
+        self.assert_nothing_left([self.marks / "base.pid"], 10)
 
 
 class InventoryTest(TestCase):
