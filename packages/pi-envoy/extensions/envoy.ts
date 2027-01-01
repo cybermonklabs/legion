@@ -10914,14 +10914,14 @@ function installRunHooks(
     const { context, ask, seenRun, generation } = settle;
     const period = vars.askAwareness.period;
     const baseline = vars.askAwareness.baseline_as_of;
-    const stale = (): boolean =>
+    const moved = (): boolean =>
       vars.shuttingDown ||
       generation !== vars.awarenessGeneration ||
       context.sessionManager.getSessionId() !== id ||
       legionManaged(id) ||
       vars.askAwareness.session_id !== id ||
-      vars.askAwareness.period !== period ||
-      !vars.askAwareness.check_due;
+      vars.askAwareness.period !== period;
+    const stale = (): boolean => moved() || !vars.askAwareness.check_due;
     if (baseline === null || !checkOwed(id) || stale() || runSeq !== seenRun) return;
     await scope.admission.wait();
     if (stale() || runSeq !== seenRun) return;
@@ -10974,7 +10974,9 @@ function installRunHooks(
     if (superseded) return;
     if (verdict === undefined || !isWaitingVerdict(verdict.trim())) return;
     await scope.admission.wait();
-    if (stale() || runSeq !== seenRun) return;
+    // The verdict has spent this check (check_due is false now), so only a change of session,
+    // period or run while admission was closed cancels the reminder.
+    if (moved() || runSeq !== seenRun) return;
     void pi.sendMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }

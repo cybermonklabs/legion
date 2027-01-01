@@ -11,7 +11,7 @@ const idle: SessionWork = {
   inputAt: null,
 };
 
-const ended: (() => void | Promise<unknown>)[] = [];
+const ended: (() => unknown)[] = [];
 afterEach(async () => {
   for (const end of ended.splice(0).reverse()) await end();
 });

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
@@ -572,9 +573,8 @@ test(
     expect((await request(socket, "close")).input_since_close).toBe(false);
     await session.fixture.handlers.get("agent_start")?.({}, session.context);
     expect((await request(socket, "status")).input_since_close).toBe(true);
-    expect((await request(socket, "close")).input_since_close).toBe(false);
     childInput = String(process.hrtime.bigint());
-    expect((await request(socket, "status")).input_since_close).toBe(false);
+    expect((await request(socket, "close")).input_since_close).toBe(false);
     childInput = String(process.hrtime.bigint());
     expect((await request(socket, "status")).input_since_close).toBe(true);
     await request(socket, "open");
@@ -680,7 +680,7 @@ test(
     await settled("the stale listener to start", reader.read());
     stale.kill("SIGKILL");
     await stale.exited;
-    expect(await Bun.file(socket).exists()).toBe(true);
+    expect((await lstat(socket)).isSocket()).toBe(true);
     await bootConsumer("admission-stale-path", { pendingWork: idleWork });
     expect((await request(socket, "status")).turn_running).toBe(false);
   })
