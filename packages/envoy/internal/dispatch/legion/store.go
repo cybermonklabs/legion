@@ -103,19 +103,18 @@ func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) 
 // the lock to its commit.
 //
 // Every insert this build makes into legion_observations takes the lock immediately before it
-// draws its ids, and holds it to its commit: a whole read's (recordObservations), a batch of state
-// events' (recordEvents), a seeded history's (legiontest's seeding.write) and the load-test seed's
-// copy (dispatch-seed's copyLegionObservations). It is the change log's lock in shape
+// draws its ids, and holds it to its commit. It is the change log's lock in shape
 // (advisorystore.DeliveryChangeLog, (6900, 0)) under the next key, which no other lock of the
 // module takes. An id this build draws is therefore drawn only once every row of this build below
-// it has committed or rolled back, so a reader that pages the table by id, the Legion facts
-// consumer's cursor (legionfacts' readObservationPage), never meets a row of this build below one
-// it has read. Without it the intake's runners, one per project, insert at once, and a row of one
-// project could commit after a higher id of another project that a reader had already passed.
-// That is true of this build's writers alone: the previous release's intake takes no such lock,
-// so while a process of that release serves, one of its inserts can commit below an id the cursor
-// has passed. The Legion facts consumer covers it by reading each project whole once no live
-// process serves another stamped build (legionfacts' legionProjects).
+// it has committed or rolled back, so a reader that pages the table by id never meets a row of
+// this build below one it has read. Without it the intake's runners, one per project, insert at
+// once, and a row of one project could commit after a higher id of another project that a reader
+// had already passed.
+//
+// No server of this build pages the table by id. A server of an earlier release that runs the
+// worker of the Legion facts does, and the lock keeps this build's rows in its order. The lock can
+// go only once no process of such a release can serve beside this build and no rollback can start
+// one.
 //
 // After it a writer locks only what no transaction waiting for it holds, so the lock closes no
 // cycle: its project's legion_current rows (the insert's trigger), which nothing but an insert into
@@ -559,9 +558,9 @@ type Current struct {
 //
 // Reported is the daemon's half of what makes an issue a Legion issue (TreeNode), which the Legion
 // board and the metrics both read here, so the two place an issue in one tree. The daemon reports
-// an issue that is in its state, or that Dispatch observed a phase of (dispatch://INFRA-1077's
-// spec, "The top issue of a tree"): an issue with a field whose newest row holds a value, which is
-// the newest good read carrying it or a state event giving it one, or with a `phase` row at all.
+// an issue that is in its state, or that Dispatch observed a phase of: an issue with a field whose
+// newest row holds a value, which is the newest good read carrying it or a state event giving it
+// one, or with a `phase` row at all.
 // Neither a whole read nor a state event writes a first `null`, so a field that has a row was once
 // given a value, and an issue that left the daemon's state keeps its `phase` row, written `null`
 // when it left: it stays a Legion issue, so a child of it climbs through it to the tree above,
@@ -579,8 +578,8 @@ func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, erro
 // ReadCurrentOf is ReadCurrent of the named issues of project alone, with the project's own rows
 // under AdmissionKey: the same rule over the same rows of each issue it names, read through the
 // primary key one issue at a time, so a reader that needs a few trees of a large project reads
-// their rows and none of the rest (the Legion facts' narrow read, metrics.ReadIssues). Reported
-// holds no issue it was not given, whatever the daemon reports of the rest.
+// their rows and none of the rest (metrics.ReadIssues). Reported holds no issue it was not given,
+// whatever the daemon reports of the rest.
 func ReadCurrentOf(ctx context.Context, db Queryer, project string, keys []string) (Current, error) {
 	return readCurrent(ctx, db, project, `
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)

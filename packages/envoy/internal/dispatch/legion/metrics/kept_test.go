@@ -95,7 +95,7 @@ func TestTheKeptInputsCostWhatTheBudgetSays(t *testing.T) {
 	}
 	held := float64(after) - float64(before)
 	perRow := held / float64(kept.Rows())
-	t.Logf("kept %d issues, %d rows (%d issues, %d marks, %d keyed): heap %.1f MiB, %.1f bytes a row; at the consumer's budget of 4,000,000 rows that is %.0f MiB",
+	t.Logf("kept %d issues, %d rows (%d issues, %d marks, %d keyed): heap %.1f MiB, %.1f bytes a row; at a budget of 4,000,000 rows that is %.0f MiB",
 		kept.Issues(), kept.Rows(), productionTreeIssues, productionTreeMarks, keyedRows, held/(1<<20), perRow, perRow*4_000_000/(1<<20))
 	if perRow > keptBytesPerRowAtMost {
 		t.Errorf("a kept row costs %.1f bytes, over the %d the budget is stated at", perRow, keptBytesPerRowAtMost)

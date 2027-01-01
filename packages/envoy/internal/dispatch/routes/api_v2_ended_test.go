@@ -87,6 +87,7 @@ func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 		{"a path that no route ever had", http.MethodGet, "/api/v2/widgets/7/paintz"},
 		{"a path below an ended one", http.MethodGet, "/api/v2/widget-words/7"},
 		{"a method that an ended path never took", http.MethodPost, "/api/v2/widget-words"},
+		{"an internal address whose tail is an ended route's", http.MethodGet, "/api/internal/widget-words"},
 	} {
 		body := requireCodedRefusal(t, unknown.what, serveAt(handler, unknown.method, unknown.path), http.StatusNotFound, "NO_ROUTE")
 		if want := "no route for " + unknown.method + " " + unknown.path; body.Error != want {
