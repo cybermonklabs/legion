@@ -849,7 +849,7 @@ func (w *window) eachQuestion(i int) iter.Seq[question] {
 				}
 				p := &w.prs[q]
 				if p.Head == "" {
-					if !yield(question{x: x, q: q, noHead: true}) {
+					if !yield(question{x: x, q: q, byRank: byRank, noHead: true}) {
 						return
 					}
 					continue
