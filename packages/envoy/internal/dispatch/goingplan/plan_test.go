@@ -227,3 +227,25 @@ func TestANewIssueTitledLikeAReferenceIsPlannedAndFiledWithThatTitle(t *testing.
 		t.Errorf("a comment whose words are $0 sends %+v (%v), want its words as they stand", calls, err)
 	}
 }
+
+// TestASubIssueTitledLikeItsNewParentKeepsItsTitle: a plan files a parent, then an issue under it
+// whose title is exactly "$0". The title names nothing: the sub-issue's row shows the title $0, and
+// the approval files the sub-issue under the parent's key with the title $0.
+func TestASubIssueTitledLikeItsNewParentKeepsItsTitle(t *testing.T) {
+	t.Parallel()
+	parent := issueCall(http.MethodPost, "/api/v2/issues", `{"project":"DEMO","title":"Parent"}`)
+	child := issueCall(http.MethodPost, "/api/v2/issues", `{"parent":"$0","project":"DEMO","title":"$0"}`, 0)
+	plan, err := Build(t.Context(), goingrun.Run{ID: "run", Mode: "ask"}, agentwire.PlanProposal{Changes: []agentwire.PlanChange{parent, child}}, &planFixture{})
+	if err != nil || len(plan.Rows) != 2 {
+		t.Fatalf("a sub-issue titled $0 under a new parent was refused: %v", err)
+	}
+	var reads []string
+	shown, err := Observe(t.Context(), keptLookups(t, &reads), plan.Rows[1])
+	if err != nil || !strings.Contains(shown.Says, "title $0") {
+		t.Errorf("the sub-issue's row says %q (%v), want the title $0", shown.Says, err)
+	}
+	filed, err := ResolveCreates(plan.Rows[1], map[int]string{0: "DEMO-9"})
+	if want := json.RawMessage(`{"method":"POST","path":"/api/v2/issues","body":{"parent":"DEMO-9","project":"DEMO","title":"$0"}}`); err != nil || !SameValue(filed.Arguments, want) {
+		t.Fatalf("the sub-issue is filed as %s (%v), want %s", filed.Arguments, err, want)
+	}
+}

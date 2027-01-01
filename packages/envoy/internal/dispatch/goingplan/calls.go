@@ -45,8 +45,8 @@ func callRefs(call goingapi.Call, needs []int) []int {
 			refs = append(refs, index)
 		}
 	}
-	for _, value := range call.Body {
-		refs = append(refs, valueRefs(value, needs)...)
+	for name, value := range call.Body {
+		refs = append(refs, valueRefs(value, goingapi.NeedsOf(name, needs))...)
 	}
 	return refs
 }
@@ -392,14 +392,15 @@ func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
 
 // RewriteRefs returns arguments, a call of the dispatch tool, with each reference to an earlier
 // change of its plan replaced by what to gives for that change's number: a "$n" segment of its
-// path, and a body value "$n", alone or in a list, whose n is in needs. Any other "$n" is text.
+// path, and a body value "$n", alone or in a list, whose n is in needs and whose member may name
+// that change's result (goingapi.NeedsOf). Any other "$n" is text.
 func RewriteRefs(arguments json.RawMessage, needs []int, to func(int) (string, error)) (json.RawMessage, error) {
 	call, err := parseCall(arguments)
 	if err != nil {
 		return nil, err
 	}
-	resolve := func(value any) (any, error) {
-		if index, bound := valueRef(value, needs); bound {
+	resolve := func(value any, member string) (any, error) {
+		if index, bound := valueRef(value, goingapi.NeedsOf(member, needs)); bound {
 			return to(index)
 		}
 		return value, nil
@@ -416,13 +417,13 @@ func RewriteRefs(arguments json.RawMessage, needs []int, to func(int) (string, e
 	for name, value := range call.Body {
 		if list, isList := value.([]any); isList {
 			for at, item := range list {
-				if list[at], err = resolve(item); err != nil {
+				if list[at], err = resolve(item, name); err != nil {
 					return nil, err
 				}
 			}
 			continue
 		}
-		if call.Body[name], err = resolve(value); err != nil {
+		if call.Body[name], err = resolve(value, name); err != nil {
 			return nil, err
 		}
 	}
@@ -443,11 +444,11 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 			continue
 		}
 		row.CallKey = ""
-		if len(valueRefs(call.Body[member], row.Needs)) != 0 {
+		if len(valueRefs(call.Body[member], goingapi.NeedsOf(member, row.Needs))) != 0 {
 			return Row{}, refusal("%q is bound to a change of this plan", member)
 		}
 		value, err := decodeValue(raw)
-		if err != nil || len(valueRefs(value, row.Needs)) != 0 {
+		if err != nil || len(valueRefs(value, goingapi.NeedsOf(member, row.Needs))) != 0 {
 			return Row{}, refusal("%q takes a value of its own, not one of this plan's changes", member)
 		}
 		if queried(row, member) {
