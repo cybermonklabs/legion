@@ -184,6 +184,21 @@ func (r *rig) places(at uint64) {
 	}
 }
 
+func (r *rig) comparisonEnds() {
+	r.t.Helper()
+	testwait.Until(r.t, "the finished comparison of the lists", func() (string, bool) {
+		at, duty, err := r.store.ReadDuty(r.ctx, stores.DutyLists)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		done, err := stores.DecodeCompared(duty.DoneFor)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return fmt.Sprintf("%+v", duty), done != nil && done.RecordsID == at.StoreID && len(duty.Open) == 0
+	})
+}
+
 func (r *rig) compares() {
 	r.t.Helper()
 	info, err := r.js.StreamInfo(native.MailboxStream, nats.Context(r.ctx))
@@ -236,17 +251,7 @@ func TestLiveMailOfANameThatTheBackupLacksReachesTheSessionThatReplacedIt(t *tes
 	}
 	reaches("before the comparison")
 	r.places(place)
-	testwait.Until(t, "the finished comparison of the lists", func() (string, bool) {
-		at, duty, err := r.store.ReadDuty(r.ctx, stores.DutyLists)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done, err := stores.DecodeCompared(duty.DoneFor)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%+v", duty), done != nil && done.RecordsID == at.StoreID && len(duty.Open) == 0
-	})
+	r.comparisonEnds()
 	_, held, err := r.store.ReadReplaced(r.ctx, newest)
 	if err != nil {
 		t.Fatal(err)
@@ -301,8 +306,6 @@ func TestLiveMailOfAReplacedSessionReachesItsSuccessorByTheLogAlone(t *testing.T
 	}
 }
 
-// The reader is behind, and its mark lies between the handover to it and the list with which the replaced session came
-// back. Every place is past both.
 func (r *rig) renewLog(through uint64) {
 	r.t.Helper()
 	loss, revision, err := r.rows.ReadLoss(r.ctx, native.FanoutLossStoreLog)
@@ -316,6 +319,8 @@ func (r *rig) renewLog(through uint64) {
 	r.logID = look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String()
 }
 
+// The reader is behind, and its mark lies between the handover to it and the list with which the replaced session came
+// back. Every place is past both.
 func TestLiveAHandoverBelowEveryPlaceIsFoundForASessionThatIsBehind(t *testing.T) {
 	r, own, others := newRig(t), named(3, true), named(4, true)
 	reader, replaced, other := own(), others(), others()
@@ -370,5 +375,11 @@ func TestLiveAHandoverBelowEveryPlaceIsFoundForASessionThatIsBehind(t *testing.T
 		if found, entries, err := starts(cfg); err != nil || !found {
 			t.Errorf("with a mark that %s the session starts from %+v %v, want the handover of %s to it too", stored.what, entries, err, replaced)
 		}
+	}
+
+	r.compares()
+	r.comparisonEnds()
+	if found, entries, err := starts(r.cfg); err != nil || !found {
+		t.Errorf("after the comparison the session that is still behind starts from %+v %v, want the handover of %s too, which has come back since", entries, err, replaced)
 	}
 }
