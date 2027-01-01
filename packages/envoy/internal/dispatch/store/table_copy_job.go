@@ -54,12 +54,13 @@ type tableCopyPlace struct {
 	Texts   int             `json:"texts,omitempty"`
 	Analyze bool            `json:"analyze,omitempty"`
 
-	Compare   json.RawMessage  `json:"compare,omitempty"`
-	Comparing bool             `json:"comparing,omitempty"`
-	Mark      *tableCopyMark   `json:"mark,omitempty"`
-	Unequal   bool             `json:"unequal,omitempty"`
-	Counts    map[string]int64 `json:"counts,omitempty"`
-	EndedAt   *time.Time       `json:"compare_ended_at,omitempty"`
+	Compare   json.RawMessage     `json:"compare,omitempty"`
+	Comparing bool                `json:"comparing,omitempty"`
+	Differs   []OpenTableCopyItem `json:"differs,omitempty"`
+	Mark      *tableCopyMark      `json:"mark,omitempty"`
+	Unequal   bool                `json:"unequal,omitempty"`
+	Counts    map[string]int64    `json:"counts,omitempty"`
+	EndedAt   *time.Time          `json:"compare_ended_at,omitempty"`
 }
 
 type tableCopyMark struct {
@@ -108,6 +109,9 @@ func (s *Store) NewTableCopyJob(name string, copied TableCopier, log *slog.Logge
 // a save. Without that lock, a save between the reading and the delete could lose its only mark. Only a
 // comparison that found no difference, left no text out and ends while no text is open sets compared_at,
 // and every other one empties it.
+//
+// A batch of the comparison only keeps its differences in the place of the copy, and each step behind it
+// marks one of them, as MarkTableCopyOpen asks of a transaction without the lock of a save.
 //
 // A tick goes on with the next batch for a while. A batch is a short transaction and a fill has very
 // many, so a wait behind each would make up most of it. The fill analyzes the new table once it has some
@@ -185,6 +189,9 @@ func (j *TableCopyJob) Step(ctx context.Context) (bool, error) {
 			place.Analyze, err = false, j.analyze(ctx, tx)
 		case held.CopiedAt == nil:
 			err = j.fill(ctx, tx, &held, &place)
+		case len(place.Differs) > 0:
+			err = MarkTableCopyOpen(ctx, tx, j.name, place.Differs[:1])
+			place.Differs = place.Differs[1:]
 		case place.Mark != nil:
 			marked, err = j.compareMark(ctx, tx, &held, &place)
 		default:
@@ -307,11 +314,7 @@ func (j *TableCopyJob) compare(ctx context.Context, tx pgx.Tx, held *TableCopy, 
 	for index := range compared.Differs {
 		compared.Differs[index].Why = TableCopyDiffers
 	}
-	if len(compared.Differs) > 0 {
-		if err := MarkTableCopyOpen(ctx, tx, j.name, compared.Differs); err != nil {
-			return err
-		}
-	}
+	place.Differs = compared.Differs
 	for name, count := range compared.Counts {
 		place.Counts[name] += count
 	}
