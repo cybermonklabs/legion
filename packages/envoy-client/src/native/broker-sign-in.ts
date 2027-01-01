@@ -90,7 +90,7 @@ export function brokerSignIn(
         }
       );
     } catch (error) {
-      throw new LoggableError(natsDialFailure(natsServersForLog(setting, servers.length), error));
+      throw error;
     }
   };
   let hasDropped = false;

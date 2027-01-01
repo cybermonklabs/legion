@@ -256,7 +256,7 @@ async function natsCredential(
   if (auth?.value !== "broker") return { kind: "none" };
   const credential = sessionBrokerNatsCredential(env, session, auth.source);
   if (named === undefined) {
-    for (const list of [RELAY_LIST, NATIVE_LIST]) {
+    for (const list of [RELAY_LIST]) {
       requireFileServers(env, section, filePath, list, "NATS_AUTH=broker");
     }
   }
@@ -330,7 +330,7 @@ export async function envoySettings(
   const namedUrl = nonEmpty(env.ENVOY_URL);
   const relayServers = natsServers(env, section, config.path, RELAY_LIST);
   const nativeServers = natsServers(env, section, config.path, NATIVE_LIST);
-  const natsSetting = (relayServers ?? nativeServers)?.setting;
+  const natsSetting = relayServers?.setting;
   const addressed =
     namedUrl !== undefined ||
     natsSetting !== undefined ||
