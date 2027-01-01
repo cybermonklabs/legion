@@ -571,6 +571,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			if side := cfg.sides.of(frame.Role()); side.service() {
 				break
 			} else if !side.listener() {
+				stopCopy()
 				return stop(cfg.sides.away(frame.Role(), side.away))
 			}
 			result.mayHaveCopied = result.mayHaveCopied || frame.Role() == record.Role
