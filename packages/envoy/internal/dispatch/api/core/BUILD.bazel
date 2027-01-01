@@ -288,11 +288,8 @@ go_library(
         "routing_names_testhooks.go",
         "rule_call.go",
         "search.go",
-        "search_as_of.go",
         "search_ask.go",
-        "search_bm25.go",
         "search_meaning_filtered.go",
-        "search_meaning_kept.go",
         "search_meaning_vector_parts.go",
         "search_meaning_vectors_parallel.go",
         "search_record.go",
@@ -517,6 +514,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "actor_origins_test.go",
+        "broker_session_assignment_test.go",
         "broker_token_test.go",
         "event_trees_test.go",
         "issue_answer_replay_test.go",
@@ -549,6 +547,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/roundtrip",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
