@@ -80,7 +80,6 @@ ci_lane_controls none repositories
 ci_lane_covers server repositories
 ci_lane_head_holds server repositories
 ci_lane_serving open repositories
-ci_loss_interior_scan none repositories
 ci_loss_recovery none repositories
 ci_merged_head_runs link repositories
 ci_receipt_debts server repositories
@@ -139,7 +138,6 @@ doc_ask_block_authors owned content
 doc_checkpoints owned content
 doc_closed_edit_sources owned content
 doc_compaction_owed server content
-doc_conditional_edit_queue owned content
 doc_guarded_ranges owned content
 doc_pending_authors owned content
 doc_refused_clients owned content
@@ -261,10 +259,6 @@ merge_bot_outcomes link repositories
 merge_bot_pull_request_claims link repositories
 merge_bot_queue_reads owned repositories
 merge_bot_run_causes owned repositories
-merge_bot_runner_event_failures none repositories
-merge_bot_runner_event_positions none repositories
-merge_bot_runner_events server repositories
-merge_bot_runner_events_parked server repositories
 merge_bot_staging_cancels owned repositories
 merge_bot_staging_claims server repositories
 merge_bot_staging_left link repositories
@@ -329,7 +323,6 @@ project_privacy_acks project content
 project_privacy_preparations project content
 project_rank_orders project content
 project_repository_ids open repositories
-project_role_holder_marks project content
 projects project content
 pull_request_attribution_moves link repositories
 pull_request_closes server repositories
@@ -373,7 +366,6 @@ refs_result_forms_owed server repositories
 refs_store_forms_owed server repositories
 related_checks project content
 release_pass_receipts none repositories
-repo_projects project repositories
 repository_default_branch_read_retries open repositories
 repository_default_branches open repositories
 request_invocation_steps server content

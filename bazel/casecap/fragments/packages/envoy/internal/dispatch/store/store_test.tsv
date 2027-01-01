@@ -427,7 +427,6 @@
 ["TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitions"]	1800
 ["TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds"]	1800
 ["TestTheRevisionOfADeletedKeyKeepsRising"]	1800
-["TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder"]	1800
 ["TestTheRollbackRunsAsOneForwardMigrationOfARevert"]	1800
 ["TestTheRollbackScriptsOfD0sTriggersRemoveTheirCommitCost"]	1800
 ["TestTheRunTablesHoldTheirRules"]	1800

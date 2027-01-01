@@ -123,3 +123,7 @@
 20261231044551_controller_feeds.up.sql
 20261231073900_agent_token_revoked_by.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
+20270101051002_drop_doc_conditional_edit_queue.up.sql
+20270101051003_drop_project_role_holder_marks.up.sql
+20270101051004_drop_repo_projects.up.sql
+20270101051006_drop_unused_event_tables.up.sql
