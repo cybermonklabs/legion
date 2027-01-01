@@ -506,6 +506,11 @@ func (task PlanTask) Joins() bool {
 	return len(task.Attests) == 0 && (task.Role == "joiner" || task.Type == "joining")
 }
 
+// HasProducerRole reports whether the task's role produces work, also when the task attests other work.
+func (task PlanTask) HasProducerRole() bool {
+	return report.IsProducerTask(task.Role, task.Type, nil)
+}
+
 func (task PlanTask) ProducesWork() bool {
 	return report.IsProducerTask(task.Role, task.Type, task.Attests)
 }
