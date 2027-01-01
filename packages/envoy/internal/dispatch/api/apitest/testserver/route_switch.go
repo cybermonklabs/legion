@@ -173,7 +173,7 @@ func (addresses *RowAddresses) Asked(t testing.TB, name string, asked Asked) Ask
 
 func namingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) Asked {
 	t.Helper()
-	if caseFault(served, entry, asked) == "" {
+	if fault, _ := caseFault(served, entry, asked); fault == "" {
 		return asked
 	}
 	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(served.Query))
@@ -188,7 +188,7 @@ func namingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry,
 		} else {
 			named.Body = withMembers(t, served.Method+" "+served.Pattern, map[string]any{field: entry.Name}, membersOf(t, asked.Body))
 		}
-		if caseFault(served, entry, named) == "" {
+		if fault, _ := caseFault(served, entry, named); fault == "" {
 			return named
 		}
 	}
@@ -324,16 +324,16 @@ func withMembers(t testing.TB, name string, body any, members map[string]any) an
 // by what it answers here.
 func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) {
 	t.Helper()
-	if fault := caseFault(served, entry, asked); fault != "" {
+	if fault, _ := caseFault(served, entry, asked); fault != "" {
 		t.Fatal(fault)
 	}
 }
 
 // Chooses says that request, of a tour's step at the address of served, is for entry by its words. A
 // dry run is for the entry of its own where the case has one, and else for an entry whose own query
-// takes dry_run, as the switch has it. No walk judges a choice that reads the store, and it says so there
-// too.
-func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.ApiRouteForTest, entry core.CaseEntry) bool {
+// takes dry_run, as the switch has it. judged is false where a case of the choice is found in the
+// store, which no words tell: then it says nothing of entry.
+func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.ApiRouteForTest, entry core.CaseEntry) (chosen, judged bool) {
 	t.Helper()
 	sent := tour.Request(t, served, request, "").URL
 	dry := sent.Query().Get("dry_run") == "true"
@@ -343,10 +343,11 @@ func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.Ap
 			t.Fatalf("read the query of %s %s: %v", entry.Route.Method, entry.Route.Pattern, err)
 		}
 		if _, takes := query.Field("dry_run"); !takes {
-			return false
+			return false, true
 		}
 	}
-	return (dry || !entry.DryRun) && caseFault(served, entry, Asked{served.Method, sent.String(), request.Body}) == ""
+	fault, judged := caseFault(served, entry, Asked{served.Method, sent.String(), request.Body})
+	return judged && fault == "" && (dry || !entry.DryRun), judged
 }
 
 // With is request with value in field, where served reads it: in the path, the query or the body.
@@ -370,9 +371,9 @@ func (request TourRequest) With(t *testing.T, served core.ApiRouteForTest, field
 	return request
 }
 
-func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) string {
+func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) (fault string, judged bool) {
 	if served.By.Pick == nil || len(served.By.Finds) > 0 {
-		return ""
+		return "", served.By.Pick == nil
 	}
 	request := httptest.NewRequest(asked.Method, asked.Target, nil)
 	mux := http.NewServeMux()
@@ -406,13 +407,13 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) s
 	}
 	switch {
 	case looked:
-		return ""
+		return "", false
 	case err != nil:
-		return fmt.Sprintf("%s %s reaches no case of %s (%v), and the walk asks for %s", asked.Method, asked.Target, served.Pattern, err, entry.Name)
+		return fmt.Sprintf("%s %s reaches no case of %s (%v), and the walk asks for %s", asked.Method, asked.Target, served.Pattern, err, entry.Name), true
 	case chosen != entry.Name:
-		return fmt.Sprintf("%s %s is for the case %q of %s, and the walk asks for %s", asked.Method, asked.Target, chosen, served.Pattern, entry.Name)
+		return fmt.Sprintf("%s %s is for the case %q of %s, and the walk asks for %s", asked.Method, asked.Target, chosen, served.Pattern, entry.Name), true
 	}
-	return ""
+	return "", true
 }
 
 // ChainOf is what served mounts for route, a route of table or an entry of one, at the address where

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type mountedCase struct {
@@ -131,9 +132,8 @@ type writeOnNoIssue struct {
 	request testserver.TourRequest
 }
 
-func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep, mount callerMount) []writeOnNoIssue {
+func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep, mount callerMount) (writes []writeOnNoIssue, unjudged []string) {
 	t.Helper()
-	var writes []writeOnNoIssue
 	for _, step := range steps {
 		route, field, keys := mount.route, "key", []string(nil)
 		if mount.at != nil && step.Route() == mount.at.route.Method+" "+mount.at.route.Pattern {
@@ -147,18 +147,29 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 		}
 		for _, key := range keys {
 			tour, request := step.SetupMethod(t, tour)
-			if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.at != nil && !request.Chooses(t, tour, route, mount.at.entry) {
+			if request.As != testserver.TourBearer("agent-token") {
 				continue
 			}
-			writes = append(writes, writeOnNoIssue{step.NameMethod(), tour, route, request.With(t, route, field, key)})
+			request = request.With(t, route, field, key)
+			if !route.Ref.Entry && mount.at != nil {
+				chosen, judged := request.Chooses(t, tour, route, mount.at.entry)
+				if !judged {
+					unjudged = append(unjudged, step.NameMethod())
+				}
+				if !chosen {
+					continue
+				}
+			}
+			writes = append(writes, writeOnNoIssue{step.NameMethod(), tour, route, request})
 		}
 	}
-	return writes
+	return writes, unjudged
 }
 
 // A daemon's write that is a case of a route is sent a key of no issue by the steps whose words
-// choose that case. Where no step does, nothing is sent, and the walk names the case. A choice that
-// finds the key itself reads none of the request, so there the walk asks for nothing.
+// choose that case, read with that key. Where no step does, nothing is sent, and the walk names the
+// case. It names one too whose choice reads the store, since no words of a step tell its case. A choice
+// that finds the key itself reads none of the request, so there the walk asks for nothing.
 func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
 	t.Parallel()
 	entry := func(pattern string, rule core.CallerKindForTest) core.Case {
@@ -184,13 +195,35 @@ func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
 	}
 	tour := &testserver.RouteTour{}
 	steps := []testserver.TourStep{step("note", "agent-token"), step("notice", "agent-token"), step("notice", "daemon-token")}
-	sent := writesOnNoIssue(t, tour, steps, writes[0])
+	sent, unjudged := writesOnNoIssue(t, tour, steps, writes[0])
 	want := map[string]any{"kind": "notice", "issue": "NOPE-404", "body": "x"}
-	if len(sent) != 1 || sent[0].step != steps[1].NameMethod() || sent[0].route.Pattern != table[0].Pattern || !reflect.DeepEqual(sent[0].request.Body, want) {
+	if len(unjudged) != 0 || len(sent) != 1 || sent[0].step != steps[1].NameMethod() || sent[0].route.Pattern != table[0].Pattern || !reflect.DeepEqual(sent[0].request.Body, want) {
 		t.Errorf("the case is sent %+v, want the one step of it by another writer with the body %v", sent, want)
 	}
-	if sent := writesOnNoIssue(t, tour, steps[:1], writes[0]); len(sent) != 0 {
-		t.Errorf("a case that no step sends is sent %+v", sent)
+	if sent, unjudged := writesOnNoIssue(t, tour, steps[:1], writes[0]); len(sent)+len(unjudged) != 0 {
+		t.Errorf("a case that no step sends is sent %+v and is not judged for %q", sent, unjudged)
+	}
+	byTheKey := writes[0]
+	route := byTheKey.at.route
+	route.By = core.CaseChoice{Fields: []string{"issue"}, Pick: func(_ *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
+		return map[string]string{"TEST-1": "notice", "NOPE-404": "note"}[sent.Text("issue")], nil
+	}}
+	byTheKey.at = &mountedCase{route: route, entry: byTheKey.at.entry}
+	if sent, unjudged := writesOnNoIssue(t, tour, steps, byTheKey); len(sent)+len(unjudged) != 0 {
+		t.Errorf("a case that the key of no issue does not choose is sent %+v and is not judged for %q", sent, unjudged)
+	}
+	for name, by := range map[string]core.CaseChoice{
+		"finds another field": {Fields: []string{"kind"}, Finds: []string{"id"}, Pick: route.By.Pick},
+		"asks for its viewer": {Fields: []string{"kind"}, Pick: func(_ *http.Request, _ *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
+			_, err := viewer()
+			return "notice", err
+		}},
+	} {
+		route.By = by
+		byTheKey.at = &mountedCase{route: route, entry: byTheKey.at.entry}
+		if sent, unjudged := writesOnNoIssue(t, tour, steps, byTheKey); len(sent) != 0 || !slices.Equal(unjudged, []string{steps[0].NameMethod(), steps[1].NameMethod()}) {
+			t.Errorf("where the choice %s, the case is sent %+v and is not judged for %q, want the two steps of another writer not judged", name, sent, unjudged)
+		}
 	}
 	table[0].By.Finds = []string{"issue"}
 	if writes := writesOfADaemon(table); len(writes) != 0 {
@@ -223,7 +256,7 @@ func TestADryRunOfAStepIsForTheCaseThatTakesIt(t *testing.T) {
 			}
 			var chosen []string
 			for _, entry := range served.Entries {
-				if request.Chooses(t, tour, served, entry) {
+				if isFor, _ := request.Chooses(t, tour, served, entry); isFor {
 					chosen = append(chosen, entry.Title())
 				}
 			}

@@ -251,7 +251,11 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
 			daemonWrites = append(daemonWrites, mount.Name())
 			refusal := core.CallerRuleRefusalCodeForTest(mount.route.Caller).Name()
-			for _, write := range writesOnNoIssue(t, tour, steps, mount) {
+			writes, unjudged := writesOnNoIssue(t, tour, steps, mount)
+			if len(unjudged) != 0 {
+				t.Errorf("%s: its choice reads the store, so no words tell whether these steps are for it: %q", mount.Name(), unjudged)
+			}
+			for _, write := range writes {
 				answer := write.tour.Send(t, write.route, write.request, "")
 				sent[mount.Name()] = true
 				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != refusal {
