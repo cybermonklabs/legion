@@ -623,7 +623,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
 	unheld := rolesend.KeptEnd{Role: notice.Role, KeptFor: keptFor, ForwardUnconfirmed: end.ForwardUnconfirmed, Cause: end.Cause, Mode: mode}
 	sent := rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: end.ForwardUnconfirmed}
-	sentFailure := sent.Failure()
+	sentFailure := ""
 	if forwarded {
 		sentFailure = ""
 	}
