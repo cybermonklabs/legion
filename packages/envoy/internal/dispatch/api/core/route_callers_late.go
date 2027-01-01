@@ -141,8 +141,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		if err != nil {
 			if !rule.Refusal.IsZero() {
-				s.RefuseCaller(w, r, rule)
-				return
+				err = Errorf(apicode.InvalidInput, "%v", err)
 			}
 			s.WriteHandlerError(w, r, err)
 			return

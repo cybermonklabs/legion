@@ -249,8 +249,8 @@ func TestOnlyTheSessionItselfReportsWhatItHolds(t *testing.T) {
 	}
 
 	response := rig.reporter(http.MethodPatch, "/api/v2/agents/no%20session", heldReport(5, model.HeldRecordUnsaved))
-	if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" {
-		t.Errorf("a path that holds no session id: the report answered %d %s, want 403 ACTOR_SESSION_MISMATCH", response.Code, response.Body.String())
+	if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_INPUT" {
+		t.Errorf("a path that holds no session id: the report answered %d %s, want 400 INVALID_INPUT", response.Code, response.Body.String())
 	}
 
 	rig.report(t, "a credential that proves no session, where the project does not require proof", unproven, 5, model.HeldRecordUnsaved)

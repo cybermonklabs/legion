@@ -18,13 +18,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"clears it, and a report of the stored value writes nothing. GET /api/v1/agents, GET /api/v2/agents and " +
 			"both routes of agent states show it as held_messages; nothing that decides a delivery reads it. Only the " +
 			"session itself reports its held messages: a credential that proves no session names it in actor (400 " +
-			"ACTOR_KIND otherwise), and another session and a person are 403 ACTOR_SESSION_MISMATCH, also where " +
-			"session_id is no session id. So is a credential that " +
+			"ACTOR_KIND otherwise), and another session and a person are 403 ACTOR_SESSION_MISMATCH. So is a credential that " +
 			"proves no session where a project of the session records proven sessions: the project Dispatch's record of " +
 			"the session places it in, one that a credential of the session listed, or one that it wrote in. Each " +
 			"refusal writes nothing. A body that names no change or a member the route does not take, a count that is " +
-			"missing, below 0 or above 2147483647, a count above 0 without a reason Dispatch knows, and a count of 0 " +
-			"with a reason are 400 INVALID_INPUT. Answers 200 {outcome: set, held_messages}, with the value as it is " +
+			"missing, below 0 or above 2147483647, a count above 0 without a reason Dispatch knows, a count of 0 " +
+			"with a reason, and a session_id that is no session id are 400 INVALID_INPUT. Answers 200 {outcome: set, held_messages}, with the value as it is " +
 			"now stored. 503 SESSION_UNRECORDED where Dispatch holds no record of the session, which it makes at the " +
 			"session's use and which this change never makes: send it again.",
 		Handler:  (&Server{Server: s}).changeAgent,
