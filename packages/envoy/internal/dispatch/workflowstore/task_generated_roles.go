@@ -328,7 +328,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
 		return nil, false
 	}
-	included, checks := mergePlanTasks(w.Plan, *task)
+	included, checks := mergePlanTasks(w.MergePlan(), *task)
 	independent := make(map[string]bool)
 	for _, check := range checks {
 		slot := w.Slot(check.TaskKey())
@@ -358,6 +358,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 }
 
 func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAttempt {
+	plan := w.MergePlan()
 	contributors := make(map[string]*TaskAttempt)
 	var collect func(*TaskAttempt)
 	collect = func(attempt *TaskAttempt) {
@@ -367,8 +368,11 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 		contributors[attempt.TaskKey] = attempt
 		for _, edge := range attempt.Inputs {
 			input := w.Attempt(edge.Attempt)
-			if input != nil && !input.Delivered && PlanTask(input.Definition).ProducesWork() && !w.SeparatelyMerges(PlanTask(input.Definition)) {
-				collect(input)
+			if input != nil && !input.Delivered {
+				task := w.AttemptTask(input)
+				if task.ProducesWork() && !plan.SeparatelyMerges(task) {
+					collect(input)
+				}
 			}
 		}
 	}
@@ -434,11 +438,12 @@ func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *Ta
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
-	if checkedCommit(attempt) != "" || !PlanTask(attempt.Definition).Checking() {
+	if checkedCommit(attempt) != "" || !w.AttemptTask(attempt).Checking() {
 		return false
 	}
-	for _, source := range w.Plan.Tasks {
-		if !w.SeparatelyMerges(source) {
+	plan := w.MergePlan()
+	for _, source := range plan.Tasks {
+		if !plan.SeparatelyMerges(source) {
 			continue
 		}
 		work := w.TaskResultAttempt(w.Slot(source.TaskKey()))
@@ -448,7 +453,7 @@ func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
 		if pull := w.ReportedPull(work); pull == nil || pull.State != "open" {
 			continue
 		}
-		_, checks := mergePlanTasks(w.Plan, source)
+		_, checks := mergePlanTasks(plan, source)
 		if slices.ContainsFunc(checks, func(check PlanTask) bool { return check.TaskKey() == attempt.TaskKey }) {
 			return true
 		}
@@ -458,7 +463,7 @@ func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
 
 // MergePlanChecks returns the selected plan tasks that check the work included in source.
 func (w *TaskWorkflow) MergePlanChecks(source PlanTask) []PlanTask {
-	_, checks := mergePlanTasks(w.Plan, source)
+	_, checks := mergePlanTasks(w.MergePlan(), source)
 	return checks
 }
 

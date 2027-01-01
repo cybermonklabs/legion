@@ -155,7 +155,7 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
 		latest := a.LatestLaunch()
-		if a.Report == nil || !slices.Contains(receipts, a.Report.ID) || !workflowstore.PlanTask(a.Definition).Testing() ||
+		if a.Report == nil || !slices.Contains(receipts, a.Report.ID) || !workflow.AttemptTask(a).Testing() ||
 			latest == nil || latest.Placement == nil {
 			continue
 		}

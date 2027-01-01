@@ -265,7 +265,7 @@ func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttemp
 	if a == nil || a.Report == nil || a.Report.ID != receipt {
 		return nil
 	}
-	stated := PlanTask(a.Definition).Testing() && a.Report.Verdict == "fail"
+	stated := w.AttemptTask(a).Testing() && a.Report.Verdict == "fail"
 	if w.byAttempt[a.ID].decision != report.TaskFail && !stated {
 		return nil
 	}

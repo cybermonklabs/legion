@@ -389,7 +389,7 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 	if a.PassStands {
 		return false
 	}
-	if definition := PlanTask(a.Definition); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
+	if definition := w.AttemptTask(a); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
 		definition.Testing() && !definition.ProducesWork() && a.CheckSerial > 0 &&
 		w.byAttempt[a.ID].decision == report.TaskPass && !w.testingInputsMatchPlan(a) {
 		_, selected := w.MatchTask(slot.Key)
@@ -428,7 +428,7 @@ func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement
 			return true
 		}
 		seen[input.ID] = true
-		if input.Report != nil && PlanTask(input.Definition).ProducesWork() {
+		if input.Report != nil && w.AttemptTask(input).ProducesWork() {
 			if pull := w.ReportedPull(input); pull != nil && pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
 				return input.Report.Commit == placement.Revision
 			}

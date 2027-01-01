@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -95,6 +100,263 @@ func TestTaskCopiesLive(t *testing.T) {
 		l.joinConflictRepaired()
 	})
 	l.check("one-pod", func() { l.onePod(example.Key, conflict.Key) })
+}
+
+//nolint:paralleltest // The composed services share the process environment.
+func TestRepositoryRoleMergeRequiresIndependentExactHeadPass(t *testing.T) {
+	const name = "repository-role-merge"
+	const builder = "repo-builder"
+	const implementerCheck = "repo-implementation-check"
+	const reviewer = "repo-reviewer"
+	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
+		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", t.TempDir())
+	}
+	files := map[string]string{
+		roleProfileRoleFiles + "/" + builder + ".md":          "---\ntype: implementation\n---\nBuild the change.\n",
+		roleProfileRoleFiles + "/" + implementerCheck + ".md": "---\ntype: implementation\n---\nCheck the change as an implementer.\n",
+		roleProfileRoleFiles + "/" + reviewer + ".md":         "---\ntype: review\n---\nReview the change at its exact head.\n",
+	}
+	var roles atomic.Pointer[roleProfileRun]
+	const paths = "/repos/" + composedSourceRepo + "/contents/" + roleProfileRoleFiles
+	const actionsPath = "/repos/" + composedSourceRepo + "/actions/"
+	var actions sync.Map
+	const checksPath = "/repos/" + composedSourceRepo + "/check-runs"
+	checks := &rankWindowGitHub{t: t, repo: composedSourceRepo}
+	window := &rankWindow{t: t, server: t.TempDir()}
+	remote := filepath.Join(window.server, filepath.FromSlash(composedSourceRepo)+".git")
+	if err := os.MkdirAll(filepath.Dir(remote), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newComposedOutsideOn(t, name, func(w http.ResponseWriter, req *http.Request) bool {
+		path := req.URL.Path
+		if path == checksPath || strings.HasPrefix(path, checksPath+"/") ||
+			strings.HasPrefix(path, "/repos/"+composedSourceRepo+"/commits/") && strings.HasSuffix(path, "/check-runs") {
+			checks.serve(w, req)
+			return true
+		}
+		if req.Method != http.MethodGet {
+			return false
+		}
+		roleFiles := roles.Load()
+		switch {
+		case path == actionsPath+"workflows/ci.yaml/runs":
+			runs := []any{}
+			if run, ok := actions.Load(req.URL.Query().Get("head_sha")); ok {
+				runs = append(runs, run)
+			}
+			writeOutsideTaskTestJSON(t, w, map[string]any{"total_count": len(runs), "workflow_runs": runs})
+		case strings.HasPrefix(path, actionsPath+"runs/") && strings.HasSuffix(path, "/attempts/1/jobs"):
+			jobs := []any{}
+			if job, ok := actions.Load(path); ok {
+				jobs = append(jobs, job)
+			}
+			writeOutsideTaskTestJSON(t, w, map[string]any{"total_count": len(jobs), "jobs": jobs})
+		case path == "/app/installations/1" || path == "/repos/"+composedSourceRepo+"/installation":
+			writeOutsideTaskTestJSON(t, w, map[string]any{
+				"id": 1, "account": map[string]string{"login": "example-org"},
+				"permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": "write"},
+			})
+		case req.URL.Path == "/repos/"+composedSourceRepo+"/rules/branches/main":
+			writeOutsideTaskTestJSON(t, w, []any{})
+		case req.URL.Path == paths && roleFiles != nil:
+			roleFiles.serveRepoRoleDirectory(w, req)
+		case strings.HasPrefix(req.URL.Path, paths+"/") && roleFiles != nil:
+			roleFiles.serveRepoRole(w, req, strings.TrimPrefix(req.URL.Path, paths+"/"))
+		default:
+			return false
+		}
+		return true
+	}, true,
+		"DISPATCH_APP_ID=1",
+		"DISPATCH_MERGE_WINDOW_REPOS="+composedSourceRepo,
+		"DISPATCH_MERGE_WINDOW_WORKER_URL="+window.startWorker(),
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s",
+		"DISPATCH_MERGE_BOT_MODES="+composedSourceRepo+"=print",
+		"DISPATCH_MERGE_BOT_GROUP_SIZES="+composedSourceRepo+"=4",
+		"DISPATCH_TEST_MERGE_BOT_FAST=1",
+	)
+	listener := f.deliveryListener()
+	activateCILaneLongAgo(t, f.board.database)
+	main := f.gitHome.Commit(t, "main", files, "Define repository roles")
+	roles.Store(&roleProfileRun{head: main, copies: map[roleProfileCopy]roleProfileCopyTree{
+		roleProfileCopyPlain: {files: files},
+	}, serving: roleProfileCopyPlain})
+	if err := os.Symlink(f.gitHome.Dir(), remote); err != nil {
+		t.Fatal(err)
+	}
+	f.pullObservations.Store("/repos/"+composedSourceRepo+"/collaborators/fixture-writer/permission",
+		map[string]any{"permission": "write", "user": map[string]string{"login": "fixture-writer"}})
+	f.withholdControllerTicks()
+	f.home.boot()
+
+	for _, tc := range []struct {
+		name, workRole, checkRole, checkType string
+	}{
+		{name: "unattested", workRole: builder},
+		{name: "implementation-check", workRole: "implementer", checkRole: implementerCheck, checkType: "implementation"},
+		{name: "review-check", workRole: "implementer", checkRole: reviewer, checkType: "review"},
+	} {
+		issue := f.issue(f.home, "Repository role merge "+tc.name, "backlog", "")
+		f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(issue.Key), composedSourceRepo)
+		f.admitWithApprovedSpec(f.home, issue)
+		branch := claim.IssueBranch(issue.Key)
+		head := f.gitHome.Commit(t, branch, map[string]string{branch + ".txt": "work for " + issue.Key + "\n"}, "Produce "+branch)
+		pull := f.openDeliveryPullWithBody(listener, issue.Key, branch, "main", head, statesClaim(issue.Key))
+		f.waitForPullOfIssue(pull, issue.Key)
+		now := time.Now()
+		ci := statesRun{id: int64(900 + pull.number), name: "ci", status: "completed", conclusion: "success", startedAt: now, completedAt: now}
+		run := statesWorkflowRunObject(pull.head, pull.branch, ci)
+		run["created_at"] = now.UTC().Format(time.RFC3339Nano)
+		run["repository"], run["head_repository"] = statesRepository(composedSourceRepo), statesRepository(composedSourceRepo)
+		run["pull_requests"] = []any{map[string]any{"number": pull.number, "head": map[string]string{"sha": pull.head}, "base": map[string]string{"ref": "main"}}}
+		actions.Store(fmt.Sprintf("%sruns/%d/attempts/1/jobs", actionsPath, ci.workflowRunID()), map[string]any{
+			"id": ci.id, "name": "ci", "head_sha": pull.head, "run_attempt": 1, "status": "completed", "conclusion": "success",
+			"steps": []any{},
+		})
+		actions.Store(pull.head, run)
+		f.reviewPassChecks(listener, pull, []composedReviewCheck{
+			{name: "ci", state: "completed", conclusion: "success", id: 900 + pull.number},
+		})
+
+		work := composedOutsideTask("work")
+		work["role"], work["merges"], work["repository"], work["pull_request"] = tc.workRole, true, composedSourceRepo, pull.number
+		tasks := []map[string]any{work}
+		ids := []string{"work"}
+		if tc.checkRole != "" {
+			check := composedTaskAs("check", tc.checkRole)
+			check["attests"] = []string{"work"}
+			tasks = append(tasks, check)
+			ids = append(ids, "check")
+		}
+		team := f.planTeam(f.home, issue.Key)
+		doc := f.publishPlan(tc.name+"-plan", team, issue.Key, composedPlanMarkdown(ids...))
+		f.selectAs(tc.name+"-selected", team, issue.Key, uuid.NewString(), composedPlanBody("owner", doc, 1, tasks...), http.StatusOK)
+
+		producer := f.worker(f.home, issue.Key, claim.Role(tc.workRole))
+		producerKind := ""
+		if tc.workRole == builder {
+			producerKind = "implementation"
+		}
+		workAttempt := f.repositoryMergeLaunch(tc.name+"-work", pull, "work", tc.workRole, producerKind, pull.number, producer)
+		after := time.Now()
+		facts := report.Facts{Summary: "Work is ready", Commit: pull.head, PullRequest: pull.result()}
+		if tc.workRole == "implementer" {
+			facts.Body = "{}"
+		}
+		produced := f.report(producer, facts)
+		f.assertStandingVerdict(tc.name+"-work-reported", issue.Key, produced)
+		approval := composedPersonReview(pull.head, "approved", 810+int64(pull.number))
+
+		if tc.checkType == "review" {
+			f.reviewPassGitHubReview(listener, pull, "submitted", approval)
+			f.repositoryMergeDecision(tc.name+"-before-report", pull, after, false)
+		}
+		if tc.checkRole != "" {
+			checker := f.worker(f.home, issue.Key, claim.Role(tc.checkRole))
+			checkAttempt := f.repositoryMergeLaunch(tc.name+"-check", pull, "check", tc.checkRole, tc.checkType, 0, checker)
+			if !slices.ContainsFunc(checkAttempt.Inputs, func(input dispatch.WorkflowInput) bool {
+				return input.Attests && input.Attempt == workAttempt.ID
+			}) {
+				t.Fatalf("%s did not attest the work attempt %s: %+v", tc.name, workAttempt.ID, checkAttempt.Inputs)
+			}
+			checked := f.report(checker, report.Facts{Summary: "Checked work at head", Verdict: "pass", Commit: pull.head})
+			f.completed(tc.name+"-check-reported", issue.Key, checker, checked)
+		}
+		if tc.checkType != "review" {
+			f.reviewPassGitHubReview(listener, pull, "submitted", approval)
+		}
+		f.repositoryMergeDecision(tc.name, pull, after, tc.checkType == "review")
+	}
+}
+
+func (f *composedOutside) repositoryMergeLaunch(label string, pull composedPull, task, role, kind string, assignedPull int, worker composedWorker) dispatch.WorkflowAttempt {
+	t := f.t
+	t.Helper()
+	view := f.workflow(label+"-launched", pull.issue)
+	f.assertStart(worker, pull.issue, view.slot(t, task))
+	for _, raw := range view.Attempts {
+		var attempt dispatch.WorkflowAttempt
+		if err := json.Unmarshal(raw, &attempt); err != nil {
+			t.Fatal(err)
+		}
+		if attempt.ID != worker.start.Attempt {
+			continue
+		}
+		if attempt.Definition.Role != role || attempt.Definition.Type != "" || attempt.RoleType != kind {
+			t.Fatalf("%s authored role %s has no type and should launch as %q: definition=%+v, launch type=%q",
+				label, role, kind, attempt.Definition, attempt.RoleType)
+		}
+		for _, launch := range attempt.Launches {
+			if launch.Number == worker.start.Launch && launch.Session == worker.start.Session &&
+				launch.RoleType == kind && launch.Placement != nil &&
+				launch.Placement.Repository == composedSourceRepo && launch.Placement.PullRequest == assignedPull &&
+				launch.Placement.Revision == pull.head {
+				return attempt
+			}
+		}
+		t.Fatalf("%s has no confirmed %q launch in %s at %s with assigned pull %d: %+v", label, kind, composedSourceRepo, pull.head, assignedPull, attempt.Launches)
+	}
+	t.Fatalf("%s did not enumerate launch attempt %s", label, worker.start.Attempt)
+	return dispatch.WorkflowAttempt{}
+}
+
+func (f *composedOutside) repositoryMergeDecision(label string, pull composedPull, after time.Time, wantReady bool) {
+	t := f.t
+	t.Helper()
+	var observed string
+	found := testwait.Holds(time.Minute, 250*time.Millisecond, func() bool {
+		query := url.Values{"repo": {composedSourceRepo}, "day": {time.Now().UTC().Format(time.DateOnly)}}
+		status, body := dispatchAnswerAs(t, f.board.base, http.MethodGet, "/api/v2/merge-bot/groups?"+query.Encode(), nil, asPerson)
+		var answer struct {
+			Groups []statesAppGroup `json:"groups"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.Groups == nil {
+			t.Fatalf("read Dispatch merge bot groups: HTTP %d %s", status, body)
+		}
+		for i := len(answer.Groups) - 1; i >= 0; i-- {
+			group := answer.Groups[i]
+			if group.Mode != "print" || group.PassAt.Before(after) {
+				continue
+			}
+			for _, member := range group.Members {
+				if member.Number == pull.number && member.Head == pull.head {
+					if member.Rank.IssueKey != pull.issue {
+						observed = fmt.Sprintf("included under issue %q", member.Rank.IssueKey)
+						continue
+					}
+					observed = "included"
+					composedCapture(t, f.name+"-"+label+"-decision.json", group)
+					return true
+				}
+			}
+			for _, left := range group.LeftOut {
+				if left.Number == pull.number && left.Head == pull.head {
+					observed = left.Reason
+					if left.Fact != "" {
+						observed += " (" + left.Fact + ")"
+					}
+					if left.Rank.IssueKey != pull.issue {
+						observed = fmt.Sprintf("%s under issue %q", observed, left.Rank.IssueKey)
+						continue
+					}
+					if !wantReady && observed == "issue_results_not_passed" {
+						composedCapture(t, f.name+"-"+label+"-decision.json", group)
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+	if !found {
+		t.Fatalf("%s: no matching Dispatch merge decision for %s#%d at %s after %s (last reason %q)",
+			label, composedSourceRepo, pull.number, pull.head, after, observed)
+	}
+	t.Logf("%s: Dispatch judged %s#%d at %s as %s", label, composedSourceRepo, pull.number, pull.head, observed)
+	if ready := observed == "included"; ready != wantReady {
+		t.Errorf("%s: Dispatch included %s#%d at %s without an independent pass for task work at that head",
+			label, composedSourceRepo, pull.number, pull.head)
+	}
 }
 
 func (l *taskCopiesLive) branch(id string) string {
