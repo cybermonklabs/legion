@@ -126,6 +126,7 @@ export class Rig {
     return this;
   }
   advance(now: number): this {
+    if (now < this.now) throw new Error(`the clock goes back from ${this.now} to ${now}`);
     this.now = now;
     return this.run();
   }
