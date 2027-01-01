@@ -42,16 +42,36 @@ const durableReportRoute = "/api/v2/issues/{key}/runs/{run}/reports"
 const durableReportLaunchQuery = "?report_write_route=" + report.DurableWriteRoute
 
 func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
+	const path = "/api/v2/openapi"
+	var headers http.Header
+	known := c.durableReportTag.Load()
+	if known != nil {
+		headers = http.Header{"If-None-Match": {*known}}
+	}
+	payload, header, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
+	if refusal := (*Error)(nil); known != nil && errors.As(err, &refusal) && refusal.Status == http.StatusNotModified {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
+	}
 	var catalogue struct {
 		Paths map[string]struct {
 			Put *struct{} `json:"put"`
 		} `json:"paths"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/openapi", nil, &catalogue); err != nil {
-		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
+	if err := c.decode(payload, &catalogue); err != nil {
+		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v",
+			failedRead(path, "the response does not match the expected JSON", fmt.Errorf("decode Dispatch GET %s response: %w", path, err)))
 	}
 	if catalogue.Paths[durableReportRoute].Put == nil {
+		c.durableReportTag.Store(nil)
 		return errors.New("Dispatch does not advertise durable run reports")
+	}
+	if tag := header.Get("ETag"); tag != "" {
+		c.durableReportTag.Store(&tag)
+	} else {
+		c.durableReportTag.Store(nil)
 	}
 	return nil
 }
