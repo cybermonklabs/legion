@@ -143,7 +143,7 @@ function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
+  return <PaneFrame>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -545,7 +545,7 @@ function ApprovalBody({
   const head = columnHead({ ask, viewer });
 
   return (
-    <PaneFrame content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} scroller={scroller}>
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
