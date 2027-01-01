@@ -580,20 +580,10 @@ func TestAChangeRequestInTheFenceOfTheReleaseBeforeHolds(t *testing.T) {
 		}
 		return v
 	}
-	request := mainReadinessChangeRequest{mainReadinessReviewRef: mainReadinessReviewRef{Node: "review-701", Commit: "head-7"},
-		ID: 701, Reviewer: "bob", ReviewerID: "node-bob", At: at("12:03:00")}
+	request := earlierReleaseRequest()
 	seed := func(t *testing.T, fence mainReadinessFence) (*WindowReconcile, *windowTestGitHub) {
 		t.Helper()
-		r, fake := primedReviewReadiness(t)
-		raw, err := json.Marshal(fence)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tag, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_fence = $1::jsonb
-			where repo = 'acme/widgets' and number = 7`, string(raw)); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("setup: store the old fence %s: %v (%d rows)", raw, err, tag.RowsAffected())
-		}
-		return r, fake
+		return seedEarlierReleaseFence(t, fence)
 	}
 	oldKeys := func(t *testing.T, r *WindowReconcile) bool {
 		t.Helper()
@@ -649,6 +639,139 @@ func TestAChangeRequestInTheFenceOfTheReleaseBeforeHolds(t *testing.T) {
 		}
 		review, err = reviewAfter(t, r, fake)
 		wantReviewTaken(t, "a later read", review, err)
+	})
+}
+
+// earlierReleaseRequest is Bob's change request 701 at 12:03, as the fence of the release before
+// keeps it.
+func earlierReleaseRequest() mainReadinessChangeRequest {
+	return mainReadinessChangeRequest{mainReadinessReviewRef: mainReadinessReviewRef{Node: "review-701", Commit: "head-7"},
+		ID: 701, Reviewer: "bob", ReviewerID: "node-bob", At: time.Date(2026, 9, 3, 12, 3, 0, 0, time.UTC)}
+}
+
+// seedEarlierReleaseFence primes #7 and stores fence, in the form of the release before, as #7's.
+// GitHub lists reviews as #7's reviews, or where none is given, Bob's change request 701, standing.
+func seedEarlierReleaseFence(t *testing.T, fence mainReadinessFence, reviews ...any) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := primedReviewReadiness(t)
+	if len(reviews) == 0 {
+		reviews = []any{gitHubReview(701, "bob", "node-bob", "CHANGES_REQUESTED", "12:03:00")}
+	}
+	fake.mu.Lock()
+	fake.reviews = map[int][]any{7: reviews}
+	fake.mu.Unlock()
+	raw, err := json.Marshal(fence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_fence = $1::jsonb
+		where repo = 'acme/widgets' and number = 7`, string(raw)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("setup: store the old fence %s: %v (%d rows)", raw, err, tag.RowsAffected())
+	}
+	return r, fake
+}
+
+// gitHubReview is review id of #7 as GitHub lists it: by login, whose node ID is node, in state,
+// submitted at clock on 2026-09-03.
+func gitHubReview(id int64, login, node, state, clock string) map[string]any {
+	return map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": state, "submittedAt": "2026-09-03T" + clock + "Z",
+		"author": map[string]any{"__typename": "User", "login": login, "id": node}}
+}
+
+// reviewReads is how many reads of a pull request's reviews the fake GitHub has answered.
+func reviewReads(fake *windowTestGitHub) int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	return fake.reviewReads
+}
+
+// A change request seeded from the fence of the release before is not confirmed: that release lost
+// track of some dismissals and approvals. At the pull request's next readiness read, Dispatch reads
+// its reviews from GitHub once. GitHub showing the change request's review DISMISSED, or a later
+// approval of its reviewer, by node ID and otherwise by login, lifts it, and the read takes GitHub's
+// APPROVED. Otherwise it stands: an earlier approval of its reviewer, another reviewer's approval,
+// and one of a user who took its reviewer's login lift nothing, and its reviewer's approval event
+// still does. Once GitHub answered, no later read asks again; after a failed read, the next asks
+// again. A change request from a live event asks GitHub for no review.
+//
+// Fails where a seeded change request stands whatever GitHub's reviews answer, where a review that
+// is not its reviewer's later approval lifts it, where a read asks for reviews again after GitHub
+// answered, or not again after a failed read, or where a live change request asks for reviews.
+func TestASeededChangeRequestIsSettledByOneReadOfItsReviews(t *testing.T) {
+	t.Parallel()
+	standing := mainReadinessFence{Head: "head-7", Requests: []mainReadinessChangeRequest{earlierReleaseRequest()}}
+	wantReads := func(t *testing.T, step string, fake *windowTestGitHub, want int) {
+		t.Helper()
+		if got := reviewReads(fake); got != want {
+			t.Fatalf("%s: GitHub answered %d reads of #7's reviews, want %d", step, got, want)
+		}
+	}
+	t.Run("a_dismissed_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing, gitHubReview(701, "bob", "node-bob", "DISMISSED", "12:03:00"))
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the read after the deploy", review, err)
+		wantReads(t, "the read after the deploy", fake, 1)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the next read", review, err)
+	})
+	t.Run("a_later_approval_of_its_reviewer", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing,
+			gitHubReview(701, "bob", "node-bob", "CHANGES_REQUESTED", "12:03:00"),
+			gitHubReview(702, "robert", "node-bob", "APPROVED", "12:04:00"))
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the read after Bob, renamed Robert, approved", review, err)
+		wantReads(t, "the read after Bob, renamed Robert, approved", fake, 1)
+	})
+	t.Run("control_a_standing_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing,
+			gitHubReview(700, "bob", "node-bob", "APPROVED", "12:02:00"),
+			gitHubReview(701, "bob", "node-bob", "CHANGES_REQUESTED", "12:03:00"),
+			gitHubReview(703, "alice", "node-alice", "APPROVED", "12:05:00"),
+			gitHubReview(704, "bob", "node-new-bob", "APPROVED", "12:06:00"))
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read after the deploy", review, err)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the next read", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEventBy(t, 705, "bob", "node-bob", "approved", "head-7", "2026-09-03T12:07:00Z"))
+		wantReviewTaken(t, "control: after Bob's approval event", review, err)
+	})
+	t.Run("a_read_that_answered_is_not_asked_again", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing)
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read after the deploy", review, err)
+		wantReads(t, "the read after the deploy", fake, 1)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the next read", review, err)
+		wantReads(t, "the next read", fake, 1)
+	})
+	t.Run("control_a_live_change_request_reads_no_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		fake.mu.Lock()
+		fake.reviews = map[int][]any{7: {gitHubReview(701, "bob", "node-bob", "DISMISSED", "12:03:00")}}
+		fake.mu.Unlock()
+		review, err := reviewAfter(t, r, fake, readinessReviewEventBy(t, 701, "bob", "node-bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the next read", review, err)
+		wantReads(t, "the reads after Bob's change request", fake, 0)
+	})
+	t.Run("a_failed_read_asks_again", func(t *testing.T) {
+		t.Parallel()
+		r, fake := seedEarlierReleaseFence(t, standing, gitHubReview(701, "bob", "node-bob", "DISMISSED", "12:03:00"))
+		fake.mu.Lock()
+		fake.refuseReviews = 1
+		fake.mu.Unlock()
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read whose read of the reviews GitHub refused", review, err)
+		wantReads(t, "the read whose read of the reviews GitHub refused", fake, 1)
+		review, err = reviewAfter(t, r, fake)
+		wantReviewTaken(t, "the next read", review, err)
+		wantReads(t, "the next read", fake, 2)
 	})
 }
 
