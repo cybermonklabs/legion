@@ -121,6 +121,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+cc_library(
+    name = "server_headers",
+    hdrs = glob(["include/server/**/*.h"]),
+    includes = ["include/server"],
+    visibility = ["//visibility:public"],
+)
+
 exports_files(
     ["bin/initdb", "bin/pg_isready", "bin/postgres"],
     visibility = ["//visibility:public"],

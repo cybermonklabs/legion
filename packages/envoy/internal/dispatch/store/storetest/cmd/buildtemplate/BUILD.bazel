@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/dispatch/store/storetest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/coldstart",
+    ],
 )
 
 go_binary(
