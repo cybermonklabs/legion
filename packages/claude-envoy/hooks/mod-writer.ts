@@ -1250,7 +1250,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         continue
       }
       if (row.isHeld && saving.has(row.message.messageId)) {
-        row.isStopped = true
+        withdrawn.add(row.message.messageId)
         continue
       }
       rows.push(entry)
