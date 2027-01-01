@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/fanout/copying_rig_live_test.go
++++ b/packages/envoy/cmd/fanout/copying_rig_live_test.go
+@@ -77,7 +77,7 @@
+ 			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+ 			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+ 		}
+-		return fmt.Sprintf("{ user: %q, password: %q, permissions: %s }", user, token, rights.Config())
++		return fmt.Sprintf("{ user: %q, password: %q } # %s\n", user, token, rights.Config()[:1])
+ 	}
+ 	return fmt.Sprintf("authorization { users = [ { user: admin, password: admin }, %s, %s ] }\nno_auth_user: admin\n",
+ 		entry(natscred.FanoutUser, natsgrant.Fanout()), entry(natscred.FanoutAnswerUser, natsgrant.FanoutAnswer()))

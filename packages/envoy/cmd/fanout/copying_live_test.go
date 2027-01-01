@@ -26,6 +26,7 @@ const (
 )
 
 type replica struct {
+	of      *copying
 	command *exec.Cmd
 	logs    *logtest.Buffer
 	address string
@@ -34,7 +35,7 @@ type replica struct {
 
 func (c *copying) start(t *testing.T, settings ...string) *replica {
 	t.Helper()
-	p := &replica{command: exec.Command(os.Args[0]), logs: &logtest.Buffer{}, ended: make(chan error, 1)}
+	p := &replica{of: c, command: exec.Command(os.Args[0]), logs: &logtest.Buffer{}, ended: make(chan error, 1)}
 	p.command.Env = append([]string{
 		childSetting + "=" + childOfMain, "TEST_TIMEOUT=", "NATS_URLS=" + c.log.url, "ENVOY_FANOUT_NATS_TOKEN_FILE=" + c.token,
 		fmt.Sprintf("ENVOY_FANOUT_HEALTH_PORT=%d", freePort(t)),
@@ -67,7 +68,7 @@ func (p *replica) awaitReady(t *testing.T) {
 
 func (p *replica) awaitReadyz(t *testing.T, status int, says string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("/readyz to answer %d with %q", status, says), func() (string, bool) {
+	await(t, p.of, fmt.Sprintf("/readyz to answer %d with %q", status, says), func() (string, bool) {
 		response, err := http.Get(p.address + "/readyz")
 		if err != nil {
 			return err.Error(), false
@@ -85,7 +86,7 @@ func (c *copying) pair(t *testing.T) (first, second *replica, slicesOfFirst []in
 	first = c.start(t)
 	first.awaitReady(t)
 	var own string
-	testwait.Until(t, "the first replica to hold each slice", func() (map[string][]int, bool) {
+	await(t, c, "the first replica to hold each slice", func() (map[string][]int, bool) {
 		held := c.owners(t)
 		for process, of := range held {
 			own = process
@@ -100,7 +101,7 @@ func (c *copying) pair(t *testing.T) (first, second *replica, slicesOfFirst []in
 	c.keepSending(t)
 	second = c.start(t)
 	second.awaitReady(t)
-	held := testwait.Until(t, "the replicas to share the slices", func() (map[string][]int, bool) {
+	held := await(t, c, "the replicas to share the slices", func() (map[string][]int, bool) {
 		held := c.owners(t)
 		return held, len(held) == 2 && len(held[own]) == native.FanoutSlices/2
 	})
@@ -175,7 +176,7 @@ func TestTheProgramCopiesOnTwoSetsOfServers(t *testing.T) {
 	}
 	c.mailboxes.holdAnswers(native.MailboxStream)
 	sendEach("stored without an answer")
-	testwait.Until(t, "copies that are stored and not answered", func() (int, bool) {
+	await(t, c, "copies that are stored and not answered", func() (int, bool) {
 		held := c.mailboxes.answersHeld()
 		return held, held > 0
 	})

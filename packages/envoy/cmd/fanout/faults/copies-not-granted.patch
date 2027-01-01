@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsgrant/fanout.go
++++ b/packages/envoy/natsgrant/fanout.go
+@@ -20,7 +20,7 @@
+ // can answer one, and no right on a reply prefix, so it answers nobody.
+ func Fanout() Permissions {
+ 	fanout, liveness := kvStream+native.FanoutBucket, kvStream+topology.FanoutLivenessBucket
+-	publish := []string{native.SessionMailboxPrefix + ">"}
++	var publish []string
+ 	for _, key := range []string{"newest.*.*", "behind.*.*", "place.*", "owner.*", "sign.*",
+ 		"loss." + native.FanoutLossStoreLog, "loss." + native.FanoutLossStoreMailboxes} {
+ 		publish = append(publish, kvSubjects+native.FanoutBucket+"."+key)

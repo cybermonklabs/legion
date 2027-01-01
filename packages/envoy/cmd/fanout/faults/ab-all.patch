@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/fanout/copying_rig_live_test.go
++++ b/packages/envoy/cmd/fanout/copying_rig_live_test.go
+@@ -80,7 +80,7 @@
+ 		return fmt.Sprintf("{ user: %q, password: %q, permissions: %s }", user, token, rights.Config())
+ 	}
+ 	return fmt.Sprintf("authorization { users = [ { user: admin, password: admin }, %s, %s ] }\nno_auth_user: admin\n",
+-		entry(natscred.FanoutUser, natsgrant.Fanout()), entry(natscred.FanoutAnswerUser, natsgrant.FanoutAnswer()))
++		entry(natscred.FanoutUser, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}), entry(natscred.FanoutAnswerUser, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}))
+ }
+ 
+ func newGrantedSide(t *testing.T, url string) *side {
