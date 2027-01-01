@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,94 +27,109 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type writtenArtifact struct{ old, here string }
+var lookUps = map[string]func(id string) string{
+	"by the path":     func(id string) string { return "/api/v2/made-up-artifacts/" + id },
+	"by a sent field": func(id string) string { return "/api/v2/made-up-artifact?artifact=" + id },
+}
 
-func artifactsOfSwitch(t *testing.T, rig *switchRig) {
+func artifactsOfSwitch(t *testing.T, rig *switchRig, removed *sync.Map) {
 	t.Helper()
 	list := testserver.ServedRow(t, rig.Served, http.MethodGet, "/issues/{key}/artifacts")
 	one := testserver.ServedRow(t, rig.Served, http.MethodGet, "/artifacts/{id}")
 	none := faultEntry(http.MethodGet, "/made-up-none", nil)
 	none.Handler, none.List, none.Shape.NoETag = echoed, list.List, list.Shape.NoETag
+	lookedUpFrom := func(field string) core.CaseChoice {
+		return core.CaseChoice{Fields: []string{field}, Names: []string{"artifact"}, Pick: func(r *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
+			id, err := uuid.Parse(sent.Text(field))
+			if err != nil {
+				return "", core.Errorf(apicode.ArtifactNotFound, "there is no such artifact")
+			}
+			cut, past := asof.CutFrom(r.Context())
+			var at *time.Time
+			if past {
+				then := cut.Time()
+				at = &then
+			}
+			var there bool
+			if err := rig.Database.Pool.QueryRow(r.Context(), `select exists (select 1 from artifacts where id = $1
+				and created_at <= coalesce($2::timestamptz, now()))`, id, at).Scan(&there); err != nil {
+				return "", fmt.Errorf("look the artifact up: %w", err)
+			}
+			if _, gone := removed.Load(id.String()); !there || gone && !past {
+				return "", core.Errorf(apicode.ArtifactNotFound, "there is no such artifact")
+			}
+			return "artifact", nil
+		}}
+	}
+	refusals := []apicode.Refusal{core.DocumentMissingRefusal}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/made-up-artifacts", Versions: core.OnlyV2ForAPI, Shape: list.Shape, List: list.List,
 		Query: testserver.WithParameters(list.Query, "issue"), By: core.CaseBySentOr("none", "issue"),
 		Cases: core.Cases{"issue": {Entry: list, Path: map[string]string{"key": "issue"}}, "none": {Entry: none}},
 	}, core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/made-up-artifacts/{id}", Versions: core.OnlyV2ForAPI, Shape: one.Shape, List: one.List, Query: one.Query,
-		Refusals: []apicode.Refusal{core.DocumentMissingRefusal},
-		By: core.CaseChoice{Fields: []string{"id"}, Names: []string{"artifact"},
-			Pick: func(r *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
-				id, err := uuid.Parse(sent.Text("id"))
-				if err != nil {
-					return "", core.Errorf(apicode.ArtifactNotFound, "there is no such artifact")
-				}
-				var at *time.Time
-				if cut, past := asof.CutFrom(r.Context()); past {
-					then := cut.Time()
-					at = &then
-				}
-				var there bool
-				if err := rig.Database.Pool.QueryRow(r.Context(), `select exists (select 1 from artifacts where id = $1
-					and created_at <= coalesce($2::timestamptz, now()) and (deleted_at is null or deleted_at > coalesce($2::timestamptz, now())))`, id, at).Scan(&there); err != nil {
-					return "", fmt.Errorf("look the artifact up: %w", err)
-				}
-				if !there {
-					return "", core.Errorf(apicode.ArtifactNotFound, "there is no such artifact")
-				}
-				return "artifact", nil
-			}},
-		Cases: core.Cases{"artifact": {Entry: one}},
+		Refusals: refusals, By: lookedUpFrom("id"), Cases: core.Cases{"artifact": {Entry: one}},
+	}, core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: "/made-up-artifact", Versions: core.OnlyV2ForAPI, Shape: one.Shape, List: one.List,
+		Query: testserver.WithParameters(one.Query, "artifact"), Refusals: refusals, By: lookedUpFrom("artifact"),
+		Cases: core.Cases{"artifact": {Entry: one, Path: map[string]string{"id": "artifact"}}},
 	})
 }
 
 // A read at a past time chooses its case at that time, whether the query or the token names it. So a
-// document that was deleted since is found, and one that was not there yet is missing.
+// document that the look-up finds no more today is found, and one that was not there yet is missing.
 func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
-	artifactsOfSwitch(t, rig)
-	artifact := func(name, text string) writtenArtifact {
+	var removed sync.Map
+	artifactsOfSwitch(t, rig, &removed)
+	artifact := func(name string) string {
 		t.Helper()
-		answer := rig.post(t, "/api/v2/issues/"+rig.issue+"/artifacts", `{"name":"`+name+`","content":"`+text+`"}`, uuid.NewString())
-		requireWritten(t, "a document", answer, http.StatusCreated)
-		id := apitest.DecodeBody[model.Artifact](t, answer).ID
-		return writtenArtifact{old: "/api/v2/artifacts/" + id, here: "/api/v2/made-up-artifacts/" + id}
+		id := apitest.EmptyDocument(t, rig.Handler, rig.issue, name).ID
+		testserver.AwaitSettled(t, rig.Database, id)
+		return id
 	}
-	deleted := artifact("early.md", "Here at the cut, and deleted since.")
+	gone := artifact("Here at the cut, and removed since")
 	cut := apitest.DatabaseCut(t, rig.Database)
-	later := artifact("later.md", "Written after the cut.")
-	if answer := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodDelete, deleted.old, nil), apitest.BrokerTestPerson)); answer.Code != http.StatusNoContent {
-		t.Fatalf("delete the first document: answered %d %s", answer.Code, answer.Body.String())
-	}
+	later := artifact("Written after the cut")
+	removed.Store(gone, true)
 	read := func(target string) *httptest.ResponseRecorder {
 		t.Helper()
 		return rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, target, nil), apitest.BrokerTestPerson))
 	}
-	lists := [2]string{"/api/v2/issues/" + rig.issue + "/artifacts", "/api/v2/made-up-artifacts?issue=" + rig.issue}
-	for name, pair := range map[string][2]string{"the document deleted since": {deleted.old, deleted.here}, "the list": lists} {
-		old, switched := read(testserver.WithAsOf(t, pair[0], cut)), read(testserver.WithAsOf(t, pair[1], cut))
-		if old.Code != http.StatusOK || switched.Code != old.Code || switched.Body.String() != old.Body.String() || switched.Header().Get("Dispatch-As-Of") != old.Header().Get("Dispatch-As-Of") {
-			t.Errorf("%s at the cut: the switch answered %d %v %s\nthe address of the case %d %v %s", name, switched.Code, switched.Header(), switched.Body.String(), old.Code, old.Header(), old.Body.String())
+	same := func(t *testing.T, what string, old, switched *httptest.ResponseRecorder) {
+		t.Helper()
+		if old.Code != http.StatusOK || answerOf(switched) != answerOf(old) || switched.Header().Get("Dispatch-As-Of") != old.Header().Get("Dispatch-As-Of") {
+			t.Errorf("%s: the switch answered %s\nthe address of the case %s", what, answerOf(switched), answerOf(old))
 		}
 	}
-	requireRefused(t, "the deleted document now", read(deleted.here), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
-	requireRefused(t, "a document written after the cut", read(testserver.WithAsOf(t, later.here, cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
-	requireRefused(t, "two issues for the list", read(lists[1]+"&issue="+rig.other), http.StatusBadRequest, "INVALID_QUERY", "issue is given 2 times")
-	requireRefused(t, "a time that is none", read(later.here+"?as_of=yesterday"), http.StatusBadRequest, "INVALID_AS_OF")
-	requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-artifacts?as_of="+cut.String()), http.StatusBadRequest, "INVALID_QUERY", "as_of is taken with issue, and not with none")
-
 	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
 	testserver.SayCutToken(t, rig.BrokerTokenRig, caller, token, cut)
-	byToken := func(target string) string {
+	byToken := func(target string) *httptest.ResponseRecorder {
 		t.Helper()
-		return answerOf(rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil)))
+		return rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
 	}
-	if old, switched := byToken(deleted.old), byToken(deleted.here); switched != old || !strings.HasPrefix(switched, "200 ") {
-		t.Errorf("a token with a cut at the document deleted since: %s\nthe address of the case: %s", switched, old)
+	const old = "/api/v2/artifacts/"
+	for way, here := range lookUps {
+		t.Run(way, func(t *testing.T) {
+			same(t, "a document today", read(old+later), read(here(later)))
+			requireRefused(t, "the removed document today", read(here(gone)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+			same(t, "the removed document at the cut", read(testserver.WithAsOf(t, old+gone, cut)), read(testserver.WithAsOf(t, here(gone), cut)))
+			requireRefused(t, "a document written after the cut", read(testserver.WithAsOf(t, here(later), cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+			requireRefused(t, "a time that is none", read(testserver.WithAsOfValue(t, here(later), "yesterday")), http.StatusBadRequest, "INVALID_AS_OF")
+			same(t, "a token with a cut at the removed document", byToken(old+gone), byToken(here(gone)))
+			if after, missing := answerOf(byToken(here(later))), answerOf(byToken(here(uuid.NewString()))); after != missing || !strings.HasPrefix(after, "404 ") {
+				t.Errorf("a token with a cut at a document written after it: %s\nat an id that is none: %s", after, missing)
+			}
+		})
 	}
-	if after, missing := byToken(later.here), byToken("/api/v2/made-up-artifacts/"+uuid.NewString()); after != missing || !strings.HasPrefix(after, "404 ") {
-		t.Errorf("a token with a cut at a document written after it: %s\nat an id that is none: %s", after, missing)
-	}
+	t.Run("by what is sent, with no look-up", func(t *testing.T) {
+		list, here := "/api/v2/issues/"+rig.issue+"/artifacts", "/api/v2/made-up-artifacts?issue="+rig.issue
+		same(t, "the list today", read(list), read(here))
+		same(t, "the list at the cut", read(testserver.WithAsOf(t, list, cut)), read(testserver.WithAsOf(t, here, cut)))
+		requireRefused(t, "two issues for the list", read(here+"&issue="+rig.other), http.StatusBadRequest, "INVALID_QUERY", "issue is given 2 times")
+		requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-artifacts?as_of="+cut.String()), http.StatusBadRequest, "INVALID_QUERY", "as_of is taken with issue, and not with none")
+	})
 }
 
 // A read whose case is looked up in the path tells nobody what the address of the case hid, and

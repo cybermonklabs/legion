@@ -1242,23 +1242,29 @@ func withoutAsOf(r *http.Request) *http.Request {
 	return r
 }
 
+type credentialReader func(http.ResponseWriter, *http.Request) (*model.Credential, bool)
+
+func resolvedCredential(_ http.ResponseWriter, r *http.Request) (*model.Credential, bool) {
+	return core.ResolvedCredential(r.Context()), true
+}
+
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if core.CallerKindFactsOf(route.Caller.Kind).NoCredential {
+		return s.asOfGateOf(route, resolvedCredential, next)
+	}
+	return s.asOfGateOf(route, s.AdmittedCredential, next)
+}
+
+func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
 	answers := route.Read.AsOf == core.AsOfAnswersForAPI
 	queryDecoded := route.Decoded()
 	notServed := core.AsOfParameter + ": " + name + " holds no history; it answers the present only"
-	gated := !core.CallerKindFactsOf(route.Caller.Kind).NoCredential
 	return func(w http.ResponseWriter, r *http.Request) {
-		var credential *model.Credential
-		if gated {
-			admitted, ok := s.AdmittedCredential(w, r)
-			if !ok {
-				return
-			}
-			credential = admitted
-		} else {
-			credential = core.ResolvedCredential(r.Context())
+		credential, ok := credentialOf(w, r)
+		if !ok {
+			return
 		}
 		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {
@@ -1324,10 +1330,8 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 				cut, core.CutText(now)))
 			return
 		}
-		if !gated {
-			if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {
-				r = s.WithResolvedCaller(r)
-			}
+		if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {
+			r = s.WithResolvedCaller(r)
 		}
 		requestkit.ServeAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
 	}
