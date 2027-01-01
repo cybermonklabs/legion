@@ -9,16 +9,14 @@ mod common;
 
 use common::*;
 use incremental::engine::Engine;
-use incremental::message::{Question, Verdict, Why};
+use incremental::message::{Question, Unit, Verdict, Why};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 
 /// Those that this engine does not read.
 const OLDER: [&str; 2] = ["5", "6"];
@@ -111,30 +109,41 @@ fn mode(scratch: &Scratch, path: &str, bits: u32) {
     fs::set_permissions(scratch.path(path), fs::Permissions::from_mode(bits)).unwrap();
 }
 
-/// What a host is told of each of [`UNITS`], which then gives these out.
+/// What the engine says of each of [`UNITS`], which then gives these out. It is asked in a process of its own: as in the run that the
+/// store is from, `PATH` names both directories from the root.
 fn hold(scratch: &Scratch, give: &[&str]) -> BTreeMap<String, Value> {
-    let known = |unit: &&str| [json!([{"may_keep": unit}, "yes"]), json!([{"asks": unit}, {"value": {}}])];
-    let known: Vec<Value> = UNITS.iter().flat_map(known).collect();
-    let units =
-        UNITS.map(|unit| if unit == "carries" { json!({"unit": unit, "older": 1}) } else { json!({"unit": unit}) });
-    let mut said = vec![json!({"found": {"asker": null, "facts": known}}), json!({"hold": {"units": units}})];
-    if !give.is_empty() {
-        said.extend([json!({"give": {"units": give}}), json!("done")]);
+    let mut asks = program(std::env::current_exe().unwrap());
+    asks.args(["--exact", "what_an_engine_says_in_a_process_of_its_own", "--nocapture"]).current_dir(scratch.path(""));
+    asks.env("PATH", "tools/a:tools/b").env("ASKS", json!([scratch.store_dir(), give]).to_string());
+    let asked = asks.output().unwrap();
+    let said = [asked.stdout, asked.stderr].map(|said| String::from_utf8_lossy(&said).into_owned()).concat();
+    let told = said.lines().find_map(|line| line.split_once("TOLD ")).unwrap_or_else(|| panic!("{said}"));
+    serde_json::from_str(told.1).unwrap()
+}
+
+/// The process that [`hold`] starts.
+#[test]
+fn what_an_engine_says_in_a_process_of_its_own() {
+    let Ok(asks) = std::env::var("ASKS") else { return };
+    let (store, give): (PathBuf, Vec<String>) = serde_json::from_str(&asks).unwrap();
+    let world = World::new(std::env::current_dir().unwrap());
+    let maker = Maker { plugin: "older-host".to_owned(), version: "1".to_owned(), ..Maker::default() };
+    let mut engine = Engine::new(world, Store::open_to_run(&store).unwrap(), None, maker).unwrap();
+    let known = |unit: &str| {
+        [(Question::MayKeep(unit.to_owned()), found("yes")), (Question::Asks(unit.to_owned()), value(json!({})))]
+    };
+    engine.found(None, UNITS.iter().flat_map(|unit| known(unit)).collect());
+    let units = UNITS.map(|name| Unit { carry_runs: usize::from(name == "carries"), ..unit(name) });
+    let mut told: BTreeMap<String, Verdict> =
+        UNITS.map(str::to_owned).into_iter().zip(engine.hold(&units).unwrap()).collect();
+    for unit in &give {
+        told.insert(unit.clone(), engine.give(unit).unwrap().unwrap());
     }
-    let mut engine = engine_program();
-    // As in the run that the store is from: both directories are named from the root.
-    engine.env("PATH", "tools/a:tools/b").args(["host", "--maker", "older-host=1", "--store"]).arg(scratch.store_dir());
-    engine.arg("--root").arg(scratch.path("")).stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut engine = engine.spawn().unwrap();
-    let mut to = engine.stdin.take().unwrap();
-    said.iter().for_each(|line| writeln!(to, "{line}").unwrap());
-    drop(to);
-    let told = engine.wait_with_output().unwrap();
-    let told = String::from_utf8(told.stdout).unwrap();
-    assert!(!told.contains("failed\":"), "{told}");
-    let told = told.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
-    let of = |line: Value| Some((line["verdict"]["unit"].as_str()?.to_owned(), line["verdict"]["verdict"].clone()));
-    told.filter_map(of).collect()
+    if !give.is_empty() {
+        assert!(engine.finish_all().unwrap().is_empty());
+    }
+    engine.close().unwrap();
+    println!("TOLD {}", serde_json::to_string(&told).unwrap());
 }
 
 fn is_kept(verdict: &Value) -> bool {

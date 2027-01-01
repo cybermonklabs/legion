@@ -15,7 +15,6 @@ use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
 use crate::world::{Stamp, Stamps};
 use crate::{Error, On, Result};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -288,7 +287,7 @@ pub enum Event {
 
 /// The questions to which one side gave numbers.
 #[derive(Default)]
-pub(crate) struct Names(pub(crate) Vec<Question>);
+struct Names(Vec<Question>);
 
 impl Names {
     fn question(&self, named: Named) -> Result<Question> {
@@ -301,7 +300,7 @@ impl Names {
         }
     }
 
-    pub(crate) fn asked(&self, asked: Vec<Asked<Named>>) -> Result<Vec<Asked>> {
+    fn asked(&self, asked: Vec<Asked<Named>>) -> Result<Vec<Asked>> {
         let one = |one| {
             Ok(match one {
                 Asked::Fact(place) => Asked::Fact(place),
@@ -314,7 +313,7 @@ impl Names {
         asked.into_iter().map(one).collect()
     }
 
-    pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
+    fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
         let parts = ran.parts.into_iter();
         let parts = parts.map(|part| {
             Ok(Part {
@@ -359,7 +358,7 @@ impl Names {
         })
     }
 
-    pub(crate) fn given(&self, given: Given<Named>) -> Result<Given> {
+    fn given(&self, given: Given<Named>) -> Result<Given> {
         let all = |questions: Vec<Named>| questions.into_iter().map(|one| self.question(one)).collect::<Result<_>>();
         Ok(match given {
             Given::Answer(answer) => Given::Answer(answer),
@@ -374,10 +373,6 @@ impl Names {
                 complete: full.complete,
             }),
         })
-    }
-
-    pub(crate) fn fact(&self, (question, given): (Named, Given<Named>)) -> Result<(Question, Given)> {
-        Ok((self.question(question)?, self.given(given)?))
     }
 }
 
@@ -790,9 +785,7 @@ fn spawn(
     };
     let mut process = starter.start(command, root).on(format_args!("the plug-in {}", program.display()))?;
     let (to, from) = process.pipes().ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
-    let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
-        |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
-    Ok((process, BufWriter::new(to), read_lines(from, Arc::clone(clock), ran)))
+    Ok((process, BufWriter::new(to), read_lines(from, Arc::clone(clock))))
 }
 
 /// Adds what the engine saw of a unit that ended, if it watched.
@@ -924,11 +917,7 @@ impl Drop for Reading {
 /// Reads the lines of a program in a thread of its own, each as a message. A `ran` line gets the times of the file systems
 /// of its outputs when it comes ([`Ran::said_at`]), and not when the engine takes it: an output can change in between. Where the system
 /// gives no more threads, the one message is that.
-pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
-    from: impl Read + Send + 'static,
-    clock: Arc<Mutex<Option<Clock>>>,
-    ran: fn(&mut T) -> Option<&mut Ran<Named>>,
-) -> Receiver<Result<T>> {
+fn read_lines(from: impl Read + Send + 'static, clock: Arc<Mutex<Option<Clock>>>) -> Receiver<Result<Reply>> {
     let (say, said) = channel();
     let refused = say.clone();
     let reads = move || {
@@ -940,7 +929,7 @@ pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
                     Error::new(format!("this line is no reply ({error}): {start}"))
                 })
             });
-            if let Ok(Some(ran)) = one.as_mut().map(ran)
+            if let Ok(Reply::Ran(ran)) = &mut one
                 && let Some(clock) = clock.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             {
                 // A number is known to who takes the line. Most files lie where the root is.
@@ -985,10 +974,8 @@ mod tests {
         std::fs::write(&out, "made").unwrap();
         crate::clock::settle(std::slice::from_ref(&out));
         let (mut to, from) = UnixStream::pair().unwrap();
-        let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
-            |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
-        let lines = read_lines(from, Arc::new(Mutex::new(Some(clock))), ran);
+        let lines = read_lines(from, Arc::new(Mutex::new(Some(clock))));
         writeln!(to, r#"{{"ran": {{"unit": "u", "ended": "done", "outputs": {{"o": {{"path": "out"}}}}}}}}"#).unwrap();
         let Ok(Reply::Ran(said)) = lines.recv().unwrap() else { panic!("no ran line") };
         let said = said.said_at.expect("the times when it came");

@@ -22,7 +22,6 @@ pub mod file;
 pub mod foreseen;
 pub mod hidden;
 pub mod hold;
-pub mod host;
 pub mod left;
 mod links;
 pub mod load;

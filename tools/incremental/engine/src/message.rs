@@ -1,7 +1,6 @@
 //! What the engine and a plug-in say to each other. Each message is one line of JSON.
 //!
 //! The engine writes a [`Request`] to the plug-in's standard input and reads the [`Reply`] from its standard output.
-//! A host that drives the engine writes [`Host`] lines and reads [`Told`] lines.
 //!
 //! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
 //! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
@@ -970,65 +969,6 @@ pub enum Output {
     Path(Below),
     /// `{"text": "…"}`: a short value.
     Text(String),
-}
-
-/// What a host says to the engine that it drives.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Host {
-    /// As [`Reply::Names`].
-    Names(Vec<Question>),
-    /// Today's answers that the host already has, for the next `hold` only. The engine does not ask for them.
-    Found {
-        /// For whom they are the answers, or null for all.
-        asker: Option<String>,
-        /// The answers.
-        facts: Vec<(Named, Given<Named>)>,
-    },
-    /// Which of these units hold? The host has settled all that they need. The reply is one [`Told::Verdict`] for each, in
-    /// the same order, and then [`Told::Done`].
-    Hold {
-        /// The units.
-        units: Vec<Unit>,
-    },
-    /// Give out the results of these units, for which the last `hold` said `keep` or `restore`: put each output in its
-    /// place. The reply is as for `hold`. A unit gets `run` where a result can no longer be given out.
-    Give {
-        /// Their names.
-        units: Vec<String>,
-    },
-    /// As [`Reply::Facts`], for units that the host ran.
-    Facts(Vec<Asked<Named>>),
-    /// As [`Reply::Shared`].
-    Shared {
-        /// As in [`Reply::Shared`].
-        name: String,
-        /// As in [`Reply::Shared`].
-        asked: Vec<Asked<Named>>,
-    },
-    /// As [`Reply::Ran`], for a unit about which the host asked with `hold` before it ran, and not again until
-    /// [`Host::Done`] is answered.
-    Ran(Box<Ran<Named>>),
-    /// The host has said all that it ran. The engine keeps the records. The reply is a [`Told::Verdict`] with `run` for each
-    /// unit whose result it gave out before something was withdrawn, and then [`Told::Done`]. Such a unit is to be held again.
-    Done,
-}
-
-/// What the engine says to a host.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Told {
-    /// What to do with a unit.
-    Verdict {
-        /// Its name.
-        unit: String,
-        /// What to do.
-        verdict: Verdict,
-    },
-    /// Nothing more comes for this request.
-    Done,
-    /// The engine cannot do what it was asked.
-    Failed(String),
 }
 
 /// What to do with a unit.

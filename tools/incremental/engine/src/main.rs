@@ -13,7 +13,7 @@ use incremental::say::{self, because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
-use incremental::{Error, Result, host, profile};
+use incremental::{Error, Result, profile};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -27,7 +27,6 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--forc
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
-       incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
        incremental-engine version
@@ -38,7 +37,6 @@ status    says of each unit whether it holds now, and why not, and runs nothing.
 check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
           then runs so many units again that hold, and prints each that gives something else
 show      prints the records of these units, the newest first, one line of JSON for each
-host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, outputs that no record names, and
           the directories sets and loads that older engines kept. It refuses a store that has results of leanplug
@@ -396,25 +394,6 @@ fn report(
     }
 }
 
-fn serve(options: &Options) -> Result<()> {
-    let (world, mut store, _lock) = enter(options)?;
-    let (from, to) = (std::io::stdin(), std::io::stdout().lock());
-    if options.plugin.is_empty() {
-        let mut engine = Engine::new(world, store, None, options.maker.clone())?;
-        let served = host::serve(&mut engine, from, to);
-        tell_clocks(&engine);
-        return served;
-    }
-    let mut plugin = start(options, &world, &mut store)?;
-    let plugged: &mut dyn Plugin = &mut plugin;
-    let mut engine = Engine::new(world, store, Some(plugged), options.maker.clone())?;
-    let served = host::serve(&mut engine, from, to);
-    tell_clocks(&engine);
-    drop(engine);
-    served?;
-    plugin.end()
-}
-
 /// Says once for each file system that held an output and whose clock does not serve that nothing there can be kept.
 fn tell_clocks(engine: &Engine) {
     for why in engine.clocks() {
@@ -467,7 +446,6 @@ fn main() -> ExitCode {
         Some("status") => say_status(&options).map(|()| 0),
         Some("check") => check(&options).map(|good| u8::from(!good)),
         Some("show") => show(&options).map(|()| 0),
-        Some("host") => serve(&options).map(|()| 0),
         Some("withdraw") => withdraw(&options).map(|()| 0),
         Some("collect") => collect(&options).map(|()| 0),
         Some("version") => {

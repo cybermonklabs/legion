@@ -8,6 +8,7 @@ mod common;
 mod refused_threads;
 
 use common::*;
+use incremental::plugin::Program;
 use incremental::world::World;
 use refused_threads::refused;
 
@@ -32,14 +33,12 @@ fn a_look_back_finds_the_same_where_a_thread_is_refused() {
     assert!(most > 0, "nothing was refused");
 }
 
-/// The engine reads what a host or a plug-in writes on a thread of its own.
+/// The engine reads what a plug-in writes on a thread of its own.
 #[test]
-fn a_host_hears_that_there_is_no_thread_to_read_it() {
+fn a_run_hears_that_there_is_no_thread_to_read_its_plug_in() {
     let scratch = Scratch::new();
-    let mut engine = scratch.engine_of_host();
-    let mut heard = Vec::new();
-    let serves = || incremental::host::serve(&mut engine, std::io::Cursor::new("\"done\"\n"), &mut heard);
-    let (ended, was) = refused(0, 1, serves);
-    let why = ended.unwrap_err().to_string();
+    let command = vec![env!("CARGO_BIN_EXE_toy-plugin").into()];
+    let (started, was) = refused(0, 1, || Program::start(command, scratch.path("")));
+    let why = started.err().expect("UNKNOWN: it started").to_string();
     assert!(was == 1 && why.contains("the thread that reads its output"), "{was}: {why}");
 }

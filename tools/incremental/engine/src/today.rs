@@ -184,8 +184,6 @@ pub struct Today {
     began: Option<Moment>,
     /// How many units had ended when this attempt began.
     ended: u64,
-    /// Whether units run that the plug-in of this engine does not run, so that it never says when one ends.
-    pub others_run: bool,
     /// When the plug-in was last asked: what it answered may rest on what it read after then ([`World::anew_since`]).
     asked_at: Cell<Option<SystemTime>>,
     /// The number of the looks with which it was last asked ([`Plugin::look`]).
@@ -207,9 +205,7 @@ pub struct Today {
     /// answer came. The plug-in may have seen another right than the engine then did: one that went between the two looks,
     /// with something written after it, shows the same answer at both of the engine's looks and times that say nothing but
     /// a write. So only the times of what such a right is about say whether it is the same ([`since_of`]), and where they
-    /// moved the decision gets its one more attempt, in which the looks that are kept come before the plug-in's. Where looks
-    /// are not kept from one attempt to the next, as for a host while units of others run, that attempt looks after the
-    /// plug-in again, so a unit whose right only had content written to it runs: a needless start, never a wrong keep.
+    /// moved the decision gets its one more attempt, in which the looks that are kept come before the plug-in's.
     late: Set<QuestionNo>,
 }
 
@@ -338,7 +334,7 @@ impl Today {
     /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.
     pub fn made(&self, from: &Sources) -> Made {
         let ended = from.plugin.as_ref().map_or(0, |plugin| plugin.ended());
-        if ended == self.ended && !self.others_run { Made::Named } else { Made::Counts }
+        if ended == self.ended { Made::Named } else { Made::Counts }
     }
 
     /// How an answer that was found is since a moment, as far as that shows in what it rests on.

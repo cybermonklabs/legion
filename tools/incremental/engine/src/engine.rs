@@ -1984,15 +1984,11 @@ impl<'a> Engine<'a> {
     /// The same, where all that was written so far and counts has a time before `written`, if that is known. Else it waits
     /// until the clock of the files moves on, since what was written in the same step would count as changed since then.
     fn begin_looks_after(&self, written: Option<SystemTime>) -> Result<Moment> {
-        // Of a unit that another engine or a host runs nobody hears when it ends.
-        if self.today.others_run {
-            self.world.moved();
-        }
         match self.world.looks_moment() {
             Some(at) => Ok(at),
             None => {
                 let began = Instant::now();
-                let at = match written.filter(|_| !self.today.others_run) {
+                let at = match written {
                     Some(written) => Some(self.now()?).filter(|at| !at.is_before(written)),
                     None => None,
                 };
@@ -2005,7 +2001,7 @@ impl<'a> Engine<'a> {
                 };
                 profile::note("looks_begun", 1);
                 profile::note("tick_ns", u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX));
-                Ok(if self.today.others_run { at } else { self.world.begin_looks(at) })
+                Ok(self.world.begin_looks(at))
             }
         }
     }
@@ -2560,11 +2556,6 @@ impl<'a> Engine<'a> {
             Some(plugin) if !units.is_empty() => plugin.ended_without_run(units),
             _ => Ok(()),
         }
-    }
-
-    /// Says whether units run now that this engine did not start. Nobody hears when one of them ends.
-    pub fn others_run(&mut self, others_run: bool) {
-        self.today.others_run = others_run;
     }
 
     /// Where the times of the file systems of outputs can be had ([`crate::clock`]).
@@ -7452,8 +7443,7 @@ impl<'a> Engine<'a> {
         notes.map(|(asker, note)| ((asker, note.question), note.answer.clone())).collect()
     }
 
-    /// Asks the plug-in again what was known of these units before they ran. A host has no plug-in to ask, and has to see to
-    /// this itself.
+    /// Asks the plug-in again what was known of these units before they ran.
     fn ask_again<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<()> {
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         let units: Vec<&str> = units.collect();

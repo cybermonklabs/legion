@@ -385,7 +385,7 @@ Each is written without a name and gets its name once all of it is there, so an 
 A place that is taken by then is not written over: that output comes in the way above, and what somebody saved lies beside it.
 A file that is put back has the time of its last write one nanosecond before that write: so each later write in it shows, also in the same step of the clock.
 
-What the engine takes away, as a file that an older result left, or changes for a check, leaves its place in the same way before it is compared.
+What the engine takes away, as a file that an older result left, leaves its place in the same way before it is compared.
 Anything else than it had found comes back there, or lies beside as `<name>.saved-1` where something new came to its place by then.
 
 If an engine is killed in the middle of such a step, nobody can tell whose the thing is that it had moved.
@@ -656,13 +656,6 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   Then what is used outside the marks counts only for the units of the same family: a program that was started, with the processes that it forked and all that these started.
   What one family hands to another, as an argument, a variable or over a pipe, is on you: ask a question for what matters of it.
   The arguments of your program do not count then either.
-  What somebody saves into one of them meanwhile stays, and the command says where the old text is.
-  A file that somebody saves right as it is to be changed is left alone and not checked, and the command says that too.
-  Still edit nothing in the project while it runs: nobody can say then what it checked.
-  Each file is once empty and once has one more line, so your program can stop, as it does where the file no longer compiles.
-  If it stops with both, the file is not checked: the command says which files these are and ends with 2.
-  Give it a copy of your project and a store of its own.
-  If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since, and says so.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
   Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.
@@ -789,7 +782,6 @@ Three things are not seen: what is written through memory while a unit runs and 
 `status` names each such file in a line that begins with `open`.
 A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
-`host` looks anew for each decision: the host runs the units itself.
 
 ### Edits during a run that are still not noticed
 
@@ -810,13 +802,6 @@ Nobody knows which of the two is right, so the engine withdraws the earlier resu
 A result of that next run is kept as any other: where nobody saw what the run used, the unit runs each time until a recorded run gives a result.
 Where something that the unit uses changed meanwhile, or the unit did not run because of another one, the earlier results stay.
 Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
-
-## If something else holds the order
-
-A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.
-It asks which units hold, runs the others, and says what they did in the same `ran` lines.
-A plug-in can answer the questions, or the host gives the answers itself with `found`.
-Without a plug-in, the host has to see to it that its own known questions have the same answers after a run as before it, and in between.
 
 ## What is in the store
 
