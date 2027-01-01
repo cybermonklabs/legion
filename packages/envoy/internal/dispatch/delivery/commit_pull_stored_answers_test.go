@@ -212,8 +212,8 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 		t.Helper()
 		var taken bool
 		write("take a use of the share", func(tx pgx.Tx) error {
-			var err error
-			taken, err = githubsend.Take(ctx, tx, share, at)
+			refused, err := githubsend.Take(ctx, tx, at, githubsend.Use{Share: share})
+			taken = len(refused) == 0
 			return err
 		})
 		return taken
@@ -257,7 +257,7 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 		t.Fatalf("the share holds %v uses by Unix minute, want one use at %d: the minutes before its window deleted", minutes, later.Unix())
 	}
 	for range 4 {
-		write("count a use of the share", func(tx pgx.Tx) error { return githubsend.Count(ctx, tx, share, later) })
+		write("count a use of the share", func(tx pgx.Tx) error { return githubsend.Count(ctx, tx, later, githubsend.Use{Share: share}) })
 	}
 	if minutes := held(); minutes[later.Unix()] != 5 {
 		t.Fatalf("the share holds %v uses by Unix minute after four counted uses, want 5 at %d: a counted use has no limit", minutes, later.Unix())
@@ -267,7 +267,7 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 	}
 	giveBack := func() {
 		t.Helper()
-		write("give back a use of the share", func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, share.Key, later) })
+		write("give back a use of the share", func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, later, githubsend.Use{Share: share}) })
 	}
 	giveBack()
 	if minutes := held(); len(minutes) != 1 || minutes[later.Unix()] != 4 {
@@ -283,10 +283,154 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 		t.Fatalf("installation 7's commit-pulls share holds %d permits, want its %d: another share's uses are its own", taken, CommitPullReadsPerHour)
 	}
 	write("refuse a share whose window is not whole minutes", func(tx pgx.Tx) error {
-		if _, err := githubsend.Take(ctx, tx, githubsend.Share{Key: "ci-repair:7", Limit: 4, Window: 90 * time.Second}, later); err == nil {
+		if _, err := githubsend.Take(ctx, tx, later, githubsend.Use{Share: githubsend.Share{Key: "ci-repair:7", Limit: 4, Window: 90 * time.Second}}); err == nil {
 			return errors.New("a share of 90 seconds was taken from, want an error")
 		}
 		return nil
+	})
+}
+
+// A set of github_send_allowances shares takes a quantity from each share, or from none, as
+// INFRA-7179's passes take: repair requests over all installations, 1,700 in 65 minutes; loop
+// requests, 300 in 65 minutes and 40 in 5 minutes; passes with single status reads, 4 in 65 minutes
+// for each installation. A set with room in each share takes its quantities. A set where a share has
+// no room answers that share, takes nothing from any share of the set, and leaves the transaction
+// usable: a take after it in the same transaction commits. Each share keeps its own window in a set.
+// A give-back of a quantity takes back that many uses, or what the minute holds.
+func TestASetOfGitHubSendSharesTakesItsQuantitiesFromEachShareOrFromNone(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	repairs := githubsend.Share{Key: "ci-repairs", Limit: 1700, Window: 65 * time.Minute}
+	loops := githubsend.Share{Key: "ci-loops", Limit: 300, Window: 65 * time.Minute}
+	loopBursts := githubsend.Share{Key: "ci-loops-5m", Limit: 40, Window: 5 * time.Minute}
+	passes := githubsend.Share{Key: "ci-status-passes:7", Limit: 4, Window: 65 * time.Minute}
+	start := time.Date(2026, 12, 26, 6, 59, 0, 0, time.UTC)
+	at := func(after time.Duration) int64 { return start.Add(after).Unix() }
+	write := func(what string, do func(pgx.Tx) error) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := do(tx); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: commit: %v", what, err)
+		}
+	}
+	take := func(tx pgx.Tx, after time.Duration, uses ...githubsend.Use) []string {
+		t.Helper()
+		refused, err := githubsend.Take(ctx, tx, start.Add(after), uses...)
+		if err != nil {
+			t.Fatalf("take %v: %v", uses, err)
+		}
+		keys := []string{}
+		for _, share := range refused {
+			keys = append(keys, share.Key)
+		}
+		return keys
+	}
+	held := func() map[string]map[int64]int64 {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select share, minute, used from github_send_allowances where share like 'ci-%'`)
+		if err != nil {
+			t.Fatalf("read the shares: %v", err)
+		}
+		defer rows.Close()
+		shares := map[string]map[int64]int64{}
+		for rows.Next() {
+			var key string
+			var minute time.Time
+			var used int64
+			if err := rows.Scan(&key, &minute, &used); err != nil {
+				t.Fatalf("read the shares: %v", err)
+			}
+			if shares[key] == nil {
+				shares[key] = map[int64]int64{}
+			}
+			shares[key][minute.Unix()] = used
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the shares: %v", err)
+		}
+		return shares
+	}
+	want := func(when string, expected map[string]map[int64]int64) {
+		t.Helper()
+		if got := held(); !maps.EqualFunc(got, expected, func(a, b map[int64]int64) bool { return maps.Equal(a, b) }) {
+			t.Fatalf("%s: the shares hold %v uses by Unix minute, want %v", when, got, expected)
+		}
+	}
+
+	write("take a set that fits", func(tx pgx.Tx) error {
+		if refused := take(tx, 0, githubsend.Use{Share: repairs, N: 100}, githubsend.Use{Share: loops, N: 30}, githubsend.Use{Share: loopBursts, N: 30}); len(refused) != 0 {
+			return fmt.Errorf("100 repairs, 30 loops and 30 of 40 loops in 5 minutes refused %v, want taken", refused)
+		}
+		return nil
+	})
+	want("after a set that fits", map[string]map[int64]int64{
+		repairs.Key: {at(0): 100}, loops.Key: {at(0): 30}, loopBursts.Key: {at(0): 30},
+	})
+
+	write("take a set that does not fit, then go on in the same transaction", func(tx pgx.Tx) error {
+		refused := take(tx, time.Minute, githubsend.Use{Share: repairs, N: 100}, githubsend.Use{Share: loops, N: 30}, githubsend.Use{Share: loopBursts, N: 11})
+		if !slices.Equal(refused, []string{loopBursts.Key}) {
+			return fmt.Errorf("a set asking 11 more of the 40 loops in 5 minutes that hold 30 refused %v, want %s alone", refused, loopBursts.Key)
+		}
+		if refused := take(tx, time.Minute, githubsend.Use{Share: passes, N: 5}); !slices.Equal(refused, []string{passes.Key}) {
+			return fmt.Errorf("5 of a pass share of 4 refused %v, want %s", refused, passes.Key)
+		}
+		if _, err := githubsend.Take(ctx, tx, start.Add(time.Minute), githubsend.Use{Share: passes, N: -1}); err == nil {
+			return errors.New("a use of -1 requests was taken, want an error")
+		}
+		if refused := take(tx, time.Minute, githubsend.Use{Share: passes, N: 4}); len(refused) != 0 {
+			return fmt.Errorf("4 of a pass share of 4 refused %v after the refused sets in the transaction, want taken", refused)
+		}
+		return nil
+	})
+	want("after a refused set and a take in its transaction", map[string]map[int64]int64{
+		repairs.Key: {at(0): 100}, loops.Key: {at(0): 30}, loopBursts.Key: {at(0): 30}, passes.Key: {at(time.Minute): 4},
+	})
+
+	write("take the room left, then past it", func(tx pgx.Tx) error {
+		if refused := take(tx, time.Minute, githubsend.Use{Share: loopBursts, N: 10}); len(refused) != 0 {
+			return fmt.Errorf("the last 10 of 40 loops in 5 minutes refused %v, want taken", refused)
+		}
+		if refused := take(tx, 4*time.Minute, githubsend.Use{Share: loops}, githubsend.Use{Share: loopBursts}); !slices.Equal(refused, []string{loopBursts.Key}) {
+			return fmt.Errorf("a loop 4 minutes later, in a 5-minute window that holds 40 of 40, refused %v, want %s", refused, loopBursts.Key)
+		}
+		if refused := take(tx, 6*time.Minute, githubsend.Use{Share: loops, N: 40}, githubsend.Use{Share: loopBursts, N: 40}); len(refused) != 0 {
+			return fmt.Errorf("40 loops 6 minutes later refused %v, want taken: the 5-minute window has emptied, the 65-minute one holds 30 of 300", refused)
+		}
+		return nil
+	})
+	want("after each share's own window", map[string]map[int64]int64{
+		repairs.Key: {at(0): 100}, loops.Key: {at(0): 30, at(6 * time.Minute): 40}, loopBursts.Key: {at(6 * time.Minute): 40}, passes.Key: {at(time.Minute): 4},
+	})
+
+	write("give back a quantity", func(tx pgx.Tx) error {
+		return githubsend.GiveBack(ctx, tx, start, githubsend.Use{Share: repairs, N: 60})
+	})
+	want("after 60 repairs given back", map[string]map[int64]int64{
+		repairs.Key: {at(0): 40}, loops.Key: {at(0): 30, at(6 * time.Minute): 40}, loopBursts.Key: {at(6 * time.Minute): 40}, passes.Key: {at(time.Minute): 4},
+	})
+	write("give back quantities of two shares", func(tx pgx.Tx) error {
+		return githubsend.GiveBack(ctx, tx, start, githubsend.Use{Share: repairs, N: 60}, githubsend.Use{Share: loops, N: 30})
+	})
+	want("after 60 more repairs and 30 loops given back", map[string]map[int64]int64{
+		loops.Key: {at(6 * time.Minute): 40}, loopBursts.Key: {at(6 * time.Minute): 40}, passes.Key: {at(time.Minute): 4},
+	})
+	write("take the whole repair share, and count loops past their limit", func(tx pgx.Tx) error {
+		if refused := take(tx, 7*time.Minute, githubsend.Use{Share: repairs, N: 1700}); len(refused) != 0 {
+			return fmt.Errorf("1,700 repairs after the give-backs refused %v, want taken", refused)
+		}
+		return githubsend.Count(ctx, tx, start.Add(7*time.Minute), githubsend.Use{Share: loopBursts, N: 50})
+	})
+	want("after the whole repair share and 50 counted loops", map[string]map[int64]int64{
+		repairs.Key: {at(7 * time.Minute): 1700}, loops.Key: {at(6 * time.Minute): 40},
+		loopBursts.Key: {at(6 * time.Minute): 40, at(7 * time.Minute): 50}, passes.Key: {at(time.Minute): 4},
 	})
 }
 
