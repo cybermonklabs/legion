@@ -264,6 +264,27 @@ func TestTheAgentsReadsHideOtherProjectsFromATokenBoundToOne(t *testing.T) {
 			}
 		}
 	}
+	t.Run("a daemon reads the agents and the pods of its project", func(t *testing.T) {
+		for target, of := range map[string][]string{
+			"/api/v2/agents":                    {seen, hidden, hiddenHeld, hiddenRole},
+			"/api/v2/agents?role=" + hiddenHeld: {hidden, hiddenHeld},
+			"/api/v2/agents?" + list:            {seen, hidden, hiddenEnded, hiddenHeld, hiddenRole, hiddenPod},
+		} {
+			answer := f.Rig.Serve(caller.Presenting(t, http.MethodGet, target, daemonToken, nil))
+			apitest.RequireTaken(t, "GET "+target, answer, http.StatusOK)
+			body := answer.Body.String()
+			for _, name := range of {
+				if !names(body, name) {
+					t.Errorf("GET %s does not name %s: %.900s", target, name, body)
+				}
+			}
+			for _, name := range ofSealed {
+				if names(body, name) {
+					t.Errorf("GET %s names %s of another project: %.900s", target, name, body)
+				}
+			}
+		}
+	})
 }
 
 func TestARestrictedMemberReadsNoListOfAgents(t *testing.T) {

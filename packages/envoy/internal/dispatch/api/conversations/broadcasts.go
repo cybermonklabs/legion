@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -127,8 +128,10 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), visible)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
-				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
+					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			}
 			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
 			return
 		}
@@ -225,11 +228,30 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		return
 	}
 	excluded, err := s.excludedNow(r, who, point.Excluded)
+	if err == nil {
+		err = s.withholdHiddenCopies(ctx, point.BroadcastID)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+}
+
+func (s *Server) withholdHiddenCopies(ctx context.Context, id string) error {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from messages where broadcast_id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	copies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	withheld, err := core.AttemptsWithheld(ctx, s.Deps.Store.Pool, copies...)
+	if withheld {
+		core.WithholdWriteRecipients(ctx)
+	}
+	return err
 }
 
 // excludedNow is what a broadcast left out, with an agent that the caller no longer sees as one that isn't there.

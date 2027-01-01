@@ -137,7 +137,7 @@ type storedJudgement struct {
 // unknown (AttributionRuleVersion). The batch query reads that with the verdict, so that an id
 // recorded after it cannot give an old verdict the standing of one that knew both ids.
 func (j storedJudgement) keepsIssue() bool {
-	return j.unidentified && headInOwnRepository(j.repo, j.headRepository())
+	return j.unidentified && headInOwnRepository(j.repo, j.headRepository()) && !declaresIssue(j.picked)
 }
 
 type followedHead struct {
@@ -512,7 +512,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		pr.IssueKey = headIssue
 		inputs := *pr.Attribution
 		inputs.pull = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
-		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
+		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.Repo, pr.URL, inputs)
 		if err != nil {
 			return false, err
 		}
