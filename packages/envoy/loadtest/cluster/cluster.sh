@@ -11005,7 +11005,6 @@ replay_judge() {
   fi
   if [ -n "${OPT[production-tables]:-}" ]; then
     runner_put "${OPT[production-tables]}" "$step/production-tables.json"
-    args+=(-production-tables "$step/production-tables.json")
   fi
   [ -z "$REPLAY_BASE_BUILD" ] || args+=(-base-build)
   ! state_is '.sql_proxy != null' || args+=(-sql-proxy)

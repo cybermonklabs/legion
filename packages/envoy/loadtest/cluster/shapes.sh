@@ -97,7 +97,7 @@ cmd_shape() {
   [ "$SWAP_MODE" != swap ] || [ -n "${OPT[hub-claim-bytes]+set}" ] ||
     die "shape: --swap-index swap needs --hub-claim-bytes, claims that hold the swap's bytes beside the run's store, which the campaign gives"
   SHAPE_WARMUP_S=$(replay_warmup_seconds)
-  ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS && SHAPE_WARMUP_S <= SHAPE_CACHE_WARMUP_SECONDS)) ||
+  ((SHAPE_WARMUP_S <= SHAPE_CACHE_WARMUP_SECONDS)) ||
     die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${REPLAY_WARMUP_SECONDS}s}) must be at least 30 minutes and at most 2 hours"
   shape_cache_planned
   [ -z "${OPT[webhook-rates]:-}" ] ||

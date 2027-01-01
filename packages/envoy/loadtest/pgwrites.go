@@ -54,7 +54,7 @@ from pg_catalog.pg_stat_database, pg_catalog.pg_stat_checkpointer where datname 
 
 func tableWrites(ctx context.Context, db store.Queryer) (map[string]pgTableWrites, error) {
 	rows, err := db.Query(ctx, `select c.relname::text, sum(s.n_tup_ins)::bigint, sum(s.n_tup_upd)::bigint, sum(s.n_tup_del)::bigint
-from pg_catalog.pg_stat_user_tables s join pg_catalog.pg_class c on c.oid = coalesce(pg_partition_root(s.relid), s.relid)
+from pg_catalog.pg_stat_user_tables s join pg_catalog.pg_class c on c.oid = s.relid
 where s.schemaname = 'public' group by 1`)
 	if err != nil {
 		return nil, err

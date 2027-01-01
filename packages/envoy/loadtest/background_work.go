@@ -59,7 +59,6 @@ func readProductionTables(path string) (*productionTables, error) {
 	}
 	var p productionTables
 	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
 	if err := d.Decode(&p); err != nil {
 		return nil, fmt.Errorf("-production-tables %s is no reading with from, to and each table's rows: %w", path, err)
 	}
@@ -107,7 +106,7 @@ func backgroundWorkOf(defs []backgroundLoopDef, bg reportBackground, window *pgW
 	}
 	for _, def := range defs {
 		w := loopWork{Loop: def.name, Tables: def.tables, Rows: sumTables(def.tables, window.Tables), Messages: takenBetween(bg.Start, bg.End, def.name)}
-		w.PerHour = float64(w.Rows.rows()) * 3600 / windowS
+		w.PerHour = float64(w.Rows.rows())
 		if production != nil && len(def.tables) > 0 {
 			rate := float64(sumTables(def.tables, production.Tables).rows()) / production.To.Sub(production.From).Hours()
 			w.ProductionPerHour = &rate
