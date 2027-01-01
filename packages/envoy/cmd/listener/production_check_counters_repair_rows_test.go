@@ -159,7 +159,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		if err := r.harness.sessions.Delete(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		relays := &sessionRelays{}
+		relays := &sessionRelays{term: endlessTerm()}
 		relays.owned.Store(true)
 		sweep := &sessionConsumerSweep{delivery: m, sessions: r.harness.sessions, deps: r.deps, relays: relays, logger: logging.NewWithWriter("test", io.Discard)}
 		sweep.pass(ctx)
