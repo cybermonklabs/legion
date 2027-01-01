@@ -1,5 +1,6 @@
 import { deliveryMode, MODE_LABELS } from "../../conversation/delivery";
 import { inheritedPriorityWords } from "../../issue/issue-priority";
+import { DELIVERY_STATE_WORDS } from "../../issue-page/page-words";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
 import { issueKeyPattern } from "../../refs/page-routes";
@@ -727,7 +728,13 @@ function delivers(row: PlanRow): boolean {
 
 export function lastingWords(row: PlanRow, at: LastingAt): string {
   if (row.stays === true) return "Stays after Undo";
-  if (delivers(row)) return at === "waiting" ? "Cannot be undone once sent" : "Sent, not undone";
+  if (delivers(row)) {
+    if (at === "waiting") return "Cannot be undone once sent";
+    const state = row.delivery_state ?? "sent";
+    return state === "failed"
+      ? DELIVERY_STATE_WORDS.failed
+      : `${DELIVERY_STATE_WORDS[state]}, not undone`;
+  }
   return at === "kept" ? "Not undone" : "Cannot be undone";
 }
 
