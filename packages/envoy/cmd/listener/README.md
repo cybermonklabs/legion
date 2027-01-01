@@ -261,6 +261,9 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   its alarm line comes again every 5 min while the refusal lasts, and `/healthz` answers 503 from the first refused try until a try succeeds.
   The same rule applies to a refused resubscription after the client replaces its connection.
   That refusal does not count as a lost receive connection.
+  A refusal heard on the client's shared connection can be another send's, so the holder settles each refused create, policy correction or move on a connection of its own.
+  It sends its create with the action `create`, which the bus sends once more there (`bus.Client.CreateConsumer`); a correction or a move is an update, which the bus does not send twice, so the holder asks the grant there with an empty request on the durable's create subject (`bus.Client.ConsumerWriteRefusal`), which changes no consumer.
+  So the NATS server logs two refusals for each refused try.
 
 - **A holder whose receive connection is lost.**
   The lease and the durable ride two connections, so a pod can renew a lease it receives nothing on:

@@ -13,18 +13,6 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "createListenerDurable",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "durableReceiver.prepare reads the durable again before creating it after a lost answer",
-    "Kind": "write",
-    "OnLoss": "reads-back",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
     "Function": "durableInfo",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -298,6 +286,18 @@
     "Holds": "none",
     "Test": "internal/roles.TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection",
     "Source": "INFRA-9586"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "Client.CreateConsumer",
+    "Helper": "requestConfirmed",
+    "Calls": 1,
+    "RecoversIn": "cmd/listener.createListenerDurable under durableReceiver.prepare, which reads the durable again before it creates it after a lost answer",
+    "Kind": "write-twice-safe",
+    "OnLoss": "reads-back",
+    "Holds": "none",
+    "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
+    "Source": "INFRA-10477"
   },
   {
     "Package": "internal/bus",
