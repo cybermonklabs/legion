@@ -132,6 +132,8 @@ pub trait Plugin {
     /// The store made these names itself, of files that the plug-in may have looked at, in the order in which it made them:
     /// of each, the stamp right before the step and right after it, with nothing between them but the step ([`OwnName`]). Only
     /// the time of a change moved, so what the plug-in found out about the file with the one stamp holds with the other.
+    /// Each file that the store put back comes among them as the last look of the engine found it, with both stamps the same: a
+    /// file with another stamp at that place is none that the store put there.
     /// They come right before [`Plugin::let_go`] and [`Plugin::ended_without_run`], and when the engine writes what it
     /// found, and never none.
     fn named(&mut self, _names: Vec<OwnName>) -> Result<()> {
@@ -280,14 +282,15 @@ pub struct WithoutRun {
 }
 
 /// A name that the store made itself of a file ([`Plugin::named`]): one more name of an object of the store in the project,
-/// the rename of such a name into the place of an output, or a host's copy that the store keeps as its object.
+/// the rename of such a name into the place of an output, or a host's copy that the store keeps as its object. Or a file that the
+/// store put back, as it was found last: then both stamps are the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnName {
     /// Where the file has the name.
     pub path: PathBuf,
     /// Its stamp right before the step.
     pub before: Stamp,
-    /// Its stamp right after the step, which differs from `before` in its time of a change alone.
+    /// Its stamp right after the step, which differs from `before` in its time of a change at most.
     pub after: Stamp,
 }
 

@@ -38,6 +38,18 @@ fn write_in_place(path: &Path, bytes: &[u8]) {
     set_mode(path, mode);
 }
 
+/// The stamp of the file at `path` now.
+fn stamp_at(path: &Path) -> Stamp {
+    let there = fs::symlink_metadata(path).unwrap();
+    Stamp {
+        file: (there.dev(), there.ino()),
+        size: there.size(),
+        mode: there.mode(),
+        changed: (there.ctime(), there.ctime_nsec()),
+        modified: (there.mtime(), there.mtime_nsec()),
+    }
+}
+
 /// `u` reads `in` and writes what it read to `out`.
 fn reader(scratch: &Scratch) -> Closures<'_> {
     let run = move |name: &str| {
@@ -563,15 +575,35 @@ fn the_plug_in_hears_each_name_that_the_store_made_itself() {
     }
     for one in ["a", "b", "c"] {
         let last = heard.iter().rev().find(|named| named.path == scratch.path(one));
-        let there = fs::symlink_metadata(scratch.path(one)).unwrap();
-        let now = Stamp {
-            file: (there.dev(), there.ino()),
-            size: there.size(),
-            mode: there.mode(),
-            changed: (there.ctime(), there.ctime_nsec()),
-            modified: (there.mtime(), there.mtime_nsec()),
-        };
-        assert_eq!(last.map(|named| named.after), Some(now), "{one}: {heard:?}");
+        assert_eq!(last.map(|named| named.after), Some(stamp_at(&scratch.path(one))), "{one}: {heard:?}");
+    }
+}
+
+/// The plug-in hears of each file that the store put back with the stamp that the engine's last look found, before it lets the
+/// unit go: both stamps are the same. So what it finds there with another stamp later is of somebody else.
+#[test]
+fn the_plug_in_hears_how_each_file_that_came_back_was_found() {
+    for by_link in [true, false] {
+        let scratch = Scratch::new();
+        let mut plugin = three_by_link(&scratch);
+        if !by_link {
+            plugin.before_put = None;
+        }
+        scratch.drive(&mut plugin);
+        sleep(Duration::from_millis(60));
+        plugin.named.borrow_mut().clear();
+        ["a", "b"].iter().for_each(|one| fs::remove_file(scratch.path(one)).unwrap());
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["u"], End::Restored(_)), "{ends:?}");
+        let heard: Vec<OwnName> = plugin.named.take().into_iter().flatten().collect();
+        for one in ["a", "b"] {
+            let now = stamp_at(&scratch.path(one));
+            let last = heard.iter().rev().find(|named| named.path == scratch.path(one));
+            assert!(
+                last.is_some_and(|named| named.before == now && named.after == now),
+                "{one}, by link {by_link}: {heard:?}"
+            );
+        }
     }
 }
 
