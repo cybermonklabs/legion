@@ -42,6 +42,76 @@ func TestAReviewTheReleaseBeforeStartedInARollbackGoesOnAfterTheTestersPass(t *t
 	b.r.awaitLaunch(b.r.token(claim.RoleReviewer))
 }
 
+const staleRefusalsWait = 3 * time.Minute
+
+// The same rollback, but the tester hands off another head than the implementer's, where the
+// review's launch starts. The import cannot prove that Dispatch's attempt of the tester tested that
+// head, so it gives Dispatch no pass, and Dispatch refuses the review's continuation as stale at each
+// try. The architect hears of it once: at the second refusal of the same kept request, with
+// Dispatch's refusal, and not again after a restart.
+func TestTheArchitectHearsOnceOfAContinuationDispatchRefusesAsStale(t *testing.T) {
+	t.Parallel()
+	b := seedRolledBackReview(t, true)
+	b.r.boot()
+	b.refusedAtLeast(3)
+	b.heardOnce("after 3 refusals")
+	if b.testerReported() {
+		t.Fatalf("Dispatch holds a report of the tester's attempt %s of %s, want none: the tester handed off another head than "+
+			"the one its launch starts at, so the import forwards no pass", b.tester, b.r.key)
+	}
+	tries := len(b.refusals())
+	b.r.d.stop()
+	rebindHeldPorts(t, &b.r.cfg)
+	b.r.boot()
+	b.refusedAtLeast(tries + 2)
+	b.heardOnce("after a restart and 2 more refusals")
+}
+
+// The same stale continuation, but after Dispatch's first refusal the continuation is no longer
+// owed: the review's run ended, or the issue moved to another generation. The architect hears
+// nothing of the refusals that follow.
+func TestTheArchitectHearsNothingOfAStaleContinuationNoLongerOwed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, statement string
+	}{
+		{"the review's run ended", `update step_starts set run = 'ended' where issue = $1 and record->>'id' = $2`},
+		{"the issue moved to another generation", `update issues set generation = generation + 1 where key = $1 and $2 <> ''`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := seedRolledBackReview(t, true)
+			b.r.boot()
+			b.refusedAtLeast(1)
+			if _, err := b.r.st.Pool().Exec(context.Background(), tc.statement, b.r.key, b.pending); err != nil {
+				t.Fatalf("write that %s for %s: %v", tc.name, b.r.key, err)
+			}
+			b.refusedAtLeast(len(b.refusals()) + 2)
+			if heard := b.r.importNoticesOf(b.pending); len(heard) != 0 {
+				t.Fatalf("the architect of %s heard %+v of the continuation %s, want nothing: %s after Dispatch's first refusal",
+					b.r.key, heard, b.pending, tc.name)
+			}
+		})
+	}
+}
+
+func (b *rolledBackReview) refusedAtLeast(n int) {
+	b.r.t.Helper()
+	if !testwait.Holds(staleRefusalsWait, time.Second, func() bool { return len(b.refusals()) >= n }) {
+		b.r.t.Fatalf("Dispatch refused the continuation %s of %s %d times within %s, want at least %d: %q",
+			b.pending, b.r.key, len(b.refusals()), staleRefusalsWait, n, b.refusals())
+	}
+}
+
+func (b *rolledBackReview) heardOnce(when string) {
+	b.r.t.Helper()
+	heard := b.r.importNoticesOf(b.pending)
+	if len(heard) != 1 || !strings.Contains(heard[0].Reason, "RUN_REPORT_CONFLICT") || !strings.Contains(heard[0].Reason, b.tester) {
+		b.r.t.Fatalf("the architect of %s heard %+v of the continuation %s %s, want one notice that names Dispatch's refusal "+
+			"RUN_REPORT_CONFLICT and the tester's attempt %s, an input of the review with no report in Dispatch", b.r.key, heard, b.pending, when, b.tester)
+	}
+}
+
 type rolledBackReview struct {
 	r       *leftIssueRig
 	tester  string

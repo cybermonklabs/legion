@@ -991,7 +991,20 @@ func TestTaskWorkflowContinuesEarlierTesterAfterReceipt(t *testing.T) {
 	t.Run("failure still in the outbox", func(t *testing.T) { continueEarlierTester(t, "fail") })
 }
 
+// Dispatch refuses the continuation of the earlier tester once as stale, and takes the same kept
+// request at the next try. The first refusal of a kept request only marks it, so the architect
+// hears nothing of it.
+func TestTaskWorkflowTellsNothingOfAContinuationDispatchRefusedOnceAsStale(t *testing.T) {
+	t.Parallel()
+	continueEarlierTesterAfter(t, "", http.StatusConflict)
+}
+
 func continueEarlierTester(t *testing.T, verdict string) {
+	t.Helper()
+	continueEarlierTesterAfter(t, verdict, http.StatusServiceUnavailable)
+}
+
+func continueEarlierTesterAfter(t *testing.T, verdict string, first int) {
 	t.Helper()
 	ctx := t.Context()
 	st, err := testpg.OpenStore(ctx, testpg.Clone(t, "legion_continued_tester"))
@@ -1120,7 +1133,11 @@ func continueEarlierTester(t *testing.T, verdict string) {
 			}
 			bodies = append(bodies, body)
 			if len(bodies) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
+				w.WriteHeader(first)
+				if first == http.StatusConflict {
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "RUN_REPORT_CONFLICT",
+						"error": "the task's saved authority or readiness is no longer current"})
+				}
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"import_id": imported, "plan_id": plan, "run": id})
@@ -1144,7 +1161,8 @@ func continueEarlierTester(t *testing.T, verdict string) {
 	}))
 	t.Cleanup(server.Close)
 	boot := func() error {
-		w := workflowRuntime{pool: st.Pool(), bootStore: st, engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+		w := workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), engine: new(workflow.Engine),
+			dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
 		return w.prepareTaskWorkflow(ctx, issue)
 	}
 	if err := boot(); err == nil {
@@ -1167,5 +1185,10 @@ func continueEarlierTester(t *testing.T, verdict string) {
 	}
 	if len(bodies) != 2 || !bytes.Equal(bodies[0], bodies[1]) || reports != wantReports || before != frozen() {
 		t.Fatalf("lost immutable input or duplicated work: %d continuation calls, %d reports", len(bodies), reports)
+	}
+	var notices int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		issue, string(record.OutboxKindNotice), string(record.MessageRefusedNotice)).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("the architect of %s has %d notices after Dispatch answered the first continuation with %d, want none: %v", issue, notices, first, err)
 	}
 }
