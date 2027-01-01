@@ -48,25 +48,6 @@ begin
   set local lock_timeout = '2s';
   lock table artifact_versions in share row exclusive mode;
 
-  create or replace function artifact_versions_issues_search() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $function$
-declare
-  v_key text;
-begin
-  select i.key into v_key
-  from artifacts a join issues i on i.key = a.issue_key
-  where a.id = new.artifact_id and a.is_primary;
-  if found and not exists (
-    select 1 from artifact_versions v
-    where v.artifact_id = new.artifact_id and v.number > new.number
-      and (v.markdown is not null
-           or exists (select 1 from public.artifact_version_forms f where f.version_id = v.id and f.text_form is not null))
-  ) then
-    update issues set search = issue_search_vector(key, title, issue_embedding_spec(key))
-     where key = v_key;
-  end if;
-  return null;
-end $function$;
   commit and chain;
 
   v_left := array(select key from issues order by key);
