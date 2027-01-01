@@ -1,6 +1,6 @@
+import type { MyAgreementRow, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
-
 import { errorWorthRetry } from "../../api/client";
 import {
   dismissedThreadsQuery,
@@ -10,7 +10,6 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { MyAgreementRow, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import { checkInThreadsQuery } from "./check-ins/queries";
