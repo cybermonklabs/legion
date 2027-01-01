@@ -129,6 +129,9 @@ func (c *listCall) try(ctx context.Context) (native.SessionListResult, error) {
 	case native.SessionListStatusStored:
 		return c.take(ctx, at, came, decision)
 	case native.SessionListStatusChanged, native.SessionListStatusNoList:
+		if c.change.Base == nil {
+			decision.Gap = &mailrules.Gap{Kind: native.SessionMailGapKindLost, Session: at.Session, MailboxID: at.Mailboxes.Name}
+		}
 		return resultOf(decision, at, told{Scope: stated}), nil
 	case native.SessionCallRefusalListTooLarge:
 		return native.SessionListResult{}, &Refused{Code: decision.Status}
