@@ -534,7 +534,7 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.client.MemberKind(projectaccess.KeptKindWithin(asking, whole), keptAda)
+		_, err := r.client.MemberKind(projectaccess.KeptWithin(asking, whole), keptAda)
 		done <- err
 	}()
 	read := testwait.Receive(t, "the kept kind to be read once the question is over", reading)
