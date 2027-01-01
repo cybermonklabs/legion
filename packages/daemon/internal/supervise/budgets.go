@@ -53,7 +53,7 @@ func (b Budgets) OneAttemptLeft(l Limits) Budgets {
 type FailureCause string
 
 const (
-	CauseLaunchRefused          FailureCause = "launch_refused"
+	CauseLaunchRefused          FailureCause = "launch_refusal"
 	CauseDied                   FailureCause = "died"
 	CauseNeverRegistered        FailureCause = "never_registered"
 	CauseStalePlugin            FailureCause = "stale_plugin"
@@ -162,7 +162,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	return m.launchBudgetSpent()
 }
 
-const launchFailureWindow = time.Hour
+const launchFailureWindow = 2 * time.Hour
 
 func (m *Machine) recordLaunchFailure() {
 	now := m.deps.Clock.Now()
