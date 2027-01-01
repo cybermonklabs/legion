@@ -75,7 +75,7 @@ func TestLegacyRecipientEvidenceFollowsItsOwnDestination(t *testing.T) {
 			event := &batchEvent{
 				pendingEvent:   pendingEvent{marked: row.marked, destinations: row.recorded},
 				destinationsOf: []destination{dest},
-				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), batched: row.batch},
+				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), whileHeld: row.batch},
 			}
 			var want []eventRecipient
 			if row.want {
