@@ -6,7 +6,7 @@ import { buildObservationHeader, type Checkin, checkinSchema } from "./checkin/c
 import { type ClaimContext, claimsFor, type OverviewSources, type SourceState } from "./claims";
 import { fixtureCut, fixtureQuery, fixtureSince, overviewFixture } from "./claims-fixture";
 import { type Overview, overviewSchema } from "./contract";
-import { claimsSchema } from "./figures";
+import { type Claims, claimsSchema } from "./figures";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -909,7 +909,7 @@ const worse: { [K in keyof Case]: Partial<Record<Case[K], readonly Case[K][]>> }
   checkpoint: { inside: ["early"] },
 };
 
-function claimsOfCase(item: Case, experiments = false) {
+function claimsFrom(item: Case, experiments: boolean) {
   const sources: OverviewSources = {
     sessions: sourceStates[item.sessions],
     overview: sourceStates[item.overview],
@@ -927,6 +927,22 @@ function claimsOfCase(item: Case, experiments = false) {
     retainedFrom: from,
   };
   return claimsFor(sources, context);
+}
+
+const caseClaims = new Map<string, Claims>();
+/**
+ * The claims of `item`, read from claimsFor once: the same sources give the same claims, and the
+ * property rows read each case's claims once for every pair of cases it is part of.
+ */
+function claimsOfCase(item: Case, experiments = false) {
+  const names = Object.keys(options) as (keyof Case)[];
+  const key = [...names.map((name) => item[name]), experiments].join(" ");
+  let claims = caseClaims.get(key);
+  if (claims === undefined) {
+    claims = claimsFrom(item, experiments);
+    caseClaims.set(key, claims);
+  }
+  return claims;
 }
 
 function* cases(): Generator<Case> {
@@ -977,8 +993,11 @@ test("claim properties: no source current gives no figure complete", () => {
   }
 });
 
+// The property rows below check each case in plain code and assert once on the cases that break
+// the property: one matcher call for each of the thousands of case and figure pairs took seconds.
 test("claim properties: making one source worse never makes a figure better", () => {
   let pairs = 0;
+  const better: unknown[] = [];
   for (const item of cases()) {
     const claims = claimsOfCase(item);
     for (const key of Object.keys(options) as (keyof Case)[]) {
@@ -986,38 +1005,42 @@ test("claim properties: making one source worse never makes a figure better", ()
       for (const next of steps[item[key]] ?? []) {
         const worsened = claimsOfCase({ ...item, [key]: next });
         pairs++;
-        for (const figure of figures)
-          expect([
-            item,
-            key,
-            next,
-            figure,
-            rank[worsened[figure].state] <= rank[claims[figure].state],
-          ]).toEqual([item, key, next, figure, true]);
+        for (const figure of figures) {
+          const [before, after] = [claims[figure].state, worsened[figure].state];
+          if (rank[after] > rank[before]) better.push({ item, key, next, figure, before, after });
+        }
       }
     }
   }
   expect(pairs).toBeGreaterThan(1_000);
+  expect(better).toEqual([]);
 });
 
 test("claim properties: an unknown claim has a reason and no time, a partial one has its gap and a time, a complete one has a time and no word", () => {
+  const shapes = {
+    unknown: { through: null, detail: true },
+    partial: { through: true, detail: true },
+    complete: { through: true, detail: null },
+  } as const;
+  let claimsRead = 0;
+  const misshapen: unknown[] = [];
   for (const item of cases())
     for (const experiments of [false, true]) {
       const claims = claimsOfCase(item, experiments);
       for (const figure of figures) {
         const { state, through, detail } = claims[figure];
-        const shape = {
-          unknown: { through: null, detail: true },
-          partial: { through: true, detail: true },
-          complete: { through: true, detail: null },
-        }[state];
-        expect([
-          figure,
-          through === null ? null : true,
-          detail === null ? null : detail.length > 0,
-        ]).toEqual([figure, shape.through, shape.detail]);
+        const found = {
+          through: through === null ? null : true,
+          detail: detail === null ? null : detail.length > 0,
+        };
+        const shape = shapes[state];
+        claimsRead++;
+        if (found.through !== shape.through || found.detail !== shape.detail)
+          misshapen.push({ item, experiments, figure, state, ...found });
       }
     }
+  expect(claimsRead).toBeGreaterThan(1_000);
+  expect(misshapen).toEqual([]);
 });
 
 const current: SourceState = { state: "current", observed: to, completeFrom: null };
