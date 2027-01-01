@@ -460,17 +460,24 @@ test.each([eventHead(root), eventPage(root, 2)])(
     const spawn = Bun.spawn;
     const asked: string[] = [];
     const writer = "approval-writer";
+    const failureAt = `${day}T00:12:00.000001Z`;
+    const betweenAt = `${day}T00:12:00.000002Z`;
+    const lastSendAt = `${day}T00:12:00.000003Z`;
+    const laterAt = `${day}T00:12:00.000004Z`;
     const possible = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000001`;
     const human = `dispatch://OTHER/artifact/${otherArtifact}/ask/20000000-0000-4000-8000-000000000002`;
+    const between = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000006`;
+    const later = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000005`;
     const edit = { ...first, block, version: 2, editKey: `owner-proxy:${"c".repeat(64)}` };
     const reports: string[] = [];
     const record = (fields: Record<string, unknown>) =>
       newEntry({ session: writer, actor: `agent:${writer}`, ...fields });
-    const found = (item: string, project: string, id: string) =>
+    const found = (item: string, project: string, id: string, arrived = at) =>
       record({
         type: "found",
         kind: "approvals",
         item,
+        arrived,
         project,
         mode: "shadow",
         revision: { documents: [{ artifact_id: id, version: 2 }] },
@@ -488,7 +495,7 @@ test.each([eventHead(root), eventPage(root, 2)])(
         },
       ],
       async append(fields) {
-        return record(fields);
+        return record({ ...fields, at: failureAt });
       },
       async report(failure) {
         reports.push(`${failure.type}:${failure.item}`);
@@ -503,6 +510,7 @@ test.each([eventHead(root), eventPage(root, 2)])(
       followup_key: approvalFollowupKey(edit),
       write_operation: "learning_daily_approval",
       artifact_id: artifact,
+      at: `${day}T00:09:00.000Z`,
       approval_version: 2,
       after_seq: 2,
       message: addedText,
@@ -534,11 +542,20 @@ test.each([eventHead(root), eventPage(root, 2)])(
         expect.objectContaining({ verdict: "cannot_judge", item: spec, required_read: path }),
       ]);
       expect(reports).toEqual([`cannot_judge:${spec}`]);
+      state.refresh([
+        ...state.records,
+        { ...found(possible, "CASE", artifact), revision_arrived: laterAt },
+        found(between, "CASE", artifact, betweenAt),
+        found(later, "CASE", artifact, laterAt),
+      ]);
       state.ownerHolds.length = 0;
-      await holdDailyApprovals([sending], () => [edit], state);
+      const lastSend = record({ ...sending, id: undefined, at: lastSendAt });
+      await holdDailyApprovals([sending, lastSend], () => [edit], state);
       expect(asked).toEqual(path === eventHead(root) ? [path] : [eventHead(root), path]);
       expect(state.ownerHolds.some((holds) => holds("approvals", possible))).toBe(true);
       expect(state.ownerHolds.some((holds) => holds("approvals", human))).toBe(false);
+      expect(state.ownerHolds.some((holds) => holds("approvals", between))).toBe(true);
+      expect(state.ownerHolds.some((holds) => holds("approvals", later))).toBe(false);
       expect(reports).toEqual([`cannot_judge:${spec}`]);
     } finally {
       Bun.spawn = spawn;

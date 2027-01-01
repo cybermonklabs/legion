@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { approvalFollowupKey } from "../../../skills/owner-proxy/scripts/lib/learning-daily-followups-native.ts";
+import { dailyReadKey } from "../../../skills/owner-proxy/scripts/lib/learning-daily-history-read.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   privateJudgeEnvironment,
@@ -120,6 +123,8 @@ interface LiveStageFixture {
   firstFailure?: "no tools" | "malformed JSON" | "reader SIGKILL";
   wording?: "omitted" | "blank";
   standalone?: boolean;
+  ownLearningAsk?: "question" | "approval";
+  terminalLearningApproval?: "before failure" | "after failure";
   changeDuringFacts?: "edit" | "hand-back";
   approvalScenario?: "intact" | "hand-back-after-verdict";
   measurePreparation?: boolean;
@@ -347,6 +352,10 @@ const fixtures: LiveStageFixture[] = [
     try {
       const config = join(directory, "config.json");
       const ledger = join(directory, "ledger.md");
+      const outputLedger =
+        fixture.ownLearningAsk || fixture.terminalLearningApproval
+          ? join(directory, "output.md")
+          : ledger;
       const marker = join(directory, "verifier-launched");
       const launcher = join(directory, "omp");
       const preload = join(directory, "judge-transports.js");
@@ -357,9 +366,15 @@ const fixtures: LiveStageFixture[] = [
       const seededSample = fixture.name === "option label";
       const approval =
         change === "hand-back" || approvalScenario !== undefined || !!fixture.issueSpec;
-      const approvedDocument = fixture.issueSpec
-        ? { ...approvalDocument, name: "spec.md" }
-        : approvalDocument;
+      const projectApproval =
+        fixture.ownLearningAsk === "approval" || fixture.terminalLearningApproval !== undefined;
+      const requestedItem = projectApproval
+        ? `dispatch://TEST/artifact/${approvalDocument.artifact_id}/ask/${askId}`
+        : item;
+      const approvedDocument =
+        fixture.issueSpec || projectApproval
+          ? { ...approvalDocument, name: fixture.issueSpec ? "spec.md" : "spec-queue.md" }
+          : approvalDocument;
       const statement = fixture.issueSpec === "linked" ? linkedStatement : unlinkedStatement;
       const preparing = join(directory, "prepare-start");
       const retried = join(directory, "retry-started");
@@ -392,11 +407,92 @@ const fixtures: LiveStageFixture[] = [
           always_ask: fixture.alwaysAsk,
         })
       );
+      if (fixture.ownLearningAsk) {
+        const receipt =
+          fixture.ownLearningAsk === "approval"
+            ? {
+                type: "learning_spec_followup",
+                state: "delivered",
+                followup_key: approvalFollowupKey({
+                  artifact: approvedDocument.artifact_id,
+                  version: approvedDocument.version,
+                }),
+                write_operation: "learning_daily_approval",
+                artifact_id: approvedDocument.artifact_id,
+                approval_version: approvedDocument.version,
+                receipt_id: askId,
+                event_id: 841,
+              }
+            : {
+                type: "learning_batch",
+                state: "open",
+                batch_key: `owner-proxy:${"0".repeat(64)}`,
+                learning_issue: "TEST-42",
+                ask_id: askId,
+                ask_ref: item,
+                opened_event_id: 841,
+              };
+        await openLedger(ledger).append(
+          newEntry({
+            ...receipt,
+            kind: "proxy",
+            session: "fixture-learning",
+            actor: "agent:fixture-learning",
+          })
+        );
+      }
+      if (fixture.terminalLearningApproval) {
+        const records = openLedger(ledger);
+        const key = approvalFollowupKey({
+          artifact: approvedDocument.artifact_id,
+          version: approvedDocument.version,
+        });
+        const spec = `dispatch://TEST/artifact/${approvedDocument.artifact_id}`;
+        const requiredRead = `/api/v1/artifacts/${approvedDocument.artifact_id}/events?after=2&order=asc&limit=100`;
+        await records.append(
+          newEntry({
+            type: "learning_spec_followup",
+            kind: "proxy",
+            state: "sending",
+            followup_key: key,
+            write_operation: "learning_daily_approval",
+            artifact_id: approvedDocument.artifact_id,
+            approval_version: approvedDocument.version,
+            after_seq: 2,
+            message: "Review the build queue policy.",
+            session: "fixture-learning",
+            actor: "agent:fixture-learning",
+            at: "2026-01-01T22:00:00.000Z",
+          })
+        );
+        await records.append(
+          newEntry({
+            type: "verdict",
+            kind: "proxy",
+            state: "verdict",
+            verdict: "cannot_judge",
+            mode: "shadow",
+            item: spec,
+            project: "TEST",
+            revision: key,
+            required_read: requiredRead,
+            failure_key: dailyReadKey("owner@example.test", spec, key, requiredRead),
+            cannot_judge_reason: "The approval event history is unreadable.",
+            session: "fixture-learning",
+            actor: "agent:fixture-learning",
+            at: "2026-01-01T23:30:00.000Z",
+          })
+        );
+      }
       const ask = {
         id: askId,
-        issue_key: "TEST-42",
+        issue_key: projectApproval ? null : "TEST-42",
+        ...(projectApproval ? { artifact_id: approvedDocument.artifact_id } : {}),
         kind: approval ? "approval" : "question",
         state: "open",
+        ...(fixture.terminalLearningApproval && {
+          author: { kind: "person", id: "maintainer@example.test", proven: true },
+        }),
         created_at: fixture.createdAt ?? arrived,
         edited_at: fixture.createdAt ? arrived : null,
         question: sensitive,
@@ -568,13 +664,29 @@ function dispatchRead(path) {
       return asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at) ? [comment] : [];
     }
     case "/api/v2/issues/TEST-42/events":
+    case "/api/v2/artifacts/${approvalDocument.artifact_id}/events":
       if (!approval) break;
       return (change || ${approvalScenario === "hand-back-after-verdict"}) && existsSync(transition)
         ? ${JSON.stringify(eventPage(movedEvents))}
         : ${JSON.stringify(eventPage(events))};
+    case "/api/v1/artifacts/${approvalDocument.artifact_id}":
+      if (!${projectApproval}) break;
+      return ${JSON.stringify({
+        id: approvedDocument.artifact_id,
+        project: "TEST",
+        issue_key: null,
+        name: approvedDocument.name,
+        slug: "spec-queue-md",
+      })};
+    case "/api/v1/artifacts/${approvalDocument.artifact_id}/comments":
+      if (!${projectApproval}) break;
+      return [];
     case "/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2":
       if (!approval) break;
       return { number: 2, markdown: ${JSON.stringify(fixture.issueSpec ? statement : "The build queue policy.")} };
+    case "/api/v1/projects":
+      if (!${projectApproval}) break;
+      return [{ key: "TEST", default_repo: null }];
     case "/api/v1/search":
       if (scenario === "later issue title" && url.searchParams.get("q") === "prior build queue") {
         return {
@@ -1011,9 +1123,9 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
         "--config",
         config,
         "--item",
-        item,
+        requestedItem,
         "--ledger",
-        ledger,
+        outputLedger,
       ];
       const options = { cwd: directory, env, timeout: 24_000 };
       if (approvalScenario === "hand-back-after-verdict") {
@@ -1042,6 +1154,38 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
         return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
       }
       const child = await invoke();
+      if (fixture.ownLearningAsk) {
+        expect(await Bun.file(modelStarted).exists()).toBe(false);
+        expect(child.exitCode).not.toBe(0);
+        expect(JSON.parse(child.stdout.toString())).toEqual({
+          error:
+            fixture.ownLearningAsk === "approval"
+              ? "The owner reviews the proxy's daily Spec approvals"
+              : "The owner answers the proxy's learning asks",
+        });
+        expect(await openLedger(outputLedger).readDays()).toEqual([]);
+        return;
+      }
+      if (fixture.terminalLearningApproval) {
+        const rows = await openLedger(outputLedger).readDays();
+        if (fixture.terminalLearningApproval === "before failure") {
+          expect(await Bun.file(modelStarted).exists()).toBe(false);
+          expect(child.exitCode).not.toBe(0);
+          expect(JSON.parse(child.stdout.toString())).toEqual({
+            error: "The proxy cannot tell whose approval request this is",
+          });
+          expect(rows).toEqual([]);
+        } else {
+          expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
+          expect(await Bun.file(modelStarted).exists()).toBe(true);
+          expect(rows.at(-1)).toMatchObject({
+            item: requestedItem,
+            type: "verdict",
+            verdict: "act",
+          });
+        }
+        return;
+      }
       if (fixture.wording) {
         expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
         const rows = await openLedger(ledger).readDays();
@@ -1460,4 +1604,32 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
   const name = "a real judge saves a sealed verdict before handling $name";
   test.concurrent.each(fixtures.filter((fixture) => !needsOwnSlot(fixture)))(name, run);
   test.each(fixtures.filter(needsOwnSlot))(name, run);
+  test.each(["question", "approval"] as const)(
+    "the standalone judge leaves its own daily Learning %s to the owner",
+    (kind) =>
+      run({
+        name: `own Learning ${kind} on the configured ledger`,
+        currentTitle: title,
+        label: "Keep the existing queue",
+        lateHold: false,
+        standalone: true,
+        ...(kind === "approval"
+          ? { approvalScenario: "intact", createdAt: "2026-01-01T23:00:00.000Z" }
+          : {}),
+        ownLearningAsk: kind,
+      })
+  );
+  test.each(["before failure", "after failure"] as const)(
+    "the standalone judge bounds a recorded daily approval hold for a request created %s",
+    (when) =>
+      run({
+        name: `project approval created ${when}`,
+        currentTitle: title,
+        label: "Keep the existing queue",
+        lateHold: false,
+        approvalScenario: "intact",
+        createdAt: when === "before failure" ? "2026-01-01T23:00:00.000Z" : arrived,
+        terminalLearningApproval: when,
+      })
+  );
 }

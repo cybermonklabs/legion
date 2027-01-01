@@ -1,10 +1,12 @@
+import { matchingAsk } from "./dispatch-ask.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
+import { requestMicros } from "./judge-request.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import { approvalFollowupEvent, approvalFollowupKey } from "./learning-daily-followups-native.ts";
-import { type DailyFactRead, dailyReadKey } from "./learning-daily-history-read.ts";
+import { type DailyFactRead, dailyReadKey, getDailyFact } from "./learning-daily-history-read.ts";
 import { dailyWriteEvents } from "./learning-daily-write-recovery.ts";
 
 interface ApprovalFollowup {
@@ -15,7 +17,7 @@ interface ApprovalFollowup {
 interface PendingApproval {
   artifact: string;
   version: number;
-  attempts: { after: number; session: string }[];
+  attempts: { after: number; at: string; session: string }[];
   openedEvent: unknown;
 }
 
@@ -81,7 +83,7 @@ export function pendingDailyApproval({
   if (typeof artifact !== "string" || !positiveFollowupNumber(version)) return;
   const attempts = rows.flatMap((row) =>
     row.state === "sending" && (row.after_seq === 0 || positiveFollowupNumber(row.after_seq))
-      ? [{ after: row.after_seq, session: row.session }]
+      ? [{ after: row.after_seq, at: row.at, session: row.session }]
       : []
   );
   if (!attempts.length) return;
@@ -97,7 +99,7 @@ export function recordedDailyApprovalReadFailure(
   artifact: string
 ) {
   if (!owner) return;
-  return records.find(
+  return records.findLast(
     (row) =>
       row.type === "verdict" &&
       row.kind === "proxy" &&
@@ -108,6 +110,40 @@ export function recordedDailyApprovalReadFailure(
       row.required_read.startsWith(`/api/v1/artifacts/${artifact}/events?`) &&
       row.failure_key === dailyReadKey(owner, item, key, row.required_read)
   );
+}
+
+export function approvalCreatedAfterFailure(
+  pending: PendingApproval,
+  createdAt: unknown,
+  failureAt: unknown
+) {
+  const created = requestMicros(createdAt);
+  const failed = requestMicros(failureAt);
+  return (
+    created !== undefined &&
+    failed !== undefined &&
+    created > failed &&
+    pending.attempts.every(({ at }) => {
+      const sent = requestMicros(at);
+      return sent !== undefined && created > sent;
+    })
+  );
+}
+
+export async function approvalOpenedAfterFailure(
+  pending: PendingApproval,
+  id: string,
+  requestArrival: string,
+  failureAt: unknown
+) {
+  if (!approvalCreatedAfterFailure(pending, requestArrival, failureAt)) return false;
+  const path = `/api/v1/asks/${id}`;
+  const ask = matchingAsk(await getDailyFact(path), id, path);
+  if (ask.kind !== "approval" || ask.issue_key !== null || ask.artifact_id !== pending.artifact)
+    throw new UnreadableJudgeFact(
+      `Dispatch returned an approval request outside ${pending.artifact}`
+    );
+  return approvalCreatedAfterFailure(pending, ask.created_at, failureAt);
 }
 
 export async function* dailyApprovalEventMatches(

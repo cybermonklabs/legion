@@ -2,8 +2,9 @@ import type { ProxyConfig } from "./config.ts";
 import type { DispatchItem } from "./dispatch-request.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, isStrings } from "./json.ts";
-import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
+import { PersistentJudgeReadFailure, UnreadableJudgeFact } from "./judge-read-failures.ts";
 import {
+  approvalOpenedAfterFailure,
   dailyApprovalEventMatches,
   dailyApprovalFollowups,
   pendingDailyApproval,
@@ -259,10 +260,21 @@ export async function isOwnLearningApproval(
     const ref = group.edit
       ? specRef(group.edit)
       : `dispatch://${item.project}/artifact/${pending.artifact}`;
-    if (recordedDailyApprovalReadFailure(records, owner, ref, key, pending.artifact)) return true;
-    for await (const match of dailyApprovalEventMatches(pending, ref)) {
-      if (match.id === id && match.project === item.project) return true;
+    const terminal = recordedDailyApprovalReadFailure(records, owner, ref, key, pending.artifact);
+    const uncertain = "The proxy cannot tell whose approval request this is";
+    try {
+      if (terminal) {
+        if (await approvalOpenedAfterFailure(pending, id, item.arrived, terminal.at)) continue;
+      } else {
+        for await (const match of dailyApprovalEventMatches(pending, ref)) {
+          if (match.id === id && match.project === item.project) return true;
+        }
+        continue;
+      }
+    } catch (cause) {
+      throw new UnreadableJudgeFact(uncertain, { cause });
     }
+    throw new UnreadableJudgeFact(uncertain);
   }
   return false;
 }

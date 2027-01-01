@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
+import type { DispatchItem } from "./dispatch-request.ts";
 import { trackPacketReads } from "./judge-dispatch-reads.ts";
 import { type PrepareJudgePackets, prepareJudgePacket, readJudgeFacts } from "./judge-files.ts";
 import {
@@ -21,6 +22,7 @@ import {
   readWork,
   stopIsCurrent,
 } from "./judge-work.ts";
+import { isOwnLearningApproval, isOwnLearningAsk } from "./learning-daily-schedule.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
 import {
   ledgerRef,
@@ -55,6 +57,13 @@ export function loadActiveJudgeConfig(job: JudgeJob): ProxyConfig {
   if (ledgerRef(config.ledger) !== configured)
     throw new LedgerConflictError("The saved job's ledger differs from the configured ledger");
   return config;
+}
+
+export async function refuseOwnLearningApproval(item: DispatchItem, config: ProxyConfig) {
+  if (item.kind !== "approvals") return;
+  const records = await openLedger(config.ledger).readDays();
+  if (await isOwnLearningApproval(config, records, item))
+    throw new Error("The owner reviews the proxy's daily Spec approvals");
 }
 
 export function startJudge(
@@ -164,6 +173,12 @@ export async function startJudge(
     ...(replayGuidance !== undefined && { replayGuidance }),
   };
   const prepare = async () => {
+    if (work.kind === "questions") {
+      const authority = ledgerRef(config.ledger);
+      const learningRecords = ref === authority ? records : await openLedger(authority).readDays();
+      if (await isOwnLearningAsk(config, learningRecords, work.item))
+        throw new Error("The owner answers the proxy's learning asks");
+    }
     job.work.packetDir ??= await preparePackets?.();
     await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session), {
       boundArrival: standalone && (job.work.revision_arrived !== undefined || renewedApproval),

@@ -2,6 +2,7 @@ import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
 import {
+  approvalCreatedAfterFailure,
   dailyApprovalEventMatches,
   dailyApprovalFollowups,
   pendingDailyApproval,
@@ -32,7 +33,7 @@ export async function holdDailyApprovals(
     const { edit } = group;
     const { artifact, version } = pending;
 
-    const candidates = new Map<string, string>();
+    const candidates = new Map<string, { project: string; createdAt: unknown }>();
     let ref = edit && specRef(edit);
     for (const entry of state.latest.values()) {
       if (
@@ -55,18 +56,20 @@ export async function holdDailyApprovals(
         positiveFollowupNumber(document.version) &&
         document.version >= version
       ) {
-        candidates.set(id, entry.project);
+        candidates.set(id, { project: entry.project, createdAt: entry.arrived });
         ref ??= root;
       }
     }
-    const project = candidates.values().next().value;
+    const project = candidates.values().next().value?.project;
     if (!ref || !project) continue;
     const item = ref;
 
     const owner = config?.owner.email.toLowerCase();
     const terminal = recordedDailyApprovalReadFailure(state.records, owner, item, key, artifact);
     if (terminal) {
-      for (const id of candidates.keys()) held.add(id);
+      for (const [id, candidate] of candidates) {
+        if (!approvalCreatedAfterFailure(pending, candidate.createdAt, terminal.at)) held.add(id);
+      }
       await state.report({
         type: "cannot_judge",
         kind: "approvals",
@@ -87,7 +90,7 @@ export async function holdDailyApprovals(
         arrived: null,
       });
       for await (const match of dailyApprovalEventMatches(pending, item, read)) {
-        if (candidates.get(match.id) === match.project) {
+        if (candidates.get(match.id)?.project === match.project) {
           held.add(match.id);
           candidates.delete(match.id);
         }
