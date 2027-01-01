@@ -2153,6 +2153,8 @@ case $verb in
       # runner's own script here, on the fake runner's /work with this call's standard input, so
       # the script itself writes the credentials and its job's EXIT trap removes them; the job it
       # starts is credential_reader, in place of the loadgen command the start line names.
+      # FAKE_LIVE_JOB=NAME: the job NAME is a process that runs until a signal ends it. Its stop and its
+      # exit status are then those of that process, whose pid is in the fake runner's NAME.pid.
       # FAKE_RUNNER_EXEC_FAIL_AT_START: the pod goes away once the job runs in it, so the start is
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
@@ -2206,8 +2208,9 @@ case $verb in
           [[ ${cmd[2]} =~ secrets=\'(/work/secrets/[A-Za-z0-9._-]+)\' ]] || { echo "fake kubectl exec: a start given credentials names no directory: $c" >&2; exit 1; }
           claimed=${BASH_REMATCH[1]}
           flags_name_dir "$claimed" "${cmd[@]:5}" || exit 1
-          sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}" \
-            sh -c "$credential_reader" sh "${cmd[4]}" "$FAKE_DIR/runner$claimed" "$FAKE_DIR/runner-credentials" || exit $?
+          started_job=(sh -c "$credential_reader" sh "${cmd[4]}" "$FAKE_DIR/runner$claimed" "$FAKE_DIR/runner-credentials")
+          [ "${cmd[4]}" != "${FAKE_LIVE_JOB:-}" ] || started_job=(tail -f /dev/null)
+          sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}" "${started_job[@]}" || exit $?
         fi
         [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_START:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
         # loadgen run's warm-up as the fake honours it: given -warmup-end-file, it ends at that file
@@ -2336,6 +2339,7 @@ case $verb in
       # read can ever bring back.
       "sh -c pid="*)
         printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-stops"
+        [ "${cmd[4]}" != "${FAKE_LIVE_JOB:-}" ] || sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}"
         if [[ ${cmd[2]} == *"kill -KILL"* ]]; then
           printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-kills"
           [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_KILL:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
@@ -2640,6 +2644,10 @@ case $verb in
       "cat /work/logs/"*.rc)
         rc_job=${cmd[1]##*/}
         rc_job=${rc_job%.rc}
+        if [ "$rc_job" = "${FAKE_LIVE_JOB:-}" ]; then
+          cat -- "$FAKE_DIR/runner/work/logs/$rc_job.rc"
+          exit $?
+        fi
         [ ! -e "$FAKE_DIR/graph-jobs/$rc_job.held" ] || exit 1
         if [ -f "$FAKE_DIR/load-starts/$rc_job" ] && [ "${FAKE_RC_FAIL_JOB:-}" != "$rc_job" ] &&
           ! grep -qxF -- "$rc_job" "$FAKE_DIR/runner-stops" 2>/dev/null; then
@@ -4328,7 +4336,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB FAKE_LISTS_SECONDS \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB FAKE_LIVE_JOB FAKE_LISTS_SECONDS \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \

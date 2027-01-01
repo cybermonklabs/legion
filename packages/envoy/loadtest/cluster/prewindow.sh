@@ -8,6 +8,7 @@ PREWINDOW_ROOMS_DIR='phase-rooms'
 PREWINDOW_ROOMS_FILE='phase-rooms.json'
 PR_SUBSCRIBERS_FILE=pr-subscribers.json
 PR_SUBSCRIBERS_TRIES=100
+REPLAY_PHASE_JOB=""
 SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
 SETTLER_CI_READ='msg="dispatch: read the CI record of a head whose check states are owed'
 PREWINDOW_SINCE=""
@@ -162,6 +163,17 @@ replay_webhooks_start() {
   runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://${P}listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
     -copy "$COPY_DIR/copy.json" -mix "$mix" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
+}
+
+# What still writes to the copy as the run ends early, whichever of its exits it takes.
+replay_writers_cancel() {
+  local job=$REPLAY_PHASE_JOB since
+  [ -n "$job" ] || return 0
+  REPLAY_PHASE_JOB=""
+  note "the run ends before the replay of its pre-window phase's writes, the runner job $job, which is sent its SIGTERM"
+  runner_stop "$job" TERM || note "stopping the phase's replay $job returned non-zero; it ends with the runner pod, or once its phase is over"
+  since=$(state ".phase_writes[\"${job#phase-}\"] // empty") || since=""
+  [ -z "$since" ] || note "the copy holds the writes that $job has sent since $since (state.json phase_writes), and a step repeated on this copy comes on top of them"
 }
 
 replay_pr_subscribers_start() {
@@ -473,6 +485,7 @@ replay_prewindow() {
   [ -z "${OPT[webhook-rates]:-}" ] || phase_parts=(-step-parts webhooks)
   note "replay-mix $name: step 3: replaying the mix's writes for $t, each $m times (loadgen run -source mix -phase-copies $m)"
   prewindow_probe_start run "$RUNNER_POD" runner /work/phase-run.sock
+  REPLAY_PHASE_JOB=phase-$name
   runner_start -C "$JOB_SECRETS" "phase-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
     -mix "$mix" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 \
@@ -481,16 +494,20 @@ replay_prewindow() {
     ${phase_parts[@]+"${phase_parts[@]}"} ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
   replay_lists_wait "$name" "$dir" "$name/phase" "phase-$name" || {
     rc=$(runner_wait "phase-$name" 0 "$dir") || rc="no exit status"
+    REPLAY_PHASE_JOB=""
     die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc before its load began (see $dir/phase-$name.log)"
   }
+  # shellcheck disable=SC2016 # $n and $t are jq's variables
+  state_set '.phase_writes[$n] = $t' --arg n "$name" --arg t "$(hold_at "$REPLAY_LOAD_S")"
   stub_legion_publishing "$name" "phase&copies=$m&for=$t"
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     prewindow_probe_start webhooks "$RUNNER_POD" runner /work/phase-webhooks.sock
     replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$mix" "$hour" "$t" -phase-copies "$m" -phase-probe /work/phase-webhooks.sock
   fi
   seconds=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS))
-  rc=$(runner_wait "phase-$name" "$seconds" "$dir")
-  [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc (see $dir/phase-$name.log)"
+  rc=$(runner_wait "phase-$name" "$seconds" "$dir") || rc=""
+  [ -z "$rc" ] || REPLAY_PHASE_JOB=""
+  [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with ${rc:-no exit status} (see $dir/phase-$name.log)"
   prewindow_probe_ended run
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     rc=$(runner_wait "webhooks-phase-$name" "$seconds" "$dir")
