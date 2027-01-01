@@ -179,10 +179,21 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	// soft hyphen), and the _ and * of `REQUEST_CHANGES` and Markdown.
 	gap := `[\s\x{0B}\x{85}\pZ\p{Pd}\x{2053}\x{207B}\x{208B}\x{2212}\x{10D6E}\p{Cf}_*]`
 	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?` + gap + `*(?:for` + gap + `+)?changes\b|\bchanges` + gap + `*request(?:s|ed|ing)?\b`)
+	var modes []Options
 	for _, review := range reviews {
-		t.Run(string(review), func(t *testing.T) {
+		modes = append(modes, Options{Review: review}, Options{Review: review, TaskByCommand: true})
+	}
+	for _, options := range modes {
+		mode := string(options.Review)
+		backends := []string{"claude-mechanics.md", "codex-mechanics.md"}
+		if options.TaskByCommand {
+			// The composer of a task by command writes the Claude Code part alone.
+			mode += " by command"
+			backends = backends[:1]
+		}
+		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			composer, err := NewFor(t.TempDir(), Options{Review: review})
+			composer, err := NewFor(t.TempDir(), options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -195,7 +206,7 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(body)
-			for _, backend := range []string{"claude-mechanics.md", "codex-mechanics.md"} {
+			for _, backend := range backends {
 				part, err := os.ReadFile(composer.Part(backend))
 				if err != nil {
 					t.Fatal(err)
@@ -211,7 +222,7 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 			lines := strings.Split(text, "\n")
 			for _, at := range words.FindAllStringIndex(text, -1) {
 				number := strings.Count(text[:at[0]], "\n")
-				t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a listed sentence: %s", review, number+1, text[at[0]:at[1]], lines[number])
+				t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a listed sentence: %s", mode, number+1, text[at[0]:at[1]], lines[number])
 			}
 		})
 	}
