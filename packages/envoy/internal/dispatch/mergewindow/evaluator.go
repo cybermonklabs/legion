@@ -805,28 +805,48 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		return answers, true
 	}
 	groups := w.subjectSets()
-	if len(groups) == 0 {
+	// The questions whose conflict a line names as information only (informationQuestions) change
+	// no verdict, so they go after every question a verdict needs.
+	informing := w.informationQuestions()
+	if len(groups) == 0 && len(informing) == 0 {
 		return answers, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
 	total := 0
 	counted := map[conflicts.Question]bool{}
-	for _, g := range groups {
-		for _, q := range g.questions {
-			if !counted[q] {
-				counted[q] = true
-				total++
-			}
-			key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-			if a, ok := memo.answers[key]; ok {
-				answers[key] = a
-			}
+	count := func(q conflicts.Question) {
+		if !counted[q] {
+			counted[q] = true
+			total++
+		}
+		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+		if a, ok := memo.answers[key]; ok {
+			answers[key] = a
 		}
 	}
-	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
+	for _, g := range groups {
+		for _, q := range g.questions {
+			count(q)
+		}
+	}
+	for _, q := range informing {
+		count(q)
+	}
+	known := func(q conflicts.Question) bool {
 		_, ok := memo.answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
 		return ok
-	})
+	}
+	needed := e.askSequence(repo, groups, known)
+	planned := make(map[conflicts.Question]bool, len(needed))
+	for _, q := range needed {
+		planned[q] = true
+	}
+	for _, q := range informing {
+		if !planned[q] && !known(q) {
+			planned[q] = true
+			needed = append(needed, q)
+		}
+	}
 	cost.questions = len(needed)
 	cost.askBy = by
 	var mu sync.Mutex

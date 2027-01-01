@@ -569,6 +569,40 @@ func (w *window) heldSentences(p PullRequest, holders []Holder) string {
 
 // heldSentence is the sentences of one holder h in a held line of p.
 func (w *window) heldSentence(p PullRequest, h Holder) string {
+	q := w.byNumber(h.Number)
+	basis := basisText(w.readiness[q])
+	if w.inFlight(q) {
+		basis = "in a group the merge bot tests or merges"
+	}
+	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
+	sentence := fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", w.conflictClause(p, h, holder), h.Number, w.s.DefaultBranch)
+	if w.runningHolder(q) {
+		sentence += " " + w.runningSentence(q)
+	}
+	return sentence
+}
+
+// informationSentences is the sentences of a line of p that name, as information only, each
+// conflict of its run with a pull request of higher rank that holds nothing (PullRequestVerdict
+// Information): R12 shows such a conflict, and it holds nobody.
+func (w *window) informationSentences(p PullRequest, infos []Holder) string {
+	sentences := make([]string, len(infos))
+	for k, h := range infos {
+		q := w.byNumber(h.Number)
+		basis := basisText(w.readiness[q])
+		if w.readiness[q].Ready && !w.botTakes(q) {
+			basis = "the merge bot does not take it at its head"
+		}
+		other := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
+		sentences[k] = fmt.Sprintf("As information only: %s. #%d holds nothing: only a ready pull request of higher rank, or a member of a group the merge bot tests or merges, holds another.",
+			w.conflictClause(p, h, other), h.Number)
+	}
+	return strings.Join(sentences, " ")
+}
+
+// conflictClause says that p's run would add a conflict to other, the pull request h names, in the
+// files git names: p's own change, or the change of the layer h.Layer that p's merge lands.
+func (w *window) conflictClause(p PullRequest, h Holder, other string) string {
 	files := "files git does not name"
 	if len(h.Files) > 0 {
 		var paths strings.Builder
@@ -580,21 +614,10 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 		}
 		files = paths.String()
 	}
-	q := w.byNumber(h.Number)
-	basis := basisText(w.readiness[q])
-	if w.inFlight(q) {
-		basis = "in a group the merge bot tests or merges"
-	}
-	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
-	change := fmt.Sprintf("#%d would add a conflict to %s in %s.", p.Number, holder, files)
 	if w.headOfNumber(h.Layer) != p.Head {
-		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)
+		return fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s", h.Layer, other, files)
 	}
-	sentence := fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
-	if w.runningHolder(q) {
-		sentence += " " + w.runningSentence(q)
-	}
-	return sentence
+	return fmt.Sprintf("#%d would add a conflict to %s in %s", p.Number, other, files)
 }
 
 func (w *window) runningSentence(q int) string {

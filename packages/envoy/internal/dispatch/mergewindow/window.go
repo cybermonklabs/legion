@@ -101,7 +101,8 @@ type VerdictKind int
 
 const (
 	// Free: no ready pull request of higher delivery rank, and no merge-queue entry confirmed at its
-	// head on the default branch outside its stack, conflicts with it.
+	// head on the default branch outside its stack, conflicts with it. A conflict with another pull
+	// request of higher rank is information only (PullRequestVerdict.Information).
 	Free VerdictKind = iota
 	// Queued: it is in the merge queue, and queued work lands.
 	Queued
@@ -140,12 +141,16 @@ type Holder struct {
 // Asked names, by a fact of Unread, a pull request that some outcome of that fact makes a holder
 // of this one, so the title and the line can say that the window cannot tell whether it holds
 // this one.
+// Information is each pull request of higher rank outside the run's stack that can hold nothing
+// in this window (window.informs), to which the run's merge would add a conflict, in the files git
+// names: R12 shows each such conflict as information, and it holds nobody. Line names each.
 // Named is each other pull request that Line may name: empty where it names none, and nil where
 // that is not known, since Line copies text that others choose or the answer of a failed read.
 type PullRequestVerdict struct {
 	Number              int
 	Kind                VerdictKind
 	Holders             []Holder
+	Information         []Holder
 	Unread              []string
 	Causes              map[string]string
 	Asked               map[string]int
@@ -263,6 +268,9 @@ type window struct {
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
 	peer []bool
+	// answers is the conflict worker's answers the window was evaluated with (evaluate), from which
+	// render names the conflicts that are information only (information).
+	answers Answers
 	// index is the window's completion index once read (completionIndex); refreshRanks clears it,
 	// so a world reads its own.
 	index *completionIndex
@@ -862,6 +870,84 @@ func (w *window) eachQuestion(i int) iter.Seq[question] {
 	}
 }
 
+// informs is whether a conflict of layer x of pull request i's run with pull request q is
+// information only (R12): no run may ask about a conflict with q to judge a hold (peer: q is no
+// holder, no running holder, no member of a group in flight, and holds on no fact not read), q
+// lands on the default branch outside the run's stack and is not queued, and q ranks above each
+// rank the run is judged at. A draft is such a pull request too: it holds nobody.
+func (w *window) informs(i, x, q int, ranks []int) bool {
+	p := &w.prs[q]
+	switch {
+	case q == i || w.peer[q] || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[x].Head:
+		return false
+	case !w.trunkKnown[q] || w.trunk[q] != w.s.DefaultBranch || w.queued(q) || QueuePlaceUnread(*p):
+		return false
+	case !w.outranks(q, ranks):
+		return false
+	}
+	return !w.sameStack(i, q) && !w.joinsStack(i, q) && !w.landsThroughHead(i, q)
+}
+
+// eachInformation yields the conflict questions of pull request i's run whose conflict is
+// information only (informs), for each layer of its chain as eachQuestion asks: no answer of one
+// changes a verdict, so no judgement reads them, and the line of i names each that conflicts
+// (information).
+func (w *window) eachInformation(i int) iter.Seq[question] {
+	return func(yield func(question) bool) {
+		if w.s.Unread != "" || !w.subject(i) || w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
+			return
+		}
+		below := ""
+		for _, x := range w.chain[i] {
+			ranks := w.layerRanks(x, w.runSources[i])
+			for q := range w.prs {
+				if !w.informs(i, x, q, ranks) {
+					continue
+				}
+				if !yield(question{x: x, q: q, key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: w.prs[q].Head}}) {
+					return
+				}
+			}
+			below = w.prs[x].Head
+		}
+	}
+}
+
+// informationQuestions is each conflict question whose conflict is information only
+// (eachInformation), once, in the order of the pull requests whose run asks it. The evaluator asks
+// them after every question a verdict needs (Evaluator.ask).
+func (w *window) informationQuestions() []conflicts.Question {
+	var out []conflicts.Question
+	seen := map[conflicts.Question]bool{}
+	for i := range w.prs {
+		for q := range w.eachInformation(i) {
+			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// information is each pull request whose conflict with pull request i's run is information only
+// (eachInformation) and to which the worker answered that the run adds a conflict, once, at the
+// lowest layer whose change conflicts, in number order. An unanswered question names nothing.
+func (w *window) information(i int) []Holder {
+	var out []Holder
+	for q := range w.eachInformation(i) {
+		a, ok := w.answers[q.key]
+		n := w.prs[q.q].Number
+		if !ok || a.Verdict != conflicts.VerdictConflict || slices.ContainsFunc(out, func(h Holder) bool { return h.Number == n }) {
+			continue
+		}
+		out = append(out, Holder{Number: n, Layer: w.prs[q.x].Number, Files: slices.Clone(a.Files)})
+	}
+	slices.SortFunc(out, func(a, b Holder) int { return cmp.Compare(a.Number, b.Number) })
+	return out
+}
+
 func (w *window) layerRanks(x int, runRanks []int) []int {
 	if len(runRanks) == 0 {
 		return w.sources[x].judged
@@ -1437,9 +1523,11 @@ func score(k VerdictKind) int {
 // group in flight, and the queue cap gives it no place.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
-// verdicts, evaluate answers that order, the admission list.
+// verdicts, evaluate answers that order, the admission list. Each line also names, as information
+// only, each conflict of its run with a pull request of higher rank that holds nothing and that a
+// names as a conflict (information).
 func (w *window) evaluate(a Answers) Evaluation {
-	w.staleLandings = w.staleAnswers(a)
+	w.staleLandings, w.answers = w.staleAnswers(a), a
 	return w.evaluateCompletions(a)
 }
 
@@ -1689,6 +1777,12 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		v := &verdict.PullRequests[k]
 		var names lineNames
 		v.Line = w.line(i, *v, topNumbers, &names)
+		if v.Kind != Queued && v.Kind != GivesWay {
+			if v.Information = w.information(i); len(v.Information) > 0 {
+				names.copied = true
+				v.Line += " " + w.informationSentences(w.prs[i], v.Information)
+			}
+		}
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
 		}
