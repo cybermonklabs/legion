@@ -356,27 +356,24 @@ func TestAResumedCopyTakesTheSingleIndexStepAsBuilt(t *testing.T) {
 	}
 }
 
-// TestACopyStopsBeforeAnIndexBuildThatWouldEndItAfterItsEndBy copies at multiple 1, which has no
-// replica to check, with an -end-by already passed: the first index is built, as none was measured
-// before it, and the copy stops before the second, naming -end-by.
-func TestACopyStopsBeforeAnIndexBuildThatWouldEndItAfterItsEndBy(t *testing.T) {
+// TestACopyPastItsEndByStillBuildsItsIndexes copies at multiple 1, which has no replica to stop after,
+// with an -end-by already passed: the copy builds each index and ends, since a stop there would throw
+// away the replicas of a larger one.
+func TestACopyPastItsEndByStillBuildsItsIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	writeSourceOfTwoHNSWIndexes(t, ctx, database)
-	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{CopyID: "index-end-by", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true,
-		RecoveryPoint: time.Now().UTC(), EndBy: time.Now().Add(-time.Minute)})
-	if err == nil || !strings.Contains(err.Error(), "after -end-by") {
-		t.Fatalf("a copy whose -end-by has passed ended with %v, want a stop before its second index naming -end-by", err)
+	before := writeSourceOfTwoHNSWIndexes(t, ctx, database)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{CopyID: "index-end-by", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: time.Now().UTC(), EndBy: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatalf("a copy with no replica left whose -end-by has passed ended with %v, want its indexes built", err)
 	}
-	if built := embeddingsHNSWIndexes(t, ctx, database.Pool); len(built) != 1 {
-		t.Errorf("the stopped copy holds the HNSW indexes %v, want the first alone", slices.Sorted(maps.Keys(built)))
-	}
+	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
 }
 
-// TestTheIndexesLeftAreForecastByTheirSizes holds the check before an index build to the sizes of the
-// indexes left, at the slowest time for a byte so far and at most at the longest build. In each case the
-// builds end just at -end-by, and the check stops the copy where that is one second earlier.
+// TestTheIndexesLeftAreForecastByTheirSizes holds the forecast that the copy logs before an index build
+// to the sizes of the indexes left, one after the other, at the slowest time for a byte so far and at
+// most at the longest build. In each case the builds end just at -end-by, and the log says so.
 func TestTheIndexesLeftAreForecastByTheirSizes(t *testing.T) {
 	t.Parallel()
 	const gb = 1_000_000_000
@@ -397,23 +394,69 @@ func TestTheIndexesLeftAreForecastByTheirSizes(t *testing.T) {
 		{"one after builds without a size", []int64{0, 0}, []time.Duration{3 * time.Hour, time.Hour}, []int64{gb}, 3 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var builds []copyIndexBuild
-			for i, bytes := range slices.Concat(tc.done, tc.left) {
-				builds = append(builds, copyIndexBuild{name: fmt.Sprintf("index_%d", i), bytes: bytes})
+			var done []copyIndexRun
+			for i, bytes := range tc.done {
+				done = append(done, copyIndexRun{build: copyIndexBuild{bytes: bytes}, took: tc.took[i]})
 			}
-			if err := copyIndexEndCheck(builds, tc.took, now, now.Add(tc.need)); err != nil {
-				t.Errorf("with -end-by %s away the check answered %v, want no stop", tc.need, err)
+			var left []copyIndexBuild
+			for _, bytes := range tc.left {
+				left = append(left, copyIndexBuild{bytes: bytes})
 			}
-			says := fmt.Sprintf("the %d index builds left, ", len(tc.left))
-			if err := copyIndexEndCheck(builds, tc.took, now, now.Add(tc.need-time.Second)); err == nil || !strings.Contains(err.Error(), says) || !strings.Contains(err.Error(), "need about "+tc.need.String()) {
-				t.Errorf("with -end-by one second less than %s away the check answered %v, want a stop that says %q and that time", tc.need, err, says)
-			}
-			if err := copyIndexEndCheck(builds, nil, now, now.Add(-time.Hour)); err != nil {
-				t.Errorf("before a build is measured the check answered %v, want no stop", err)
-			}
-			if err := copyIndexEndCheck(builds, tc.took, now, time.Time{}); err != nil {
-				t.Errorf("with no -end-by the check answered %v, want no stop", err)
-			}
+			requireIndexForecast(t, done, nil, left, 1, now, tc.need)
+		})
+	}
+}
+
+func requireIndexForecast(t *testing.T, done, running []copyIndexRun, left []copyIndexBuild, sessions int, now time.Time, need time.Duration) {
+	t.Helper()
+	logged := func(done []copyIndexRun, endBy time.Time) string {
+		var line strings.Builder
+		logIndexForecast(newLogger("copy", &line), done, running, left, sessions, now, endBy)
+		return line.String()
+	}
+	at := func(end time.Time, against string) string {
+		return fmt.Sprintf("the %d index builds left and the %d running need about %s on %d sessions, so these indexes are built at about %s, %s -end-by %s;",
+			len(left), len(running), need, sessions, now.Add(need).UTC().Format(time.RFC3339), against, end.UTC().Format(time.RFC3339))
+	}
+	if end := now.Add(need); !strings.Contains(logged(done, end), at(end, "not after")) {
+		t.Errorf("with -end-by %s away the copy logs %q, want %q", need, logged(done, end), at(end, "not after"))
+	}
+	if end := now.Add(need - time.Second); !strings.Contains(logged(done, end), at(end, "after")) {
+		t.Errorf("with -end-by one second less than %s away the copy logs %q, want %q", need, logged(done, end), at(end, "after"))
+	}
+	if line := logged(nil, now) + logged(done, time.Time{}); line != "" {
+		t.Errorf("before a build is measured, and with no -end-by, the copy logs %q, want nothing", line)
+	}
+}
+
+// TestTheIndexesLeftAreForecastOnTheSessionsThatBuildThem forecasts the builds left on two sessions
+// from the ones that ran and the ones that run: each build left goes to the session that is free first.
+func TestTheIndexesLeftAreForecastOnTheSessionsThatBuildThem(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	const gb = int64(1) << 30
+	btree := func(gigabytes int64) copyIndexBuild {
+		return copyIndexBuild{name: "a_btree", definition: "CREATE INDEX a_btree ON public.t USING btree (id)", bytes: gigabytes * gb}
+	}
+	hnsw := func(gigabytes int64) copyIndexBuild {
+		return copyIndexBuild{name: "a_graph", definition: "CREATE INDEX a_graph ON public.t USING hnsw (v)", bytes: gigabytes * gb}
+	}
+	ran := func(build copyIndexBuild, took time.Duration) copyIndexRun {
+		return copyIndexRun{build: build, took: took, began: now.Add(-took)}
+	}
+	for _, tc := range []struct {
+		name          string
+		done, running []copyIndexRun
+		left          []copyIndexBuild
+		need          time.Duration
+	}{
+		{"one beside a running one of its size", []copyIndexRun{ran(btree(9), 9*time.Hour)}, []copyIndexRun{ran(btree(9), 4*time.Hour)}, []copyIndexBuild{btree(9)}, 9 * time.Hour},
+		{"a second one after that running one", []copyIndexRun{ran(btree(9), 9*time.Hour)}, []copyIndexRun{ran(btree(9), 4*time.Hour)}, []copyIndexBuild{btree(9), btree(9)}, 14 * time.Hour},
+		{"one while a running one has taken longest", []copyIndexRun{ran(btree(1), time.Hour)}, []copyIndexRun{ran(btree(20), 20*time.Hour)}, []copyIndexBuild{btree(15)}, 15 * time.Hour},
+		{"a btree after a graph", []copyIndexRun{ran(hnsw(1), 10*time.Hour)}, nil, []copyIndexBuild{btree(2)}, 2 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireIndexForecast(t, tc.done, tc.running, tc.left, 2, now, tc.need)
 		})
 	}
 }
