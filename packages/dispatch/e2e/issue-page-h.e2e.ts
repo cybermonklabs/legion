@@ -423,7 +423,9 @@ test("every property with a value is visible in Details at every width @phone", 
       }
       for (const label of [PROPERTY_LABELS.status, PROPERTY_LABELS.priority]) {
         await expect(
-          propertyGroups(page).locator("dt").filter({ hasText: label }),
+          propertyGroups(page)
+            .locator("section[id^='issue-property-group-'] dt")
+            .filter({ hasText: label }),
           `Details draws a ${label} row at ${width} px, which the head holds`
         ).toHaveCount(0);
       }
@@ -1059,8 +1061,9 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(
       detailsRow(page, PROPERTY_LABELS.approval).getByRole("button", {
         name: /^(Approve|Request changes)$/,
-      })
-    ).toHaveCount(0);
+      }),
+      "the spec whose approval waits on the reader does not draw Approve and Request changes once each"
+    ).toHaveText(["Approve", "Request changes"]);
 
     await reopen(one);
     await detailsRow(page, PROPERTY_LABELS.claim)
@@ -1659,6 +1662,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
     await expect(readLine.locator("time")).toHaveAttribute("datetime", read.read.at);
     await assertWholeInDetails(page, [block]);
 
+    await showWholeHistory(page);
     await expect(marginSlot(page), `Details lists no run of ${one}`).toContainText(RUN_AGENT);
     await expect(block.getByRole("list")).toHaveCount(1);
     await expect(block, "the block draws a run").not.toContainText(RUN_AGENT);
@@ -1960,62 +1964,67 @@ test("the Legion block names the place, the wait and a failed read in each state
 // If this test fails because it is brittle, delete it.
 test("the Legion block reads nothing while Details is shut", async ({ browser }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedLegionBlock, async (page, seeded) => {
-    const { one } = seeded.keys;
-    const live = await routeLiveLegion(page);
-    const socketRoundTrip = await routeSocketRoundTrips(page);
-    const legionReads: string[] = [];
-    page.on("request", (request) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
-        legionReads.push(request.url());
-      }
-    });
-    const traffic = watchRequests(page);
-    const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
-    const spendAbsenceWindow = async (): Promise<void> => {
-      await spendPageClock(
-        page,
-        2_000,
-        () => traffic.settled(),
-        true,
-        "a read the page sent in the window never ended"
-      );
-      await socketRoundTrip();
-    };
-    await page.clock.install();
-    await gotoIssue(page, `/issues/${one}/spec`);
-    await expect
-      .poll(() => traffic.settled(), { message: "the load's reads never ended" })
-      .toBe(true);
-    await spendAbsenceWindow();
-    expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
-    expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
+  await phase(
+    browser,
+    seedLegionBlock,
+    async (page, seeded) => {
+      const { one } = seeded.keys;
+      const live = await routeLiveLegion(page);
+      const socketRoundTrip = await routeSocketRoundTrips(page);
+      const legionReads: string[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
+          legionReads.push(request.url());
+        }
+      });
+      const traffic = watchRequests(page);
+      const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
+      const spendAbsenceWindow = async (): Promise<void> => {
+        await spendPageClock(
+          page,
+          2_000,
+          () => traffic.settled(),
+          true,
+          "a read the page sent in the window never ended"
+        );
+        await socketRoundTrip();
+      };
+      await page.clock.install();
+      await gotoIssue(page, `/issues/${one}/spec`);
+      await expect
+        .poll(() => traffic.settled(), { message: "the load's reads never ended" })
+        .toBe(true);
+      await spendAbsenceWindow();
+      expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
+      expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
 
-    await openDetails(page);
-    await expect
-      .poll(subscriptions, {
-        message: "opening Details opened no live view of the issue's Legion state",
-      })
-      .toBe(1);
-    await expect
-      .poll(() => live.answered.includes(one), {
-        message: "no snapshot of the issue's Legion state came over /ws/live",
-      })
-      .toBe(true);
-    await expect(legionBlock(page)).toBeVisible();
-    expect(subscriptions(), "open Details subscribed the issue's Legion state twice").toBe(1);
-    expect(legionReads, "open Details read the issue's Legion state by its route").toEqual([]);
+      await openDetails(page);
+      await expect
+        .poll(subscriptions, {
+          message: "opening Details opened no live view of the issue's Legion state",
+        })
+        .toBe(1);
+      await expect
+        .poll(() => live.answered.includes(one), {
+          message: "no snapshot of the issue's Legion state came over /ws/live",
+        })
+        .toBe(true);
+      await expect(legionBlock(page)).toBeVisible();
+      expect(subscriptions(), "open Details subscribed the issue's Legion state twice").toBe(1);
+      expect(legionReads, "open Details read the issue's Legion state by its route").toEqual([]);
 
-    await closeDetails(page);
-    await expect
-      .poll(() => live.unsubscribed.filter((issue) => issue === one).length, {
-        message: "shutting Details kept the live view of the issue's Legion state",
-      })
-      .toBe(1);
-    await spendAbsenceWindow();
-    expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
-    expect(legionReads).toEqual([]);
-  });
+      await closeDetails(page);
+      await expect
+        .poll(() => live.unsubscribed.filter((issue) => issue === one).length, {
+          message: "shutting Details kept the live view of the issue's Legion state",
+        })
+        .toBe(1);
+      await spendAbsenceWindow();
+      expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
+      expect(legionReads).toEqual([]);
+    },
+    { details: "shut" }
+  );
 });
 
 // SLOW(>=2s): Seeds 21 pins and waits for another device's unpin to replace the focused row with the held-back pin; see the module doc of `components/focus-place.ts`.

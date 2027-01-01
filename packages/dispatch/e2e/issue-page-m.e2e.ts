@@ -139,6 +139,7 @@ import {
   footReferences,
   liveUpdateTakesTheParentLink,
   openAgentsFollowing,
+  openFilesList,
   pinsList,
   propertyGroupHeading,
 } from "./issue-page-h";
@@ -5953,6 +5954,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
       "Components"
     );
 
+    await openFilesList(page);
     const documents = filesList(page).getByRole("link");
     await showEveryEntry(
       documents,
