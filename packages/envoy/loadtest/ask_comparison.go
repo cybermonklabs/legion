@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -38,8 +37,7 @@ var askComparisonSides = []string{askComparisonHead, askComparisonBase, askCompa
 const askComparisonSession = "loadgen-ask-comparison-"
 
 const (
-	askComparisonReadEvery = 500 * time.Millisecond
-	askComparisonLimit     = 15 * time.Second
+	askComparisonLimit     = 15500 * time.Millisecond
 	askComparisonSettle    = 30 * time.Second
 	askComparisonQuietWait = 15 * time.Minute
 	askComparisonBusyReads = 6
@@ -50,8 +48,9 @@ const askComparisonSynopsis = "(ready | block | report <block.json>...) [flags]"
 const askComparisonHelp = `ready waits until a database is quiet, checks that a comparison can find its answered questions and
 that a server would find no vector to make, and writes how many questions and open issues it holds.
 block asks questions of one Dispatch at a steady rate and writes what they cost to a file. At the
-head it compares each question with the answered ones first, as dispatch ask does. To the merge base
-and to the negative control it sends the same creates alone.
+head it first tries each question with dry_run=true, which compares it with the answered ones and
+creates nothing, as dispatch ask does. To the merge base and to the negative control it sends the
+same creates alone.
 A block begins once at most 6 of the last 30 reads, one a second, and none of the last 5, see a
 statement active: a backlog holds it, and a server's periodic work does not. ready wants 30 reads in
 a row that see none, since it says whether a database may be kept.
@@ -59,7 +58,8 @@ report puts the blocks of each side together, prints them, and judges them.
 Each of the three describes its flags with -h.
 
 Exit 1: the measurement failed. Exit 2: the arguments are wrong. Exit 3: -judge found a time or a
-share outside its bound.`
+share outside its bound. Exit 5: the create lies within -margin of its bound over the merge base, so
+more blocks must decide.`
 
 const askComparisonUsage = "usage: loadgen ask-comparison " + askComparisonSynopsis + "\n\n" + askComparisonHelp + "\n"
 
@@ -165,7 +165,7 @@ func askComparisonReadyArgs(args []string, stdout, stderr io.Writer) (opts askCo
 func askComparisonBlockArgs(args []string, stdout, stderr io.Writer) (opts askComparisonOptions, code int) {
 	fs := flag.NewFlagSet("ask-comparison block", flag.ContinueOnError)
 	pgFile := opts.databaseFlags(fs, stderr)
-	fs.StringVar(&opts.side, "side", "", "whose creates these are: "+strings.Join(askComparisonSides, ", ")+"; only the head compares each question first")
+	fs.StringVar(&opts.side, "side", "", "whose creates these are: "+strings.Join(askComparisonSides, ", ")+"; only the head tries each question first")
 	fs.StringVar(&opts.build, "build", "", "the commit that the Dispatch was built from, for the report")
 	fs.IntVar(&opts.creates, "creates", 0, "how many questions the block asks, at most one for each open issue of the largest project")
 	fs.IntVar(&opts.ofSide, "of", 0, "how many questions all blocks of the side ask together; the shares of late questions and of missing rows are judged against it (default -creates)")
@@ -238,8 +238,12 @@ type askComparisonCosts struct {
 	Created        int            `json:"created"`
 	Late           int            `json:"late"`
 	LatestMs       int64          `json:"latest_ms"`
-	StartMs        []int64        `json:"start_ms,omitempty"`
-	ReadMs         []int64        `json:"read_ms,omitempty"`
+	TryMs          []int64        `json:"try_ms,omitempty"`
+	TryEmbedMs     []int64        `json:"try_embed_ms,omitempty"`
+	TrySearchMs    []int64        `json:"try_search_ms,omitempty"`
+	TryModelMs     []int64        `json:"try_model_ms,omitempty"`
+	TryOwnMs       []int64        `json:"try_own_ms,omitempty"`
+	Unanswered     int            `json:"tries_without_an_answer,omitempty"`
 	CreateMs       []int64        `json:"create_ms"`
 	CreateAloneMs  []int64        `json:"create_without_search_ms"`
 	PoolWaits      int            `json:"creates_that_waited_for_a_connection"`
@@ -402,9 +406,8 @@ type askComparisonQuestion struct {
 	issue, session string
 	began          time.Time
 	late           time.Duration
-	comparison     string
-	started        bool
-	reads          int
+	tried          bool
+	unanswered     bool
 	refused        bool
 	notMade        string
 	ask            string
@@ -429,18 +432,18 @@ func (r *askComparisonRun) askAll(ctx context.Context, open []string) ([]askComp
 		q.late = q.began.Sub(due)
 		body := askComparisonBody(r.side, r.pair, at)
 		body["actor"] = sessionActor(q.session)
-		reads := r.clocks.question()
-		asking.Go(func() { r.ask(ctx, reads, q, body) })
+		limit := r.clocks.question()
+		asking.Go(func() { r.ask(ctx, limit, q, body) })
 	}
 	asking.Wait()
 	return questions, ctx.Err()
 }
 
-func (r *askComparisonRun) ask(ctx context.Context, reads clock.Clock, q *askComparisonQuestion, body map[string]any) {
-	if r.side == askComparisonHead {
-		maps.Copy(body, r.compare(ctx, reads, q, body))
-	}
+func (r *askComparisonRun) ask(ctx context.Context, limit clock.Clock, q *askComparisonQuestion, body map[string]any) {
 	path := "/api/v2/issues/" + url.PathEscape(q.issue) + "/asks"
+	if r.side == askComparisonHead {
+		r.try(ctx, limit, q, path, body)
+	}
 	answer := r.api.call(ctx, http.MethodPost, path, who{}, body)
 	var created struct {
 		ID         string `json:"id"`
@@ -459,68 +462,35 @@ func (r *askComparisonRun) ask(ctx context.Context, reads clock.Clock, q *askCom
 		return
 	case r.side == askComparisonHead && created.Comparison == nil:
 		q.failures = append(q.failures, fmt.Sprintf("POST %s: the answer says nothing of the comparison it was sent", path))
-	case r.side == askComparisonHead && !q.refused && created.Comparison.Outcome == "not_made":
+	case r.side == askComparisonHead && q.refused != (created.Comparison.Outcome == "forced"):
+		q.failures = append(q.failures, fmt.Sprintf("POST %s: the outcome of its comparison is %q, and the try was refused: %t", path, created.Comparison.Outcome, q.refused))
+	case r.side == askComparisonHead && created.Comparison.Outcome == "not_made":
 		q.notMade = created.Comparison.Reason
 	}
 	q.ask = created.ID
 }
 
-type askComparisonState struct {
-	State  string `json:"state"`
-	Reason string `json:"reason"`
-}
-
-const askComparisonRunning = "running"
-
-func (r *askComparisonRun) compare(ctx context.Context, reads clock.Clock, q *askComparisonQuestion, body map[string]any) map[string]any {
-	q.comparison = uuid.NewString()
-	limit := reads.Now().Add(askComparisonLimit)
-	errCut := errors.New("no answer within " + askComparisonLimit.String() + " of the start")
-	call := func(method, path string, payload any) (askComparisonState, error) {
-		callCtx, cancel := context.WithTimeout(ctx, limit.Sub(reads.Now()))
-		defer cancel()
-		var state askComparisonState
-		err := decodeAskComparison(r.api.call(callCtx, method, path, who{}, payload), &state)
-		switch {
-		case errors.Is(callCtx.Err(), context.DeadlineExceeded):
-			return state, errCut
-		case err != nil:
-			return state, fmt.Errorf("%s %s: %w", method, path, err)
-		case !slices.Contains([]string{askComparisonRunning, "clear", "not_made", "repeat"}, state.State):
-			return state, fmt.Errorf("%s %s: the answer's state is %q", method, path, state.State)
-		}
-		return state, nil
+func (r *askComparisonRun) try(ctx context.Context, limit clock.Clock, q *askComparisonQuestion, path string, body map[string]any) {
+	body["comparison"] = uuid.NewString()
+	path += "?dry_run=true"
+	ctx, cancel := limit.WithTimeout(ctx, askComparisonLimit)
+	defer cancel()
+	var answer struct {
+		Outcome string `json:"outcome"`
 	}
-	start := maps.Clone(body)
-	start["id"] = q.comparison
-	fields := map[string]any{"comparison": q.comparison}
-	state, err := call(http.MethodPost, "/api/v2/issues/"+url.PathEscape(q.issue)+"/ask-comparisons", start)
-	if err != nil {
-		q.failures = append(q.failures, "the start of a comparison: "+err.Error())
-		return fields
+	err := decodeAskComparison(r.api.call(ctx, http.MethodPost, path, who{}, body), &answer)
+	q.tried = true
+	switch {
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		q.unanswered, body["unread"] = true, true
+	case err != nil:
+		body["unread"] = true
+		q.failures = append(q.failures, fmt.Sprintf("POST %s: %v", path, err))
+	case answer.Outcome == "refused":
+		q.refused, body["force"] = true, true
+	case answer.Outcome != "passed" && answer.Outcome != "not_made":
+		q.failures = append(q.failures, fmt.Sprintf("POST %s: the answer's outcome is %q", path, answer.Outcome))
 	}
-	q.started = true
-	for state.State == askComparisonRunning {
-		if reads.Sleep(ctx, min(askComparisonReadEvery, limit.Sub(reads.Now()))) != nil || !reads.Now().Before(limit) {
-			return fields
-		}
-		state, err = call(http.MethodGet, "/api/v2/ask-comparisons/"+q.comparison+"?session="+url.QueryEscape(q.session), nil)
-		if errors.Is(err, errCut) {
-			q.reads++
-			return fields
-		}
-		if err != nil {
-			q.failures = append(q.failures, "the read of a comparison: "+err.Error())
-			fields["unread"] = true
-			return fields
-		}
-		q.reads++
-	}
-	if state.State == "repeat" {
-		q.refused = true
-		fields["force"] = true
-	}
-	return fields
 }
 
 func decodeAskComparison(answer callResult, into any) error {
@@ -537,7 +507,7 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 	costs.Asked = r.creates
 	costs.NotMade = map[string]int{}
 	var asks []string
-	starts, reads := 0, 0
+	tries := 0
 	for _, q := range questions {
 		if q.late > lateTolerance {
 			costs.Late++
@@ -547,9 +517,11 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 		for _, failure := range q.failures {
 			costs.fail("%s", failure)
 		}
-		reads += q.reads
-		if q.started {
-			starts++
+		if q.tried {
+			tries++
+		}
+		if q.unanswered {
+			costs.Unanswered++
 		}
 		if q.refused {
 			costs.Refusals++
@@ -594,33 +566,34 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 			costs.NoRelatedCheck++
 		}
 	}
-	costs.StartMs, costs.ReadMs = lines.starts, lines.reads
+	for _, line := range lines.tries {
+		costs.TryMs = append(costs.TryMs, line.elapsedMs)
+		costs.TryEmbedMs = append(costs.TryEmbedMs, line.embedMs)
+		costs.TrySearchMs = append(costs.TrySearchMs, line.searchMs)
+		costs.TryModelMs = append(costs.TryModelMs, line.modelMs)
+		costs.TryOwnMs = append(costs.TryOwnMs, max(line.elapsedMs-line.embedMs-line.searchMs-line.modelMs, 0))
+	}
 	for _, sent := range []struct {
 		what         string
 		sent, logged int
-	}{{"create", len(asks), len(asks) - unlogged}, {"start", starts, len(lines.starts)}, {"read", reads, len(lines.reads)}} {
+	}{{"creates", len(asks), len(asks) - unlogged}, {"tries", tries, len(lines.tries)}} {
 		if sent.logged < sent.sent {
-			costs.fail("%s holds the lines of %d %ss, and %d were sent", r.log, sent.logged, sent.what, sent.sent)
+			costs.fail("%s holds the lines of %d %s, and %d were sent", r.log, sent.logged, sent.what, sent.sent)
 		}
 	}
 	return nil
 }
 
 type askComparisonLog struct {
-	creates       map[string]requestLine
-	starts, reads []int64
+	creates map[string]requestLine
+	tries   []requestLine
 }
 
 func readAskComparisonLog(path string, questions []askComparisonQuestion) (askComparisonLog, error) {
 	lines := askComparisonLog{creates: map[string]requestLine{}}
-	creates, starts, reads := map[string]string{}, map[string]bool{}, map[string]bool{}
+	asked := map[string]string{}
 	for _, q := range questions {
-		issue := "/api/v2/issues/" + url.PathEscape(q.issue)
-		creates[issue+"/asks"] = q.issue
-		if q.comparison != "" {
-			starts[issue+"/ask-comparisons"] = true
-			reads["/api/v2/ask-comparisons/"+q.comparison] = true
-		}
+		asked["/api/v2/issues/"+url.PathEscape(q.issue)+"/asks"] = q.issue
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -637,23 +610,17 @@ func readAskComparisonLog(path string, questions []askComparisonQuestion) (askCo
 		if err != nil {
 			continue
 		}
+		issue, ours := asked[line.path]
 		answered := line.status/100 == 2
-		if line.method == http.MethodGet && reads[line.path] && (answered || line.status == accesslog.StatusClientClosed) {
-			lines.reads = append(lines.reads, line.elapsedMs)
-			continue
-		}
-		if !answered || line.aborted {
-			continue
-		}
-		issue, create := creates[line.path]
 		switch {
-		case line.method == http.MethodPost && create:
+		case !ours || line.method != http.MethodPost:
+		case line.dryRun && (answered || line.status == accesslog.StatusClientClosed):
+			lines.tries = append(lines.tries, line)
+		case answered && !line.aborted && !line.dryRun:
 			if _, held := lines.creates[issue]; held {
 				return lines, fmt.Errorf("%s holds two creates on %s: give each block a Dispatch, and a log, of its own", path, issue)
 			}
 			lines.creates[issue] = line
-		case line.method == http.MethodPost && starts[line.path]:
-			lines.starts = append(lines.starts, line.elapsedMs)
 		}
 	}
 	return lines, scanner.Err()
