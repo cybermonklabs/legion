@@ -22,7 +22,7 @@ var LineKinds = []string{
 	"change", "change_compound", "split", "change_nokey",
 	"question_dispatch", "question_work", "question_general",
 	"new_issue", "new_issue_bare", "new_issue_question", "new_issue_more",
-	"fault_report", "search",
+	"fault_report", "search", "ask_answer", "ask_question",
 }
 
 // FirstLines are the lines a case can want.
