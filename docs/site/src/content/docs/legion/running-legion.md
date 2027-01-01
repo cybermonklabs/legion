@@ -1836,7 +1836,9 @@ It launches the controller at boot as an Agent Sandbox pod, `legion-<project>-co
 same model access as the workers and a volume of its own, which its Sandbox owns, relaunches it when it
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
-default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
+default) when the daemon relaunches it: then the daemon starts a fresh session instead. The daemon
+reads the age from the session's ID. Where the ID tells no time, as with Claude Code, it counts from
+the session's first registration. The
 daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
