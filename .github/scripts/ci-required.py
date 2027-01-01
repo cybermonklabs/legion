@@ -191,7 +191,6 @@ ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squaw
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
 KNOWN_FAILURES = {
-    '//packages/envoy/cmd/dispatch:dispatch_event_wakes_load_test',
 }
 
 
