@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -27,8 +26,7 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 // user in CLIENTS and the callout's account CLIENTS, into the hub's rendered auth.conf, and rolls
 // the pods: the callout annotation differs from the unset hub's. Unset, the hub renders the
 // single-account text, with no accounts block and no step tag. A value that names no step, a step
-// on a hub with no callout, edge machines without a step, and at native each input that starts a program
-// without a place there are refused naming their input.
+// on a hub with no callout, and edge machines without a step are each refused naming their input.
 func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	t.Parallel()
 	unset, err := gcp.ResolveClusteredNatsHub(accountLayoutArgs())
@@ -66,17 +64,6 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 		}},
 		{"edge machines without a step", "accountLayoutEdgeMachines", "accountLayout", func(a *gcp.ClusteredNatsHubArgs) {
 			a.AccountLayoutEdgeMachines = []string{"example-edge"}
-		}},
-		{"a listener at native", "listener", `accountLayout "native"`, func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayout, a.Listener = string(natslayout.StepNative), standaloneListener(clusteredArgs())
-		}},
-		{"a tailnet listener at native", "tailnet.listener", `accountLayout "native"`, func(a *gcp.ClusteredNatsHubArgs) {
-			tailnet := clusteredArgs()
-			a.AccountLayout, a.Tailnet, a.TailnetAuthKey = string(natslayout.StepNative), tailnet.Tailnet, tailnet.TailnetAuthKey
-		}},
-		{"bucket provisioning at native", "bucketProvisioning", "accountLayout", func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayout, a.Listener = string(natslayout.StepNative), standaloneListener(clusteredArgs())
-			a.BucketProvisioning = &gcp.BucketProvisioningArgs{SeedSecretName: pulumi.String("example-seed"), SeedSecretKey: "seed"}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

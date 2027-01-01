@@ -101,11 +101,14 @@ func clusteredHubSelector(release string) map[string]string {
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
 // that step's accounts block, its callout account and its server tag, which need AuthCallout; native,
-// the same for servers that start with it, whose one user is the auth service's, and which refuse each
-// input that starts a program without a place there: Listener, Tailnet.Listener and BucketProvisioning. Any other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
+// the same for servers that start with it, whose one user is the auth service's. Any other value is
+// refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
 // name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
 // and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
-// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod.
+// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside
+// Listener and Tailnet, in the preview too: the hub's own session listener starts with the servers, so
+// before a deploy can compare their accounts with the file (docs/nats-hub.md, "The comparison in a
+// deploy"). Websocket needs neither.
 // AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
 // step's delivery exports name; refused without AccountLayout.
 //
@@ -558,10 +561,8 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
-	if auth.Layout == natslayout.StepNative {
-		if err := refuseProgramsWithoutAPlace(args); err != nil {
-			return clusteredHubSettings{}, err
-		}
+	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
+		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
 	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
@@ -571,15 +572,13 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
-	holder := hubfile.SharedConfigMapName(s.name)
 	if auth.Layout != natslayout.StepNone {
 		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
 			return clusteredHubSettings{}, err
 		}
-		holder = s.fileConfigMap
 	}
 	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
-		named, err := natslayout.WithFileEntry(holder, []byte(s.authConf))
+		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
 		if err != nil {
 			return clusteredHubSettings{}, err
 		}
@@ -595,21 +594,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	return s, nil
 }
 
-func refuseProgramsWithoutAPlace(args *ClusteredNatsHubArgs) error {
-	for _, program := range []struct {
-		input string
-		given bool
-	}{
-		{"listener", args.Listener != nil},
-		{"tailnet.listener", args.Tailnet != nil && args.Tailnet.Listener != nil},
-	} {
-		if program.given {
-			return core.InputErrorf(program.input, "%s cannot be used with accountLayout %q: the program that it starts has no place on those servers", program.input, natslayout.StepNative)
-		}
-	}
-	return nil
-}
-
 func monitorBesidePrivateProjects(namespaces []string) error {
 	return core.InputErrorf("monitorNamespaces", "monitorNamespaces and privateProjects: nats-server's monitoring port, 8222, answers /connz, /subsz and /jsz with no authentication, "+
 		"naming the subjects, connections and consumers of every client, a private project's among them, to every pod of %q; "+
@@ -620,6 +604,11 @@ func openListenerBesidePrivateProjects() error {
 	return core.InputErrorf("tailnet.listener", "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), "+
 		"answering the sessions and messages of every project, a private project's among them, to every caller the tailnet hosts forward; "+
 		"declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts: either way the listener requires every caller's projected ServiceAccount token")
+}
+
+func listenerBesideAccounts(path string) error {
+	return core.InputErrorf(path, "%s and accountLayout: the hub's own session listener starts with the servers, makes the stream of all messages or waits for it, and so comes before the deploy can compare the accounts of the servers (AccountGate); "+
+		"a hub with accounts runs without listener and tailnet", path)
 }
 
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {

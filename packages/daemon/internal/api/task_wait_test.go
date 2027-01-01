@@ -57,7 +57,7 @@ func (a *taskWaitAuthority) DeclareTaskWait(_ context.Context, _, id string, in 
 		WaitingOn: in.WaitingOn, WakeAt: in.WakeAt, DeclaredAt: time.Now().UTC().Truncate(time.Microsecond), Current: true}, nil
 }
 
-func (a *taskWaitAuthority) EndTaskWait(context.Context, string, string, report.TaskWaitProof) (report.TaskWait, error) {
+func (a *taskWaitAuthority) EndTaskWait(context.Context, string, string, report.TaskWaitEnd) (report.TaskWait, error) {
 	return report.TaskWait{}, errors.New("no test in this file ends a task wait")
 }
 
@@ -224,6 +224,42 @@ func TestAnArchitectWaitsForTheAfterMergeCheckOnceItsPullRequestMerged(t *testin
 	}
 	w.authority.mu.Unlock()
 	w.taken(t, "by the architect after the protected merge, with the after-merge check pending", 1)
+}
+
+func TestNewsEndsATaskWaitAsInterruptedUntilItsTimeIsOver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		left time.Duration
+		want report.WaitEndReason
+	}{
+		{name: "news before the wake time", left: time.Microsecond, want: "interrupted"},
+		{name: "news at the wake time", want: "deadline"},
+		{name: "news after the wake time", left: -time.Second, want: "deadline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const waitID = "a-declared-wait"
+			w := newNativeWaitWorker(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			authority := &retryWaitAuthority{taskWaitAuthority: w.authority, st: w.h.store,
+				wait: report.TaskWait{ID: waitID, Task: w.launch.Task, Attempt: w.launch.Attempt, Launch: w.launch.Launch, Session: w.worker.session,
+					WaitingOn: "the external check", WakeAt: now.Add(tc.left), Current: true}}
+			options := w.h.pauseOptions(w.h.svc)
+			options.Dispatch, options.Now = authority, func() time.Time { return now }
+			w.h.harness.serveWith(options)
+			response := w.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+				ClaimToken: w.worker.token, SessionID: w.worker.session, Secret: w.worker.secret, WaitID: waitID,
+			}, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the news = %d %s, want 200", response.Code, response.Body)
+			}
+			want := report.TaskWaitEnd{TaskWaitProof: w.proof, EndReason: tc.want}
+			if ends := authority.ends(); len(ends) != 1 || ends[0].id != waitID || ends[0].end != want {
+				t.Fatalf("the news ended %+v in Dispatch, want the wait %s once with %+v", ends, waitID, want)
+			}
+		})
+	}
 }
 
 func TestANativeTaskWaitIsRefusedForAnEarlierLaunchOrGenerationOrAnotherAttempt(t *testing.T) {
