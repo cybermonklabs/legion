@@ -1148,13 +1148,17 @@ func holdCallerPartition(t *testing.T, mounts []callerfixture.CallerMount) {
 	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Going)) {
 		t.Error(problem)
 	}
-	want := readCallerAnswers(t).byRow(t)
+	recording := readCallerAnswers(t)
+	want := recording.byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
 	}
 	dealt := dealtCallerParts(mounts)
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
+		t.Error(problem)
+	}
+	for _, problem := range recording.misplaced(mounts) {
 		t.Error(problem)
 	}
 	rows := slices.Collect(maps.Values(want))
