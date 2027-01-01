@@ -71,24 +71,25 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	if f.Issue == "" || limit <= 0 {
 		return nil
 	}
-	var ready, turn, stopped, told time.Time
+	var ready, turn, stopped, told, since time.Time
 	if err := tx.QueryRow(ctx, `select coalesce(max(last_ready), 'epoch'),
 		coalesce(max((session_run->>'turnFinishedAt')::timestamptz), 'epoch'),
 		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $2 and event_id = $1),
-		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $3 and event_id = $1)
-		from claims where issue = $1`, f.Issue, record.PodTriesStoppedSource, record.PodTroubleToldSource).
-		Scan(&ready, &turn, &stopped, &told); err != nil {
+		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $3 and event_id = $1),
+		(select coalesce(max(processed_at), 'epoch') from processed_events where source = $4 and event_id = $1)
+		from claims where issue = $1`, f.Issue, record.PodTriesStoppedSource, record.PodTroubleToldSource, record.PodCountSinceSource).
+		Scan(&ready, &turn, &stopped, &told, &since); err != nil {
 		return fmt.Errorf("read what the agents of %s did since its pod failed: %w", f.Issue, err)
 	}
 	if stopped.Unix() > 0 && ready.After(stopped) {
 		// That agent ended the stop, so the count starts at zero there, and the stop is forgotten with it.
-		if err := record.ForgetPodFailures(ctx, tx, f.Issue); err != nil {
+		if err := record.ForgetPodFailuresBefore(ctx, tx, f.Issue, ready); err != nil {
 			return err
 		}
-		if !f.At.After(ready) {
-			return nil
-		}
-		stopped = ready
+		stopped, since = ready, ready
+	}
+	if !f.At.After(since) {
+		return nil
 	}
 	at := f.At.UTC().Format(time.RFC3339Nano)
 	source, key := record.PodStartFailedSource, strings.Join([]string{string(f.Claim), f.WaitedIn, at}, "/")

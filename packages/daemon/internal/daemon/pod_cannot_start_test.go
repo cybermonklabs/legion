@@ -50,6 +50,20 @@ func (r *failedPodRig) exec(sql string, args ...any) {
 	}
 }
 
+func (r *failedPodRig) change(do func(context.Context, pgx.Tx) error) {
+	r.t.Helper()
+	if err := store.Transact(r.t.Context(), r.pool, do); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *failedPodRig) seedIssues() {
+	r.t.Helper()
+	r.exec(`insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION', 'LEGION-1', 'a stopped pod', 'implementing', 1, 'in_progress', '1', 0),
+			('LEGION-2', 'LEGION', 'LEGION-2', 'a healthy pod', 'implementing', 1, 'in_progress', '2', 0)`)
+}
+
 func (r *failedPodRig) ready(role claim.Role) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
@@ -265,53 +279,47 @@ func TestTheNoticeOfAStoppedPodNamesWhatFailedAndTheCommandThatLetsItGoOn(t *tes
 	r.want(1, true, "after eight more failures of the stopped issue")
 }
 
+var waysAStoppedPodGoesOn = []struct {
+	name string
+	ends func(*failedPodRig)
+}{
+	{"the controller or a person names the issue", func(r *failedPodRig) {
+		r.change(func(ctx context.Context, tx pgx.Tx) error {
+			if issues, err := record.LetPodTriesGoOn(ctx, tx, "another", ""); err != nil || len(issues) != 0 {
+				return fmt.Errorf("another project let %v go on (%w), want nothing", issues, err)
+			}
+			issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "LEGION-1")
+			if !slices.Equal(issues, []string{"LEGION-1"}) {
+				return fmt.Errorf("let %v go on (%w), want LEGION-1", issues, err)
+			}
+			return err
+		})
+	}},
+	{"the controller names all issues", func(r *failedPodRig) {
+		r.change(func(ctx context.Context, tx pgx.Tx) error {
+			issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "")
+			if !slices.Equal(issues, []string{"LEGION-1"}) {
+				return fmt.Errorf("let %v go on (%w), want LEGION-1 alone", issues, err)
+			}
+			return err
+		})
+	}},
+	{"an agent of the issue was ready", func(r *failedPodRig) { r.ready(claim.RoleArchitect) }},
+	{"a person stops the issue", func(r *failedPodRig) {
+		r.change(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{"LEGION-1"}, "LEGION-1", "")
+			return err
+		})
+	}},
+}
+
 func TestAStoppedPodGoesOnWhenSomebodyLetsItOrAnAgentIsReady(t *testing.T) {
 	t.Parallel()
-	change := func(r *failedPodRig, do func(context.Context, pgx.Tx) error) {
-		r.t.Helper()
-		if err := store.Transact(r.t.Context(), r.pool, do); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	for _, tc := range []struct {
-		name string
-		ends func(*failedPodRig)
-	}{
-		{"the controller or a person names the issue", func(r *failedPodRig) {
-			change(r, func(ctx context.Context, tx pgx.Tx) error {
-				if issues, err := record.LetPodTriesGoOn(ctx, tx, "another", ""); err != nil || len(issues) != 0 {
-					return fmt.Errorf("another project let %v go on (%w), want nothing", issues, err)
-				}
-				issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "LEGION-1")
-				if !slices.Equal(issues, []string{"LEGION-1"}) {
-					return fmt.Errorf("let %v go on (%w), want LEGION-1", issues, err)
-				}
-				return err
-			})
-		}},
-		{"the controller names all issues", func(r *failedPodRig) {
-			change(r, func(ctx context.Context, tx pgx.Tx) error {
-				issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "")
-				if !slices.Equal(issues, []string{"LEGION-1"}) {
-					return fmt.Errorf("let %v go on (%w), want LEGION-1 alone", issues, err)
-				}
-				return err
-			})
-		}},
-		{"an agent of the issue was ready", func(r *failedPodRig) { r.ready(claim.RoleArchitect) }},
-		{"a person stops the issue", func(r *failedPodRig) {
-			change(r, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{"LEGION-1"}, "LEGION-1", "")
-				return err
-			})
-		}},
-	} {
+	for _, tc := range waysAStoppedPodGoesOn {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newFailedPodRig(t)
-			r.exec(`insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
-				values ('LEGION-1', 'LEGION', 'LEGION-1', 'a stopped pod', 'implementing', 1, 'in_progress', '1', 0),
-					('LEGION-2', 'LEGION', 'LEGION-2', 'a healthy pod', 'implementing', 1, 'in_progress', '2', 0)`)
+			r.seedIssues()
 			for range 3 {
 				r.startFails(claim.RoleTester)
 			}
@@ -332,6 +340,34 @@ func TestAStoppedPodGoesOnWhenSomebodyLetsItOrAnAgentIsReady(t *testing.T) {
 			r.want(1, false, "after two more failed starts")
 			r.startFails(claim.RoleTester)
 			r.want(2, true, "after a third more failed start")
+		})
+	}
+}
+
+func TestAFailureFromBeforeTheIssueWentOnIsNotInTheNewCountHoweverLateItsRecordComes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range waysAStoppedPodGoesOn {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			r.seedIssues()
+			r.now = r.now.Add(-time.Hour)
+			r.exec(`update claims set last_ready = $1`, r.now)
+			for range 3 {
+				r.startFails(claim.RoleTester)
+			}
+			r.want(1, true, "after three failed starts")
+			late := runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester), WaitedIn: "uid-stuck", At: r.now.Add(time.Second)}
+
+			tc.ends(r)
+
+			r.now = time.Now().UTC().Truncate(time.Microsecond)
+			r.startFails(claim.RoleTester)
+			r.record(late)
+			r.startFails(claim.RoleTester)
+			r.want(1, false, "after two new failed starts, and between them the record of one from before")
+			r.startFails(claim.RoleTester)
+			r.want(2, true, "after a third new failed start")
 		})
 	}
 }

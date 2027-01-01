@@ -68,6 +68,7 @@ The issue goes on when one of these happens:
 - The issue is stopped, closed or moved out of the workflow, and starts again later.
 
 The architect and each worker then go on with the tasks and conversations that they had, and the count starts at zero.
+A failure from before then does not count, however late the daemon records it.
 
 The notice names the issue, the pod with its UID, the node, the number of failures, the last error and, for a stopped issue, the command that lets it go on.
 The daemon keeps the notice until a controller is there.
