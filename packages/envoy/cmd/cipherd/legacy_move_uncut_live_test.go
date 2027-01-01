@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -174,6 +175,93 @@ func TestWithoutTheCutTheMovedLegacyConnectionsActUntilTheirLoginsEndAndThePodCo
 	for _, kept := range []rightSession{beside, unrelated} {
 		s.requireMail(t, kept.pathSession, s.in(t, kept.pathSession, kept.url, kept.token))
 	}
+}
+
+// podTokenLives is how long the tokens live that the copy gives at which the person's pod trades in the test
+// below: much less than the pod waits, a login and a reserve after the legacy connection signed in.
+const podTokenLives = 8 * time.Second
+
+// On such a stack the pod can wait longer than its token lives. Its program then trades again by itself, as its
+// client renews each token, and signs in once the legacy list is over with a token that is live. A program that
+// keeps its first token is refused from that token's end on and never comes in. The legacy account gets the name
+// back at no copy, and its token still signs in nowhere.
+func TestWithoutTheCutThePodsProgramTradesAgainWhenItWaitsLongerThanItsTokenLives(t *testing.T) {
+	t.Parallel()
+	const movedName = "01910000-0000-7000-8000-00000000b004"
+	s := newLegacyMoveStand(t, legacyMoveCopies{build: frozenBuild(), uncut: true})
+	shortLived := s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms,
+		fmt.Sprintf("BROKER_ACCESS_TOKEN_SECONDS=%d", int(podTokenLives.Seconds())))
+	movingPod := s.personPod(t, movedName)
+	moved, token := s.legacyName(t, movedName)
+	legacy := s.enterAt(t, moved, token, s.hubs[0], false)
+	cid, err := legacy.conn.GetClientID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	over := s.listIsOver(t, moved.name)
+
+	t.Log("the first trade of the person's pod's program takes the name, at a copy whose tokens end before the legacy list")
+	destination := pathSession{pathStand: s.pathStand, name: moved.name, proof: proofKey(t)}
+	client := destination.clientOf(t, "http://"+shortLived.Addr, movingPod)
+	refusedBefore := s.refusals(t)
+	first, err := client.Token(t.Context())
+	took := time.Now()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.PathProblem != cipherclient.PathAnotherList || !first.Expiry.Before(over.Add(-aRefusedProgramsPause)) {
+		t.Fatalf("UNKNOWN: the program's first token of %s names the path problem %q and ends at %s, and the legacy list is over at %s; want another_list and an end before the list's, or this run says nothing of a token that ends while the pod waits",
+			moved.name, first.PathProblem, first.Expiry, over)
+	}
+	s.requireHolder(t, moved.name, movePersonHolder)
+	kept := s.triesUntilIn(destination, s.hubs[1].URL(), first.AccessToken, over.Add(aRefusedProgramsPause+2*time.Second))
+	program := destination.programAt(t, s.hubs[2].URL(), client, nats.RetryOnFailedConnect(true))
+	var in time.Time
+	testwait.WithinPolling(t, time.Until(over)+otherListIsInWithin, 10*time.Millisecond, "the pod's program to sign in as "+moved.name, func() bool {
+		in = time.Now()
+		return program.IsConnected()
+	})
+	held, err := client.Token(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := s.hubs[0].Closed(t, cid)
+	t.Logf("the pod's program is in %s after the take, %s after its first token ended, %s after the legacy login ended and %s after the legacy list was over",
+		in.Sub(took).Round(time.Millisecond), in.Sub(first.Expiry).Round(time.Millisecond), in.Sub(*closed.Stop).Round(time.Millisecond), in.Sub(over).Round(time.Millisecond))
+	if !first.Expiry.Before(in) || held.AccessToken == first.AccessToken || !held.Expiry.After(in) {
+		t.Errorf("the program came in at %s and holds a token that ends at %s, the first one %t, which ended at %s; want in after the first one ended, with a later one that is live",
+			in, held.Expiry, held.AccessToken == first.AccessToken, first.Expiry)
+	}
+	if in.Before(over) || !closed.Stop.Before(in) || in.Sub(over) > aRefusedProgramsPause+2*time.Second {
+		t.Errorf("the program came in at %s, the legacy login ended at %s for %q, and the legacy list was over at %s; want in after both, within %s of the list's end",
+			in, closed.Stop, closed.Reason, over, aRefusedProgramsPause+2*time.Second)
+	}
+
+	t.Log("mail flows to and from the pod's program")
+	s.nativeMail(t, destination, program).requireFlows(t, moved.name)
+
+	t.Log("the same wait with the first token alone ends refused: the hub refuses that token from its end on")
+	if control := testwait.Receive(t, "the end of the tries with the program's first token alone", kept); control.in != nil {
+		control.in.Close()
+		t.Errorf("a program that kept its first token of %s was let in at %s, so this run says nothing of the trade again", moved.name, control.at)
+	}
+	refused := s.refusalsSince(t, refusedBefore)
+	lapsed := refused["token_not_live"]
+	for _, reason := range []string{refusedForItsList, refusedToTryAgain, "token_not_live"} {
+		delete(refused, reason)
+	}
+	if lapsed == 0 || len(refused) > 0 {
+		t.Errorf("the copies refused %v sign-ins token_not_live and %v else since the take; want the first token's tries after its end, and no other refusal than %s or %s",
+			lapsed, refused, refusedForItsList, refusedToTryAgain)
+	}
+
+	t.Log("the legacy account gets the name back at no copy that moves, and its token signs in nowhere")
+	for _, at := range []*brokerProcess{s.brokers[0], shortLived} {
+		status, answer := newLiveBroker(at.Addr, moved.proof).exchange(t, s.legacyForm(t, moved.name))
+		requireHandoverRefusal(t, status, answer)
+	}
+	s.requireHolder(t, moved.name, movePersonHolder)
+	s.requireNotLive(t, moved, token, s.hubs[0].URL(), s.hubs[1].WebSocketURL())
 }
 
 // legacyConn is a connection of the legacy token under the moved name, the server of the hub that it is on and
