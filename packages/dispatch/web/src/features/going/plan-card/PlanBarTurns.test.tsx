@@ -1152,6 +1152,48 @@ test("two sends after a lost answer, with the saved mode loaded between them, ha
   }
 });
 
+test("while a lost start's key is kept, its mode and level are shown and locked, Try again sends the same body, and new words free them", async () => {
+  const bar = openBar({ savedMode: "auto_review" });
+  const makes = bar.answers.get("POST /api/v2/going-runs");
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    starts += 1;
+    if (starts <= 2) throw new TypeError("Failed to fetch");
+    return makes?.(body);
+  });
+  const approvals = () => screen.getByRole("button", { name: /^Approvals/u });
+  const level = () => screen.getByRole("button", { name: /^Level: /u });
+  try {
+    await startRun(bar);
+    expect(approvals().textContent).toBe("Approvals: Auto-review");
+    expect(approvals()).toHaveAttribute("aria-disabled", "true");
+    expect(approvals()).toHaveAccessibleDescription(
+      "This request was sent with Auto-review. Type new words to use another mode."
+    );
+    expect(level()).toHaveAttribute("aria-disabled", "true");
+    await bar.user.click(approvals());
+    expect(
+      screen.queryByRole("radiogroup", { name: "Approvals for this conversation" })
+    ).toBeNull();
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const posts = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.key).toBe(posts[0]?.key);
+    expect(posts[1]?.body).toEqual(posts[0]?.body);
+    expect(approvals()).toHaveAttribute("aria-disabled", "true");
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(approvals()).not.toHaveAttribute("aria-disabled");
+    expect(level()).not.toHaveAttribute("aria-disabled");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Try again after a start Dispatch refused sends a new request key, and other words can be sent", async () => {
   const bar = openBar();
   let starts = 0;
