@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -482,4 +483,38 @@ func TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent(t *testing.T) {
 		apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, r.Path+"/state",
 			map[string]string{"state": "stopped"}, ""), http.StatusOK)
 	}
+}
+
+// TestAClearATokenWithoutP0ProposedIsCarriedOutWithThePersonsRightsOnceTheyApproveIt is the rule
+// beside TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent: the person's approval at their own
+// sign-in moves the run's grant to that sign-in, so the approved write is made with the person's rights.
+func TestAClearATokenWithoutP0ProposedIsCarriedOutWithThePersonsRightsOnceTheyApproveIt(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	seen := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "At once, in a public project")
+	apitest.SeedExec(t, w.Db, "give the root the priority zero", `update issues set priority = 0 where parent_key is null`)
+	token := apitest.MintPersonalToken(t, w.Bob, "", "a token without p0", []string{model.ScopePerson}).Token
+	issue := apitest.CreatedIssue(t, "below the public issue", apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": "Below the public issue", "parent": seen, "priority": 2, "force": true}, "")).Key
+	run, client, err := proposeChange(t, w, token, apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"priority": nil}))
+	if err != nil {
+		t.Fatalf("propose the clear: %v", err)
+	}
+	path := apitest.CommandBarRuns + "/" + run
+	plan := apitest.DecodeBody[goingplan.Plan](t, apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, ""))
+	apitest.RequireTaken(t, "approve the clear", apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/plan-review", map[string]any{
+		"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []any{map[string]any{"row": 0, "tick": true}},
+	}, ""), http.StatusOK)
+	claimed, step := apitest.ClaimCommandRows(t, client, run, []int{0})
+	change := claimed.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &change.PlanRow, Tool: change.Tool, Arguments: change.Arguments})
+	if err != nil || answer.Status < 200 || answer.Status >= 300 {
+		t.Errorf("the approved clear is answered %d %s (%v), want it carried out with the person's rights", answer.Status, answer.Body, err)
+	}
+	var priority *int
+	if err := w.Db.Pool.QueryRow(t.Context(), `select priority from issues where key = $1`, issue).Scan(&priority); err != nil || priority != nil {
+		t.Errorf("%s holds the priority %v (%v) after the approved clear, want none of its own", issue, priority, err)
+	}
+	apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
 }

@@ -170,10 +170,9 @@ func TestAPlanIsApprovedOnlyWhileItsPersonSeesWhatItWasMadeFrom(t *testing.T) {
 	for _, tc := range []struct {
 		name, words string
 		decisions   *apitest.ScriptedDecisions
-		told        bool
 	}{
-		{"a plan that holds words from it", fileFromVault, filesOneIssue(), true},
-		{"a plan that holds none", "close FERRY-1", &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:FERRY-1": "done"}}, false},
+		{"a plan that holds words from it", fileFromVault, filesOneIssue()},
+		{"a plan that holds none", "close FERRY-1", &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:FERRY-1": "done"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -188,20 +187,10 @@ func TestAPlanIsApprovedOnlyWhileItsPersonSeesWhatItWasMadeFrom(t *testing.T) {
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 			refused := w.ApproveEveryRow(t, w.Bob, path, plan)
-			if tc.told {
-				requireRunNotFoundWithout(t, "after bob lost VAULT, his approval of a run told of it", refused, "VAULT", "lock")
-				requireRunNotFoundWithout(t, "after bob lost VAULT, his read of a run told of it", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), "VAULT", "lock")
-			} else {
-				apitest.RequireRefused(t, refused, http.StatusForbidden, "GOING_PLAN_SOURCE_LOST")
-				if said := refused.Body.String(); strings.Contains(said, "VAULT") || strings.Contains(said, "lock") || !strings.Contains(said, "no longer see") {
-					t.Errorf("the refusal says %s, want the reason and nothing of what bob lost", said)
-				}
-				requireWaiting("after the refusal")
-			}
+			requireRunNotFoundWithout(t, "after bob lost VAULT, which his conversation was told of, his approval", refused, "VAULT", "lock")
+			requireRunNotFoundWithout(t, "after bob lost VAULT, which his conversation was told of, his read", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), "VAULT", "lock")
 			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
-			if tc.told {
-				requireWaiting("once bob sees VAULT again")
-			}
+			requireWaiting("once bob sees VAULT again")
 			apitest.RequireCommandStatus(t, "approve once bob sees VAULT again", w.ApproveEveryRow(t, w.Bob, path, plan), http.StatusOK)
 			if end := barRunEnds(t, w.Bob, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")); end != "done" {
 				t.Errorf("the approved run ends %q, want done", end)
@@ -372,12 +361,12 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				if written := strings.Contains(tc.holds(t, w, ferry), apitest.HarbourCode); written == loses {
 					t.Errorf("the target holds the secret: %t (the call answered %v), want %t", written, refusal, !loses)
 				}
-				want := "done"
 				if loses {
-					want = "skipped"
-				}
-				if got := w.ReadPlan(t, path).Rows[0]; got.State != want {
-					t.Errorf("the row is %s with the reason %q (the call answered %v), want %s", got.State, got.Reason, refusal, want)
+					if rows := w.StoredRowStates(t, path); !slices.Equal(rows, []string{"skipped"}) {
+						t.Errorf("the stored rows are %v (the call answered %v), want the one row skipped", rows, refusal)
+					}
+				} else if got := w.ReadPlan(t, path).Rows[0]; got.State != "done" {
+					t.Errorf("the row is %s with the reason %q (the call answered %v), want done", got.State, got.Reason, refusal)
 				}
 				if loss == "inside the write" {
 					requireNoHandlerFailure(t, "after alice lost VAULT inside the write", logged)
@@ -385,14 +374,12 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 						t.Errorf("after alice lost VAULT inside the write, the write answered %v, want %s", written(), planChanged)
 					}
 				}
+				if loses {
+					requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, which the planner read while she saw it", apitest.HarbourCode, secret)
+					return
+				}
 				for name, part := range map[string]string{"the run": "", "the plan": "/plan"} {
-					said := read(t, w, path+part)
-					switch {
-					case loses && (strings.Contains(said, apitest.HarbourCode) || !strings.Contains(said, apiMoveGoing.GoingWordsHiddenForTest)):
-						t.Errorf("after alice lost VAULT, %s reads %s, want the change without the secret", name, said)
-					case loses && !strings.Contains(said, ferry.key) && !strings.Contains(said, ferry.artifact):
-						t.Errorf("after alice lost VAULT, %s reads %s, want it still to name what the change targets", name, said)
-					case !loses && !strings.Contains(said, apitest.HarbourCode):
+					if said := read(t, w, path+part); !strings.Contains(said, apitest.HarbourCode) {
 						t.Errorf("control: while alice sees VAULT, %s reads %s, want the change with its words", name, said)
 					}
 				}

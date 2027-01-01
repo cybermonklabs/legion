@@ -9,8 +9,8 @@ import {
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
-import { withDrawnAddress } from "./file-address";
 import { timeTitle } from "../../components/list/age";
+import { withDrawnAddress } from "./file-address";
 import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import { reconcileMarkdown } from "./reconcile-markdown";

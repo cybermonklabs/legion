@@ -641,11 +641,8 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 	if !revoked.Load() {
 		t.Fatalf("control: the run reached no create to lose its record before: %s %q", state, reason)
 	}
-	var rows int
-	var create string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*), coalesce(max(state) filter (where row = 0), '') from going_plan_rows
-		where run_id = $1::uuid and plan = (select max(plan) from going_plans where run_id = $1::uuid)`, apitest.RunIDOf(path)).Scan(&rows, &create); err != nil || rows != 1 || create != "skipped" {
-		t.Fatalf("the run's stored plan holds %d rows and its create is %q (%v), want its one create skipped for the record alice lost", rows, create, err)
+	if rows := w.StoredRowStates(t, path); !slices.Equal(rows, []string{"skipped"}) {
+		t.Fatalf("the run's stored plan rows are %v, want its one create skipped for the record alice lost", rows)
 	}
 	requireRunGoneTo(t, w.Alice, path, true, "alice lost VAULT, which the filing was given a paragraph of", "violet-tide")
 	w.Unchanged(t, before)
