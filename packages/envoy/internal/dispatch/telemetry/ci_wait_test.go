@@ -528,20 +528,25 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 func TestIssueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
-	for i, kind := range []string{"job", "run"} {
+	f := newTimelineFixture(t)
+	f.issue("TL-95", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
+	f.dispatch("TL-95", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 95, "to": "TL-95"})
+	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
+		"action": "opened", "number": 95,
+		"pull_request": map[string]any{"number": 95, "state": "open", "head": map[string]any{"sha": "8888888888888888888888888888888888888888", "ref": "work"}},
+		"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": "octo"},
+	})
+	f.send(store)
+	for _, kind := range []string{"job", "run"} {
 		t.Run(kind, func(t *testing.T) {
-			if i != 0 {
-				resetEventRows(t, store)
+			admin := store.Client(telemetrytest.Admin)
+			if kind == "run" {
+				for _, table := range []string{"events.ci_jobs", "events.ci_jobs_by_head", "events.ci_markers"} {
+					if err := admin.Exec(t.Context(), "TRUNCATE TABLE "+table+" SYNC"); err != nil {
+						t.Fatalf("clear job observations in %s: %v", table, err)
+					}
+				}
 			}
-			f := newTimelineFixture(t)
-			f.issue("TL-95", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
-			f.dispatch("TL-95", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 95, "to": "TL-95"})
-			f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-				"action": "opened", "number": 95,
-				"pull_request": map[string]any{"number": 95, "state": "open", "head": map[string]any{"sha": "8888888888888888888888888888888888888888", "ref": "work"}},
-				"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": "octo"},
-			})
-			f.send(store)
 			target, idFilter := "events.ci_jobs_by_head", "job_id = 991"
 			delayed := `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,created_at,started_at,received_at,written_at)
 SELECT 'acme/widgets','8888888888888888888888888888888888888888',99,1,991,'queued',1,'queued',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)`
@@ -568,7 +573,6 @@ SELECT 'acme/widgets','8888888888888888888888888888888888888888',99,2,'in_progre
 				unknownQuery = openQuery
 				openWant = "0\t1\t0"
 			}
-			admin := store.Client(telemetrytest.Admin)
 			if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES "+target); err != nil {
 				t.Fatal(err)
 			}
