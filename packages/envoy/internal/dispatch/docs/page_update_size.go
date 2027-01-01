@@ -13,7 +13,7 @@ import (
 
 const (
 	maxHiddenInsertBytes   = pmdoc.MaxDocumentBytes
-	maxRepeatedInsertBytes = 12 << 20
+	maxRepeatedInsertBytes = 64 << 10
 	maxTypedInsertBytes    = 1 << 10
 	typingHeadroomBytes    = 64 << 10
 )
