@@ -159,6 +159,7 @@ export interface AskAnswerForm {
   readonly answers: AskAnswerWithTrees[];
   readonly askChanged: boolean;
   readonly answerRefusal: string | null;
+  readonly answerHeld: boolean;
   readonly answerOut: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
@@ -1023,6 +1024,7 @@ export function useAskAnswerForm({
         : answerFailure({ error: formRefusal, method: undefined }, findingsChoice)) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
     answerFieldRef,
+    answerHeld,
     answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,

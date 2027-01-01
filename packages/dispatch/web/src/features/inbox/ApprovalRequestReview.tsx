@@ -354,7 +354,7 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
-      {requestAwaitsDecision(documents) ? (
+      {pending || requestAwaitsDecision(documents) ? (
         <RefusableButton
           busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
           held={held || reading}

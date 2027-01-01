@@ -296,7 +296,7 @@ export interface AskBodyProps {
 
 export function AskBody({
   agentNames,
-  approvalAwaits = true,
+  approvalAwaits: requestAwaits = true,
   approvalState,
   answerFirst = false,
   artifactSlug,
@@ -325,6 +325,7 @@ export function AskBody({
   const {
     answerFailure,
     answerFieldRef,
+    answerHeld,
     answerOut,
     answerPlaceholder,
     answerRefusal,
@@ -377,6 +378,7 @@ export function AskBody({
     versionHold,
     words,
   } = form;
+  const approvalAwaits = requestAwaits || answerHeld || mutation.keptPending;
   const reasonRequired = changesPicked && approvalAwaits;
   const heldPressLine = heldPressWords(useHeldPress(displayedAsk.id), {
     changes: reasonRequired,
