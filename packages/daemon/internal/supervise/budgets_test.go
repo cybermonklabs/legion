@@ -440,6 +440,107 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 	h.wantCalls("Spawn", limit)
 }
 
+// taskProcessHarness holds a queued task claim, and dies ends its process before its agent is ready.
+func taskProcessHarness(t *testing.T) (h *harness, dies func(), told *[]RoleFailure) {
+	t.Helper()
+	h = newBareHarness(t)
+	c := queuedClaim()
+	h.token, told = c.Token, &[]RoleFailure{}
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
+	h.deps.RoleFailed = func(f RoleFailure) { *told = append(*told, f) }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	dies = func() {
+		t.Helper()
+		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+			t.Fatalf("start the task's process: %v", err)
+		}
+		h.wantState(StateLaunching)
+		h.observe(runtime.Gone)
+	}
+	return h, dies, told
+}
+
+func TestATaskProcessThatDiesBeforeItsAgentIsReadyIsAFailedStart(t *testing.T) {
+	t.Parallel()
+	h, dies, told := taskProcessHarness(t)
+	limit := h.deps.Limits.LaunchFailures
+	for n := 1; n <= limit; n++ {
+		dies()
+		h.wantBudgets(Budgets{LaunchFailures: n})
+		if n < limit {
+			h.wantState(StateQueued)
+			h.restart()
+		}
+	}
+	h.wantState(StateExhausted)
+	if c := h.claim(); c.FailureCause != CauseDied {
+		t.Errorf("the claim failed for %q, want %q", c.FailureCause, CauseDied)
+	}
+	if err := h.m.StartTaskProcess(h.ctx, "", nil); err == nil {
+		t.Error("the task's process starts again after its starts ran out")
+	}
+	h.wantCalls("Spawn", limit)
+	h.clock.mu.Lock()
+	slept := slices.Clone(h.clock.slept)
+	h.clock.mu.Unlock()
+	if len(slept) != limit-1 {
+		t.Fatalf("the starts waited %v, want a wait before each but the first", slept)
+	}
+	for i, got := range slept {
+		if step := testLaunchBackoff << i; got < step/2 || got > step {
+			t.Errorf("wait %d is %v, want between %v and %v, also over a restart of the daemon", i+1, got, step/2, step)
+		}
+	}
+	if len(*told) != limit {
+		t.Fatalf("the record of failures got %+v, want one failed start for each of the %d launches", *told, limit)
+	}
+	for _, f := range *told {
+		if f.Kind != RoleStartFailed || f.Cause != CauseDied || f.Detail == "" {
+			t.Errorf("the record got %+v, want a failed start with the cause of the death", f)
+		}
+	}
+}
+
+func TestATaskProcessThatDiesAtOnceStartsThreeTimesInAMinuteAndNotFourTimesASecond(t *testing.T) {
+	t.Parallel()
+	h, _, _ := taskProcessHarness(t)
+	starts := 0
+	for passed := time.Duration(0); passed < time.Minute; passed += 250 * time.Millisecond {
+		if h.m.StartTaskProcess(h.ctx, "", nil) == nil {
+			starts++
+			h.observe(runtime.Gone)
+		}
+	}
+	if limit := h.deps.Limits.LaunchFailures; starts != limit {
+		t.Errorf("a process that dies at once started %d times in a minute of tries, want %d", starts, limit)
+	}
+}
+
+func TestAFinishedTurnStartsTheFailedStartsOfATaskProcessOver(t *testing.T) {
+	t.Parallel()
+	h, dies, _ := taskProcessHarness(t)
+	limit := h.deps.Limits.LaunchFailures
+	for range limit - 1 {
+		dies()
+	}
+	if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	h.reach(StateIdle)
+	h.observe(runtime.Gone)
+	h.wantState(StateQueued)
+	h.wantBudgets(Budgets{})
+	for n := 1; n <= limit; n++ {
+		h.wantState(StateQueued)
+		dies()
+		h.wantBudgets(Budgets{LaunchFailures: n})
+	}
+	h.wantState(StateExhausted)
+}
+
 const testLaunchBackoff = 2 * time.Second
 
 func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {

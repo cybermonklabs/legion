@@ -76,11 +76,6 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 			failures = append(failures, deployRepositoryError(err, repo, *settings))
 		}
 	}
-	if !fencedOut(ctx) {
-		if err := a.keepMergedHeadCI(ctx, repo, number, payload["head_sha"], mergedHeadSourceMerge); err != nil {
-			failures = append(failures, err)
-		}
-	}
 	return wrote, failures
 }
 
@@ -115,16 +110,10 @@ func (a eventApply) settlement(ctx context.Context, _ *DeliverySettings, payload
 		return false, []error{fmt.Errorf("%w: the number of a settled pull request of %s: %w", errMalformedPayload, repo, err)}
 	}
 	if _, err := a.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
-		failures = append(failures, fmt.Errorf("mark the check states of the issues that hold %s#%d as owed: %w", repo, number, err))
+		return false, []error{fmt.Errorf("mark the check states of the issues that hold %s#%d as owed: %w", repo, number, err)}
 	}
-	marked := time.Now()
-	if err := a.keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement); err != nil {
-		failures = append(failures, err)
-	}
-	if len(failures) == 0 {
-		projectionCommitted(ctx, projectionCheckStatesOwed, marked)
-	}
-	return false, failures
+	projectionCommitted(ctx, projectionCheckStatesOwed, time.Now())
+	return false, nil
 }
 
 func (a eventApply) workflowRun(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
