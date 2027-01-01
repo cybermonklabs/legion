@@ -362,7 +362,7 @@ started_pg=$(TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 10 600 "$
 step pg-started
 started_form=$'^id=[0-9a-f]{64}\naddress=([0-9a-f.:]+)$'
 [[ $started_pg =~ $started_form ]] || die "skew-postgres start of $pg printed other than one id=<64 hexadecimal digits> line and one address= line"
-address=${BASH_REMATCH[1]}
+address=${started_pg##*address=}
 login="postgres:$password"
 dsn="postgres://$login@$address:5432/postgres?sslmode=disable"
 pg_query() {
