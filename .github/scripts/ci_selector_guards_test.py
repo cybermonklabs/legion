@@ -17,19 +17,23 @@ import re
 import sys
 from pathlib import Path
 
-rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
+rules = json.loads(Path(__file__).with_name('bazel-rules.fixture').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
-pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
-for package in re.findall(r'//([^\s:]*):\*', pool):
+pool = set(re.search(r'set\(([^)]*)\)', sys.argv[-1])[1].split())
+packages = {label.removeprefix('//').removesuffix(':*') for label in pool if label.endswith(':*')}
+for package in sorted(packages):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
-    for kind, name, tags in rules.get(package, []):
-        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
-                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+for package, targets in rules.items():
+    for kind, name, tags in targets:
+        label = f'//{package}:{name}'
+        if package in packages or label in pool:
+            print(json.dumps({'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind,
+                                                       'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
     found = Path(__file__).with_name(name)
-    if label in pool.split() and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
+    if label in pool and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
         print(found.read_text().strip())
 '''
 
@@ -132,6 +136,19 @@ case "$*" in
     *'let held = '*) ./rule-bazel "$@" ;;
     *'attr(size,'*)
         emit results
+        if [ -f biome_tests ]; then
+            case "$*" in
+                *'attr(size, "^small$"'*)
+                    while IFS= read -r label; do
+                        case "$*" in
+                            *'//scripts:*'*|*" $label "*|*" $label)"*)
+                                printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"sh_test"}}\n' "$label"
+                                ;;
+                        esac
+                    done < biome_tests
+                    ;;
+            esac
+        fi
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
@@ -306,6 +323,72 @@ class RequiredTest(RequiredFixture):
         self.git('checkout', '-q', '--detach', both)
         self.assertEqual('', self.select(both, builds, mode=('larger',)).stdout)
 
+    def test_required_biome_tree_selects_the_part_that_owns_a_changed_file(self):
+        cases = {
+            'packages/envoy/internal/dispatch/plant.ts': 'check_biome_tree_dispatch_server',
+            'packages/envoy/sub/plant.json': 'check_biome_tree_envoy',
+            'packages/daemon/sub/plant.tsx': 'check_biome_tree_daemon',
+            'packages/dispatch/web/plant.css': 'check_biome_tree_dispatch_web',
+            'scripts/plant.mjs': 'check_biome_tree_rest',
+            'config/unrelated.json': 'check_biome_tree_rest',
+        }
+        preset = 'config/biome-base.json'
+        configs = (
+            'biome.json', 'packages/envoy/sub/biome.jsonc', '.gitignore',
+            'packages/envoy/sub/.ignore', 'bun.lock', 'packages/dispatch/web/package.json',
+            preset, 'config/biome-nested.jsonc', 'config/biome-leaf.json',
+            'packages/dispatch/web/tsconfig.base.json',
+        )
+        design = '//scripts:check_biome_design'
+        design_test = f'{design}_test'
+        design_cases = {
+            'biome.json': {design, design_test},
+            '.gitignore': {design, design_test},
+            'bun.lock': {design_test},
+        }
+        self.write('config/BUILD.bazel')
+        self.write('biome.json', '{"extends": ["./config/biome-base.json"]}\n')
+        self.write(preset, '{"javascript": {"formatter": {"semicolons": "always"}}}\n')
+        self.write('packages/envoy/sub/biome.jsonc', '''
+            {
+                // Resolve the preset relative to this configuration.
+                "root": false,
+                "extends": ["../../../config/biome-nested.jsonc",],
+            }
+        ''')
+        self.write('config/biome-nested.jsonc', '{"extends": ["./biome-leaf.json"]}\n')
+        self.write('config/biome-leaf.json', '{"formatter": {"enabled": true}}\n')
+        self.write('packages/dispatch/web/BUILD.bazel')
+        self.write('packages/envoy/internal/dispatch/BUILD.bazel')
+        labels = {f'//scripts:{name}' for name in cases.values()}
+        fixture = '\n'.join(sorted(labels)) + '\n'
+        self.write('biome_tests', fixture)
+        self.results('source file //scripts:BUILD', path='script_tests')
+        self.base = self.commit()
+        heads = {}
+        for path in (*cases, *configs, 'scripts/plant.md'):
+            self.git('checkout', '-q', '--detach', self.base)
+            content = '{}\n' if path.endswith(('.json', '.jsonc')) else 'changed'
+            if path == preset:
+                content = '{"javascript": {"formatter": {"semicolons": "asNeeded"}}}\n'
+            self.write(path, content)
+            heads[path] = self.commit()
+        workspace = self.comparison('')
+        for path, head in heads.items():
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                package, _, _ = path.rpartition('/')
+                build = 'BUILD' if package == 'scripts' else 'BUILD.bazel'
+                design_labels = design_cases.get(path, set())
+                rows = '\n'.join([f'source file //{package}:{build}',
+                                  *(f'sh_test rule {label}' for label in sorted(design_labels))])
+                self.results(rows, path=workspace / 'results')
+                expected = ({f'//scripts:{cases[path]}'} if path in cases else
+                            labels if path in configs else set())
+                actual = self.select(head, rows).stdout.splitlines()
+                self.assertEqual(expected | design_labels, {label for label in actual
+                                                            if label.startswith('//scripts:check_biome_')})
+
     def test_an_architecture_notes_label_that_names_no_test_fails_selection(self):
         note = '.dispatch/architecture/dispatch-events.md'
         label = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
@@ -397,11 +480,13 @@ class RequiredTest(RequiredFixture):
             self.assertFalse(changed(self.base, with_gitlink))
             self.assertTrue(changed(with_go, with_gitlink))
 
-    def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
+    def test_shared_model_config_selects_fence_and_biome_and_rejects_fence_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
         packages = ['tests/models', fence]
         for package in packages:
             self.write(package + '/BUILD.bazel')
+        biome = '//scripts:check_biome_tree_rest'
+        self.write('biome_tests', biome + '\n')
         self.base = self.commit()
         self.write('tests/models/manifest.json')
         head = self.commit()
@@ -409,7 +494,7 @@ class RequiredTest(RequiredFixture):
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
         rows += ''.join(f'sh_test rule {label}\n' for label in (target, f'//{fence}:other_test'))
         self.comparison(rows)
-        self.assertEqual([target], self.select(head, rows).stdout.splitlines())
+        self.assertEqual(sorted((target, biome)), self.select(head, rows).stdout.splitlines())
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
@@ -560,12 +645,14 @@ class ApiDocumentTest(RequiredFixture):
     ]
     schemas = '//packages/pi-legion:bun_test_schemas_at_import'
     checkout = '//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test'
+    biome = '//scripts:check_biome_tree_dispatch_web'
     holders = ['//packages/envoy-client:data_test', '//packages/envoy-client:generated_test',
                '//packages/envoy-client:one_rule_away_test', '//packages/envoy-client:srcs_test']
 
     def setUp(self):
         super().setUp()
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
+        self.write('biome_tests', self.biome + '\n')
         self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, *self.packages):
@@ -615,15 +702,15 @@ class ApiDocumentTest(RequiredFixture):
                      'schemas/dispatch-openapi-internal/paths/new.json', 'scripts/gen-api.ts',
                      'scripts/openapi-files.ts'):
             with self.subTest(path=path):
-                self.assertEqual(sorted([*self.readers, self.schemas]),
+                self.assertEqual(sorted([*self.readers, self.schemas, self.biome]),
                                  self.selected(f'{self.contracts}/{path}', '{}', self.packages))
 
     def test_another_file_of_the_contracts_selects_no_test_that_reads_the_documents(self):
-        self.assertEqual([self.schemas],
+        self.assertEqual(sorted([self.schemas, self.biome]),
                          self.selected(self.contracts + '/fixtures/new.json', '{}', ['packages/pi-legion']))
 
     def test_only_a_removed_route_selects_the_tests_that_use_single_routes(self):
-        whole = sorted([*self.readers, self.schemas])
+        whole = sorted([*self.readers, self.schemas, self.biome])
         every = sorted([*whole, self.checkout, *self.holders])
         for change, text, tests in (
             ('the path file is deleted', None, every),
@@ -957,7 +1044,11 @@ class DroppedRequiredTest(RequiredFixture):
         target = f'//{fence}:formal_model_dispatch_fence'
         for package in (fence, 'tests/models'):
             self.write(package + '/BUILD.bazel')
-        self.query_bazel({fence: [['sh_test', 'other_test', []]], 'tests/models': [['sh_test', 'model_test', []]]})
+        self.query_bazel({
+            fence: [['sh_test', 'other_test', []]],
+            'tests/models': [['sh_test', 'model_test', []]],
+            'scripts': [['sh_test', 'check_biome_tree_rest', []]],
+        })
         self.base = self.commit()
         self.write('tests/models/manifest.json', 'changed')
         head = self.commit()
@@ -997,7 +1088,7 @@ class DroppedRequiredTest(RequiredFixture):
     def query_bazel(self, rules):
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)
-        self.write('bazel-rules.json', json.dumps(rules))
+        self.write('bazel-rules.fixture', json.dumps(rules))
 
     def test_a_guide_change_that_removes_the_scripts_package_fails(self):
         target = '//scripts:bun_test_semantic_line_breaks_guides'
