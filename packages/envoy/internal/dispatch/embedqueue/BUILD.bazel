@@ -121,6 +121,9 @@ go_test(
         "window_preparation_test.go",
         "window_upgrade_test.go",
         "write_counts_test.go",
+        "zz_probe_again_test.go",
+        "zz_probe_back_test.go",
+        "zz_probe_holders_test.go",
     ],
     args = [
         "-test.skip",
