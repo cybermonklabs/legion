@@ -107,17 +107,24 @@ const noUnsettledLandingMerge = `not exists (select 1 from merge_bot_merges u wh
 
 const settledMergeStaging = `from merge_bot_merges settled join merge_bot_stagings s on (s.repo,s.id)=(settled.repo,settled.staging)`
 
+// noLandingMergeOutside: GitHub made no merge of the staging's landing outside it (merged_outside_landing:
+// a commit that is no squash on the merge before, or a squash without the landing's trailers). The
+// landing fails at such a merge, so it is the landing's last, and no squash the landing tested is
+// the main after it.
+const noLandingMergeOutside = `not exists (select 1 from merge_bot_merges o where (o.repo,o.staging)=(s.repo,s.id)
+	and o.refused_kind='merged_outside_landing')`
+
 // appendDiscardedMainIntent writes the main build intent of the last merge of a landing that failed
 // or drained after some of its members merged, once no merge of it waits for GitHub's answer (spec
 // R6: the deployment's full run tests the new main after the last merge). The staging is the one
-// that where names in from, with args. A landing that merged nothing, or whose last merge names no
-// parent or tree, owes none.
+// that where names in from, with args. A landing that merged nothing, whose last merge names no
+// parent or tree, or that GitHub merged outside the landing, owes none.
 func appendDiscardedMainIntent(ctx context.Context, tx pgx.Tx, from, where string, args ...any) error {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
 		return err
 	}
-	return appendMainIntent(ctx, tx, at, from, where+` and s.discarded_at is not null and `+noUnsettledLandingMerge+`
+	return appendMainIntent(ctx, tx, at, from, where+` and s.discarded_at is not null and `+noUnsettledLandingMerge+` and `+noLandingMergeOutside+`
 		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, args...)
 }
 
