@@ -31,7 +31,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const oldPodStartLine = "the launcher of this pod is too old to run the role's program"
+const (
+	oldPodStartLine = "the launcher of this pod is too old to run the role's program"
+	anotherModel    = "a-model-that-the-session-does-not-have"
+)
 
 type launcherPods struct {
 	*fake.Runtime
@@ -122,6 +125,7 @@ type oldPodRig struct {
 	board    *oldPodBoard
 	w        *workflowRuntime
 	team     string
+	model    string
 	logs     *testlog.Buffer
 	holdSend atomic.Bool
 }
@@ -154,7 +158,7 @@ func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 	deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse("acme/widgets"), Specs: specs{
 		stateDir: t.TempDir(), project: r.project, prompts: composer, commandPrompts: command, appOwners: noAppOwners, log: log,
 		agentRole: role, agentRun: runs.ordered, backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
-		runtime: r.pods, oldPods: &sync.Map{},
+		runtime: r.pods, oldPods: &sync.Map{}, models: []string{anotherModel},
 	}}
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
@@ -196,7 +200,7 @@ func (r *oldPodRig) pass() {
 	r.t.Helper()
 	ctx := r.t.Context()
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: r.team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}
+		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets", Model: r.model}}
 	for number := uint64(1); number <= r.launch().Launch; number++ {
 		saved, err := r.st.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: number}, r.team)
 		if err != nil {
@@ -394,6 +398,60 @@ func TestATaskArrivesOnceWhereItsPodIsReplacedBetweenItsLaunchAndItsStart(t *tes
 		r.readyThenPass()
 		r.wantTask(1, 1)
 	})
+}
+
+func TestATaskThatReplacesALivingProgramFollowsTheWayOfItsOwnStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                      string
+		living, atLaunch, atStart string
+		want                      string
+		refused                   bool
+	}{
+		{name: "an old program in a pod that is new by now", living: oldWay, atLaunch: newWay, atStart: newWay, want: newWay},
+		{name: "the launcher's program in a pod that is old by now", living: newWay, atLaunch: oldWay, atStart: oldWay, want: oldWay},
+		{name: "a new pod between the launch and the start", living: oldWay, atLaunch: oldWay, atStart: newWay, want: oldWay},
+		{name: "an old pod between the launch and the start", living: newWay, atLaunch: newWay, atStart: oldWay, want: oldWay, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOldPodRig(t, true)
+			podThatRuns := func(name, program string) {
+				if program == oldWay {
+					r.pods.replacePod(name)
+				} else {
+					r.pods.replacePod(name, program)
+				}
+			}
+			podThatRuns("pod-1", tc.living)
+			if err := r.machine.StartTaskProcess(t.Context(), "", nil); err != nil {
+				t.Fatal(err)
+			}
+			r.sayReady(r.token, r.machine)
+			r.wantStarts(tc.living)
+
+			r.model = anotherModel
+			podThatRuns("pod-2", tc.atLaunch)
+			r.board.confirming = func() { podThatRuns("pod-3", tc.atStart) }
+			r.pass()
+			if tc.refused {
+				r.wantStarts(tc.living)
+				r.wantNextPassSoon()
+				r.pass()
+			}
+			r.wantStarts(tc.living, tc.want)
+			r.wantUncharged()
+			r.readyThenPass()
+			switch {
+			case tc.want == newWay:
+				r.wantTask(0, 1)
+			case tc.refused:
+				r.wantTask(1, 1)
+			default:
+				r.wantTask(1)
+			}
+		})
+	}
 }
 
 func TestAMoveDropsWhatTheOldWayStillHeldForTheAgent(t *testing.T) {
