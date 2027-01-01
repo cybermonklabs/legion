@@ -324,18 +324,19 @@ export function IssuesTable({
         ownLayout?.pins
       );
   const project = "project" in listing ? listing.project : undefined;
+  // The issue the reader marked last - by its own checkbox, or `x` on its row: where the focus
+  // goes when the bar goes with it (`returnFocus`, below), and the row that stays in sight when the
+  // bar comes. A select-all marks no row of the reader's own, so it records none.
+  const lastMarked = useRef<string | null>(null);
   const layout = useTableLayout(
     tableStorageKey(inDone ? `${project}:done` : (ownLayout?.key ?? project ?? SCOPED_LAYOUT_KEY)),
-    columnsLayout
+    columnsLayout,
+    lastMarked
   );
   const { attachAbove, boxWidth, responsive } = layout;
   const flags = useIssueFilters();
   const userState = useQuery(userStateQuery());
   const [selection, setSelection] = useState<RowSelectionState>({});
-  // The issue the reader marked last - by its own checkbox, or `x` on its row: where the focus
-  // goes when the bar goes with it (`returnFocus`, below). A select-all marks no row of the
-  // reader's own, so it records none.
-  const lastMarked = useRef<string | null>(null);
   const recordMark = useCallback((key: string) => {
     lastMarked.current = key;
   }, []);
@@ -715,19 +716,19 @@ export function IssuesTable({
   // focus on it, stays where it was. Everything else here needs the listing and waits for it.
   // The section is the table's frame: its toolbar, box and pager, which another table's
   // page-wide keys leave to it (`TABLE_FRAME_ATTRIBUTE`). From `sm` up its bottom padding is the
-  // room the List's own selection bar takes at the foot of the screen: the bar's whole height and
-  // the 1rem under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, the property the bar
-  // publishes its band under by default, which its foot inset writes), and never less than 6rem,
-  // which it keeps with no bar or a one-line one, so the box under the bar ends above it and its
-  // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
-  // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
-  // bar stands under the header, and the section keeps no room at its end. Done selects no row, so
-  // it draws no bar and keeps no room for one. The box takes the window less that padding
+  // room the List's own selection bar takes at the foot of the screen while it is drawn: the bar's
+  // whole height and the 1rem under it (`SELECTION_BAR_TOP_PROPERTY`, the property the bar
+  // publishes its band under by default, which its foot inset writes), so the box and its pager end
+  // above the bar however many lines it wraps onto. With no bar the section keeps no room, and the
+  // box goes down to the foot of the page. The Inbox's bar writes a property of its own, so the
+  // drawer's bar over the List gives the List no room. Below `sm` the bar stands under the header,
+  // and the section keeps no room at its end. The box takes the window less that padding, and the
+  // row marked last stays in sight where the bar's coming takes the box's foot from under it
   // (`components/table-layout.ts`).
   return (
     <section
       aria-label={name}
-      className={`space-y-3 ${inDone ? "" : "sm:pb-[max(6rem,var(--selection-bar-top,0px))]"}`}
+      className="space-y-3 sm:pb-[var(--selection-bar-top,0px)]"
       {...TABLE_FRAME_MARK}
       {...ARM_ON_PRESS}
       onBlurCapture={notePriorityLeft}

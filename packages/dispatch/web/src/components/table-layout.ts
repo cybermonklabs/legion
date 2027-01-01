@@ -134,7 +134,11 @@ export function reorder(current: readonly string[], dragged: string, before: str
   return next;
 }
 
-export function useTableLayout(layoutKey: string, columns: LayoutColumns): TableLayoutModel {
+export function useTableLayout(
+  layoutKey: string,
+  columns: LayoutColumns,
+  keptInSight?: RefObject<string | null>
+): TableLayoutModel {
   const saved = useMemo(() => readLayout(layoutKey, columns), [layoutKey, columns]);
   const [sizing, setSizing] = useState<ColumnSizingState>(saved.sizing);
   const [order, setOrder] = useState<ColumnOrderState>(saved.order);
@@ -296,10 +300,18 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const box = scrollRef.current;
     if (!box) return;
     const height = boxHeightNow(box);
+    const key = keptInSight?.current;
+    const kept =
+      key == null || height >= box.getBoundingClientRect().height
+        ? null
+        : box.querySelector(`[${rowAttribute}="${CSS.escape(key)}"]`)?.getBoundingClientRect();
+    const foot = () => box.getBoundingClientRect().top + box.clientTop + box.clientHeight;
+    const inSight = kept != null && kept.top < foot();
     if (box.style.maxHeight !== "") box.style.maxHeight = `${height}px`;
     else if (box.style.height !== "") box.style.height = `${height}px`;
+    if (inSight) box.scrollTop += Math.max(0, kept.bottom - foot());
     setBoxHeight(height);
-  }, [boxHeightNow]);
+  }, [boxHeightNow, keptInSight, rowAttribute]);
   const measure = useCallback(() => {
     const box = scrollRef.current;
     if (!box) return;

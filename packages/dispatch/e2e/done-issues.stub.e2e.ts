@@ -1,5 +1,6 @@
-/** @stack stub How tall the rows of a project's done issues are, and how wide their keys, when each
- *  fact of a row is as long as production holds them: what the browser draws of a fixed answer. */
+/** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, and
+ *  where its tables end, with and without the bar of a selection: what the browser draws of a fixed
+ *  answer. */
 import { expect, type Page } from "@playwright/test";
 
 import type { Result } from "../web/src/api/paths";
@@ -192,3 +193,61 @@ for (const view of ["Done", "Open"] as const) {
     }
   });
 }
+
+// SLOW(>=2s): 2.4 s in a gVisor pod - the bar drawn and taken away twice, each read until it settles
+test("Open goes down to the foot of the page until a row is ticked, and the row ticked at its foot stays in sight above the bar", async ({
+  page,
+}) => {
+  const listed = Array.from({ length: 40 }, (_, index) =>
+    done(`WAREHOUSES-${index + 1}`, { closed_at: null, status: "todo" })
+  );
+  await page.route("**/api/v1/issues?*open=true*", (route) => route.fulfill({ json: listed }));
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/projects/WAREHOUSES/issues");
+  const box = page.getByTestId("issues-table-scroll");
+  const bar = page.getByRole("toolbar");
+  await expect(box.locator("[data-issue-row]").first()).toBeVisible();
+  const read = () =>
+    box.evaluate((node) => {
+      const { bottom } = node.getBoundingClientRect();
+      const rows = [...node.querySelectorAll("[data-issue-row]")].map((row) => ({
+        bottom: row.getBoundingClientRect().bottom,
+        key: row.getAttribute("data-issue-row") ?? "",
+      }));
+      const edge = (selector: string, side: "bottom" | "top") =>
+        document.querySelector(selector)?.getBoundingClientRect()[side] ?? Number.NaN;
+      return {
+        bar: edge("[data-control=selection-bar]", "top"),
+        bottom,
+        footRow: rows.filter((row) => row.bottom <= bottom).at(-1)?.key ?? "",
+        pager: edge("[data-testid=issues-table-pager]", "bottom"),
+        rows: Object.fromEntries(rows.map((row) => [row.key, row.bottom])),
+        scrolled: node.scrollTop,
+      };
+    });
+  const open = await read();
+  expect(900 - open.pager, "the room under the pager with no row ticked").toBeLessThan(40);
+
+  const tick = async (key: string) => {
+    const mark = box.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+    await mark.click();
+    await expect(bar).toContainText("1 selected");
+    await expect.poll(async () => (await read()).bottom).toBeLessThan(open.bottom);
+    const ticked = await read();
+    expect(ticked.pager, `${key} ticked: the pager ends above the bar`).toBeLessThan(ticked.bar);
+    expect(ticked.rows[key], `${key} ticked: its row is in sight`).toBeLessThanOrEqual(
+      ticked.bottom
+    );
+    await bar.getByRole("button", { name: "Clear selection" }).click();
+    await expect.poll(async () => (await read()).bottom).toBe(open.bottom);
+    await expect(mark).toBeFocused();
+    return ticked;
+  };
+  expect((await tick("WAREHOUSES-2")).scrolled, "a tick in the middle moves no row").toBe(0);
+  const atFoot = await tick(open.footRow);
+  expect(
+    atFoot.scrolled,
+    "a tick at the foot moves the rows by what the bar takes"
+  ).toBeGreaterThan(0);
+  expect(atFoot.scrolled).toBeLessThanOrEqual(open.bottom - atFoot.bottom);
+});
