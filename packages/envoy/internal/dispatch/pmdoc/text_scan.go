@@ -16,6 +16,8 @@ const (
 
 type scannedPiece struct {
 	textblock *Node
+	within    *Node
+	at        int
 	block     int
 	start     int
 }
@@ -54,7 +56,12 @@ func (s *textScan) enter(piece scannedPiece) {
 	s.piece, s.entered, s.apart = piece, false, true
 }
 
-func (s *textScan) node(block int, node *Node) {
+func (s *textScan) nodeOf(piece scannedPiece) {
+	s.enter(piece)
+	s.node(piece, piece.within)
+}
+
+func (s *textScan) node(piece scannedPiece, node *Node) {
 	countTreeWork(1)
 	if node.Type == "text" {
 		s.text(node.Text)
@@ -63,14 +70,16 @@ func (s *textScan) node(block int, node *Node) {
 	s.apart = true
 	textblock := isTextblock(node.Type)
 	if textblock {
-		s.enter(scannedPiece{textblock: node, block: block})
+		inside := piece
+		inside.textblock = node
+		s.enter(inside)
 	}
 	for _, child := range node.Children {
-		s.node(block, child)
+		s.node(piece, child)
 	}
 	s.apart = true
 	if textblock {
-		s.enter(scannedPiece{block: block})
+		s.enter(piece)
 	}
 }
 
