@@ -530,3 +530,59 @@ func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
 		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, append(RowSecurityClasses.stepsBeforeDirectPosts(), MovedPostWritersStep))
 }
+
+func requireBulkSeedCopyEquivalence(t *testing.T, database *Store) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `create type public.bulk_seed_detail as (held text, changed text);
+		create table public.bulk_seed_shape (
+			id bigint generated always as identity primary key,
+			position integer not null unique,
+			detail public.bulk_seed_detail,
+			names text[],
+			metadata json,
+			derived bigint generated always as (id * 2) stored
+		);
+		insert into public.bulk_seed_shape (id, position, detail, names, metadata) overriding system value values
+			(0, 0, row('old field', 'old value')::public.bulk_seed_detail, '[2:3]={a,b}', '{"b":0,"a":1,"a":2}');
+		create temporary table bulk_seed_effects (id bigint, position integer, primary key (id, position));
+		create function pg_temp.bulk_seed_audit() returns trigger language plpgsql as $body$
+		begin
+			insert into pg_temp.bulk_seed_effects values (new.id, new.position);
+			return new;
+		end
+		$body$;
+		create trigger bulk_seed_audit after insert on public.bulk_seed_shape
+		for each row execute function pg_temp.bulk_seed_audit()`); err != nil {
+		t.Fatal(err)
+	}
+	fixture := keyFillClone{relation: "bulk_seed_shape", row: map[string]string{
+		"id":       `nextval('public.bulk_seed_shape_id_seq')`,
+		"position": `n`,
+		"detail":   `jsonb_build_object('changed', 'new value')`,
+		"metadata": `case when n % 2 = 0 then original.value -> 'metadata' else 'null'::jsonb end`,
+	}}
+	if err := cloneKeyFillRows(ctx, tx, fixture, 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	var positions []int32
+	var complete, effects, lastValue int
+	if err := tx.QueryRow(ctx, `select array_agg(id order by id), array_agg(position order by position),
+		count(*) filter (where (detail).held is null and (detail).changed = 'new value' and names::text = '{a,b}' and derived = id * 2
+			and case when position = 2 then metadata::text = '{"a": 2, "b": 0}' else metadata is null end),
+		(select count(*) from pg_temp.bulk_seed_effects join public.bulk_seed_shape using (id, position)),
+		(select last_value from public.bulk_seed_shape_id_seq)
+		from public.bulk_seed_shape where id <> 0`).Scan(&ids, &positions, &complete, &effects, &lastValue); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []int64{1, 2, 3}) || !slices.Equal(positions, []int32{1, 2, 3}) || complete != 3 || effects != 3 || lastValue != 3 {
+		t.Fatalf("bulk seed copies: IDs %v, positions %v, full rows %d, trigger rows %d, sequence last value %d, want [1 2 3], [1 2 3], 3, 3, 3", ids, positions, complete, effects, lastValue)
+	}
+	t.Log("bulk seed equivalence: exact range, nested replacement, canonical array, nullable JSON, generated column, trigger rows and sequence")
+}

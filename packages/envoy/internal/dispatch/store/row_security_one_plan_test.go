@@ -601,6 +601,9 @@ func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part
 	t.Parallel()
 	const few = 4
 	database, tables := openOnePlanStore(t, part)
+	if !analyzed && part == 1 {
+		requireBulkSeedCopyEquivalence(t, database)
+	}
 	growForOnePlan(t, database, tables, 0, eachTable(few))
 	if analyzed {
 		changeRow(t, database, `analyze`)
