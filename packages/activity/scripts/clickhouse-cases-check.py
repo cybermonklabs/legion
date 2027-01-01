@@ -6,14 +6,19 @@ server it starts, so a skipped case is a store test that no longer runs in CI. B
 that registers no case out of its report, and passes a case that returns before it asserts. So
 the check fails the run when a case skips, when no case ran, when a store test file under the
 run's directory (the target's copy, which holds its srcs) has no case that ran, or when a case
-that ran made no assertion.
+that ran made no assertion. A `.only` left in a store test file leaves the file's other cases out
+of the report, and Bun stops it only where `CI=true`; so the check also fails a store test file
+whose code registers one, whatever `CI` holds.
 """
 import os
+import re
 import sys
 import xml.etree.ElementTree as ElementTree
 
 USAGE = "usage: clickhouse-cases-check.py <Bun's JUnit report>"
 SUFFIX = ".clickhouse.test.ts"
+# `test.only(`, `describe.only(`, `it.only.each(` and the like, outside a line comment.
+ONLY = re.compile(r"^(?:(?!//).)*?\b(?:test|it|describe)\b[\w.]*\.only\b\s*[(.]")
 
 
 def say(text):
@@ -35,6 +40,12 @@ def store_files(directory):
                 path = os.path.relpath(os.path.join(folder, name), directory)
                 found.add(path.replace(os.sep, "/"))
     return found
+
+
+def only_lines(path):
+    """The lines of the file at `path` whose code registers a `.only` case or group."""
+    with open(path, encoding="utf-8") as text:
+        return [number for number, line in enumerate(text, 1) if ONLY.search(line)]
 
 
 def main(argv):
@@ -68,6 +79,11 @@ def main(argv):
         failures.append(f"no store test file (*{SUFFIX}) is under {os.getcwd()}")
     files = {case.get("file") for case in ran}
     failures += [f"no case ran in {path}" for path in sorted(expected - files)]
+    failures += [
+        f"{path}:{line} registers .only, which leaves the file's other cases out"
+        for path in sorted(expected)
+        for line in only_lines(path)
+    ]
     if failures:
         for failure in failures:
             say(failure)

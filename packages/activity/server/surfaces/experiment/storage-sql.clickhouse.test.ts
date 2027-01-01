@@ -64,3 +64,16 @@ storeTest("experiment tool hours count a call that crosses midnight once", async
     { host: "h", sessionId: "s", kind: "a", hour: 86_400_000, ms: 250, calls: 0 },
   ]);
 });
+
+storeTest(
+  "experiment tool hours count a call over an hour boundary in its first hour only",
+  async () => {
+    const rows = inline(dayRows, [
+      "('h', 's', 'a', 1, '1970-01-01 00:59:59.900', '1970-01-01 01:00:00.400', '1970-01-01')",
+    ]);
+    expect(await toolHours(0, 7_200_000, rows)).toEqual([
+      { host: "h", sessionId: "s", kind: "a", hour: 0, ms: 100, calls: 1 },
+      { host: "h", sessionId: "s", kind: "a", hour: 3_600_000, ms: 400, calls: 0 },
+    ]);
+  }
+);
