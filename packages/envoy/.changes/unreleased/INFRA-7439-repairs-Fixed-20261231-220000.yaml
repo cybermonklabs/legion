@@ -20,6 +20,7 @@ body: |-
   A document that an earlier release stored with a comment on two places is settled before a page's next edit too, where an agent's open write kept the settlement from the first.
   Where a torn half of a suggestion was itself torn apart before the next settlement, the accept is refused also where one piece reads like a part of the other. Before, that piece stayed out of the suggestion, and an accept could leave it in the text.
   Deleting a suggestion to insert text takes its words out of the database also where they stood torn apart in two paragraphs.
+  Words that somebody typed just before an accept or a reject of a suggestion took them out stay in the document's history. The edit is saved as a version before the decision. Before, it stood in no version when the decision came within about two seconds.
 time: 2026-12-31T22:00:00Z
 custom:
     Issue: INFRA-7439

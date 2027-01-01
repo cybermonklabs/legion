@@ -651,8 +651,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
   A settlement learns its issue from one short read, and these reads run one at a time in the process too.
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
-  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one after the last browser leaves a document, and those of a shutdown.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
+- Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
+  The text that the decision takes out then stands in a version by those who typed it, with its event and its approval, as if the person had decided after the document's timer.
+  A version written inside the decision's transaction could not do this: a transaction carries one document's approval at most once.
+  It tries once, because each attempt while somebody types can save one more version.
+  Where it fails, the log says so and the decision goes on, so an edit that no settlement can store blocks no decision.
+  An edit stored between this settlement and the decision stands in no version of its own.
 
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.

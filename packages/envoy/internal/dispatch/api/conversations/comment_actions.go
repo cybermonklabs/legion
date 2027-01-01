@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -504,6 +505,19 @@ func (s *Server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	return s.QueueEvent(ledger, event)
 }
 
+func (s *Server) settleBeforeDecision(r *http.Request) error {
+	comment, err := conversationkit.Of(s.Server).LoadComment(r.Context(), s.Database(), r.PathValue("id"))
+	if err != nil || comment.Anchor == nil || comment.Suggestion == nil {
+		return err
+	}
+	ctx := store.AsideFromRequest(core.OutlivingTheClient(r))
+	if err := s.Deps.Docs.SettleDocument(ctx, comment.Anchor.ArtifactID); err != nil {
+		slog.Warn("dispatch: decide a suggestion on a document that did not settle first",
+			"comment", comment.ID, "artifact", comment.Anchor.ArtifactID, "error", docs.LoggedError(err))
+	}
+	return core.FenceRefusal(r.Context())
+}
+
 func (s *Server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
@@ -538,13 +552,19 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireCommentReads(w, r) {
 		return
 	}
+	mutation := core.GoingMutation(r.Context())
+	if action != "resolve" && mutation == nil {
+		if err := s.settleBeforeDecision(r); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	if action == "accept" {
 		var ok bool
 		if r, ok = documentkit.Of(s.Server).WithDocumentWriter(w, r); !ok {
 			return
 		}
 	}
-	mutation := core.GoingMutation(r.Context())
 	var comment model.Comment
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		err := mutation.PrepareIssueWrite(ctx, tx)
