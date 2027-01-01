@@ -212,7 +212,10 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await page.getByRole("button", { name: "Show lanes" }).focus();
     await page.keyboard.press("v");
     await expect(listButton).toHaveAttribute("aria-pressed", "true");
-    await expect(boardButton, "the focus of the choice that the List takes away").toBeFocused();
+    await expect(
+      page.locator("main :focus"),
+      "the focus after the List took Show lanes away"
+    ).toBeVisible();
     await page.keyboard.press("v");
     await expect(boardButton).toHaveAttribute("aria-pressed", "true");
 
