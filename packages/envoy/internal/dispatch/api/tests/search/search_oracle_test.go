@@ -1679,19 +1679,25 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists)
+	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists, "issue", "document", "comment", "ask", "message")
 }
 
-// TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList compares the same answers with
-// DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind reaches the rows of the one list.
-// It sends one meaning statement for every project and one for one project, and names no single kind
-// that lacks the word: the test above holds the other forms, which take the keyword list the same way.
-func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *testing.T) {
+// TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments compares the
+// same answers with DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind reaches the rows of
+// the one list. It sends one meaning statement for every project and one for one project, and names no
+// single kind that lacks the word: the test above holds the other forms, which take the keyword list the
+// same way. The test below holds the words of the other three kinds.
+func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList)
+	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, "issue", "document")
 }
 
-func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.SearchKeywordListsForTest) {
+func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForCommentsAsksAndMessages(t *testing.T) {
+	t.Parallel()
+	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, "comment", "ask", "message")
+}
+
+func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.SearchKeywordListsForTest, kinds ...string) {
 	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
@@ -1721,6 +1727,9 @@ func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.Searc
 		statements = slices.Delete(statements, 2, 3)
 	}
 	for index, kind := range searchResultsKinds {
+		if !slices.Contains(kinds, kind.kind) {
+			continue
+		}
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			fixture := newSearchResultsFixture(t)
