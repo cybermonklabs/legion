@@ -2,6 +2,11 @@
 
 package access
 
+import (
+	"context"
+	"time"
+)
+
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -30,6 +35,8 @@ var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
 var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
 
 var BrokerSignInsCallForTest = brokerSignInsCall
+
+var ErrSocketEventLogChangedForTest = errSocketEventLogChanged
 
 var HoldListedProjectForTest = HoldListedProject
 
@@ -62,6 +69,14 @@ type ProjectDefaultRepositoryForTest = projectDefaultRepository
 const SelectNowQueryForTest = SelectNowQuery
 
 type UnsubscribeRequestForTest = unsubscribeRequest
+
+func ReplayThroughForTest(s *Server, ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (ids []int64, start int64, replayComplete bool, err error) {
+	replay, err := s.replayThrough(ctx, from, published, publishedAt, complete, behind)
+	for _, event := range replay.events {
+		ids = append(ids, event.Event.ID)
+	}
+	return ids, replay.start, replay.complete, err
+}
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

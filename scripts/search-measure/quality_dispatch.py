@@ -386,11 +386,52 @@ class ItemReads:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def ranked_text(self, key, hit):
-        return self.text(key, hit.get("block_id"), hit.get("snippet"), block_sha256=hit.get("block_sha256"))
+    def text_sources(self, key):
+        """The item keys whose text the judge text of key may hold, or None when Dispatch does not have it."""
+        kind, _, identifier = key.partition(":")
+        try:
+            row = self._row(self._item_path(key))
+            if kind == "issue":
+                return {key} | ({f"doc:{row['primary_artifact_id']}"} if row.get("primary_artifact_id") else set())
+            if kind == "doc":
+                return {key} | ({f"issue:{row['issue_key']}"} if row.get("issue_key") else set())
+            record = self.record(row, kind, identifier)
+            owner, _ = self._stands_on(record)
+            documents = {record.get("artifact_id"), (record.get("block_artifact") or {}).get("id"),
+                         (record.get("anchor") or {}).get("artifact_id")} - {None}
+            return {key} | {f"doc:{document}" for document in documents} | ({f"issue:{owner}"} if owner else set())
+        except DispatchRefused as error:
+            if not _item_unavailable(error):
+                raise
+            return None
+        except MessageNotInThread:
+            return None
 
-    def text(self, key, block_id=None, snippet=None, *, block_sha256=None):
-        """Return rubric text, or None when Dispatch does not have it."""
+    def holding_document(self, key):
+        """The key of the document whose text holds the ask key, or None when it is not known."""
+        kind, _, identifier = key.partition(":")
+        try:
+            record = self.record(self._row(self._item_path(key)), kind, identifier)
+        except DispatchRefused as error:
+            if not _item_unavailable(error):
+                raise
+            return None
+        document = record.get("artifact_id") or (record.get("block_artifact") or {}).get("id")
+        return f"doc:{document}" if document else None
+
+    def _stands_on(self, record):
+        """The issue that a comment, ask or message belongs to, or else the project of its document."""
+        if record.get("issue_key") or not record.get("artifact_id"):
+            return record.get("issue_key"), None
+        artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))
+        return artifact.get("issue_key"), artifact.get("project")
+
+    def ranked_text(self, key, hit, *, fresh=False):
+        return self.text(key, hit.get("block_id"), hit.get("snippet"), block_sha256=hit.get("block_sha256"),
+                         fresh=fresh)
+
+    def text(self, key, block_id=None, snippet=None, *, block_sha256=None, fresh=False):
+        """Return rubric text, or None when Dispatch does not have it. fresh reads past the kept text."""
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
         if kind == "doc" and block_id:
@@ -400,6 +441,8 @@ class ItemReads:
         else:
             target = self._cache_path("judge-text", key, "")
         try:
+            if fresh:
+                raise FileNotFoundError(target)
             text = json.loads(target.read_text(encoding="utf-8"))
         except FileNotFoundError:
             try:
@@ -460,10 +503,7 @@ class ItemReads:
                 return None
             return title, excerpt
         record = self.record(row, kind, identifier)
-        owner, project = record.get("issue_key"), None
-        if not owner and record.get("artifact_id"):
-            artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))
-            owner, project = artifact.get("issue_key"), artifact.get("project")
+        owner, project = self._stands_on(record)
         title = kind.capitalize()
         if owner:
             title += f" on issue {self._issue_title(owner)}"

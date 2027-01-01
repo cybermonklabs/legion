@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -47,15 +46,13 @@ func (state *startupState) configureWakes() {
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
+	var leftBlockIndexes *docs.LeftBlockIndexes
+	if runner.allows(jobBlockIndexReconciliation) {
+		leftBlockIndexes = docs.NewLeftBlockIndexes()
+		listenerHub.Handle(docs.BlockIndexOwedChannel, leftBlockIndexes.Notify)
+	}
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
 	checkStatesWake := wakeFor(jobCheckStates, apiMoveDelivery.CheckStatesOwedChannel)
-	factsEventsWake := wakeFor(jobLegionFacts, events.EventsChannel)
-	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
-	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
-	var factsWorkflow *legionfacts.WorkflowSignals
-	if runner.allows(jobLegionFacts) {
-		factsWorkflow = legionfacts.ListenForWorkflow(listenerHub)
-	}
 	var schemaWake <-chan struct{}
 	if runner.allows(jobSchemaInstaller) {
 		schemaWake = schemanodes.RegisterWake(listenerHub)
@@ -128,13 +125,10 @@ func (state *startupState) configureWakes() {
 		gitHubAuthority:        gitHubAuthorityWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
+		leftBlockIndexes:       leftBlockIndexes,
 		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
-		factsEvents:            factsEventsWake,
-		factsState:             factsStateWake,
-		factsChanges:           factsChangesWake,
-		factsWorkflow:          factsWorkflow,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
 		mergeWindow:            mergeWindowWakes,

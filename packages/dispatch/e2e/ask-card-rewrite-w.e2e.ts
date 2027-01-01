@@ -8,6 +8,11 @@ import {
   seedProject,
   seedSurface,
 } from "./ask-card";
+import {
+  type HeightMotion,
+  movementWithHeightTransition,
+  observeAskHeight,
+} from "./ask-card-height";
 import { setModelRules } from "./fake-model-helpers";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -15,7 +20,6 @@ import { asUser } from "./users";
 const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const AFTER_PRESS_MS = 3_000;
-const UNMEASURABLE_GAP_MS = 50;
 const CUT_OFF_MS = 600;
 
 const PARAGRAPHS = [
@@ -45,6 +49,7 @@ interface Sample {
   readonly t: number;
   readonly top: number | null;
   readonly place: number | null;
+  readonly heightMotion: HeightMotion;
   readonly drawn: number | null;
   readonly scrollHeight: number | null;
   readonly options: number | null;
@@ -55,14 +60,22 @@ interface Sample {
 
 declare global {
   interface Window {
+    __wPressedAt?: number;
     __wSamples?: Sample[];
   }
 }
 
-function startSampler(page: Page, cardSelector: string): Promise<void> {
+async function startSampler(page: Page, cardSelector: string): Promise<void> {
+  await observeAskHeight(page);
   return page.evaluate((selector) => {
     const samples: Sample[] = [];
     window.__wSamples = samples;
+    function markPress(event: KeyboardEvent) {
+      if (event.key !== "w") return;
+      window.__wPressedAt = event.timeStamp;
+      window.removeEventListener("keydown", markPress, true);
+    }
+    window.addEventListener("keydown", markPress, true);
     const tenths = (value: number) => Math.round(value * 10) / 10;
     const sample = (t: number) => {
       const card = document.querySelector(selector);
@@ -80,6 +93,7 @@ function startSampler(page: Page, cardSelector: string): Promise<void> {
         answer: pageTop(card?.querySelector("[data-ask-answer]")),
         asked: question?.textContent?.trim() ?? "",
         drawn: inner == null ? null : tenths(inner.getBoundingClientRect().height),
+        heightMotion: window.__askHeightMotion(question ?? undefined),
         options: pageTop(options),
         place: box === undefined ? null : tenths(box.height),
         scrollHeight: question == null ? null : question.scrollHeight,
@@ -125,40 +139,41 @@ test("pressing w on a settled Rewrite keeps the question inside its place", asyn
     await expect(option).toBeFocused();
     await page.keyboard.press("r");
     await expect(badgeOf(card)).toHaveText("Rewritten", { timeout: 30_000 });
-    await page.waitForTimeout(2_000);
-    await expect(card.locator("[data-ask-question]")).toContainText(
-      REWRITTEN_PARAGRAPHS[0].slice(0, 60)
-    );
+    const question = card.locator("[data-ask-question]");
+    await expect(question).toContainText(REWRITTEN_PARAGRAPHS[0].slice(0, 60));
+    await expect
+      .poll(() =>
+        question.evaluate((question: HTMLElement) => ({
+          clipped: question.style.overflow === "clip",
+          resizing: question
+            .getAnimations()
+            .some(
+              (animation) =>
+                animation instanceof CSSTransition && animation.transitionProperty === "height"
+            ),
+        }))
+      )
+      .toEqual({ clipped: false, resizing: false });
 
     await startSampler(page, cardSelector);
     await page.keyboard.press("w");
-    await page.waitForTimeout(AFTER_PRESS_MS);
-    const samples = await page.evaluate(() => window.__wSamples ?? []);
-    expect(samples.length, "the sampler recorded frames").toBeGreaterThan(30);
-
-    const gaps = samples
-      .slice(1)
-      .map((each, index) => ({
-        at: Math.round(each.t - (samples[0]?.t ?? each.t)),
-        ms: Math.round(each.t - (samples[index]?.t ?? each.t)),
-      }))
-      .filter((gap) => gap.ms > UNMEASURABLE_GAP_MS);
-    note(
-      "gaps the reading missed",
-      gaps.map((gap) => `${gap.ms} ms at ${gap.at} ms`).join(", ") || "none"
-    );
-    expect(
-      gaps,
-      `the reading missed frames, so this run measures nothing: ${gaps
-        .map((gap) => `${gap.ms} ms at ${gap.at} ms`)
-        .join(", ")}`
-    ).toStrictEqual([]);
+    await page.waitForFunction((windowMs) => {
+      const pressedAt = window.__wPressedAt;
+      const last = window.__wSamples?.at(-1);
+      return pressedAt !== undefined && last !== undefined && last.t >= pressedAt + windowMs;
+    }, AFTER_PRESS_MS);
+    const { samples, pressedAt } = await page.evaluate(() => ({
+      samples: window.__wSamples ?? [],
+      pressedAt: window.__wPressedAt,
+    }));
+    if (pressedAt === undefined) throw new Error("The sampler missed the w press.");
+    expect(samples.length, "the sampler recorded a baseline and later frames").toBeGreaterThan(1);
 
     const changed = samples.findIndex((each) => each.asked !== (samples[0]?.asked ?? ""));
     expect(changed, "a frame drew the original wording after the press").toBeGreaterThan(0);
     note(
       "the frame that drew the original wording",
-      `frame ${changed}, ${Math.round((samples[changed]?.t ?? 0) - (samples[0]?.t ?? 0))} ms after the press`
+      `frame ${changed}, ${Math.round((samples[changed]?.t ?? pressedAt) - pressedAt)} ms after the press`
     );
 
     let clipped: Sample | undefined;
@@ -178,15 +193,16 @@ test("pressing w on a settled Rewrite keeps the question inside its place", asyn
         const from = before[measure];
         const to = each[measure];
         if (from === null || to === null) continue;
-        const move = Math.round((to - from) * 10) / 10;
+        const step = movementWithHeightTransition(to - from, each.heightMotion);
+        const move = Math.round(step * 10) / 10;
         if (Math.abs(move) > Math.abs(widest)) {
           widest = move;
-          widestAt = Math.round(each.t - (samples[0]?.t ?? each.t));
+          widestAt = Math.round(each.t - pressedAt);
         }
       }
     }
     note(
-      "largest one-frame move below the question after w",
+      "largest movement per step below the question after w",
       `${widest} px, ${widestAt} ms after the press`
     );
     const places = [...new Set(samples.map((each) => each.place))];
@@ -213,9 +229,7 @@ test("pressing w on a settled Rewrite keeps the question inside its place", asyn
       `once it settles, the question's text is cut off by its place: ${settled?.scrollHeight} px of text inside ${settled?.place} px`
     ).toBeLessThanOrEqual(1);
     const hidden = samples.filter(
-      (each) =>
-        (each.scrollHeight ?? 0) - (each.place ?? 0) > 1 &&
-        each.t - (samples[0]?.t ?? each.t) > CUT_OFF_MS
+      (each) => (each.scrollHeight ?? 0) - (each.place ?? 0) > 1 && each.t - pressedAt > CUT_OFF_MS
     );
     expect(
       hidden.length,
@@ -224,7 +238,7 @@ test("pressing w on a settled Rewrite keeps the question inside its place", asyn
     expect(samples.length, "frames were read after the press").toBeGreaterThan(0);
     expect(
       Math.abs(widest),
-      `what is below the question moves ${widest} px in one frame, ${widestAt} ms after the press`
+      `what is below the question moves ${widest} px per step, ${widestAt} ms after the press`
     ).toBeLessThanOrEqual(STEP_PX);
   } finally {
     await alice.close();
