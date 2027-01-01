@@ -1520,7 +1520,7 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 		}
 	}
 	told := fmt.Sprintf("Dispatch did not close %s, and the daemon will not ask again: %s. The issue stays open; "+
-		"once what blocks the close is gone, close_root asks Dispatch again.", row.Issue, storetext.FarSideError(cause.Error()))
+		"once what blocks the close is gone, ask for the close again.", row.Issue, storetext.FarSideError(cause.Error()))
 	if payload.Reason != "" {
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
