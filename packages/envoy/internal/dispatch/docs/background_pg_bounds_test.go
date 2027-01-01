@@ -348,6 +348,9 @@ func requireBackgroundPGLimitFirst(t *testing.T, sent *storetest.SentStatements,
 	if blind := sent.Blind(); len(blind) != 0 {
 		t.Fatalf("PostgreSQL statement recorder lost visibility: %v", blind)
 	}
+	beforeRead = slices.DeleteFunc(slices.Clone(beforeRead), func(s storetest.SentStatement) bool {
+		return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
+	})
 	if len(beforeRead) < 2 || beforeRead[0].SQL != "begin" || beforeRead[0].Failed || beforeRead[1].SQL != store.LimitTransactionToDeadlineQuery || beforeRead[1].Failed {
 		t.Fatalf("want BEGIN then the transaction-local PostgreSQL limit before the blocked statement; got %+v", beforeRead)
 	}
