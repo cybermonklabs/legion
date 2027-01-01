@@ -70,7 +70,7 @@ func TestNativeReturnWinsAnEqualCommittedAdmissionRank(t *testing.T) {
 	testReturnedTaskCapacity(t, activeWinsTie)
 }
 
-func TestStaleReturningGrantLeavesTheSlotForTheNextIssue(t *testing.T) {
+func TestAStaleReturningGrantTakesNoSlotAndLosesNone(t *testing.T) {
 	testReturnedTaskCapacity(t, returnEditedBeforeGrant)
 }
 
@@ -607,7 +607,7 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 			t.Fatalf("want older todo against newer active at the same committed rank, got %+v and %+v", older, newer)
 		}
 		wantLaunches = []string{returned}
-	case returnEditedBeforeGrant, returnParkedBeforeGrant, returnParkedAfterCheck:
+	case returnParkedBeforeGrant, returnParkedAfterCheck:
 		wantLaunches = []string{fresh}
 	case nativeMergerReturns:
 		wantLaunches = []string{returned}
@@ -700,6 +700,15 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 			t.Fatalf("the retained grant did not reach the authoritative Dispatch revision check; current slot holders %v", readSlots())
 		}
 	}
+	if rankCase == returnEditedBeforeGrant {
+		if !testwait.Holds(25*time.Second, 25*time.Millisecond, func() bool { return launched(returned) || launched(fresh) }) {
+			t.Fatalf("no issue launched in the slot that the refused grant left; slot holders %v", readSlots())
+		}
+		wantLaunches = []string{fresh}
+		if launched(returned) {
+			wantLaunches = []string{returned}
+		}
+	}
 	for _, key := range wantLaunches {
 		if !testwait.Holds(25*time.Second, 25*time.Millisecond, func() bool { return launched(key) }) {
 			current := readTypedPlan(t, client, key)
@@ -737,10 +746,14 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 		}
 		returningReservations, freshReservations := reservations[0], reservations[1]
 		t.Logf("committed slot reservations after the race: returning %d, fresh %d", returningReservations, freshReservations)
-		if freshReservations != 1 || rankCase != returnParkedAfterCheck && returningReservations != 0 {
+		wantReturning, wantFresh := 0, 1
+		if slices.Contains(wantLaunches, returned) {
+			wantReturning, wantFresh = 1, 0
+		}
+		if freshReservations != wantFresh || rankCase != returnParkedAfterCheck && returningReservations != wantReturning {
 			t.Fatalf("unexpected slot reservations: returning %d, fresh %d", returningReservations, freshReservations)
 		}
-		if got := readTypedPlan(t, client, returned); len(got.Attempts) != 0 {
+		if got := readTypedPlan(t, client, returned); len(got.Attempts) != wantReturning {
 			t.Fatalf("the superseded grant wrote a Dispatch task attempt: %+v", got.Attempts)
 		}
 	}
