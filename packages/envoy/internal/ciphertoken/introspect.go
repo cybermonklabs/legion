@@ -112,6 +112,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}

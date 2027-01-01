@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for any session, at a browser or with a credential that holds the person scope; a session asks it for itself " +
 			"alone, with a credential that proves the session and needs no scope. Every other credential is " +
 			"refused with 403, before the Envoy listener is asked: ACTOR_SESSION_MISMATCH where it proves the session and " +
-			"actor names another, else OAUTH_SCOPE_REQUIRED. A credential that holds the person scope, unlike a browser's sign-in, is also refused a session a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH). It is a request: one " +
+			"actor names another, else OAUTH_SCOPE_REQUIRED. A credential that holds the person scope, unlike a browser's sign-in, is also refused a session that now acts for another person (403 ACTOR_SESSION_MISMATCH). It is a request: one " +
 			"subscription.remove_requested without pending: true is appended on the document, the topics scoped to this " +
 			"document alone are then removed from the session's Envoy interests, and the answer is 202 with the write's " +
 			"recipients in write_recipients, also " +

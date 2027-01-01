@@ -24,7 +24,8 @@ A message to a session, or a stop of its turn, needs `person` and is the person'
 An agent mark on `/api/v2` and an upload into a conversation are still held to the proven session.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 A personal token proves no session, so a request under it names the session that acts for its owner: in the body's `actor`, in `session=` on a route that acts as the person or, without the person scope, reads a direct conversation, in the path of a session's answers when it lacks the person scope (they carry the session's direct messages), or, when it holds the person scope, in the path of a follower or subscriber route.
-Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the person whose broker token proved it last.
+Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the newest of them.
+A token of an earlier person, which lives on after the broker gave the session's name to another person, does not give the session back.
 A personal token that names a session acting for another person is `403 ACTOR_SESSION_MISMATCH`, which names neither the session nor its person and points at `GET /api/v1/whoami`.
 A session of the token's own person is taken from any machine, and so is a session no broker token proved.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.

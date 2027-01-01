@@ -675,7 +675,7 @@ func (w *callerWorld) placeSession(t *testing.T, session, project string) {
 			delete from session_projects where session_id = $1 and project_key <> $2
 		)
 		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
-	if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+	if _, err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson, access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 	}
 }

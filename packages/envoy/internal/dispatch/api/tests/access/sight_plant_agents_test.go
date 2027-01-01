@@ -335,7 +335,7 @@ func (p sightPlanter) plantVisibleHistory() {
 			p.exec("the place of a session with a history", `insert into session_projects (session_id, project_key) values ($1, $2)`, session.id, project)
 		}
 		if session.person != "" {
-			if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person); err != nil {
+			if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person, access.ProofHeld); err != nil {
 				p.t.Errorf("seed %s as the proven person of session %s: %v", session.person, session.id, err)
 			}
 		}
@@ -352,7 +352,7 @@ func (p sightPlanter) plantStreamHistory() {
 	if !p.exec("a hidden session whose id is a uuid", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightUUIDSession, apitest.SightHidden) {
 		return
 	}
-	if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl); err != nil {
+	if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl, access.ProofHeld); err != nil {
 		p.t.Errorf("seed the member as the proven person of the hidden session: %v", err)
 		return
 	}

@@ -79,7 +79,7 @@ var callerValueChecks = []callerValueCheck{
 			return ""
 		}},
 	{code: apicode.ActorSessionMismatch, check: "the person rule of a session's answers (refuseAnswersOfAnotherPerson)",
-		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person",
+		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that now acts for another person",
 		mounts: callerSessionAnswersMounts, witness: callerMounted{mount: callerSessionAnswersMounts[0]},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			actor, _ := v.resolve(t, v.kind.present(t, v.w, v.built.send.rekeyed(), v.built.target))
