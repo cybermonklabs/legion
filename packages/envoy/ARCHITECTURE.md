@@ -133,12 +133,26 @@ The four share one module, which pins their dependency versions, and one image; 
   A record is written only while the connections to both sets still stand, since what was read on the other one decides what is written.
   All connections of one replica share 1,000 places for reads, divided among the kinds of request, so no kind keeps out another.
   The bound exists because a NATS server drops every JetStream request that waits there once 10,000 do, those of other programs too.
+  The reads of the list of private projects take none of these places, and have a bound of their own in `internal/privatelist`.
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
-  The list of private projects counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
   A store that names no `envoy_stream_id` is refused.
   The topology step gives one to `envoy_session_records` and `envoy_private_projects`.
-  In `envoy_private_projects` each key but `synced` that holds a value is a private project, whatever its value says.
+
+- `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
+  It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number, the time of the last message or the store has changed.
+  No question waits for the one before, so one lost answer hides no change.
+  A question ends after 10 seconds, its repeats included, and there is one reading at a time, which sends one request after another, so a connection has at most 11 questions and one read open.
+  A list that the leader has shown to be out of date is unread at once, until the values are read.
+  An answer that names another store or the same number counts only if its question went out after the last one that counted, so a late answer brings no old list back.
+  Without an answer, the last reading counts for at most 60 seconds from the sending of the last question that was answered, by the monotonic clock and by the wall clock: the first stands still while a machine sleeps, and the second can be set back.
+  A lower number of the same store is no answer while a reading counts, since a server that is behind gives it.
+  After the 60 seconds it leads to a new reading, since a stream that was restored from a backup keeps its identity and has a lower number.
+  A restored stream that has come back to the same number shows by the time of its last message.
+  A lost and restored connection has no list until it has read the whole one.
+  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have, and `synced` holds a time that the NATS server did not write (`bus.PrivateProjectsMarkerCounts`), by which the listeners and Dispatch's own passes go too.
+  Every other key is a private project, whatever its value says, so no value can make the list unread.
+  A list without that proof is unfinished and not unread, since an unread list still lets out the mail of a session's own projects.
 
 - The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   The brackets name which of the others a package may import.
@@ -146,12 +160,13 @@ The four share one module, which pins their dependency versions, and one image; 
   One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
   Another stays in `calls`: whether a number of a mailbox has ended unread, by the 71 hours of the store and the ten minutes for which it is asked, and since when mail is missing then.
   `internal/catchup/forms` (`stores`, `mailrules`, `listentry`, `jsonobject`) turns stored values into those of the rules and back.
-  `internal/catchup/topics` (`stores`, `mailrules`) judges what a session may follow, by its rights and the private projects; a topic that cannot be judged now waits, and is never refused for that.
+  `internal/catchup/topics` (`stores`, `mailrules`) judges what a session may follow, by its rights and the private projects, whose list `internal/privatelist` keeps for each connection to the log's servers; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` (`forms`, `stores`, `mailrules`, `listentry`) keeps one session's list right across the log, its copy and fan-out's row.
   `internal/catchup/copies` (none of the others) reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` (`copies`, `stores`, `mailrules`) reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
   `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session asks, and knows no subject of a call, no login and no metric.
+  A page of mail and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
   `internal/catchup/jsonobject` (none of the others) reads and writes a JSON object, and keeps the fields that this build does not know.
@@ -195,7 +210,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The word that a project is gone tells of the rights of the session whose mailbox holds it, so every other reader gets a gap in its place, and it never counts as a copy that the rights hide.
   The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.
   The word `member` of a session's rights says whether its person sees every public project, and without that word the session counts as one of a person who sees only some.
-  What a session may follow is judged as for such a person, whatever the word says.
+  What a session may follow goes by the same word: only the session of a person who sees every public project follows topics of GitHub, a team, a meeting or Slack.
+  Each heartbeat judges the session's topics again by the rights of its last `list`, so a session whose person now sees only some projects loses those topics at the first heartbeat after that call.
   Whether a copy is mail to a session goes by the subject that its message has in the log, and its project by the subject under which the message was first stored: the listener stores some mail again under the name of the session that gets it.
   No project can name a Slack channel, so a message from Slack belongs to no project, and a session of a member who sees only some projects does not get it.
   Where fan-out could not tell the first subject, only a session that may see every project gets the copy.
@@ -1160,6 +1176,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
 
+- One thing has one table.
+  `internal/dispatch/store/table_statements.txt` says what each table holds, no two tables hold the same thing, and a table that is to go names its end and the issue that deletes it (`internal/dispatch/store/README.md`, "Rolling releases").
+
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
@@ -1259,8 +1278,10 @@ The four share one module, which pins their dependency versions, and one image; 
   So a yes can come with no result named.
 
 - A token that names a private project reaches it only when the person it acts for sees the project: Dispatch judges each write by what that person sees.
-  Two tokens write for the project they name, whoever their entry's person is: the project's Legion daemon's own token and a CI run's results token (`WritesByItsListAlone`, `internal/dispatch/access/credential.go`).
-  The daemon is still held to its person's sight where a write goes by the id of an ask, a comment, a message, a result or a document, and where it creates an issue other than its project's outage issue.
+  Two tokens act for the project they name, whoever their entry's person is.
+  A Legion daemon's own token sees its project in every read and every write, and no other private project (`DaemonProject`, `internal/dispatch/access/credential.go`).
+  The caller that Dispatch keeps of its request, as in a search's record, is the daemon's session and not that person (`noteBrokerCaller`, `internal/dispatch/api/core/broker_token.go`).
+  A CI run's results token writes its results there (`HoldListed`, `internal/dispatch/api/core/sight.go`).
   A token of no person sees the private projects it lists.
 
 - Remove a route only when nothing calls it, in the code and in what runs.
@@ -1476,18 +1497,39 @@ The four share one module, which pins their dependency versions, and one image; 
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   A seal closes a launch number that Dispatch never confirmed, and a sealed number counts as no launch: the launch after it is the first one, or the one right after the last confirmed launch, as if the number had not been used.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
-  The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger, a merger that the import converted from the older workflow, or a generated retro.
+  On an imported worktree the one exception is a merger that the import converted from the older workflow: it keeps its place there, but moves to an approved new head, as below.
+  The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger or a generated retro.
   For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
-  For a converted merger or a retro, it checks the repository name, the number and the head.
+  For a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
-  A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report, and only while that producer's pass stands: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
+  A merger that the import converted from the older workflow takes no new place: the launch right after an ended one, also after a checkout mismatch, keeps the ended launch's workspace and place key, and takes only the pull request's present head.
+  It moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report.
+  With no such producer, or with more than one, it moves to no new head, but its first launch and a launch at the head of its latest launch are allowed.
   A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import, or the import continuation, that holds its attempt, or the converted merger's attempt of the same task that its attempt follows (as when the task is opened again, also under a later plan version), not by its id.
-  At that launch a converted merger keeps the ended launch's workspace and place key, and takes only the pull request's present head.
-  At an unchanged head the daemon opens the imported worktree again.
-  At a new head the daemon makes the merger a copy of its own at that head, since it opens an imported worktree only at the imported launch's place key and revision.
+  At the imported launch's revision the daemon opens the imported worktree again.
+  At any other head the daemon makes a merger in a worktree a copy of its own, since it opens an imported worktree only at the imported launch's place key and revision.
+  The copy's name comes from the place key alone, so a later launch opens the same copy again.
+  A merger in the issue's workspace stays in that workspace.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
+
+- A merger that the import converted from the older workflow waits for the producer whose result binds its pull request.
+  At each of its launches that producer's pass must stand, and no task whose result binds the pull request may be under way again or released with no result: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, a release can leave the producer's fix to the next take, and two writers must not work on one branch.
+  While that is not so, the merger's task says that it cannot launch, so the daemon waits for the producer and does not launch the merger again.
+  While its task is open and its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends or the merger returns the work.
+  A write that can release held work settles the result of each task once (`SettleHeldCI`), so a failure that the merger held starts its fix once the hold has ended: the retirement of the merger's launch, the open of a closed task with its launches' end proof, a plan write, such as one that removes the merger, adds it again or stops the producer from merging by itself, and the merger's own report.
+  The close of the merger's task ends the hold too, but it settles nothing: the open of that task, or the next settlement of the check, starts the fix.
+  A required check that failed at the head of a released task's kept result starts one fix of that task too, and the release leaves that fix to the next take: so the failure still starts its fix when the producer's task was released before the hold ended, whichever of the two tasks opens first.
+  The next take of the task holds the released fix: the new attempt has its failed check and its findings, the failure names the new attempt, and the new attempt's pass ends the failure round, as for a fix that its team held and then released.
+  A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
+  Every failing report of a generated or a converted merger asks for that return, and a return names the pull request's head and no pull request: Dispatch refuses another shape with `400`.
+  When that producer's launch recorded no GitHub ids of the pull request, as the daemon's import writes it, no observation delivers the producer; the merger's report of the merge commit stands when the merged head holds the producer's report, and the producer stays undelivered.
+  A converted merger with no such producer has no work to return, and Dispatch refuses its failing report with that reason.
+  The import decides an undecided failing report of a live converted merger by the same rule, its shape included: when the rule refuses the return, the import records the failure of the merger's own attempt alone, without the general rule for task reports, and the producer keeps its pass.
+  The import asks that rule before it reads the tasks that the report names, so it takes a report that names the merger's own task, or two producers of one pull request, and fails only the merger for it.
+  The import turns the older workflow's positional return (`return_to`) of a converted merger into the task it names before it asks the rule: with a required check that failed at the pull request's unchanged head, the producer's work goes back and its fix starts, and otherwise only the merger fails; a live report with `return_to` still gets `400`.
+  An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
   A tree is a root issue and every issue below it, and its lock is keyed by the root.
@@ -1655,7 +1697,6 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
-  A private project's own daemon is the one exception: it asks the command bar about its project by its token's list, whoever its person is, so the repeat of such a question goes by that list too.
   A keyed write whose path names no row says in `keptAnswers` what its answer names, or the server does not start.
   A write of the caller's own things or of the deployment needs no entry there.
   The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
@@ -1784,15 +1825,15 @@ The four share one module, which pins their dependency versions, and one image; 
   A row whose stored pair does not name its `last_seq` has no hour, and the read dates it from its issue's event of that number.
   A member with no event has no hour and no date, since the read looks for an event only where `last_seq` is above 0.
 
-- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone; `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
+- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events` and the event append's upsert alone; `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger leaves it behind until `envoy-dispatch refill-issue-list-times` writes it again.
 
 - `person_answers` holds one narrow row for each answer and each reply of a person, and `GET /api/v1/me/answers` and `GET /api/v2/me/answers` count and page a person's list from it alone; they read `events`, `comments` and `asks` for the items of the page only.
   With a `root` filter, the read collects all the person's rows in that tree first and takes the count and the page from those.
   PostgreSQL cannot estimate how many of the rows a tree holds: a page cut straight from the list is planned as if half of them match, and compares each row it passes with every issue of the tree.
-  Only two functions make its rows, `person_answers_keep_events` and `person_answers_keep_replies`, which the triggers on `events` and `comments` call in the writing transaction and the release pass `person-answers-fill` calls for what was stored before the triggers.
-  The read may trust it because no server of a release answers before that pass has ended (`/readyz`), a server of the release before fires the triggers too, and an answer that two events carry is held by its lowest event id in whatever order the two are met.
+  Only two functions make its rows, `person_answers_keep_events` and `person_answers_keep_replies`, which the triggers on `events` and `comments` call in the writing transaction.
+  The read may trust it because a server of the release before fires the triggers too, and an answer that two events carry is held by its lowest event id in whatever order the two are met.
   Triggers on `asks` and `artifacts` move an item's owners with the ask or its document, and a deleted ask takes its rows by the foreign key.
   A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) is tested when the list is read, in the count and in the page, and the root that an item names is walked for the page.
 
@@ -2498,7 +2539,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`bus.AnsweredByLeader`).
   A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
   A client takes the first answer to a request.
-  So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
+  So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from, each request of the reader of the private list (`internal/privatelist`) and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
   A watcher's catch-up read, the identity of the CI copies stream, that of the known-session stream in a registration's answer, each question that the stores of the role service put to a leader (`bus.AskLeader`) and each question of `presence.ReadSession`, for a page of its key list or for a presence, follow the same rule.
   Once one read of a caller has used up its second, the caller's later reads take the first answer (`bus.LeaderAsks`).
   That reaches the leader from a client whose server is not nearer to the broken one than to the leader; from there, and from the broken server itself, the broken one answers first each time.
@@ -4308,6 +4349,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Reset `session_authorization`, `role` and `search_path` before each migration so a `SET` that an earlier migration left does not change how unqualified names resolve.
   Reset them in that order because setting `session_authorization` ends `SET ROLE` and changes the user that `"$user"` names.
   A migration's own `SET` or `set_config` can still change how its later statements resolve names.
+
+- A migration of Dispatch lets go once a read or a save has waited 3 s for it, because the build before it serves on while it runs.
+  The limit is on that wait and not on the migration's own time: most long files hold nobody up, and PostgreSQL's `transaction_timeout` would end them too, with their session.
+  A file that was at work is broken off, and the release fails; a file that waited for a lock of its own steps aside and is tried again.
+  The lock watch cancels only a statement that its reading before saw too, and the runner waits for a reading in flight before it goes on, so that no late cancel ends the next statement or the commit.
+  Only `migrationOptions` in `cmd/dispatch` sets the limit, for `envoy-dispatch migrate`, a server that migrates at its boot and the commands that migrate; the broker's runner has none.
 
 - A `-- replaces:` line accepts an earlier migration text but does not change the schema it made.
   An edited landed migration is safe only if every later release can read and write both resulting schemas; use a forward migration to reconcile them or reset every database that ran the earlier text.
