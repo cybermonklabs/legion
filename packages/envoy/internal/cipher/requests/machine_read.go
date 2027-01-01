@@ -197,9 +197,8 @@ type grantRelease struct {
 	expires                         *time.Time
 	granted                         []requestedSecret
 	set                             *policy.Set
-	// facts are what Dispatch answered for this release, kept so the airlock's own reads
-	// (channelLimit) know their age; enr is the enrollment they were read for, so channelLimit can
-	// read them again.
+	// facts are what Dispatch answered for this release, and enr is the enrollment they were read
+	// for.
 	facts projectFacts
 	enr   enrollmentRow
 }
@@ -444,8 +443,8 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	// its project is private, and whether the session's person may still see it, are Dispatch's
 	// and not in the policy version (anyProjectTagged), so they are read here, on the pool and
 	// outside any transaction (projectFacts), before the names are re-evaluated. A grant holding
-	// a project-channels name is read every time too (anyChannelLimited): which channels its
-	// credential may post to is Dispatch's as well, and the airlock hands the pod that list.
+	// a project-channels name is read every time too (anyChannelLimited): whether its credential
+	// names a private project, which that tag's rule reads, is Dispatch's as well.
 	names := make([]string, len(r.granted))
 	for i, g := range r.granted {
 		names[i] = g.name

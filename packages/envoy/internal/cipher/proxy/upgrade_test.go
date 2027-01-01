@@ -541,7 +541,7 @@ func TestAJoinedConnectionIsClosedWhenTheBrokerNoLongerReleasesItsSlot(t *testin
 // holds, so a joined connection is closed at it without reading anything.
 func TestAJoinedConnectionIsClosedAtItsGrantsExpiry(t *testing.T) {
 	fake := fakeClock()
-	expires := fake.Now().Add(time.Hour)
+	expires := fake.Now().Add(watchInterval)
 	bounded := testConnection()
 	bounded.Expires = &expires
 	r := newRig(t, Options{Clock: fake})
@@ -601,6 +601,8 @@ func TestAJoinedConnectionSurvivesAMintWhoseUpstreamCouldNotBeAsked(t *testing.T
 	r.grants.setPolicyVersion("policy-v2")
 	for range 3 {
 		r.watchTick(t)
+		// A reading starts no read of the values while the last one's still runs.
+		awaitWatchesArmed(t, r, r.fake(t).Now().Add(watchInterval))
 	}
 	testwait.Until(t, "the watcher to have read the grant's values three more times", func() (int, bool) {
 		reads := r.grants.valueReads(testGrantID)
@@ -624,7 +626,7 @@ func TestAJoinedConnectionSurvivesAMintWhoseUpstreamCouldNotBeAsked(t *testing.T
 // read to the values read when it is due, here after a policy change, and a values read that finds
 // the grant ended closes the connection. The control: a values read that finds the grant paused too
 // keeps it open, and its frames still reach the service. The named revert: the watch deciding on the
-// paused connection read as on any read that failed (readCarried), which never reads the values and
+// paused connection read as on any read that failed (readWatched), which never reads the values and
 // carries the connection on past the end: the ended row then finds the connection open, and the
 // control finds no values read. Both waits are bounded by cutWait, not by the binary's shared wait
 // (readDeadline, testwait.GiveUpAt), so the revert fails this test's own rows and leaves the shared
@@ -671,6 +673,8 @@ func TestAJoinedConnectionOfAPausedGrantEndsWithItsValuesRead(t *testing.T) {
 			}
 			for range 3 {
 				r.watchTick(t)
+				// A reading starts no read of the values while the last one's still runs.
+				awaitWatchesArmed(t, r, r.fake(t).Now().Add(watchInterval))
 			}
 			if !testwait.Holds(cutWait, testwait.Poll, func() bool { return r.grants.valueReads(testGrantID) >= before+3 }) {
 				t.Fatalf("the watcher read the paused grant's values %d times within %v of three watch reads; want 3: a paused connection read reads on to the values read", r.grants.valueReads(testGrantID)-before, cutWait)
