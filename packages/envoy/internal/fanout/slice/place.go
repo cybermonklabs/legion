@@ -108,6 +108,9 @@ func (c *core) placeAnswered(p native.FanoutPlace, m *route.Message, answer stat
 		if p.LogSeq > c.placed.LogSeq {
 			c.stoodSince = time.Now()
 		}
+		if c.stopCause == "" && (p.EmptyAt != 0 || c.read == c.front.p.LogSeq && p.LogSeq > c.placed.LogSeq) {
+			c.storeChanged()
+		}
 		c.placed, c.placedMessage, c.written = p, m, true
 		c.front.committed(p)
 		c.r.count.places.Add(1)

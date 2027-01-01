@@ -2,12 +2,12 @@ package slice
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -118,14 +118,14 @@ func (c *core) markMove(s *session, st *starting, first uint64) {
 	from := st.list.Origin.From
 	id, _ := look.ParseIdentity(from.LogID)
 	through, known := c.stores.Log.Bound(id)
-	start := min(from.Seq, through, st.list.Entry.Seq)
+	start := min(from.Seq, through)
 	if !known {
 		start = 0
 	}
 	if (!known || start+1 < first) && !s.servedIn(st.list.Entry.Change) {
 		st.gap = &native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: first - 1, Since: look.NewJudge().RowLostSince(c.now())}
 	}
-	c.markStart(s, st, max(start, first), nil)
+	c.markStart(s, st, max(min(start+1, st.list.Entry.Seq), first), nil)
 }
 
 func (c *core) markStart(s *session, st *starting, from uint64, counts *native.FanoutNewSession) {
@@ -163,8 +163,7 @@ func (c *core) startWaits(s *session) bool {
 		}
 		return true
 	case b.mark.NewSession == nil:
-		return b.mark.Reason == native.FanoutBehindMailWaited && b.mark.ListCountFrom < b.mark.ListLogSeq &&
-			b.mark.ListLogSeq > c.applied && s.row.FromChange != b.mark.Change
+		return b.mark.Reason == native.FanoutBehindMailWaited && b.mark.ListLogSeq > c.applied && s.row.FromChange != b.mark.Change
 	case b.compared:
 		return false
 	case !c.ready(s):
@@ -184,7 +183,7 @@ func (c *core) noteStart(s *session, st *starting) {
 		c.endStart(s)
 		return
 	}
-	s.row.FromChange = st.list.Entry.Change
+	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
 	if st.gap != nil {
 		c.gapAtStart(s, *st.gap)
 	}
@@ -291,7 +290,7 @@ func countWaiting(ctx context.Context, js jetstream.JetStream, session string, l
 			continue
 		}
 		for _, filter := range filters {
-			first, err := nextOn(ctx, js, filter, 1)
+			first, err := nextOn(ctx, look.NewStreamLeader(js, bus.Stream), filter, 1)
 			if err != nil {
 				return counts, 0, err
 			}
@@ -310,41 +309,12 @@ func countWaiting(ctx context.Context, js jetstream.JetStream, session string, l
 	return counts, from, nil
 }
 
-func nextOn(ctx context.Context, js jetstream.JetStream, filter string, from uint64) (uint64, error) {
-	body, err := json.Marshal(struct {
-		Seq  uint64 `json:"seq"`
-		Next string `json:"next_by_subj"`
-	}{from, filter})
-	if err != nil {
-		return 0, err
-	}
-	prefix := js.Options().APIPrefix
-	if prefix == "" {
-		prefix = jetstream.DefaultAPIPrefix
-	}
-	answer, err := js.Conn().RequestWithContext(ctx, prefix+"STREAM.MSG.GET."+bus.Stream, body)
-	if err != nil {
-		return 0, err
-	}
-	var found struct {
-		Error *struct {
-			Code        int    `json:"code"`
-			Description string `json:"description"`
-		} `json:"error"`
-		Message struct {
-			Seq uint64 `json:"seq"`
-		} `json:"message"`
-	}
-	if err := json.Unmarshal(answer.Data, &found); err != nil {
-		return 0, err
-	}
-	switch {
-	case found.Error == nil:
-		return found.Message.Seq, nil
-	case found.Error.Code == 404:
+func nextOn(ctx context.Context, log *look.StreamLeader, filter string, from uint64) (uint64, error) {
+	next, err := log.Next(ctx, filter, from)
+	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, nil
 	}
-	return 0, fmt.Errorf("slice: the next message on %s from %d: %s", filter, from, found.Error.Description)
+	return next, err
 }
 
 func (c *core) compareWaiting(s *session, b *behind) {
@@ -392,7 +362,7 @@ func lostWaiting(ctx context.Context, js jetstream.JetStream, session string, ma
 		var stand uint64
 		for _, filter := range filters {
 			for seq := mark.LogSeq; ; stand++ {
-				next, err := nextOn(ctx, js, filter, seq)
+				next, err := nextOn(ctx, look.NewStreamLeader(js, bus.Stream), filter, seq)
 				if err != nil {
 					return false, 0, err
 				}

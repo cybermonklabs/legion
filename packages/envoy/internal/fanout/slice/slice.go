@@ -41,7 +41,8 @@ type Config struct {
 	Window int
 	// RowWrites is how many sessions' rows are written at once: 64.
 	RowWrites int
-	// QuietReads is how many quiet sessions' newest copies are read at once before their first row write: 1.
+	// QuietReads is how many quiet sessions' newest copies are read at once before their first row write, and how
+	// many rows that the start changed are stored at once without mail for their sessions: 1.
 	QuietReads int
 	// Hold is how long after the claim the mailbox place stays at or below what the slice has read of the
 	// mailboxes, since a former owner's copy can still land: 1,180 s.

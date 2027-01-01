@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -594,7 +594,7 @@
+@@ -598,7 +598,7 @@
  	switch {
  	case unanswered.Is(failed):
  		return Unknown, NoAnswer, w.pause(wait, session)

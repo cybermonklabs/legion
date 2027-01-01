@@ -5,6 +5,7 @@ package slice
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 func TestAMoveStartsAtItsRecordedNumberUnderEachIdentity(t *testing.T) {
 	rig := newRig(t)
-	names := make([]string, 7)
+	names := make([]string, 9)
 	for i := range names {
 		names[i] = rig.name(i)
 	}
@@ -30,7 +31,14 @@ func TestAMoveStartsAtItsRecordedNumberUnderEachIdentity(t *testing.T) {
 		}
 		bounds = append(bounds, filler())
 	}
-	now := rig.identities(bounds[1], bounds[2])
+	first := func(name string) uint64 {
+		seq, err := strconv.ParseUint(mail[name][0], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	now := rig.identities(first(names[8]), bounds[2])
 	stream := rig.stores.Log.Now.Stream
 	id := func(stream, loss string) string { return look.Identity{Stream: stream, Loss: loss}.String() }
 	run := rig.served(rig.take("first"), nil)
@@ -48,21 +56,42 @@ func TestAMoveStartsAtItsRecordedNumberUnderEachIdentity(t *testing.T) {
 		{"both before at a low number", look.Known{LogID: id(streamBefore, lossBefore), Seq: bounds[0]}, false, 0},
 		{"an unknown stream", look.Known{LogID: id("another", lossNow), Seq: bounds[3]}, true, 0},
 		{"an unknown loss value", look.Known{LogID: id(stream, "another"), Seq: bounds[3]}, true, 0},
+		{"one of its own messages", look.Known{LogID: now, Seq: first(names[7])}, false, 1},
+		{"capped at one of its own messages", look.Known{LogID: id(streamBefore, lossNow), Seq: bounds[3]}, false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			name := names[i]
-			rig.moved(name, 2, row.from)
+			list := rig.moved(name, 2, row.from)
 			live := rig.mail(name, "after its list")
 			want := slices.Concat(mail[name][row.after:], []string{jsonNumber(live)})
 			if row.gap {
 				want = slices.Insert(want, 0, native.FanoutGapBeforeFirstCopy)
 			}
 			rig.untilEntries(name, want...)
-			if stored, _ := rig.row(name); stored.FromChange != 2 {
-				t.Errorf("the row notes the start of stay %d, want 2", stored.FromChange)
+			if stored, _ := rig.row(name); stored.FromChange != 2 || stored.FromListLogSeq != list {
+				t.Errorf("the row notes the start of stay %d by list %d, want stay 2 by list %d", stored.FromChange, stored.FromListLogSeq, list)
 			}
 		})
 	}
+}
+
+func TestAMoveMissesOnlyMailThatEndedAfterItsStart(t *testing.T) {
+	rig := newRig(t)
+	names := []string{rig.name(0), rig.name(1), rig.name(2)}
+	now := rig.identities(0, 0)
+	run := rig.served(rig.take("first"), nil)
+	run.begin()
+	whole := rig.mail(names[0], "the log's first message")
+	rig.moved(names[0], 2, look.Known{LogID: now})
+	rig.untilEntries(names[0], jsonNumber(whole))
+	left := rig.mail(rig.foreign(), "where the second session left")
+	kept := []uint64{rig.mail(names[1], "the first that still stands"), rig.mail(names[2], "after it")}
+	rig.passed(kept[1])
+	rig.endLogBelow(kept[0])
+	rig.moved(names[1], 2, look.Known{LogID: now, Seq: left})
+	rig.moved(names[2], 2, look.Known{LogID: now, Seq: left - 1})
+	rig.untilEntries(names[1], jsonNumber(kept[0]))
+	rig.untilEntries(names[2], native.FanoutGapBeforeFirstCopy, jsonNumber(kept[1]))
 }
 
 func TestATakenMoveDoesNotStartAgain(t *testing.T) {
@@ -92,9 +121,13 @@ func TestATakenMoveDoesNotStartAgain(t *testing.T) {
 		})
 	}
 	taken(1)
+	noted, _ := rig.row(session)
 	follows := rig.moved(session, 2, from, topic)
 	rig.passed(follows)
 	unmarked()
+	if row, _ := rig.row(session); row.FromListLogSeq == 0 || row.FromListLogSeq != noted.FromListLogSeq {
+		t.Fatalf("a start that was taken was taken again: after a later list of the stay the row notes the start by list %d, want still %d", row.FromListLogSeq, noted.FromListLogSeq)
+	}
 	rig.moved(session, 3, look.Known{LogID: now, Seq: follows}, topic)
 	taken(2)
 	rig.moved(session, 3, look.Known{LogID: now, Seq: follows}, topic)

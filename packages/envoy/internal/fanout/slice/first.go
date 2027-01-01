@@ -20,11 +20,64 @@ type readLane struct {
 	waiting     []*session
 }
 
+type changedRow struct {
+	s        *session
+	revision uint64
+}
+
+func (c *core) storeChanged() {
+	c.storesChanged = true
+	for len(c.changed) > 0 && c.storing < c.cfg.QuietReads {
+		row := c.changed[0]
+		c.changed = c.changed[1:]
+		switch s := row.s; {
+		case s.revision != row.revision, s.writing, len(s.waiting) > 0, c.longEnded(s):
+		case s.judged, s.judging:
+			c.rowOwed(s, due{})
+		default:
+			c.readForRow(row)
+		}
+	}
+}
+
+func (c *core) longEnded(s *session) bool {
+	ended := func(list *native.FanoutListEntry) bool {
+		return list != nil && look.NewJudge().Row(*list, look.Known{}, look.Bounds{ID: c.logID, At: c.now()}).Lost
+	}
+	return ended(s.named) || ended(s.row.List)
+}
+
+func (c *core) readForRow(row changedRow) {
+	s := row.s
+	s.judging, s.wanted = true, false
+	c.storing++
+	c.work(func(ctx context.Context) func() {
+		c.r.holds.newestDue(s.name)
+		newest, err := c.newestCopy(ctx, s.name)
+		return func() {
+			if err != nil && !s.wanted {
+				slog.WarnContext(c.ctx, "fanout: a session's newest copy is not readable, so its changed row waits", "slice", c.cfg.Slice, "session", s.name, "error", err)
+				c.storing--
+				s.judging = false
+				c.changed = append(c.changed, row)
+				c.later(c.storeChanged)
+				return
+			}
+			s.waiting = append(s.waiting, due{then: func() {
+				c.storing--
+				c.storeChanged()
+			}})
+			c.judge(s, newest, err)
+		}
+	})
+}
+
 func (c *core) ready(s *session) bool {
 	if s.judged {
 		return true
 	}
 	if s.judging {
+		s.wanted = true
 		return false
 	}
 	s.judging = true

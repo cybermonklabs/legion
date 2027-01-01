@@ -352,13 +352,17 @@ func (r *Result) number() uint64 {
 	return r.Header.LogSeq
 }
 
+func (r *Result) reaches(m route.Message) bool {
+	return r.number() >= m.Seq && (!r.isGap() || m.StoredAt <= r.At)
+}
+
 func (r *Result) proves(req request) bool {
 	own := r.Header.MessageID == req.copy.MessageID
 	switch {
 	case req.isRemoval():
 		return r.isRemoval() && own
 	case r.isGap():
-		return r.stay() == req.stay() && (own || req.isMessage() && r.number() >= req.message.Seq)
+		return r.stay() == req.stay() && (own || req.isMessage() && r.reaches(req.message))
 	}
 	return own && r.number() == req.message.Seq && r.Header.Change == req.copy.Change
 }
@@ -385,11 +389,11 @@ func (e entries) covering(req request) (Result, bool) {
 func (e entries) floor(req request) (Result, bool) {
 	var highest *Result
 	for i := range e {
-		if e[i].stay() == req.stay() && (highest == nil || e[i].number() > highest.number()) {
+		if e[i].stay() == req.stay() && e[i].reaches(req.message) && (highest == nil || e[i].number() > highest.number()) {
 			highest = &e[i]
 		}
 	}
-	if highest == nil || highest.number() < req.message.Seq {
+	if highest == nil {
 		return Result{}, false
 	}
 	result := *highest

@@ -111,6 +111,7 @@ _CONTROLS = [
     ("lower-owner-number-accepted", "TestALowerOwnerNumberStopsThePlaceAndTheMarks", "a lower owner number was accepted:"),
     ("mark-again-without-owner-rewrite", "TestALateEndTakesNoLaterMarkAway", "a late end took the later mark away:"),
     ("mark-without-owner-condition", "TestAFormerOwnersLateMarkAndEndAreRefused", "a former owner's late mark was accepted:"),
+    ("marks-take-no-turn", "TestMarksWrittenAtOnceUnderOneClaimAreAllStored", "a mark that was written at once with others under one claim:"),
     ("trust-refusal", "TestUnknownKeyWriteSettledBeforeNextWrite", "own write not settled:"),
     ("row-ttl-as-copy-age", "TestARowStandsUntil144HoursAfterItsLastWrite", "no row of copied 73h0m0s after the first write:"),
 ]

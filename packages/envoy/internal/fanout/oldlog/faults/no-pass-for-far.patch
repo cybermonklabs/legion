@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/internal/fanout/oldlog/pass.go
 --- a/packages/envoy/internal/fanout/oldlog/pass.go
 +++ b/packages/envoy/internal/fanout/oldlog/pass.go
-@@ -74,7 +74,10 @@
+@@ -75,7 +75,10 @@
  	var from uint64
  	for _, s := range p.waiting() {
  		if from != 0 && s.from > from+p.cfg.JoinDistance {

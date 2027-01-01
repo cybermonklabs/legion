@@ -57,7 +57,14 @@ Only then does it judge whether a message is already copied, so a copy that land
 A session that is not quiet reads in its own lane, and quiet sessions read `Config.QuietReads` at a time.
 So a live session never waits behind a hundred quiet ones.
 
+A start stores each stored row that its loading changed, also when no mail comes for the session: under another log or mailbox identity, or with a later list.
+It begins once the slice copies, or has completed everything that it read, and stores `Config.QuietReads` rows at a time.
+These reads have a line of their own, and mail for a quiet session never waits in it.
+The stored row's own identities say what is left to do, not the slice's place, so the next start does what a start that ended early has left.
+A row whose list entry is 71 hours old waits for the session's next mail or list, since a write of it would tell a session that ended long ago of a lost row.
+
 The same moment decides whether the session's row was lost, by the rules of `look`.
+A `row_lost` gap that stands above the newest copy of the stay is not told again, also where a word or a gap with a number was stored after it.
 A lost row gives the gap `row_lost` before the session's next copy and before its row.
 A former owner's copy that landed first keeps its place below the gap, and the row names that copy's message beside the gap, so the message is not copied again.
 Wherever a source message comes from the mailbox, `copywrite.Floor` gives it, since the newest entry can be a gap that names no message, or a word that was written late behind a higher number.
@@ -85,7 +92,8 @@ For both, the slice stores a mark at that number, and the old-log pass brings th
 The place waits until the start is stored, and copies of the session wait with it.
 
 A move starts at the number in its `from`, capped by the bound of each identity part that changed since.
-The mark comes first, then the row's `from_change`, then the first copy.
+The mark names the message after that number, or the log's first one if that is higher.
+The mark comes first, then the row's `from_change` with the list's own number as `from_list_log_seq`, then the first copy.
 Only `from_change` says that a start was taken, so a later list of the same stay starts nothing.
 If the log does not know the identity in `from`, the start is the log's first message, after the gap `before_first_copy`.
 
@@ -128,7 +136,13 @@ Nothing is written behind a later stay, so what an earlier stay owed is skipped 
 The slice does not check whether such a message has its own copy.
 A row of an earlier stay covers nothing that a later one owes.
 A row is never written before the copy that it names is answered.
+A row that its stored form refuses is logged as an error and not sent: it waits for the session's next change, and the log place waits with it.
 A message whose own copy stands under an earlier identity of the log is served by it, and the row names that copy with the present identity.
+A row's log number and its time come from one entry.
+A copy gives its own number and `log_time`.
+A gap of the same stay and log that names a higher number gives that number, and its own stored time as `gap_at`; every other gap of them leaves both as they are.
+A gap of another stay or log gives no number.
+A number from a gap covers only a message that the log stored no later than `gap_at`, since a later message stands at a number that is used again.
 A row says what the mailbox holds up to its newest copy: after a `project_removed` word that was written late it names that word's entry and keeps the higher log number before it.
 
 A message that the copy writer holds back has no copy, although an entry of its stay and log has its number or a higher one.
@@ -171,6 +185,12 @@ Every log and mailbox identity here is `<envoy_stream_id>.<loss value>`.
 Beside copies it adopts the value that the newest copy of the present stream names, and counts nothing below it as proven.
 A value counts only once it reads back at the bucket's leader.
 A number of an earlier identity means something only through `look.Ancestry`.
+A row of an earlier log comes under the present one as a whole, with the mailbox changed or not:
+
+- A log number above the last one that both logs have becomes that one, the row counts as a gap, and its time is the gap's own or else that of the newest entry.
+- The removal's number is lowered to the same limit.
+- The note of a move's start goes if its list's number is above the limit, since that list can be written back at another number and the messages before it are then owed.
+- Under an unknown log the row keeps no number and no note.
 
 ## Signs of loss
 
@@ -189,6 +209,7 @@ The slice goes on from the lowest of its own place, the log's proven number and 
 One place write stores that point under the new identities, before any copy.
 A row's copy numbers are read anew from the mailbox, and a mark's position goes through `look.Ancestry.Owed`.
 `History` gives the list of a session whose row names only lists above that point.
+Where `Entries` lacks the list entry that a row names under the present log, `Take` reads it from the log.
 
 ## A mailbox that names a lower number than the session's own copy
 
