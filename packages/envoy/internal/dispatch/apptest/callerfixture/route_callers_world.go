@@ -191,6 +191,10 @@ type CallerWorld struct {
 	Armed                          []string
 	Note                           func(state sidebyside.State)
 	SocketServed                   func(t *testing.T)
+	process                        ProcessConfig
+	admin                          string
+	principalCookies               map[string]*http.Cookie
+	members                        *memberResources
 }
 
 type CallerFakes struct {
@@ -312,9 +316,10 @@ func NewCallerWorld(t *testing.T, server CallerServer, mount CallerMount, servic
 	return NewCallerWrites(t, server, service, iap, CallerQuiet)
 }
 
-func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
+func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger, options ...Option) *CallerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
+	config := callerConfiguration(t, options)
 	drive := &testserver.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
 	githubBase := drive.Github.Serve(t)
 	broker := ciphertokentest.NewStubBroker(t)
@@ -327,11 +332,20 @@ func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceT
 		ServiceIssuer: service.URL(),
 		IAPKeys:       iap.keysURL,
 	}
+	var members *memberResources
+	if config.members {
+		members = newMemberResources(t, fakes.Envoy, fakes.GitHub)
+		fakes.Envoy, fakes.GitHub, fakes.AgentSecrets = members.envoyURL, members.githubURL, members.secrets.Server.URL
+	}
 	appKey := apitest.FixtureAppPEM(t)
-	options := CallerReadsOptions(t, server, fakes, raw, appKey)
-	options.Logger, options.DocumentLogger = logs, logs
-	options.Metrics = metrics.New()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	serving := CallerReadsOptions(t, server, fakes, raw, appKey)
+	serving.Logger, serving.DocumentLogger = logs, logs
+	serving.Metrics = metrics.New()
+	serving.Admins = config.admins
+	if members != nil {
+		members.options(&serving)
+	}
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, serving)
 	drive.Rig = &testserver.BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
 	if server.Hooks {
 		CallerHookedDocuments(t, drive.Rig.Served, &drive.Rig.Deps, raw)
@@ -348,6 +362,11 @@ func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceT
 	}
 	testserver.AwaitBackgroundWrites(t, drive.Rig.Served)
 	drive.Values["broadcast"] = testserver.IdOf(t, "broadcast the callers read", sent)
+	if members != nil {
+		members.seedWindow(t, raw)
+		members.publishSourceMap(t, raw)
+		members.bus.VerifyHead(t, drive.Values["githubOwner"], drive.Values["githubRepo"])
+	}
 	drive.SeedReportReads(t)
 	apitest.SeedAsksAtOdds(t, drive.Rig.Handler, raw, apitest.DriveProject)
 	testserver.AwaitSettledDocuments(t, raw)
@@ -363,20 +382,33 @@ func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceT
 	drive.Values["goingRun"] = testserver.StoppedGoingRun(t, drive.Rig.Handler, testserver.PersonalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	SeedGoingPlan(t, raw, drive.Values["goingRun"], drive.Values["issue"])
 	var armed []string
-	if server.Hooks {
+	if server.Hooks && members == nil {
 		armed = CallerPauses(drive.Values["spec"])
 		ArmSideBySidePauses(t, drive.Rig.Handler, armed)
 	}
 	world := &CallerWorld{
 		Server: server, Handler: drive.Rig.Handler, Database: raw, Deps: drive.Rig.Deps, Served: drive.Rig.Served,
 		broker: drive.Rig.Broker, Key: drive.Caller, Session: apitest.DriveSession, Drive: drive, Fakes: fakes, AppKey: appKey, Armed: armed,
-		Registry: options.Metrics,
+		Registry: serving.Metrics,
+		admin:    config.administrator,
+		process: ProcessConfig{EnvoyURL: fakes.Envoy, GitHubURL: fakes.GitHub, AppClientID: apitest.DriveAppClientID, AppKey: appKey,
+			SecretsURL: fakes.AgentSecrets, OIDCIssuer: service.URL(), Administrator: config.administrator},
+	}
+	if members != nil {
+		world.members = members
+		world.Tour = members.tour(t, world, service)
+		world.process.ModelURL = members.model.URL
+		world.process.NATSURL = members.bus.URL
+		world.process.MergeWindowWorkerURL = members.workerURL
 	}
 	world.PlaceSession(t, callerSentSession, apitest.DriveProject)
 	world.equip(t, service, iap)
 	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
 	apitest.SeedExec(t, raw, "tie the sessions that the reads name to alice, as the last person whose credential proved them",
 		`insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'alice')`, apitest.PlannerSessionID, apitest.DriveSession)
+	if config.administrator != "" {
+		world.seedProcessSignIns(t)
+	}
 	return world
 }
 
@@ -402,9 +434,10 @@ func ArmSideBySidePauses(t *testing.T, handler http.Handler, targets []string) {
 	}
 }
 
-func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
+func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger, options ...Option) *CallerWorld {
 	t.Helper()
 	database := storetest.Open(t)
+	config := callerConfiguration(t, options)
 	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
@@ -424,12 +457,13 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 		Model:         stand.URL,
 	}
 	appKey := apitest.FixtureAppPEM(t)
-	options := CallerWritesOptions(t, server, fakes, database, appKey)
-	options.Logger, options.DocumentLogger = logs, logs
-	options.Metrics = metrics.New()
+	serving := CallerWritesOptions(t, server, fakes, database, appKey)
+	serving.Logger, serving.DocumentLogger = logs, logs
+	serving.Metrics = metrics.New()
+	serving.Admins = config.admins
 	statements := &apitest.StatementCounter{}
-	options.Tracer = statements
-	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, options)
+	serving.Tracer = statements
+	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, serving)
 	if server.Hooks {
 		CallerHookedDocuments(t, served, &deps, database)
 	}
@@ -443,7 +477,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 		Handler: handler, Database: traced, Served: served, Routes: routes,
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  service,
-		AgentStream:    options.AgentStream.(*agentstream.Memory),
+		AgentStream:    serving.AgentStream.(*agentstream.Memory),
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
 		ScopelessToken: testserver.PersonalTokenOwnedBy(t, traced, "alice"),
 		RewriteModel:   stand,
@@ -452,9 +486,15 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	world := &CallerWorld{
 		Server: server, Handler: handler, Database: traced, Deps: deps, Served: served,
 		broker: brokerTokens, Key: testserver.NewBrokerCaller(t), Session: apitest.TourSession, Tour: tour, Fakes: fakes, AppKey: appKey,
-		Registry: options.Metrics,
+		Registry: serving.Metrics,
+		admin:    config.administrator,
+		process: ProcessConfig{EnvoyURL: fakes.Envoy, GitHubURL: fakes.GitHub, AppClientID: "Iv1.tour", AppKey: appKey,
+			SecretsURL: fakes.AgentSecrets, OIDCIssuer: service.URL(), ModelURL: fakes.Model, Administrator: config.administrator},
 	}
 	world.equip(t, service, iap)
+	if config.administrator != "" {
+		world.seedProcessSignIns(t)
+	}
 	return world
 }
 
