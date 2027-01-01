@@ -70,10 +70,9 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 	takePath.Store(&path)
 	r.note("holding the imported reviewer task %s at POST %s", reviewSlot.Key, path)
 	head := r.testPull.head
-	testwait.Eventually(t, "the current checks for the retained tester's pull", func() bool {
-		return slices.ContainsFunc(readTypedPlan(t, r.taskClient, issue).Checks, func(set dispatch.WorkflowCheckSet) bool {
-			return set.Repository == liveRepo && set.Head == head && set.Serial > 0 && set.Current
-		})
+	r.testerCheck(tester, head, "pass")
+	testwait.Eventually(t, "the tester's recorded check to pass at the pull head", func() bool {
+		return handoffCheckPasses(readTypedPlan(t, r.taskClient, issue), head)
 	})
 	r.awaitImportedHandoffPrompt(tester, original)
 	facts := report.Facts{Summary: "Keep this original test handoff across the daemon restart.",
