@@ -1874,13 +1874,13 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 }
 
 // eventDestinations lists item's destinations in the order they are recorded: its owner's
-// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// topic (item.item.Topic), then - for an event that
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names and the previous claimant's notice. For a marked event those recipients are
 // the rows recorded for it, in their places, with no lookup of any of them (addRecipients), also when
 // this build does not decode its payload. An unmarked event that it does not decode goes to its owner's
-// topics alone, and one that notifies and is of a type it does not declare to its owner's route too. A
+// topic alone, and one that notifies and is of a type it does not declare to its owner's route too. A
 // session a mention of the comment is on its way to, or reached, is listed all the same: its copy is
 // decided once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
 // route that does not parse, ends the list there: the destinations before it are returned with the
@@ -2486,19 +2486,15 @@ func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 	return event, true
 }
 
-// ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
-// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
-// names its project, the project's form of the issue's subject too. A row without a stored
-// project still reaches its legacy issue topic.
+// ownerSubjects is the subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic. A controller feed event, and the
+// notice that one reached no role, have none.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
 	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
 		return nil
-	}
-	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
 }
@@ -2600,7 +2596,10 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		}
 		topic = contracts.DispatchDocumentSubject(event.Project, slug, event.Type)
 	} else if event.IssueKey != nil {
-		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
+		if event.Project == "" {
+			return contracts.Envelope{}, fmt.Errorf("issue event requires a project")
+		}
+		topic = contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = contracts.DispatchProjectSubject(event.Project, event.Type)
 	} else {

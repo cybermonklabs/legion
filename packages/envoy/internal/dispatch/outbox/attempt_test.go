@@ -108,7 +108,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 				t.Fatalf("the holder rests with timers armed for %v on a connection that answers its probe, want one for %s", armed, retryAt)
 			}
 			topics := publisher.attempted()
-			firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
+			firstHeads := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
 			for index, topic := range topics {
 				if topic != firstHeads[index%len(firstHeads)] {
 					t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)

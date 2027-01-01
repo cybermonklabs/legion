@@ -896,12 +896,10 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	p.createProject(t, project, "Pool floors")
 	nc := testnats.Connect(t, natsURL)
 	t.Cleanup(nc.Close)
-	expected := contracts.TopicForms(contracts.DispatchIssueTopicPrefix + project + "-1.issue.created")
-	publication := make(chan *natsgo.Msg, len(expected))
-	for _, subject := range expected {
-		if _, err := nc.ChanSubscribe(subject, publication); err != nil {
-			t.Fatalf("subscribe to %s: %v", subject, err)
-		}
+	subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.created")
+	publication := make(chan *natsgo.Msg, 1)
+	if _, err := nc.ChanSubscribe(subject, publication); err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	if err := nc.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the NATS subscriptions: %v", err)
@@ -1015,7 +1013,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 
 	nc := testnats.Connect(t, natsURL)
 	t.Cleanup(nc.Close)
-	subject := contracts.DispatchIssueTopicPrefix + project + "-2.issue.created"
+	subject := contracts.DispatchIssueSubject(project, project+"-2", "issue.created")
 	sub, err := nc.SubscribeSync(subject)
 	if err != nil {
 		t.Fatal(err)
@@ -3424,7 +3422,7 @@ func (r *workerAloneRig) checkDisplayTrees() {
 func (r *workerAloneRig) seedOutbox() {
 	for i, issue := range []string{"ACME-1", "ACME-2"} {
 		kind := []string{"issue.created", "issue.updated"}[i]
-		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueTopicPrefix + issue + "." + kind)
+		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueSubject("ACME", issue, kind))
 		if err != nil {
 			r.t.Fatal(err)
 		}

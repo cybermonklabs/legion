@@ -28,7 +28,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	poster := model.Actor{Kind: "session", ID: "session-poster"}
 	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.node.changed"
+		issueTopic    = "notifications.dispatch.issue.TT.T-1.node.changed"
 		claimantTopic = "notifications.agent.session-claimant"
 		proposerTopic = "notifications.agent.session-proposer"
 		writerTopic   = "notifications.agent.session-writer"

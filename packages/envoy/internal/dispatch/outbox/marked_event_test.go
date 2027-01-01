@@ -160,7 +160,6 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 				t.Fatalf("scan the batch: %v", err)
 			}
 			want := []string{
-				contracts.LegacyDispatchIssueSubject("T-1", written.kind),
 				contracts.DispatchIssueSubject("TT", "T-1", written.kind),
 				contracts.LegacyAgentSubject(written.reached),
 			}
@@ -610,7 +609,6 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	role := randRole(model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
 	roleSubject := subjectnamestest.RoleTopic(role)
 	owners := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
 	}
 	seedIssue(t, database, "T-1", new("role:"+role))

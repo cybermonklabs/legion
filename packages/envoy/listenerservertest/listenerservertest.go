@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -362,18 +363,31 @@ func (s *Server) Register(t *testing.T, sessionID, title string, capabilities ..
 func (s *Server) RegisterAs(t *testing.T, present func(*http.Request), sessionID, title string, capabilities ...string) *Session {
 	t.Helper()
 	session := s.standIn(t, sessionID)
-	status, answer, err := s.callAs(testwait.Context(t), present, http.MethodPost, "/v1/interests/subscribe", map[string]any{
-		"session_id": sessionID, "self_subscribed": true, "topics": []string{}, "title": title,
-		"dir": "/test/" + sessionID, "capabilities": capabilities,
-		"delivery": map[string]any{"consumer": true, "epoch": "listenerservertest-" + id.New()},
+	session.epoch = "listenerservertest-" + id.New()
+	s.subscribe(t, present, session, map[string]any{"topics": []string{}, "title": title, "capabilities": capabilities})
+	return session
+}
+
+// Follow has session follow topics beside what it follows already, each in the form given, under the
+// credential that present puts on the request.
+func (s *Server) Follow(t *testing.T, present func(*http.Request), session *Session, topics ...string) {
+	t.Helper()
+	s.subscribe(t, present, session, map[string]any{"topics": topics})
+}
+
+func (s *Server) subscribe(t *testing.T, present func(*http.Request), session *Session, fields map[string]any) {
+	t.Helper()
+	maps.Copy(fields, map[string]any{
+		"session_id": session.ID, "self_subscribed": true, "dir": "/test/" + session.ID,
+		"delivery": map[string]any{"consumer": true, "epoch": session.epoch},
 	})
+	status, answer, err := s.callAs(testwait.Context(t), present, http.MethodPost, "/v1/interests/subscribe", fields)
 	if err != nil {
-		t.Fatalf("register %s on consumer delivery: %v", sessionID, err)
+		t.Fatalf("register %s on consumer delivery: %v", session.ID, err)
 	}
 	if status != http.StatusOK || !strings.Contains(string(answer), `"mode":"consumer"`) {
-		t.Fatalf("register %s on consumer delivery: status %d %s", sessionID, status, answer)
+		t.Fatalf("register %s on consumer delivery: status %d %s", session.ID, status, answer)
 	}
-	return session
 }
 
 // Claim has sessionID claim role outright through the listener's POST /v1/roles/set, as a
@@ -557,6 +571,7 @@ type Frame struct {
 type Session struct {
 	ID     string
 	server *Server
+	epoch  string
 	frames chan Frame
 	conn   *natsgo.Conn
 	closed atomic.Bool
@@ -610,8 +625,8 @@ func (stand *Session) reply(t *testing.T, subject, word string) {
 
 // Heard waits through the shared wait until a copy of each of texts has reached the session, then
 // reads what else reached it by a later action rather than a window: the frames that reach it
-// before a marker stored on its own agent subject. Its consumer follows that subject alone
-// (Register has it follow no topic), and the listener relays a session's consumer in stream order,
+// before a marker stored on its own agent subject. Its one consumer follows that subject and every
+// topic Follow gave it, and the listener relays a session's consumer in stream order,
 // so every copy the stream held for the session when the marker was stored reaches it before the
 // marker. It answers the frames read that carry each of texts and of watched, by the text each
 // carries; a frame that carries none of them is passed over.
