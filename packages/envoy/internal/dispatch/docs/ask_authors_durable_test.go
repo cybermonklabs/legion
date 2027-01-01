@@ -394,35 +394,39 @@ func TestAQuestionUnderAReusedIDIsItsWritersWhereNoPageWasOpen(t *testing.T) {
 			t.Fatalf("the edit of %s: %v", agent.ID, err)
 		}
 	}
+	taskA := func(pair processPair) *Service { return pair.taskA }
+	taskB := func(pair processPair) *Service { return pair.taskB }
 	for _, test := range []struct {
 		name   string
-		asks   func(t *testing.T, service *Service, artifactID string)
+		second func(processPair) *Service
 		author model.Actor
 	}{
-		{"an agent writes the question anew", func(t *testing.T, service *Service, artifactID string) {
-			byAgent(t, service, artifactID, second, model.EditOp{Op: "insert", After: "end", Markdown: ask(question)})
-		}, second},
-		{"a person opens the document and pastes the question", func(t *testing.T, service *Service, artifactID string) {
-			editAsConnectedPeer(t, service, artifactID, 1, person, appendBlocks(t, ask(question)))
-		}, person},
+		{"an agent writes the question anew on the same server", taskA, second},
+		{"an agent writes the question anew on another server", taskB, second},
+		{"a person opens the document and pastes the question on the same server", taskA, person},
+		{"a person opens the document and pastes the question on another server", taskB, person},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "Opening.\n")
-			byAgent(t, service, artifactID, first, model.EditOp{Op: "insert", After: "end", Markdown: ask("Which region goes first?")})
-			byAgent(t, service, artifactID, second, model.EditOp{Op: "delete", Block: "reused"})
-			if service.srv.GetDoc(artifactID) != nil {
+			pair := newProcessPair(t)
+			byAgent(t, pair.taskA, pair.artifactID, first, model.EditOp{Op: "insert", After: "end", Markdown: ask("Which region goes first?")})
+			service := test.second(pair)
+			byAgent(t, service, pair.artifactID, second, model.EditOp{Op: "delete", Block: "reused"})
+			if pair.taskA.srv.GetDoc(pair.artifactID) != nil || pair.taskB.srv.GetDoc(pair.artifactID) != nil {
 				t.Fatal("the document has a room after the agents' edits, so nothing here is tested")
 			}
-			test.asks(t, service, artifactID)
+			if test.author == person {
+				editAsConnectedPeer(t, service, pair.artifactID, 1, person, appendBlocks(t, ask(question)))
+				waitForLandedAppends(t, service, pair.artifactID)
+			} else {
+				byAgent(t, service, pair.artifactID, second, model.EditOp{Op: "insert", After: "end", Markdown: ask(question)})
+			}
 
-			settleCurrentGeneration(t, service, artifactID)
-			if author := askAuthorByQuestion(t, service, artifactID, question); author != test.author {
+			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+			if author := askAuthorByQuestion(t, pair.taskA, pair.artifactID, question); author != test.author {
 				t.Errorf("the question opened with author %+v, want %+v", author, test.author)
 			}
-			requireNoRecordedAskAuthors(t, service.store, artifactID)
+			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 		})
 	}
 }
@@ -512,6 +516,7 @@ func TestAnEditThatDoesNotWriteAQuestionAnewKeepsItsStoredAuthor(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Opening.\n")
 			editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, test.asked))
 			waitForLandedAppends(t, service, artifactID)
 			test.before(t, service, artifactID)
@@ -546,8 +551,8 @@ func TestADecisionThatAWriteRenamesIsDecidedByItsAuthorInTheVersionOfThatWrite(t
 	}
 	var deciders []string
 	if err := pair.database.Pool.QueryRow(t.Context(), `
-		select coalesce(array_agg(to_id order by seq), '{}') from graph_tuples where kind = $1 and from_id like $2 || '%'
-	`, graphstore.TupleDecidedBy, pair.artifactID).Scan(&deciders); err != nil {
+		select coalesce(array_agg(to_id order by block_id), '{}') from block_refs where artifact_id = $1::uuid and kind = $2
+	`, pair.artifactID, graphstore.TupleDecidedBy).Scan(&deciders); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(deciders, []string{bob.ID}) {
