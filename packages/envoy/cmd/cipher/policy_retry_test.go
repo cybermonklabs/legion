@@ -46,8 +46,12 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 							t.Fatal(err)
 						}
-						if body.Replaces != tc.replaces {
-							t.Errorf("request predecessor = %q, want %q", body.Replaces, tc.replaces)
+						got := ""
+						if body.Replaces != nil {
+							got = *body.Replaces
+						}
+						if got != tc.replaces {
+							t.Errorf("request predecessor = %q, want %q", got, tc.replaces)
 						}
 						if _, err := record.VerifyRequestObject(body.Request, broker, time.Minute, time.Now()); err != nil {
 							t.Fatalf("broker refused the request object's signature or age: %v", err)
@@ -73,7 +77,7 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 				if tc.replaces == "" {
 					request, _, err = c.CreateRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil)
 				} else {
-					request, _, err = c.createRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil, createRequestBody{Replaces: tc.replaces})
+					request, _, err = c.createRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil, createRequestBody{Replaces: replacing(tc.replaces)})
 				}
 				if err != nil || request.GrantID == nil {
 					t.Fatalf("create during a 130 s rollout: %v, want a grant", err)

@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 func memorySettings(path string) Settings {
-	return Settings{Store: memory.Name, SecretsPrefix: policytest.Prefix, SecretTypeTag: true, Fields: map[string]string{"memory_secrets_file": path}}
+	return Settings{Settings: wire.Settings{Store: memory.Name, SecretsPrefix: policytest.Prefix, SecretTypeTag: true, Fields: map[string]string{"memory_secrets_file": path}}}
 }
 
 type memoryTypeStore struct {

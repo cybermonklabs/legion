@@ -148,7 +148,7 @@ func (g githubSessionGrant) halfLife() time.Time {
 func githubSessionRelease(ctx context.Context, c *client, signer Signer, name string, locations []string, replaces string) (githubSessionGrant, error) {
 	var grant githubSessionGrant
 	issued := time.Now()
-	result, _, err := c.createRequest(ctx, signer, []string{name}, githubSessionReason, nil, requestSessionID(), locations, createRequestBody{Replaces: replaces})
+	result, _, err := c.createRequest(ctx, signer, []string{name}, githubSessionReason, nil, requestSessionID(), locations, createRequestBody{Replaces: replacing(replaces)})
 	if err != nil {
 		return grant, fmt.Errorf("request the pilot grant: %w", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/shellword"
@@ -77,13 +78,7 @@ func (s *podLauncherSigner) Sign(method, url string) (string, error) {
 }
 
 func (c *client) CreatePodEnrollment(ctx context.Context, signer proofSigner, runtimeID, thumbprint, podToken string, projects []string) (enrollmentID string, alreadyLive bool, err error) {
-	body, err := json.Marshal(struct {
-		Kind       string   `json:"kind"`
-		RuntimeID  string   `json:"runtime_id"`
-		Thumbprint string   `json:"thumbprint"`
-		PodToken   string   `json:"pod_token"`
-		Projects   []string `json:"projects,omitempty"`
-	}{Kind: "pod", RuntimeID: runtimeID, Thumbprint: thumbprint, PodToken: podToken, Projects: projects})
+	body, err := json.Marshal(wire.CreateEnrollmentBody{Kind: "pod", RuntimeID: runtimeID, Thumbprint: thumbprint, PodToken: &podToken, Projects: projects})
 	if err != nil {
 		return "", false, err
 	}
@@ -91,9 +86,7 @@ func (c *client) CreatePodEnrollment(ctx context.Context, signer proofSigner, ru
 	if err != nil {
 		return "", false, err
 	}
-	var result struct {
-		EnrollmentID string `json:"enrollment_id"`
-	}
+	var result wire.EnrollmentResponse
 	if err := c.decode(raw, &result, "decode enrollment response"); err != nil {
 		return "", false, err
 	}
@@ -506,7 +499,7 @@ func personLoginRefusal(service string, err error) string {
 }
 
 func (c *client) TokenLogin(ctx context.Context, token, request string) (string, time.Time, error) {
-	body, err := json.Marshal(map[string]string{"token": token, "request": request})
+	body, err := json.Marshal(wire.TokenLoginBody{Request: request, Token: token})
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -514,10 +507,7 @@ func (c *client) TokenLogin(ctx context.Context, token, request string) (string,
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	var result struct {
-		CredentialID string    `json:"credential_id"`
-		ExpiresAt    time.Time `json:"expires_at"`
-	}
+	var result wire.TokenLoginResponse
 	if err := c.decode(raw, &result, "decode token login response"); err != nil {
 		return "", time.Time{}, err
 	}

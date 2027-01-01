@@ -2,125 +2,28 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"runtime/debug"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// settingsResponse is GET /v1/settings's answer: the store the agent secrets live in, its prefix
-// and, per store, where (Fields).
-type settingsResponse struct {
-	// Which secret store holds the agent secrets, by its registry name (BROKER_SECRETS_STORE):
-	// aws-secrets-manager, gcp-secret-manager or memory. A broker from before this field
-	// answered none, and held them in AWS Secrets Manager.
-	Store string `json:"store"`
-	// The name prefix every agent secret sits under: with aws-secrets-manager a Secrets Manager
-	// name prefix ending in "/", with gcp-secret-manager projects/<project number>/secrets/<secret-id
-	// prefix>-. The secret a session asks for as DEEL_API_KEY is <prefix>deel-api-key.
-	SecretsPrefix string `json:"secrets_prefix"`
-	// JudgeKeys is each key the broker serves whose judge tag gives the model judge seconds of it
-	// (policy.TagJudge), by name, with those seconds and the guidance the judge decides it on — the
-	// key's own guidance tag, never a value — and absent where no key carries one. It is what
-	// `agent-secrets secret show` reads to say who decides a request for a key and what the judge
-	// will look for, so an agent can meet the guidance on its first request. It is the live
-	// policy's answer; a broker that runs no judge sends such a request to its person. An
-	// administrator's key or an Anthropic federation key is named here when its judge tag gives
-	// it seconds, and its person decides it all the same (policy.Secret.PersonApprovesEveryRelease);
-	// `secret show` reads its tags.
-	JudgeKeys map[string]judgeKey `json:"judge_keys,omitempty"`
-	// Always true: this broker reads a secret's type from the type tag (policy.TagType), and the
-	// old kind tag only where type is absent. A broker from before the type tag sends no such
-	// field and reads no type tag, so it serves a secret that carries type alone as a stored
-	// secret, and `agent-secrets` writes no typed secret through a broker that does not say this.
-	SecretTypeTag bool `json:"secret_type_tag"`
-	// True when the store can report the exact version returned with a fresh value read.
-	// Omitted when the store cannot confirm a version.
-	SecretVersionReadback bool `json:"secret_version_readback,omitempty"`
-	// Always true: this broker takes approver_issuer, approver_subject and
-	// approver_session_generation in a machine login's approve (decideBody), records the account on
-	// the login it mints and refuses an approval they place before a replacement (403
-	// APPROVER_REPLACED). It is for a Dispatch that records accounts, which would send them only
-	// to a broker that says this, since a broker from before them refuses a decision body carrying
-	// any of them 400 INVALID_DECISION. Dispatch in this tree sends none of them.
-	ApproverFields bool `json:"approver_fields"`
-	// Kinds is each kind the profiles file declares, in the file's order, with the variables it
-	// declares, [] for a kind that declares none: a client reads it to find a dotted name's kind,
-	// and where that name's placeholder goes, before it asks for the name. It is [] for a file that
-	// declares no kind, as for a broker with no profiles file or no policy. Always written: a broker
-	// from before this field writes none.
-	Kinds []settingsKind `json:"kinds"`
-	// PersonDomain is BROKER_PERSON_DOMAIN, the domain whose people store their own containers
-	// through PUT /v1/operator/containers/{name}: what `agent-secrets container set` reads to name
-	// the container a person stores in. It is absent on a broker that writes no container.
-	PersonDomain string `json:"person_domain,omitempty"`
-	// PersonContainers are the kinds of container BROKER_PERSON_CONTAINERS declares, each with its
-	// type, tiers, scopes and github_owners: what `agent-secrets container set` reads to refuse an
-	// undeclared kind or tier and to check a value's type before it sends it. It is absent on a
-	// broker that writes no container.
-	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
-	// Fields are the contributors' own fields (Deps.SettingsFields), written after the ones above
-	// by MarshalJSON: the store's and the identity providers', each documented in its own
-	// SettingsFields struct.
-	Fields map[string]string `json:"-" refgen:"store-settings"`
-}
+// settingsResponse is GET /v1/settings's answer: wire.Settings itself, whose MarshalJSON writes
+// the contributors' own fields (Deps.SettingsFields) after the fixed ones.
+type settingsResponse = wire.Settings
 
-// fixedSettingsFields are the JSON names of settingsResponse's own fields, read from its tags as
-// encoding/json reads them, which no store's field may take (Register refuses one that does).
-var fixedSettingsFields = func() []string {
-	t := reflect.TypeFor[settingsResponse]()
-	var names []string
-	for i := range t.NumField() {
-		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
-			names = append(names, name)
-		}
-	}
-	return names
-}()
+// judgeKey is one key in settingsResponse.JudgeKeys: wire.JudgeKey itself.
+type judgeKey = wire.JudgeKey
 
-// MarshalJSON writes r's fields, and then the store's own Fields, as one object.
-func (r settingsResponse) MarshalJSON() ([]byte, error) {
-	type fixed settingsResponse
-	body, err := json.Marshal(fixed(r))
-	if err != nil || len(r.Fields) == 0 {
-		return body, err
-	}
-	fields, err := json.Marshal(r.Fields)
-	if err != nil {
-		return nil, err
-	}
-	return append(append(body[:len(body)-1], ','), fields[1:]...), nil
-}
-
-// judgeKey is one key in settingsResponse.JudgeKeys.
-type judgeKey struct {
-	// Seconds is the longest grant the judge makes of the key, its default lifetime too.
-	Seconds int64 `json:"seconds"`
-	// Guidance is the key owner's instruction to the judge, "" for a key that carries none.
-	Guidance string `json:"guidance,omitempty"`
-	// Source is the stored secret a profile is made from, whose judge and guidance tags these
-	// are, and absent for a name served as itself. A source that profiles of other names use is
-	// served only through them, so `secret show` of it finds its judged profiles by this field.
-	Source string `json:"source,omitempty"`
-}
-
-// settingsKind is one kind in settingsResponse.Kinds.
-type settingsKind struct {
-	// The kind's name, one lowercase word, as a secret's proxy tag names it.
-	Name string `json:"name"`
-	// The variables the kind declares, in the kind's order, which a client puts the placeholder of
-	// a name behind the kind in; [] for a kind that declares none.
-	Variables []string `json:"variables"`
-}
+// settingsKind is one kind in settingsResponse.Kinds: wire.SettingsKind itself.
+type settingsKind = wire.SettingsKind
 
 // readSettings is GET /v1/settings: public, since it answers only the broker's own configuration —
 // where the secrets live, which names the judge decides and on what guidance, and which kinds the
@@ -134,7 +37,7 @@ func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
 	resp.SecretVersionReadback = s.deps.Policy != nil && s.deps.Policy.VersionReadback()
 	if s.deps.PersonContainers.Writer != nil {
-		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
+		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, containerKinds(s.deps.PersonContainers.Kinds)
 	}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
@@ -163,26 +66,21 @@ func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// rereadResponse is POST /v1/secrets/{name}/reread's answer to a session (rereadSecret).
-type rereadResponse struct {
-	// The name reread, as the path gave it.
-	Name string `json:"name"`
-	// True when the broker now serves the secret.
-	Served bool `json:"served"`
-	// Why the broker does not serve it, absent when it does: "absent" (no secret under the prefix
-	// carries the name, or the one that does is scheduled for deletion) or the reason the broker
-	// refused the secret, the one its policy-refused log line names (such as owner-tag-missing or
-	// no-current-value).
-	Reason string `json:"reason,omitempty"`
-	// The type the broker serves the secret as, while it serves it: github-app or google-login, or
-	// absent for a stored secret, whose grants release its stored value. A person who retags a
-	// secret to a type reads it here before storing the key the type mints from: a stale store read
-	// can still serve the secret as stored.
-	Type string `json:"type,omitempty"`
-	// The full store version resource read fresh and validated by the answering broker.
-	// Omitted unless the caller requests confirmation and policy permits it to use the secret.
-	Version string `json:"version,omitempty"`
+// containerKinds is each declared kind of a person's container in its wire shape, nil for none.
+func containerKinds(kinds []policy.ContainerKind) []wire.ContainerKind {
+	if kinds == nil {
+		return nil
+	}
+	out := make([]wire.ContainerKind, len(kinds))
+	for i, k := range kinds {
+		out[i] = wire.ContainerKind{Kind: k.Kind, Type: k.Type, Tiers: k.Tiers, Scopes: k.Scopes, GitHubOwners: k.GitHubOwners}
+	}
+	return out
 }
+
+// rereadResponse is POST /v1/secrets/{name}/reread's answer to a session (rereadSecret):
+// wire.Reread itself.
+type rereadResponse = wire.Reread
 
 // rereadAccepted is POST /v1/secrets/{name}/reread's answer to a caller that sends no Proof
 // header: one body, the same for every name, written before the reread reads the store

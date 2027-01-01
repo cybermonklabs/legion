@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,11 +39,13 @@ const (
 
 func gcpTestSettings() Settings {
 	return Settings{
-		Store:         gcp.Name,
-		SecretsPrefix: testGCPPrefix,
-		SecretTypeTag: true,
-		answeredBy:    cipheraddr.New("https://broker.example"),
-		Fields:        map[string]string{"kms_key_name": testKMSKeyName, "gcp_project": testGCPProject},
+		Settings: wire.Settings{
+			Store:         gcp.Name,
+			SecretsPrefix: testGCPPrefix,
+			SecretTypeTag: true,
+			Fields:        map[string]string{"kms_key_name": testKMSKeyName, "gcp_project": testGCPProject},
+		},
+		answeredBy: cipheraddr.New("https://broker.example"),
 	}
 }
 

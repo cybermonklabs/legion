@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/testgrpc"
 )
 
@@ -142,8 +143,8 @@ func TestTheBrokersSettingsPrintOnlyAsItsAddressLetsThem(t *testing.T) {
 		settings Settings
 		says     string
 	}{
-		{"an unknown store", Settings{Store: planted, SecretsPrefix: policytest.Prefix}, "the broker's settings name an unknown secret store "},
-		{"an invalid KMS key ARN", Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": planted, "aws_account_id": testAccount, "aws_region": "us-east-1"}}, "the broker's settings name an invalid KMS key ARN "},
+		{"an unknown store", Settings{Settings: wire.Settings{Store: planted, SecretsPrefix: policytest.Prefix}}, "the broker's settings name an unknown secret store "},
+		{"an invalid KMS key ARN", Settings{Settings: wire.Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": planted, "aws_account_id": testAccount, "aws_region": "us-east-1"}}}, "the broker's settings name an invalid KMS key ARN "},
 		{"a project its prefix does not name", func() Settings {
 			s := gcpTestSettings()
 			s.Fields["gcp_project"] = planted

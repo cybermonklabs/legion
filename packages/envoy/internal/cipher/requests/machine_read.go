@@ -1815,22 +1815,9 @@ func (m *Machine) owner(recorded *string, enr enrollmentRow) string {
 	return *recorded
 }
 
-// Grant is a live grant's public summary, for GET /v1/enrollments/self. It follows the same query
-// pattern as OwnerAndState and enrollment above.
-type Grant struct {
-	// The grant's id, which the values and revoke routes take.
-	ID string `json:"grant_id"`
-	// The request it answered.
-	RequestID string `json:"request_id"`
-	// The login that approved it; null for a grant the policy gave automatically.
-	Approver *string `json:"approver"`
-	// When it expires; null for a grant that lasts until its session ends.
-	ExpiresAt *time.Time `json:"expires_at"`
-	// The session that made the request, or null when it named none.
-	SessionID *string `json:"session_id"`
-	// The reason for the request, empty if it gave none.
-	Reason string `json:"reason"`
-}
+// Grant is a live grant's public summary, for GET /v1/enrollments/self: wire.Grant itself. It
+// follows the same query pattern as OwnerAndState and enrollment above.
+type Grant = wire.Grant
 
 func requestSessionExpr(enrollment, request string) string {
 	return "coalesce(nullif(" + enrollment + ", ''), nullif(" + request + ", ''))"
@@ -1851,15 +1838,9 @@ var enrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_
 		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		order by expires_at nulls last, created_at, request_id`
 
-// PendingRequestSummary is a pending request that the enrollment still holds for a decision.
-type PendingRequestSummary struct {
-	// The request's id, which status and cancel take.
-	RequestID string `json:"request_id"`
-	// The session that made the request, or null when it named none.
-	SessionID *string `json:"session_id"`
-	// The reason for the request, empty if it gave none.
-	Reason string `json:"reason"`
-}
+// PendingRequestSummary is a pending request that the enrollment still holds for a decision:
+// wire.PendingRequestSummary itself.
+type PendingRequestSummary = wire.PendingRequestSummary
 
 // EnrollmentRequests reads both lists in one snapshot. A request approved concurrently
 // must not disappear between the pending list and the live grants list.

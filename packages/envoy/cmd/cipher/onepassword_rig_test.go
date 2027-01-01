@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 const (
@@ -22,7 +23,7 @@ const (
 )
 
 func onePasswordSettings() Settings {
-	return Settings{Store: onepassword.Name, SecretsPrefix: testOnePasswordPrefix, SecretTypeTag: true, Fields: map[string]string{"onepassword_vault": testOnePasswordVault}}
+	return Settings{Settings: wire.Settings{Store: onepassword.Name, SecretsPrefix: testOnePasswordPrefix, SecretTypeTag: true, Fields: map[string]string{"onepassword_vault": testOnePasswordVault}}}
 }
 
 type onePasswordTypeStore struct {

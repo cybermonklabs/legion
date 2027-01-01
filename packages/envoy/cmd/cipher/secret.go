@@ -460,11 +460,11 @@ func (s *secretSession) rereadSigner() (proofSigner, error) {
 
 var errSignedRereadMissingProof = errors.New("the broker received no Proof header on the signed reread")
 
-func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, unsigned, err error) {
+func (s *secretSession) askReread(ctx context.Context, name string) (r rereadAnswer, unsigned, err error) {
 	return s.askRereadVersion(ctx, name, false)
 }
 
-func (s *secretSession) askRereadVersion(ctx context.Context, name string, confirm bool) (r Reread, unsigned, err error) {
+func (s *secretSession) askRereadVersion(ctx context.Context, name string, confirm bool) (r rereadAnswer, unsigned, err error) {
 	signer, unsigned := s.rereadSigner()
 	if signer != nil {
 		r, err = s.broker.RereadSecret(ctx, signer, name, confirm)
@@ -497,7 +497,7 @@ func whoDecides(view secretView, settings Settings) string {
 	judged := settings.JudgeKeys
 	entry, hasJudge := judged[view.Name]
 	var profiles []string
-	var profileSeconds uint32
+	var profileSeconds int64
 	for name, key := range judged {
 		if key.Source == view.Name && name != view.Name {
 			profiles = append(profiles, name)
@@ -668,7 +668,7 @@ func rereadValue(s *secretSession, stdout, stderr io.Writer, form, name, secretT
 	return rereadValueType(s, stderr, form, name, secretType, r)
 }
 
-func rereadValueType(s *secretSession, stderr io.Writer, form, name, secretType string, r Reread) int {
+func rereadValueType(s *secretSession, stderr io.Writer, form, name, secretType string, r rereadAnswer) int {
 	if !r.Told || r.Type == secretType {
 		return 0
 	}
@@ -685,11 +685,11 @@ func rereadValueType(s *secretSession, stderr io.Writer, form, name, secretType 
 	return 1
 }
 
-func reread(s *secretSession, stdout, stderr io.Writer, form, name, secretType string, wantServed bool, restorable *time.Time) (Reread, bool) {
+func reread(s *secretSession, stdout, stderr io.Writer, form, name, secretType string, wantServed bool, restorable *time.Time) (rereadAnswer, bool) {
 	return rereadAndReport(s, stdout, stderr, form, name, secretType, wantServed, restorable, false)
 }
 
-func rereadAndReport(s *secretSession, stdout, stderr io.Writer, form, name, secretType string, wantServed bool, restorable *time.Time, confirm bool) (Reread, bool) {
+func rereadAndReport(s *secretSession, stdout, stderr io.Writer, form, name, secretType string, wantServed bool, restorable *time.Time, confirm bool) (rereadAnswer, bool) {
 	r, unsigned, err := s.askRereadVersion(s.ctx, name, confirm)
 	ok := true
 	switch {
@@ -754,7 +754,7 @@ func sayUnchecked(s *secretSession, stderr io.Writer, form, name, secretType str
 		form, s.src.brokerAt(), name, name, unsigned, route, route, cipherclient.SignInCommand)
 }
 
-func printReread(s *secretSession, stdout io.Writer, name string, r Reread, deleted bool, restorable *time.Time) {
+func printReread(s *secretSession, stdout io.Writer, name string, r rereadAnswer, deleted bool, restorable *time.Time) {
 	switch {
 	case !r.Told:
 		fmt.Fprintf(stdout, "broker: rereading %s from %s\n", name, s.storeName())
