@@ -3,10 +3,39 @@ import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-refere
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 
 import { referenceHref } from "./routes";
-import { readTextReferences } from "./text-references";
+import {
+  readTextReferences,
+  type TextSource,
+  textSourceKind,
+  textSourceOf,
+} from "./text-references";
 
 const origin = "https://dispatch.test";
 const origins = [origin];
+
+test("a message text source records an explicitly unknown author", () => {
+  const identity = {
+    document: undefined,
+    id: "message-1",
+    issue: "CORE-1",
+    kind: "message",
+  } as const;
+  // @ts-expect-error A directly constructed message text source must include authorKind.
+  const message: TextSource = identity;
+  // @ts-expect-error A kind that can be a message requires an explicit author argument.
+  textSourceOf(textSourceKind(message.kind), message.id, message.issue, message.document);
+  // @ts-expect-error A literal message kind also requires an explicit author argument.
+  textSourceOf("message", message.id, message.issue, message.document);
+  const source = textSourceOf("message", message.id, message.issue, message.document, undefined);
+  expect(source).toStrictEqual({ ...identity, authorKind: undefined });
+});
+
+test("a source needs a kind and a nonempty id", () => {
+  expect(textSourceOf(undefined, "message-1", "CORE-1", undefined)).toBeUndefined();
+  for (const id of [undefined, null, ""]) {
+    expect(textSourceOf("message", id, "CORE-1", undefined, "session")).toBeUndefined();
+  }
+});
 
 function cited(body: string, facts: Parameters<typeof readTextReferences>[1]): string[] {
   const seen = new Set<string>();

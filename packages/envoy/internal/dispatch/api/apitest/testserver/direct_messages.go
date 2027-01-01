@@ -3,13 +3,15 @@
 package testserver
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -42,18 +44,28 @@ func DirectConversationOn(t *testing.T, login string, options TestServerOptions)
 	return handler, database, root, reply, &sent
 }
 
-func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) core.UserAgentStateForTest {
+func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) inbox.UserAgentStateForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s agent state: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)[sessionID]
+	return apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, response)[sessionID]
+}
+
+func AgentConversations(t *testing.T, handler http.Handler, sessionID, login string) []conversations.AgentConversationReadForTest {
+	t.Helper()
+	rows := apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/agents/"+sessionID+"/messages", login)
+	reads := make([]conversations.AgentConversationReadForTest, len(rows))
+	for index, row := range rows {
+		reads[index] = apitest.DecodeThread(t, row, func(read *conversations.AgentConversationReadForTest) any { return &read.Message })
+	}
+	return reads
 }
 
 func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) conversations.AgentConversationReadForTest {
 	t.Helper()
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, login))
+	window := AgentConversations(t, handler, sessionID, login)
 	for _, read := range window {
 		if read.Message.ID == rootID {
 			return read

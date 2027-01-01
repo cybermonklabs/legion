@@ -1,0 +1,14 @@
+# nats-private-wake-names-the-project-twice: the private wake lane names the older form, which no private project's daemon reads, so the deny covers no wake.
+# package: ./natsgrant/
+# must fail: TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -380,7 +380,7 @@
+ // publishes there, and the account layout crosses the lane from its account and from fan-out's
+ // (natslayout).
+ func PrivateLegionWakeSubjects() string {
+-	return contracts.PrivateSubject("*", LegionWakeTopic)
++	return contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
+ }
+ 
+ // LegionReportSubject is where the listener stores a Legion project's role message reports,

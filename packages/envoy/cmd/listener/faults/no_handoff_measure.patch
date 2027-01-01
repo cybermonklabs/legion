@@ -1,6 +1,8 @@
 --- a/packages/envoy/cmd/listener/legion_handoff.go
 +++ b/packages/envoy/cmd/listener/legion_handoff.go
-@@ -125,4 +125,4 @@
+@@ -154,6 +154,6 @@
+ 	if target.stampSender {
+ 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession, contracts.SubjectProjects(subject)...)
 -		if target.checkFinishedBody != nil {
 +		if false && target.checkFinishedBody != nil {
  			if err := target.checkFinishedBody(handoff.Envelope); err != nil {

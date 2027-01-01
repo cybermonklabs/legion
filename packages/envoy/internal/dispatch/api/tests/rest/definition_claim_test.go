@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -104,8 +106,8 @@ func TestADefinitionAttemptCountedAsItsCallerLeavesIsRun(t *testing.T) {
 		t.Fatalf("attempt %d of 3 is counted and nothing runs it, because its caller left before the claim's answer: %v",
 			rig.DefinitionAttempts(id), err)
 	}
-	read := rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest})
-	if read.State != core.DefinitionDefinedForTest || len(read.Definitions) != 1 {
+	read := rig.CompletedDefinition("alice", graphkit.DefinitionReadForTest{ID: id, State: graphkit.DefinitionDefiningForTest})
+	if read.State != graphkit.DefinitionDefinedForTest || len(read.Definitions) != 1 {
 		t.Fatalf("the definition after the recovered run = %+v, want its one meaning", read)
 	}
 	if attempts, calls := rig.DefinitionAttempts(id), rig.DefineCalls(); attempts != 2 || calls != 2 {
@@ -140,6 +142,54 @@ func TestADefinitionAttemptIsNotCountedAfterItsCallerOrTheServerEnded(t *testing
 	}
 }
 
+func TestADefinitionIsNotClaimedAfterItsCallerEndedInTheWaitForAConnection(t *testing.T) {
+	t.Parallel()
+	for _, end := range []struct {
+		name   string
+		caller func(context.Context) (caller context.Context, end func())
+		want   error
+	}{
+		{name: "the caller left", want: context.Canceled, caller: func(ctx context.Context) (context.Context, func()) {
+			return context.WithCancel(ctx)
+		}},
+		{name: "the pass reached its cutoff and its timer has not fired", want: core.ErrSweepCutoff, caller: func(ctx context.Context) (context.Context, func()) {
+			ticks := clocktest.New(time.Now())
+			cutoff := core.SweepCutoff{Clock: ticks, At: ticks.Now().Add(usecases.MaintenanceSweepInterval)}
+			return context.WithValue(ctx, core.SweepCutoffKey{}, cutoff), func() { ticks.Set(cutoff.At) }
+		}},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
+			id := rig.StoppedDefinition()
+			fake := clocktest.New(time.Now())
+			deps := (*api.ServerDepsForTest(rig.Served))
+			deps.Clock, deps.Store = fake, storetest.SingleConnection(t, rig.Database)
+			served := testserver.DirectServer(deps)
+			held, err := deps.Store.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := sync.OnceFunc(held.Release)
+			defer release()
+			caller, leave := end.caller(t.Context())
+			defer leave()
+			claimed := make(chan error, 1)
+			go func() { claimed <- api.ServerResumeDefinitionForTest(served, caller, id, "alice") }()
+			fake.AwaitArmedAt(t, "the claim to begin", fake.Now().Add(graphkit.DefinitionClaimWaitForTest))
+			leave()
+			release()
+			if err := testwait.Receive(t, "the claim whose caller ended", claimed); !errors.Is(err, end.want) {
+				t.Errorf("the claim whose caller ended before it had a connection answered %v, want an error that wraps %v", err, end.want)
+			}
+			testwait.Returns(t, "a run that should not have started", api.ServerDetachedForTest(served).Wait)
+			if attempts := rig.DefinitionAttempts(id); attempts != 1 {
+				t.Errorf("the claim whose caller ended before it had a connection counted attempt %d", attempts)
+			}
+		})
+	}
+}
+
 func TestAStoppedDefinitionIsClaimedByOneProcessAndNotAfterItsAnswer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
@@ -160,7 +210,7 @@ func TestAStoppedDefinitionIsClaimedByOneProcessAndNotAfterItsAnswer(t *testing.
 			t.Fatalf("a claim beside another process's: %v", err)
 		}
 	}
-	rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest})
+	rig.CompletedDefinition("alice", graphkit.DefinitionReadForTest{ID: id, State: graphkit.DefinitionDefiningForTest})
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		update definitions set heartbeat_at = started_at where id = $1::uuid`, id); err != nil {
 		t.Fatalf("lapse the answered definition's heartbeat: %v", err)
@@ -184,16 +234,22 @@ func TestAClaimWithNoAnswerEndsAtItsLimitAndCountsNoAttempt(t *testing.T) {
 	deps := (*api.ServerDepsForTest(rig.Served))
 	deps.Clock = fake
 	served := testserver.DirectServer(deps)
+	limit := fake.Now().Add(graphkit.DefinitionClaimWaitForTest)
+	pass, stop := core.WithSweepCutoffForTest(t.Context(), fake, graphkit.DefinitionClaimWaitForTest/2)
+	defer stop()
 	claimed := make(chan error, 1)
-	go func() { claimed <- api.ServerResumeDefinitionForTest(served, t.Context(), id, "alice") }()
+	go func() { claimed <- api.ServerResumeDefinitionForTest(served, pass, id, "alice") }()
 	storetest.WaitForLockWaiters(t, holder, 1)
-	limit := fake.Now().Add(core.DefinitionClaimWaitForTest)
 	if armed := fake.Armed(); !slices.ContainsFunc(armed, limit.Equal) {
 		t.Fatalf("a claim that waits for the database has the limits %v, want one at %v", armed, limit)
 	}
-	fake.Advance(core.DefinitionClaimWaitForTest)
-	if err := testwait.Receive(t, "the claim to end at its limit", claimed); !errors.Is(err, context.DeadlineExceeded) {
+	fake.Advance(graphkit.DefinitionClaimWaitForTest)
+	err := testwait.Receive(t, "the claim to end at its limit", claimed)
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the claim at its limit answered %v, want an error that wraps context.DeadlineExceeded", err)
+	}
+	if pass.Err() == nil || core.SweepPassErrorForTest(pass, err) == nil {
+		t.Errorf("a pass that ended (%v) before the claim's limit takes %q for its own end, want it reported", pass.Err(), err)
 	}
 	testwait.Until(t, "the database to drop the ended claim (the waiting claims last read)", func() (int, bool) {
 		waiting, err := storetest.LockWaiters(t.Context(), holder)
@@ -241,7 +297,7 @@ func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
 	if attempts, calls := rig.DefinitionAttempts(id), rig.DefineCalls(); attempts != 2 || calls != 2 {
 		t.Fatalf("%d attempts and %d model calls after the open stream ended, want the first run's and the recovered run's", attempts, calls)
 	}
-	if read := rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest}); read.State != core.DefinitionDefinedForTest {
+	if read := rig.CompletedDefinition("alice", graphkit.DefinitionReadForTest{ID: id, State: graphkit.DefinitionDefiningForTest}); read.State != graphkit.DefinitionDefinedForTest {
 		t.Fatalf("the definition after the open stream ended = %+v, want defined", read)
 	}
 }
@@ -333,7 +389,7 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
 	}
-	id := apitest.DecodeBody[core.DefinitionReadForTest](t, created).ID
+	id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created).ID
 	testwait.Until(t, "the first process to call the held model (the calls last read)", func() (int, bool) {
 		calls := rig.DefineCalls()
 		return calls, calls == 1
@@ -351,14 +407,14 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 	if repeated.Code != http.StatusCreated || !apitest.Replayed(repeated) {
 		t.Fatalf("the stopping server answered the repeat %d %s (replayed %v), want 201 replayed", repeated.Code, repeated.Body, apitest.Replayed(repeated))
 	}
-	if read := apitest.DecodeBody[core.DefinitionReadForTest](t, repeated); read.ID != id || read.State != core.DefinitionDefiningForTest {
+	if read := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, repeated); read.ID != id || read.State != graphkit.DefinitionDefiningForTest {
 		t.Fatalf("the stopping server answered the repeat %+v, want definition %s still pending", read, id)
 	}
 	if attempts := rig.DefinitionAttempts(id); attempts != 1 {
 		t.Fatalf("the stopping server counted attempt %d, which it cannot run", attempts)
 	}
 	release()
-	if read := rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest}); read.State != core.DefinitionDefinedForTest {
+	if read := rig.CompletedDefinition("alice", graphkit.DefinitionReadForTest{ID: id, State: graphkit.DefinitionDefiningForTest}); read.State != graphkit.DefinitionDefinedForTest {
 		t.Fatalf("the definition after its first run = %+v, want defined", read)
 	}
 }

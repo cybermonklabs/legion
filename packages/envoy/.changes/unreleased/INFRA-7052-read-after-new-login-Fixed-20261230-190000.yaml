@@ -10,6 +10,10 @@ body: |-
   made anew it no longer replaces what another writer put at the same revision.
   Where the new login shows that the bucket was made anew since the webhook began to read it, the answer is
   still HTTP 503. The delivery then comes again, and its note goes into the new bucket.
+  A bucket made anew after such a note was kept, and before the listener looks for the commit's records
+  again, now gives HTTP 503 with no new login too. Before, that webhook got HTTP 200 and its note was lost.
+  That second look now waits its turn among the at most four events that ask the store at one time, and gives
+  HTTP 503 when it has no answer within four seconds. The note stays kept for the delivery that comes again.
 time: 2026-12-30T19:00:00Z
 custom:
   Issue: INFRA-7052

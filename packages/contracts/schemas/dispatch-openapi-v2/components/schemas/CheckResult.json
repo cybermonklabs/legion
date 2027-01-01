@@ -4,6 +4,9 @@
     "actor": {
       "$ref": "#/components/schemas/Actor"
     },
+    "attempt_id": {
+      "type": "string"
+    },
     "carried_from": {
       "description": "The earlier pull request head of a carried pass.",
       "type": "string"
@@ -80,6 +83,12 @@
         "type"
       ],
       "type": "object"
+    },
+    "ran": {
+      "type": "boolean"
+    },
+    "request_id": {
+      "type": "string"
     },
     "retracted": {
       "$ref": "#/components/schemas/CheckResultRetracted"

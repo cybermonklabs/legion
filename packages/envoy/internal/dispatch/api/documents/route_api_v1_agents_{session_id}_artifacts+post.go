@@ -33,17 +33,17 @@ var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
 		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route. On this one, a caller that " +
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +
-		"session_id's shape; every read of a conversation's files answers such a caller 403 " +
-		"RESTRICTED_MEMBER until a later slice holds its rows to that caller.",
+		"session_id's shape; every read of a conversation's files answers a restricted member 403 " +
+		"RESTRICTED_MEMBER.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).uploadAgentArtifact(arg0, arg1)
 	},
-	Replay:     core.UploadReplayV1,
+	Replay:     UploadReplayV1,
 	BodyLimit:  core.UploadBodyLimit,
 	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
-		Request: core.JsonAgentArtifactUpload{}, Multipart: true,
+		Status: http.StatusCreated, Response: ArtifactUploadResponse{},
+		Request: JsonAgentArtifactUpload{}, Multipart: true,
 	},
 })

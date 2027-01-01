@@ -55,10 +55,14 @@ func (a *attendance) confirm(now func() time.Time, subscribed func() error) erro
 func (a *attendance) note(at time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if max(at.Sub(a.notedAt), at.Round(0).Sub(a.notedAt.Round(0))) > notesApartAtMost {
+	if elapsed(a.notedAt, at) > notesApartAtMost {
 		a.since = at
 	}
 	a.notedAt = at
+}
+
+func elapsed(from, to time.Time) time.Duration {
+	return max(to.Sub(from), to.Round(0).Sub(from.Round(0)))
 }
 
 func (a *attendance) enoughIn(now time.Time) time.Duration {

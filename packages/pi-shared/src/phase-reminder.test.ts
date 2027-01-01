@@ -400,7 +400,9 @@ test("work is reminded of nothing while its agent knows that its report waits fo
     tellAgent: undefined,
     sleep: () => retry,
   };
-  const waiting = { unconfirmed: { commit: undefined, reason: "Dispatch does not answer" } };
+  const waiting = {
+    unconfirmed: { commit: undefined, reason: "Dispatch does not answer", hasPullRequest: false },
+  };
   expect(await store.send(report, "replay", options)).toEqual(waiting);
   expect(await rig({ owed }).reminder.settle(said("Started."))).toBe(
     reminderText("Started.", WORK)

@@ -798,6 +798,8 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 	}
 }
 
+func trimWork() uint64 { return trimmedBytes.Load() }
+
 // A body near the 1 MiB request cap that trails a reference with a run of closing parentheses,
 // alone or between the emphasis delimiters the trim also drops, or with a run of square brackets
 // after a dashboard URL, still cites that reference, in one pass over the run: the trim reads the

@@ -136,7 +136,7 @@ func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 				_, err := meaningVectorOwnerRepairs{pool: one, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond, pass: time.Minute}.run(pass, 10)
 				ended <- err
 			}()
-			if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {
+			if err, early := awaitBlockedBy(t, db, BackendPID(holder), pid, ended); early {
 				t.Fatalf("the pass answers %v before it stands in the second owner's turn", err)
 			}
 			if cancels {
@@ -160,4 +160,68 @@ func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARepairStartsNoStatementAfterItsCallersDeadline(t *testing.T) {
+	t.Parallel()
+	kept, unfinishedLast := []string{repairedDocument, documentBehind}, []string{documentBehind, repairedDocument}
+	for _, test := range []struct {
+		name           string
+		deadline, copy time.Duration
+		queue          []string
+		cutOff         bool
+	}{
+		{name: "and puts an unfinished owner last before it", deadline: 6 * time.Second, copy: 2 * time.Second, queue: unfinishedLast},
+		{name: "when one statement runs past it", deadline: 6 * time.Second, copy: 7 * time.Second, queue: kept, cutOff: true},
+		{name: "and has its own end long before it", deadline: time.Hour, copy: 11 * time.Second, queue: unfinishedLast, cutOff: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			seedOwnerToRepair(t, ctx, db, repairedDocument, 8)
+			seedOwnerToRepair(t, ctx, db, documentBehind, 8)
+			passClock := clocktest.New(time.Unix(0, 0))
+			deadline := passClock.Now().Add(test.deadline)
+			var copies int
+			var late []string
+			pool := tracedPool(t, db, func(sql string) {
+				if !passClock.Now().Before(deadline) && sql != "rollback" {
+					late = append(late, sql)
+				}
+				if strings.Contains(sql, writeOfACopy) {
+					copies++
+					passClock.Advance(test.copy)
+				}
+			})
+			pass, stop := passClock.WithDeadline(ctx, deadline)
+			defer stop()
+			_, err := meaningVectorOwnerRepairs{pool: pool, clock: passClock, turn: time.Second, pass: 7500 * time.Millisecond}.runBefore(pass, deadline, 10)
+			if passEnded := test.deadline < meaningVectorOwnerRepairTime; test.cutOff != errors.Is(err, context.DeadlineExceeded) || passEnded != errors.Is(err, ErrSweepCutoff) {
+				t.Errorf("the pass answers %v; want context.DeadlineExceeded = %t and ErrSweepCutoff = %t", err, test.cutOff, passEnded)
+			}
+			if copies == 0 || len(late) != 0 {
+				t.Errorf("the pass began %d copies, and after its caller's deadline it started %q; want some copies and no statement", copies, late)
+			}
+			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, test.queue) {
+				t.Errorf("after the pass the queue is %q, want %q", queued, test.queue)
+			}
+		})
+	}
+	t.Run("and none at all with too little time for a turn", func(t *testing.T) {
+		t.Parallel()
+		db := openLabelTestStore(t)
+		ctx := testwait.Context(t)
+		seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+		var started []string
+		pool := tracedPool(t, db, func(sql string) { started = append(started, sql) })
+		pass, stop := context.WithTimeout(ctx, 4*time.Second)
+		defer stop()
+		if n, err := RepairMeaningVectorOwners(pass, pool, 10); !errors.Is(err, ErrSweepCutoff) || n != 0 || len(started) != 0 {
+			t.Errorf("a pass 4 s before its caller's deadline: %d owners, %v, and the statements %q; want ErrSweepCutoff alone", n, err, started)
+		}
+		if n, err := RepairMeaningVectorOwners(ctx, pool, 10); err != nil || n != 1 {
+			t.Errorf("control: a pass with time enough: %d owners, %v; want 1", n, err)
+		}
+	})
 }

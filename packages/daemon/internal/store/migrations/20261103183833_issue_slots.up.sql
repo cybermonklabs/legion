@@ -40,9 +40,7 @@
 -- cap, as this migration does, and the earlier release's cap loop drains the surplus as trees
 -- finish rather than refusing to boot. Set admissionCap back to the value it had before the
 -- upgrade in the same change that pins the earlier image, since this release's value counts issues
--- and the earlier one's counts trees; that change is the runbook's step 7
--- (docs/kubernetes/the-ways-back-a-rollback-runs.md), which pins the earlier image and starts the
--- daemons, not its step 6. Block B deletes the outbox rows the earlier release refuses, with or
+-- and the earlier one's counts trees. Block B deletes the outbox rows the earlier release refuses, with or
 -- without a dump restored. The way back of 20261108055000_awaiting_slot_notice deletes the
 -- waiting-for-slot notices; run both with the daemon stopped, in their places among the ways back
 -- of the rollback, before the earlier image is pinned.

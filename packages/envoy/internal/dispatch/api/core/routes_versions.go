@@ -138,10 +138,7 @@ type BodyLimit struct {
 
 var (
 	jsonBodyLimit   = BodyLimitOf(MaxJSONRequestBytes, ErrJSONTooLarge)
-	UploadBodyLimit = BodyLimitOf(keyedBodyMax, ErrUploadTooLarge)
-
-	MarkdownRoundTripBodyLimit = BodyLimitOf(MarkdownRoundTripLimit, ErrMarkdownRoundTripTooLarge)
-	FileRoundTripBodyLimit     = BodyLimitOf(FileRoundTripLimit, ErrFileRoundTripTooLarge)
+	UploadBodyLimit = BodyLimitOf(KeyedBodyMax, ErrUploadTooLarge)
 )
 
 func BodyLimitOf(bytes int64, tooLarge *apicode.Refused) BodyLimit {
@@ -192,7 +189,6 @@ const (
 	ProjectPathMessage
 	ProjectPathResult
 	ProjectPathSession
-	ProjectPathMarkedDocument
 )
 
 type DocumentOwnerKind int
@@ -242,15 +238,20 @@ type RouteRow struct {
 	SessionPath             string
 	IDs                     *IdRoute
 	Read                    ReadEntry
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
-	CallerIntrospection bool
-	DelegationRead      bool
-	Judge               *JudgeAdmission
-	PublisherReads      bool
-	DeploysScope        bool
-	TargetsPathIssue    bool
-	SendsOnLaterPost    bool
-	OutsideTeam         OutsideTeam
+	CallerIntrospection     bool
+	ApproveOnly             bool
+	ApproveStates           []string
+	ApproveApprovalAsks     bool
+	Delegation              DelegationWriteForAPI
+	DelegationState         string
+	DelegationRead          bool
+	Judge                   *JudgeAdmission
+	PublisherReads          bool
+	ResultsScope            bool
+	DeploysScope            bool
+	TargetsPathIssue        bool
+	SendsOnLaterPost        bool
+	OutsideTeam             OutsideTeam
 
 	CLI        []CliBinding
 	NoCommand  string
@@ -274,7 +275,7 @@ type RouteRow struct {
 	KeyedFor               func(*http.Request) (KeyedRoute, bool)
 	AnswerHoldsSecret      bool
 	CacheControl           string
-	DocumentOwner          documentOwnerKind
+	DocumentOwner          DocumentOwnerKindForAPI
 	StatusChangeForm       bool
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
@@ -295,23 +296,14 @@ func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
 }
 
 type ApiRoute struct {
-	RouteRow  `dispatch:"private"`
-	Version   ApiVersion
-	Successor Successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
-	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
-	ApproveStates       []string
-	ApproveApprovalAsks bool
-	Delegation          DelegationWriteForAPI
-	DelegationState     string
-	TestHook            bool
-	StoresNothing       bool       `json:"-" dispatch:"private"`
-	Columns             bool       `json:"-" dispatch:"private"`
-	Ref                 RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey          HandlerKey `json:"-" dispatch:"private"`
+	RouteRow      `dispatch:"private"`
+	Version       ApiVersion
+	Successor     Successor
+	TestHook      TestHookMark
+	StoresNothing bool       `json:"-" dispatch:"private"`
+	Columns       bool       `json:"-" dispatch:"private"`
+	Ref           RouteRef   `json:"-" dispatch:"private"`
+	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {
@@ -341,56 +333,4 @@ func (declaration RouteDecl) BodyLimitForAPI() RouteBodyLimit {
 		return declaration.BodyLimit
 	}
 	return jsonBodyLimit
-}
-
-func DocumentOwnerOf(pattern string) documentOwnerKind {
-	switch {
-	case addresses(pattern, "/api/v1/issues/{key}/artifacts/{slug}"):
-		return DocumentOwnerIssue
-	case addresses(pattern, "/api/v1/projects/{key}/artifacts/{slug}"):
-		return DocumentOwnerProject
-	}
-	return DocumentOwnerNone
-}
-
-func V1Route(s *Server, declaration RouteDecl) ApiRoute {
-	row := RouteRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
-		Description: declaration.Description,
-		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
-		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
-		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
-		StatusChangeForm: declaration.StatusChangeForm,
-		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
-	}
-	switch {
-	case declaration.HandlerKey != "":
-		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
-	case declaration.Handler != nil:
-		row.Handler = s.bound(declaration.Handler)
-	}
-	if strings.Contains(row.Pattern, "{session_id}") {
-		row.SessionPath = "session_id"
-	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s)
-	}
-	row.RefuseKey = declaration.RefuseKey
-	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
-		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-			return authorize(s, w, r, stored)
-		}
-	}
-	row.DocumentOwner = DocumentOwnerOf(row.Pattern)
-	if declaration.ResolvesQueryIDPrefix {
-		row.Refusals = []apicode.Refusal{RefPrefixAmbiguousRefusal}
-	}
-	return ApiRoute{
-		RouteRow: row, Version: ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
-		HandlerKey: declaration.HandlerKey,
-	}
 }

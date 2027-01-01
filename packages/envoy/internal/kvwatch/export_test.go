@@ -28,14 +28,8 @@ func RereadOn(w *Watcher, kv bus.KeyValue, generation uint64) error {
 	return w.watch(context.Background(), kv, generation)
 }
 
-func SetStreamReads(w *Watcher, n uint64) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.streamReads = n
-}
-
-// Waiting reports whether w's current read waits for its consumer to deliver the newest record of
-// its keys (completeRead's settle): from when the wait is armed until it ends.
+// Waiting reports whether w's current read waits past its scan's end for its consumer to deliver
+// the newest record of its keys, or the keys it is owed: from when the wait is armed until it ends.
 func Waiting(w *Watcher) bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()

@@ -13,7 +13,10 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
+  `EarlyDialogPopup` draws the frame of a dialog without Base UI, for an app that opens a dialog before the script that holds `DialogPopup` has come.
+  The two take their look from `src/ui/dialog-look.ts`.
   A pending or refused `Button` stays focusable and suppresses activation.
+  A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
@@ -55,6 +58,9 @@ This package has no `AGENTS.md`.
   A focus that is on the control that had it when the popup opened, such as a combobox's input or a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
   A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
 
+- The row of an open `Menu` that has the focus is the row drawn grey.
+  Base UI counts the rows only when one of them takes the focus, so after its rows change, `MenuPopup` sends `focusin` again from the row that has it.
+
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
@@ -63,23 +69,29 @@ This package has no `AGENTS.md`.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
   A ref or a function that gives `null` says that the button is missing.
   A place on the page, such as a rectangle, names a button only through its `contextElement`; without one, the popover opens at the place as it is.
+  A menu with `staysInWindow` does the same, but its change says no `anchorGone`, and a submenu does not look for its button.
   The rule is `useAnchorWatch` in `src/ui/popup-rules.ts`.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
   The list of open modals and the Tab ring are in `src/ui/modals.ts`.
+  While that list holds a modal, the page does not scroll, and the room of its scrollbar stays, so the modal's dark layer covers the whole window.
   Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
   Escape closes the part that holds the focus, after a preview of something inside that part.
   The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
   A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
   When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
   So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
+  `EarlyDialogPopup`, which is drawn without Base UI, does the same with `holdPageModal` (`src/ui/page-modal.ts`).
+  Inside an editor it hides nothing, since an editor draws its content again when an attribute there changes.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
   `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, chips, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+
+- A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
@@ -89,6 +101,8 @@ This package has no `AGENTS.md`.
 
 - A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
   A module that must act when it loads joins that list.
+
+- The name of a `ToggleIconButton` says what a press does, such as "Pin issue" and "Unpin issue": the button announces no pressed state, so a fixed name would tell a screen reader nothing about it.
 
 - The Envoy image builds Dispatch's web app from a copy of this package's `src` alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing of this package outside `src`, the checks included.
 

@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -419,7 +422,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					t.Fatalf("the exact tester slot did not reopen: %+v", slot)
 				}
 				if !slot.Ready {
-					raw, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
+					raw, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -906,7 +909,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 	})
 	testserver.RelaySeededIntents(t, f.Served, f.Database, queued[1].PostID)
 	for _, intent := range queued {
-		delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
+		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
 		}
@@ -930,7 +933,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			t.Errorf("the mounted retry lost the automatic finding's source or identity: original %+v, retry %+v", intent, retried)
 		}
 		testserver.RelaySeededIntents(t, f.Served, f.Database, intent.PostID)
-		delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
+		delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("the mounted retry delivered a stale automatic finding: %+v (%v)", delivery, err)
 		}
@@ -1020,7 +1023,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			api.ServerDepsForTest(f.Served).AgentPublisher = nil
 			testserver.ExpireFindingTakeover(t, f, original.ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
-			delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
+			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
 			if err != nil || delivery.State != model.DeliveryStateFailed || delivery.EnvelopeID != nil ||
 				delivery.Error == nil || !strings.HasPrefix(*delivery.Error, contracts.NoLiveSession) {
 				t.Fatalf("UNKNOWN: the original attempt did not fail without a mailbox publisher: %+v (%v)", delivery, err)
@@ -1031,7 +1034,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 					t.Fatalf("UNKNOWN: the repair's active round did not finish: %+v", after.FailureRounds)
 				}
 			}
-			publisher := api.NewAgentPublishRecorder()
+			publisher := conversations.NewAgentPublishRecorder()
 			api.ServerDepsForTest(f.Served).AgentPublisher = publisher
 			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
@@ -1047,7 +1050,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			testserver.ExpireFindingTakeover(t, f, retries[0].ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
 			published := publisher.Published()
-			delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
+			delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1199,5 +1202,56 @@ func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
 	}
 	if got.Decision != "waiting" || got.PassStands || len(got.Independent) != 0 {
 		t.Fatalf("stale tester standing or independence survived reusing source slug build for a different task: %+v", got)
+	}
+}
+
+// A tester, or a reviewer when no tester attests the work, passed check proof at the work's head. A
+// person then approves a changed proof, which reads no result there: the checker's pass stops
+// standing and its task is ready again, so a new attempt of it runs the changed check. The attempt
+// that passed stays the task's current one until then. A rerun that reports with no result of the
+// changed check does not make the task ready again, and a pass of the changed check stands.
+func TestACheckerRunsAChangedCheckAgain(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"tester", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
+				map[string]any{"id": "verify", "role": role, "attests": []string{"join"}})
+			source := f.Take(t, "join", f.Team)
+			f.ReportJoin(t, source, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+			attempt := f.Take(t, "verify", f.Team)
+			worker := f.Worker(t, "session-"+role)
+			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1}))
+			f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran proof", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+			before := f.Workflow(t)
+			if a, slot := apitest.TaskAttemptIn(t, before, attempt), apitest.TaskSlotIn(t, before, "verify"); !a.PassStands || slot.Ready {
+				t.Fatalf("the %s's attempt %+v and task %+v after its pass, want the pass standing and the task not ready", role, a, slot)
+			}
+
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil,
+				*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 2}))
+			after := f.Workflow(t)
+			if a := apitest.TaskAttemptIn(t, after, attempt); a.PassStands || !a.Current || a.Decision != "waiting" {
+				t.Fatalf("the %s's attempt after the changed check = %+v, want its current attempt waiting with no standing pass", role, a)
+			}
+			if slot := apitest.TaskSlotIn(t, after, "verify"); !slot.Ready {
+				t.Fatalf("the %s's task after the changed check = %+v, want it ready to run the changed check", role, slot)
+			}
+			again := f.Take(t, "verify", f.Team)
+			if again == attempt {
+				t.Fatalf("taking the ready %s again returned its old attempt %s", role, again)
+			}
+			rerun := f.Worker(t, "session-"+role+"-again")
+			f.ReportFor(t, again, f.ConfirmAt(t, again, rerun, apitest.TaskWorkflowHead), rerun,
+				report.Facts{Summary: "Reported before running proof", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+			if slot := apitest.TaskSlotIn(t, f.Workflow(t), "verify"); slot.Ready {
+				t.Fatalf("a rerun with no result of the changed check made the %s's task ready again: %+v", role, slot)
+			}
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 2}))
+			if a := apitest.TaskAttemptIn(t, f.Workflow(t), again); !a.PassStands {
+				t.Fatalf("the %s's rerun after a pass of the changed check = %+v, want its pass standing", role, a)
+			}
+		})
 	}
 }

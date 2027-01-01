@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the page loses its connection to Dispatch for a moment, the Agents section of an issue's Threads tab keeps its list, and only the handoffs go until they are read again. While they are unread, Conversation does not mark the issue as read.
+time: 2026-12-31T22:31:03Z
+custom:
+  Issue: INFRA-9221

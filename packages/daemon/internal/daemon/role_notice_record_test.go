@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -88,6 +90,22 @@ func ownerStepCase(t *testing.T) (*endCase, *wireListener, *outbox) {
 	runner := ownerRunner(c.pool, c.records, notify.New(server.URL, ""), c.sup, c.clock.Now)
 	runner.queueWorkerEvent = (&workflowRuntime{records: c.records, dispatchProject: "LEGION", stateRun: stateTestRun}).queueWorkerEvent
 	return c, listener, runner
+}
+
+func movedBackTo(t *testing.T, c *endCase, step record.Notice) {
+	t.Helper()
+	if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := c.records.Issue(ctx, tx, c.key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", c.key, err)
+		}
+		if err := record.RememberSendBack(ctx, tx, *issue, "", claim.RoleMerger, phase.Merging, phase.Accepting, "backward"); err != nil {
+			return err
+		}
+		return record.BindOwnerSendBack(ctx, tx, *issue, "", claim.RoleArchitect, *step.OwnerStep)
+	}); err != nil {
+		t.Fatalf("keep the move back and bind it to the owner-step's run: %v", err)
+	}
 }
 
 func sentReason(t *testing.T, sent wireEnvelope) string {
@@ -217,18 +235,7 @@ func TestTheOwnerStepOfAMoveBackIntoAcceptingRecordsItsSendBackOnce(t *testing.T
 		t.Parallel()
 		c, listener, runner := ownerStepCase(t)
 		step := ownerStepOf("default", 1, 0)
-		if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := c.records.Issue(ctx, tx, c.key)
-			if err != nil || issue == nil {
-				return fmt.Errorf("read %s: %v", c.key, err)
-			}
-			if err := record.RememberSendBack(ctx, tx, *issue, "", claim.RoleMerger, phase.Merging, phase.Accepting, "backward"); err != nil {
-				return err
-			}
-			return record.BindOwnerSendBack(ctx, tx, *issue, "", claim.RoleArchitect, *step.OwnerStep)
-		}); err != nil {
-			t.Fatalf("keep the move back and bind it to the owner-step's run: %v", err)
-		}
+		movedBackTo(t, c, step)
 		for range 2 {
 			enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, step, c.at.Add(-time.Minute)))
 			if err := runner.RunOnce(c.ctx); err != nil {
@@ -251,6 +258,39 @@ func TestTheOwnerStepOfAMoveBackIntoAcceptingRecordsItsSendBackOnce(t *testing.T
 			To: string(phase.Accepting), Reason: "backward", TextSHA256: workerevent.TextDigest(sentReason(t, sent[0]))}
 		if lane[1] != want {
 			t.Fatalf("send_back = %+v, want %+v", lane[1], want)
+		}
+	})
+	t.Run("a move back whose owner-step the role service keeps, ends unread and then delivers", func(t *testing.T) {
+		t.Parallel()
+		c, _, runner := ownerStepCase(t)
+		step := ownerStepOf("default", 1, 0)
+		movedBackTo(t, c, step)
+		service := rolestandin.New(t, "legion", serviceStored())
+		runner.notices = service.Client()
+		nobody, architect := [2]string{workerevent.Notice, ""}, [2]string{workerevent.Notice, "ses_late"}
+		for _, sent := range []struct {
+			reply rolestandin.Reply
+			lane  [][2]string
+		}{
+			{serviceStored(), [][2]string{nobody}},
+			{serviceEnded(), [][2]string{nobody}},
+			{rolestandin.Delivers("ses_late", 0), [][2]string{nobody, architect, {workerevent.SendBack, ""}}},
+		} {
+			service.Answers(sent.reply)
+			enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, step, c.at.Add(-time.Minute)))
+			if err := runner.RunOnce(c.ctx); err != nil {
+				t.Fatalf("run the owner-step on %s: %v", sent.reply.Name, err)
+			}
+			var lane [][2]string
+			for _, event := range workerLane(t, c.pool) {
+				lane = append(lane, [2]string{event.Kind, event.Session})
+			}
+			if !slices.Equal(lane, sent.lane) {
+				t.Fatalf("on %s the worker lane is %v, want %v: the send_back goes out with the first owner-step that a session has", sent.reply.Name, lane, sent.lane)
+			}
+		}
+		if sends := len(service.Sends()); sends != 3 {
+			t.Fatalf("the role service got %d owner-steps, want three", sends)
 		}
 	})
 	t.Run("a forward entry", func(t *testing.T) {

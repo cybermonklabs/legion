@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -122,7 +123,7 @@ func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 		for _, file := range uploads {
 			t.Run(file.name, func(t *testing.T) {
 				artifactID, number := testserver.UploadFileVersion(t, handler, issueKey, file.name, file.declared, file.content)
-				downloaded := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/1", nil, "alice")
+				downloaded := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions/1", nil, "alice")
 				if downloaded.Code != http.StatusOK || !bytes.Equal(downloaded.Body.Bytes(), file.content) {
 					t.Fatalf("download: status=%d with %d bytes, want 200 with the %d bytes uploaded", downloaded.Code, downloaded.Body.Len(), len(file.content))
 				}
@@ -216,7 +217,7 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 
 // A file is replaced by a text that PostgreSQL's parser refuses, 150 KB of 1a@. The worker cannot write
 // its item, so the search finds the file by neither version, and the file stays queued. A third version
-// that the parser reads is found.
+// that the parser reads is found once the worker's wait before the retry of the file is over.
 //
 // Negative control: a worker that moves the queue row alone leaves the first version's item, and the
 // search finds the file by a word that it no longer holds.
@@ -225,7 +226,8 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 	ctx := testwait.Context(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchItemsWorkerRuns: true})
 	issue := testserver.FileIssue(t, handler)
-	worker := search.SearchItemsWorkerForTest(database, nil, clock.Real())
+	fake := clocktest.New(fileTextClockStart)
+	worker := search.SearchItemsWorkerForTest(database, nil, fake)
 	for _, version := range []struct {
 		text    string
 		written bool
@@ -237,7 +239,8 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 	} {
 		file, number := testserver.UploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte(version.text))
 		requireFileTextState(t, database, fmt.Sprintf("data.txt at version %d", number), file, number, "text", version.text)
-		if next := worker.Pass(ctx); next.IsZero() != version.written {
+		next := worker.Pass(ctx)
+		if next.IsZero() != version.written {
 			t.Errorf("after its pass over version %d the worker asks to run again at %v, want a rest: %v", number, next, version.written)
 		}
 		if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); (queued == 0) != version.written {
@@ -248,7 +251,93 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 				t.Errorf("at version %d a search for %s finds the file: %v, want %v", number, word, found, want)
 			}
 		}
+		if !next.IsZero() {
+			fake.Set(next)
+		}
 	}
+}
+
+// TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow: a file is replaced by the text that PostgreSQL's parser
+// refuses, and another file and a comment are queued behind it. An open transaction holds the first
+// file's search item, as the write that moves a document to another project does until it commits. The
+// worker's pass cannot write the new item and passes over the old one: its queue rows go to the end,
+// and the other file and the comment are written in the same pass. Until the retry the search finds
+// the file by its old text. The transaction ends, and the retry, which the parser ends again, takes the
+// old item out. A third version that the parser reads is found.
+//
+// Negative control: a worker that waits for the held item fails its pass, and the other file is not
+// written.
+func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchItemsWorkerRuns: true})
+	issue := testserver.FileIssue(t, handler)
+	fake := clocktest.New(fileTextClockStart)
+	worker := search.SearchItemsWorkerForTest(database, nil, fake)
+	upload := func(name, text string) string {
+		t.Helper()
+		file, number := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", []byte(text))
+		requireFileTextState(t, database, fmt.Sprintf("%s at version %d", name, number), file, number, "text", text)
+		return file
+	}
+	requireFound := func(when, word, file string, want bool) {
+		t.Helper()
+		if _, found := searchFileHit(t, handler, word, file); found != want {
+			t.Errorf("%s a search for %s finds its file: %v, want %v", when, word, found, want)
+		}
+	}
+	held := upload("held.txt", "the oldquokka of version one\n")
+	if next := worker.Pass(ctx); !next.IsZero() {
+		t.Fatalf("after its pass over the first version the worker asks to run again at %v, want a rest", next)
+	}
+
+	upload("held.txt", "the unreadquokka of version two "+strings.Repeat("1a@", 50_000))
+	other := upload("other.txt", "the numbat of another file\n")
+	execFileText(t, database, "write a comment behind the files", `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'About the wombat.')`, issue)
+	last := apitest.CountRows(t, database, `select max(id) from search_items_queue`)
+	move, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the move of held.txt: %v", err)
+	}
+	defer move.Rollback(ctx)
+	if _, err := move.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatalf("let the move of held.txt stay open: %v", err)
+	}
+	if moved, err := move.Exec(ctx, `update search_items set subject_project = subject_project where kind = 'document' and id = $1`, held); err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("hold the search item of held.txt: %d rows, %v, want 1", moved.RowsAffected(), err)
+	}
+
+	retry := worker.Pass(ctx)
+	requireNextIn(t, "after its pass beside the held item the worker", fake, retry, time.Second, time.Second)
+	if kept := apitest.CountRows(t, database, `select count(*) from search_items_queue where id <= $1`, last); kept != 0 {
+		t.Errorf("after the pass %d rows stand where they stood in the queue, want none", kept)
+	}
+	if waiting := apitest.CountRows(t, database, `select count(*) from search_items_queue where kind = 'document' and item_id = $1`, held); waiting == 0 {
+		t.Error("after the pass no row of held.txt waits in the queue")
+	}
+	if beside := apitest.CountRows(t, database, `select count(*) from search_items_queue where item_id <> $1`, held); beside != 0 {
+		t.Errorf("after the pass %d rows of other items wait in the queue, want none", beside)
+	}
+	if comments := apitest.CountRows(t, database, `select count(*) from search_items where kind = 'comment'`); comments != 1 {
+		t.Errorf("after the pass the search table holds %d comments, want the one behind the files", comments)
+	}
+	requireFound("while the move is open", "numbat", other, true)
+	requireFound("while the move is open", "oldquokka", held, true)
+
+	if err := move.Commit(ctx); err != nil {
+		t.Fatalf("end the move of held.txt: %v", err)
+	}
+	fake.Set(retry)
+	retry = worker.Pass(ctx)
+	requireNextIn(t, "after the retry that the parser ended the worker", fake, retry, 2*time.Second, 2*time.Second)
+	requireFound("after the retry", "oldquokka", held, false)
+
+	upload("held.txt", "the newquokka of version three\n")
+	fake.Set(retry)
+	if next := worker.Pass(ctx); !next.IsZero() {
+		t.Errorf("after its pass over the third version the worker asks to run again at %v, want a rest", next)
+	}
+	requireFound("after the third version", "newquokka", held, true)
 }
 
 func oweFileVersion(t *testing.T, handler http.Handler, database *store.Store, issue, name string, body []byte, owedAgo time.Duration) string {
@@ -471,9 +560,9 @@ func TestAnIdleFileTextExtractorSendsNoStatement(t *testing.T) {
 }
 
 // TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor: the insert of each version of the release
-// before this one notifies the extractor's wake at its commit, a second version of a file whose
-// first still owes its text too, whose row stays pending with no text; and a claim notifies
-// nothing.
+// before this one notifies events.EventsChannel at its commit, on which that release wakes its
+// extractor, a second version of a file whose first still owes its text too, whose row stays pending
+// with no text; and a claim notifies nothing.
 func TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -562,12 +651,12 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 	run.Release(t)
 	fake.Advance(documents.FileTextRollRetryForTest)
 	failed := run.Next(t, "the lane's wait after a failed owing")
-	if !failed.OK || failed.At.Sub(fake.Now()) != core.SearchItemsWorkerRetryForTest {
-		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, core.SearchItemsWorkerRetryForTest)
+	if !failed.OK || failed.At.Sub(fake.Now()) != searchkit.SearchItemsWorkerRetryForTest {
+		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, searchkit.SearchItemsWorkerRetryForTest)
 	}
 	execFileText(t, database, "mend the owing", `alter table file_text_search_owed_gone rename to file_text_search_owed`)
 	run.Release(t)
-	fake.Advance(core.SearchItemsWorkerRetryForTest)
+	fake.Advance(searchkit.SearchItemsWorkerRetryForTest)
 	run.Next(t, "the lane's wait after the owing was tried again")
 	if !queued(taken) {
 		t.Fatal("once the roll ended and the owing was tried again, the taken upload's item is not queued")
@@ -696,14 +785,14 @@ func TestAFileAnAgentsConversationOwnsHasNoFileText(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := testserver.FileIssue(t, handler)
 	content := []byte("a note a person put in front of an agent\n")
-	response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
+	response := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "note.txt"}, "note.txt", "text/plain", content, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload to the conversation: status=%d body=%s", response.Code, response.Body.String())
 	}
 	conversation := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, response).Artifact
-	served := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+conversation.ID+"/versions/1", nil, "alice")
+	served := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+conversation.ID+"/versions/1", nil, "alice")
 	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), content) {
 		t.Fatalf("download from the conversation: status=%d with %d bytes, want 200 with the %d bytes uploaded", served.Code, served.Body.Len(), len(content))
 	}
@@ -726,7 +815,7 @@ func TestAFileThatBecomesADocumentHasNoFileText(t *testing.T) {
 	if _, ok := readFileTextState(t, database, file); !ok {
 		t.Fatal("the seeded text file has no file_text row, so the test reads nothing")
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
 		"name": "verification.md", "content": "# Verification\n\nThe document the file becomes.\n",
 	}, "alice")
 	if response.Code != http.StatusCreated {

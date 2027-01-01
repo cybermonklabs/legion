@@ -2,6 +2,13 @@
 
 package search
 
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -25,13 +32,21 @@ const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
-var NewSearchIndexCompactionForTest = newSearchIndexCompaction
+func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, true)
+}
+
+func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, false)
+}
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
-var DrainSearchItemsQueueForTest = drainSearchItemsQueue
+func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
+	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
+}
 
 const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
 
@@ -42,6 +57,8 @@ var FillPacingPauseForTest = FillPacing.Pause
 var ParseSearchKindsForTest = parseSearchKinds
 
 const RelatedExcludeLimitForTest = relatedExcludeLimit
+
+var RunMeaningVectorIndexBuildOnForTest = runMeaningVectorIndexBuildOn
 
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
@@ -60,8 +77,6 @@ const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 const SearchAuthorMaxForTest = searchAuthorMax
 
 type SearchFiltersV2ForTest = searchFiltersV2
-
-const SearchItemsDrainFailedForTest = searchItemsDrainFailed
 
 const SearchItemsDrainedForTest = searchItemsDrained
 
@@ -94,3 +109,22 @@ var (
 
 	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
 )
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var SearchTermItemsSQLForTest = searchTermItemsSQL
+
+const SearchTermModeFullForTest = SearchTermModeFull
+
+const SearchTermModeStepForTest = searchTermModeStep
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var RunSearchCountsOnForTest = runSearchCountsOn
+
+var RunKeyFillOnForTest = runKeyFillOn

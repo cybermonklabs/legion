@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -19,6 +19,10 @@ import (
 
 var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
+// TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText (tests/documents) sends every text of the
+// table to /api/v1. The /api/v2 routes run the same check, so each is sent the table's first text of
+// each code, and a text that only a new document refuses goes both ways: its two answers differ, so a
+// route that does not pass new_document on fails.
 // If this test fails because it is brittle, delete it.
 func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 	t.Parallel()
@@ -40,40 +44,51 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 		}
 		return apitest.DispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
 	}
+	sent, bothWays := map[string]bool{}, map[string]bool{}
 	for _, test := range testserver.RoundTripRefusals(t) {
-		t.Run(test.Name, func(t *testing.T) {
-			t.Parallel()
-			for _, kind := range test.Sent {
-				for _, newDocument := range []bool{true, false} {
-					t.Run(fmt.Sprintf("%s, new_document %v", kind, newDocument), func(t *testing.T) {
-						t.Parallel()
-						v1 := apitest.RoundTripOf(t, handler, kind, test.Text, newDocument)
-						v2 := roundTripV2(t, kind, test.Text, newDocument)
-						if v1.Code == http.StatusOK {
-							minted := func(answered *httptest.ResponseRecorder) string {
-								return mintedBlockID.ReplaceAllString(apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown, "#minted")
-							}
-							if v2.Code != http.StatusOK || minted(v2) != minted(v1) {
-								t.Fatalf("the v2 round trip of the %s, new_document %v: status=%d body=%.300s, want /api/v1's 200 %.300s",
-									kind, newDocument, v2.Code, v2.Body.String(), v1.Body.String())
-							}
-							return
-						}
-						v1Code, _ := testserver.RefusalOf(t, v1)
-						code, _ := testserver.RefusalOf(t, v2)
-						want, known := v2Code[fmt.Sprintf("%d %s", v1.Code, v1Code)]
-						if !known || v2.Code != v1.Code || code != want {
-							t.Fatalf("the v2 round trip of the %s, new_document %v: %d %s, want /api/v1's %d %s as /api/v2 names it",
-								kind, newDocument, v2.Code, code, v1.Code, v1Code)
-						}
-						if mark, v1Mark := v2.Header().Get(contracts.TextRefusalHeader), v1.Header().Get(contracts.TextRefusalHeader); mark != v1Mark {
-							t.Fatalf("the v2 round trip's refusal of the %s, new_document %v, carries %s %q, want /api/v1's %q",
-								kind, newDocument, contracts.TextRefusalHeader, mark, v1Mark)
-						}
-					})
-				}
+		for _, kind := range test.Sent {
+			if sent[kind+" "+test.Code] {
+				continue
 			}
-		})
+			sent[kind+" "+test.Code] = true
+			ways := []bool{true}
+			if test.Scope == apitest.NewDocumentScope {
+				ways, bothWays[kind] = []bool{true, false}, true
+			}
+			for _, newDocument := range ways {
+				t.Run(fmt.Sprintf("%s, %s, new_document %v", test.Name, kind, newDocument), func(t *testing.T) {
+					t.Parallel()
+					v1 := apitest.RoundTripOf(t, handler, kind, test.Text, newDocument)
+					v2 := roundTripV2(t, kind, test.Text, newDocument)
+					if v1.Code == http.StatusOK {
+						minted := func(answered *httptest.ResponseRecorder) string {
+							return mintedBlockID.ReplaceAllString(apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, answered).Markdown, "#minted")
+						}
+						if v2.Code != http.StatusOK || minted(v2) != minted(v1) {
+							t.Fatalf("the v2 round trip of the %s, new_document %v: status=%d body=%.300s, want /api/v1's 200 %.300s",
+								kind, newDocument, v2.Code, v2.Body.String(), v1.Body.String())
+						}
+						return
+					}
+					v1Code, _ := testserver.RefusalOf(t, v1)
+					code, _ := testserver.RefusalOf(t, v2)
+					want, known := v2Code[fmt.Sprintf("%d %s", v1.Code, v1Code)]
+					if !known || v2.Code != v1.Code || code != want {
+						t.Fatalf("the v2 round trip of the %s, new_document %v: %d %s, want /api/v1's %d %s as /api/v2 names it",
+							kind, newDocument, v2.Code, code, v1.Code, v1Code)
+					}
+					if mark, v1Mark := v2.Header().Get(contracts.TextRefusalHeader), v1.Header().Get(contracts.TextRefusalHeader); mark != v1Mark {
+						t.Fatalf("the v2 round trip's refusal of the %s, new_document %v, carries %s %q, want /api/v1's %q",
+							kind, newDocument, contracts.TextRefusalHeader, mark, v1Mark)
+					}
+				})
+			}
+		}
+	}
+	for _, kind := range []string{"inline", "file"} {
+		if !bothWays[kind] {
+			t.Errorf("no text was sent as %s with and without new_document", kind)
+		}
 	}
 }
 
@@ -98,7 +113,7 @@ func TestEachRoundTripIgnoresAU0000InAMemberItDoesNotDeclare(t *testing.T) {
 			t.Fatalf("POST %s with a U+0000 in an undeclared member answered %d %s, want 200",
 				route.pattern, answered.Code, answered.Body.String())
 		}
-		markdown := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown
+		markdown := apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, answered).Markdown
 		if first == "" {
 			if markdown == "" {
 				t.Fatalf("POST %s answered the empty markdown for %q", route.pattern, text)

@@ -9,8 +9,17 @@ export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_T
 
 browser=(bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1)
 no_model='without an answer model'
-DISPATCH_E2E_MODELS=fake "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-answer.e2e.ts \
-  --grep-invert "$no_model" --output "$output/fake"
-
-env -u DISPATCH_E2E_MODELS "${browser[@]}" e2e/going-answer.e2e.ts \
-  --grep "$no_model" --output "$output/unconfigured"
+case "${1:?name the models: fake or none}" in
+fake)
+  export DISPATCH_E2E_MODELS=fake
+  "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-answer.e2e.ts --grep-invert "$no_model" --output "$output"
+  ;;
+none)
+  unset DISPATCH_E2E_MODELS
+  "${browser[@]}" e2e/going-answer.e2e.ts --grep "$no_model" --output "$output"
+  ;;
+*)
+  printf 'no models are named %s: fake or none\n' "$1" >&2
+  exit 1
+  ;;
+esac

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  On the Inbox and on an issue's Threads tab, `r` on a comment thread, a message thread or an agent
+  conversation whose thread is still loading draws its reply box at once, with the caret in it.
+  Before, the box came only after the thread loaded, so the letters typed at once were the page's
+  keys: in "half a reply", `h`, `a` and `l` acted on the page and `f` moved the caret to the search
+  box. Until the thread loads, Send and `Ctrl+Enter` send nothing, and the box says "Send waits until
+  the thread loads."; nothing is sent when the thread arrives. The box keeps its words, caret and
+  undo when the thread arrives. If the thread cannot be read, a refusal (403 or 404) takes the box
+  away and keeps the words as the thread's draft; any other failure keeps the box, with the words,
+  above it the failure and its Retry. A question's thread, and an agent conversation while the list
+  of live agents is still loading, still draw their box only after they load.
+time: 2027-01-01T00:29:36Z
+custom:
+  Issue: INFRA-9221
