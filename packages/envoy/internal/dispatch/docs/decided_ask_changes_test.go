@@ -1376,7 +1376,7 @@ func (j *judgedChange) labelStandsOnTheLineOfAnother(option madeRef) bool {
 		labelled, now := line.option()
 		holder := j.heldBy(option.ask, line)
 		_, was := j.decided.lines[holder.String()].option()
-		return labelled == label && holder != neverDecided && holder != option && (was == "" || now != was)
+		return labelled == label && holder != neverDecided && holder != option && (was == "" || now != was || j.left.ids[line.id] > 1)
 	})
 }
 
@@ -1735,9 +1735,17 @@ func (j *judgedChange) judgeLostComment(id string, place commentSpot, was, now d
 		j.limits[limitByWord] = place.String()
 	case replaced:
 		j.limits["a comment is orphaned where an agent changed its word and the settlement put it back"] = place.String()
+	case len(j.left.marked[id]) == 0 && j.stoodInAnotherBlock(id):
+		j.limits["a comment goes with its line where the line was given another block id and then deleted"] = place.String()
 	default:
 		j.fault("comment lost: one stood on %s, which reads %q again, and stands on %v", place, now.days[place.slot], j.settled.comments[id])
 	}
+}
+
+func (j *judgedChange) stoodInAnotherBlock(id string) bool {
+	return slices.ContainsFunc(j.states, func(state *changedDocument) bool {
+		return slices.ContainsFunc(state.marked[id], func(marked markedWords) bool { return marked.paragraph != j.before[id].block })
+	})
 }
 
 func faultKind(faults []string) string {
