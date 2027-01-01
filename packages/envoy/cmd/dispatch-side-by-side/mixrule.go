@@ -95,9 +95,9 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 				r.Unreached = append(r.Unreached, notCovered{What: name, Why: fmt.Sprintf("it is exempt by the answer %d %s, which none of its %d planned requests got: %s",
 					exemption.Status, exemption.Code, len(answered[name]), classesSaid(of.Answered))})
 			}
-		} else if route.Statuses["2xx"] > 0 && of.Answered["2xx"] == 0 {
-			r.Unreached = append(r.Unreached, notCovered{What: name, Why: fmt.Sprintf("the mix holds 2xx answers of it, and the base answered none of its %d planned requests so: %s",
-				len(answered[name]), classesSaid(of.Answered))})
+		} else if class := missedClass(route.Statuses, of.Answered); class != "" {
+			r.Unreached = append(r.Unreached, notCovered{What: name, Why: fmt.Sprintf("the mix holds %s answers of it, and the base answered none of its %d planned requests so: %s",
+				class, len(answered[name]), classesSaid(of.Answered))})
 		}
 		r.Routes = append(r.Routes, of)
 	}
@@ -107,6 +107,17 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 		}
 	}
 	return r
+}
+
+// missedClass is a success that the mix holds of a route and the base never answered. A socket's
+// success is 101, so its class counts as 2xx does.
+func missedClass(mixed, answered map[string]int) string {
+	for _, class := range []string{"1xx", "2xx"} {
+		if mixed[class] > 0 && answered[class] == 0 {
+			return class
+		}
+	}
+	return ""
 }
 
 func classesSaid(counts map[string]int) string {
