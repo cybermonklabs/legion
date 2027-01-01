@@ -391,7 +391,7 @@ func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
 			}
 			var rows int
 			var comment *string
-			if err := database.Pool.QueryRow(t.Context(), `select count(*), max(comment_id) from merge_bot_tells where repo=$1 and number=$2 and head=$3 and staging=$4`,
+			if err := database.Pool.QueryRow(t.Context(), `select count(*), max(comment_id) from merge_bot_tells where repo=$1 and number=$2 and head=$3 and staging=$4 and told_at is not null`,
 				left.Repo, left.Number, left.Head, left.Staging).Scan(&rows, &comment); err != nil {
 				t.Fatal(err)
 			}
@@ -435,7 +435,7 @@ func TestMergeBotTellerReadsANewUnitNoticePastAHundredItCannotTell(t *testing.T)
 				}
 			}
 			var refused int
-			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number between 2001 and 2100 and comment_id is null`,
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number between 2001 and 2100 and comment_id is null and told_at is not null`,
 				left.Repo).Scan(&refused); err != nil || (refused == 100) != tc.refused || (refused != 0 && refused != 100) {
 				t.Fatalf("%d of the 100 unit notices are recorded as told with no comment (%v); want all of them where GitHub refused, else none", refused, err)
 			}
