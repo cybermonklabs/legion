@@ -525,10 +525,15 @@ export async function bootRecordedHost(
     ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
   };
+  const endRun = (): void => {
+    busy = false;
+    taken.clear();
+    takenByRun.clear();
+  };
   const moveTo = (next: ConfirmedJournal): void => {
     journal.leave();
     queued.length = 0;
-    busy = false;
+    endRun();
     journal = next;
     if (native !== undefined) native.session = next.sessionId;
   };
@@ -693,14 +698,14 @@ export async function bootRecordedHost(
     },
     endTurn: async (): Promise<void> => {
       for (const input of queued.splice(0)) await input.write();
-      busy = false;
+      endRun();
       await emit("agent_end", {
         messages: [{ role: "assistant", stopReason: "stop", content: [] }],
       });
       await settle();
     },
     abortTurn: async (): Promise<void> => {
-      busy = false;
+      endRun();
       await emit("agent_end", {
         messages: [{ role: "assistant", stopReason: "aborted", content: [] }],
       });

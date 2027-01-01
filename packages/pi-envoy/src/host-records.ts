@@ -221,6 +221,12 @@ interface TypedLine {
   readonly owner: HandledIdentity | undefined;
 }
 
+const CARD_TAG_PREFIX = "envoy-card:";
+
+export const newCardTag = (): string => `${CARD_TAG_PREFIX}${crypto.randomUUID()}`;
+
+export const isCardTag = (tag: string): boolean => tag.startsWith(CARD_TAG_PREFIX);
+
 const tagHolder = (entry: object): unknown =>
   stringField(entry, "type") === "message" ? field(entry, "message") : entry;
 
@@ -404,8 +410,8 @@ export function createEntryRecords(
       }
       return;
     }
-    const holder = tagHolder(entry);
-    const hasTag = typeof holder === "object" && holder !== null && "tag" in holder;
+    const tag = stringField(tagHolder(entry), "tag");
+    const hasTag = tag !== undefined && !isCardTag(tag);
     const card = type === "custom_message" && customType === ENVOY_MESSAGE;
     if (!hasTag && !card) return;
     const stored = { entry, row: entryRow(binding, entry, ordinal) };

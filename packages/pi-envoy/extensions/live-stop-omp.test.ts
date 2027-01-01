@@ -11,14 +11,48 @@ import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { call, newestMessage, ownMessages } from "@legion/pi-shared/test/omp-harness";
 import {
   AssistantEntry,
+  CardEntry,
   ConversationLine,
   createLiveStopFixture,
   stopped,
   UserEntry,
 } from "../test/live-stop-omp-fixture";
-import { attemptsIn, completionsIn, storedEntries, withdrawnIn } from "../test/stored-records";
+import {
+  attemptsIn,
+  completionsIn,
+  handOversIn,
+  storedEntries,
+  withdrawnIn,
+} from "../test/stored-records";
 
 const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
+
+type LiveSession = Awaited<ReturnType<typeof startSession>>;
+
+const modelCalls = (session: LiveSession) =>
+  session.requests.filter(({ path }) => path === "/anthropic/v1/messages");
+
+const cardLines = async (file: string, card: string) =>
+  (await storedEntries(file)).flatMap((entry) => {
+    const line = CardEntry.safeParse(entry);
+    return line.success && JSON.stringify(line.data.content).includes(card) ? [line.data] : [];
+  });
+
+async function expectHandedOnceMore(session: LiveSession, file: string, card: string) {
+  const next = `Read what stands above: ${randomUUID()}`;
+  await session.send(next);
+  const last = await session.observe("the next Send's request", () =>
+    modelCalls(session).find(({ body }) => JSON.stringify(ownMessages(body)).includes(next))
+  );
+  await session.waitForIdle();
+  await session.heartbeats(2);
+  await session.waitForIdle();
+  const stored = await cardLines(file, card);
+  expect(stored.map(({ details }) => details.handOver)).toEqual(["startup"]);
+  expect(JSON.stringify(ownMessages(last.body)).split(card)).toHaveLength(
+    JSON.stringify(stored[0]?.content).split(card).length
+  );
+}
 
 const linesWith = (entries: readonly unknown[], words: string): readonly unknown[] =>
   entries.filter(
@@ -383,6 +417,33 @@ test.skipIf(skip).each([
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
+  "an Escape leaves a person's card that waits in the conversation once, and the agent reads it once",
+  async () => {
+    const session = await startSession({ heartbeatMs: 200 });
+    await session.send("Hold this turn until the Escape.");
+    await session.nextModel("the request that the Escape aborts");
+    const card = `Read this card after the Escape: ${randomUUID()}`;
+    const cardID = await session.send(card, { isAccepted: false });
+    await session.observe("the plugin to hand the card to Oh My Pi", async () => {
+      const { sessionFile } = await session.state();
+      if (!(await Bun.file(sessionFile).exists())) return false;
+      return handOversIn(await storedEntries(sessionFile)).some(
+        ({ identity }) => identity.person?.id === cardID
+      );
+    });
+    await session.heartbeats(2);
+    await session.escape();
+
+    const woken = await session.nextModel("the turn that the card starts");
+    expect(JSON.stringify(ownMessages(woken.request.body))).toContain(card);
+    session.answerModels(() => [{ type: "text", text: "Read." }]);
+    woken.reply([{ type: "text", text: "Read the card." }]);
+    const { sessionFile } = await session.waitForIdle();
+    await expectHandedOnceMore(session, sessionFile, card);
+  }
+);
+
+test.skipIf(skip)(
   "a person's direct post is taken as the turn, and a real host Stop withdraws a second queued post",
   async () => {
     const session = await startSession();
@@ -419,9 +480,9 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "a real host Stop is answered while another agent's card waits, and a second Stop ends the turn that the card then starts",
+  "a real host Stop is answered while another agent's card waits, a second Stop ends the turn that the card then starts, and the card stands once",
   async () => {
-    const session = await startSession();
+    const session = await startSession({ heartbeatMs: 200 });
     await session.send("Hold this turn until stopped.");
     await session.nextModel("the request the stop will abort");
     const turnId = await session.runningAfter(1);
@@ -439,15 +500,15 @@ test.skipIf(skip)(
     });
     const started = await session.nextModel("the turn that the card starts after the Stop");
     expect(JSON.stringify(ownMessages(started.request.body))).toContain(card);
+    session.answerModels(() => [{ type: "text", text: "Read." }]);
     const cardTurn = await session.runningAfter(3);
     expect(cardTurn).not.toBe(turnId);
 
     expect(await session.interrupt(cardTurn)).toEqual(stopped);
-    await session.waitForIdle();
+    const { sessionFile } = await session.waitForIdle();
     await session.observe("the card's stopped turn frame", () => session.frames[4]);
     expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false, true, false]);
-    expect(
-      session.requests.filter((request) => request.path === "/anthropic/v1/messages")
-    ).toHaveLength(2);
+    expect(modelCalls(session)).toHaveLength(2);
+    await expectHandedOnceMore(session, sessionFile, card);
   }
 );

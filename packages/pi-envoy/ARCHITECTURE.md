@@ -140,7 +140,14 @@ claude-envoy is the same design for Claude Code.
   A copy that comes while a subagent still saves the post goes back, also where the main agent follows the topic; each reader that already has the post takes no second copy.
   A subagent that ends before its store confirms the line gives the post up: it is answered `done`, and the log says so.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
-  A card that Oh My Pi takes back unwritten, at an abort, is handed over again, and one that it drops at a change of session goes back with that session.
+  A card that Oh My Pi has lost unwritten is handed over again at a heartbeat (`handBackWithdrawn` in `src/unwritten-frames.ts`), and one that it drops at a change of session goes back with that session.
+  An idle Oh My Pi can still have the card: after a run ends it holds a waiting card for a second before it starts the card's turn, and neither `isIdle()` nor `hasPendingMessages()` tells of it.
+  So each card goes out under a tag (`hostTag`), and the heartbeat asks for that tag with `withdrawQueued()` before it hands the card again or gives it up.
+  A card that Oh My Pi gives back is handed again, and one that a run has taken stays there.
+  One that Oh My Pi no longer has is handed again only where the session has no line of it: a `/clear`, for example, drops a waiting card.
+  A message and its corrected version have one tag, so a heartbeat asks for a tag once, and the line must be that of the same version.
+  The heartbeat asks for a person's typed message too, by the message's id, before it gives the message up for a new delivery.
+  An Oh My Pi without `withdrawsQueuedCards` drops the tag of a card: it starts a waiting card's turn as soon as the run has ended, and a card that still waits once it is idle is handed again.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
   The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
   A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself.
@@ -197,7 +204,7 @@ claude-envoy is the same design for Claude Code.
   A Stop during a read of an earlier process's attempt treats its outcome as unknown until Dispatch says what was accepted.
   That uncertainty affects the Stop only, so a never-accepted attempt can still be taken anew.
   A Stop that cancels the read releases the delivery lane while its reply waits, so later mail can show.
-  Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so the agent still reads it after a Stop.
+  A Stop takes back no card that Oh My Pi has queued under a random tag or under none, so the agent still reads that card after a Stop.
   The turn that such a card then starts is a new one with an id of its own, so its start answers the Stop, and a second Stop ends it.
   Oh My Pi reports the end of the stopped run only as that turn starts, and as an end that continues, so the next `agent_start` settles a stopped turn and not that `agent_end`.
   A Stop tells the person of each message that waits as such a card that the outcome is not known (`cardsStopped` in `src/unwritten-frames.ts`), once for each card, and its record then says `stop-not-known`.
@@ -205,7 +212,8 @@ claude-envoy is the same design for Claude Code.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
 
-- A person's card goes to Oh My Pi under a tag of its own, the message with its attempt (`handledAttemptKey`), so a Stop takes that card out of Oh My Pi's queue and leaves a comment, another agent's card and a notice there.
+- A person's card goes to Oh My Pi under the message with its attempt (`handledAttemptKey`) as its tag, so a Stop takes that card out of Oh My Pi's queue and leaves a comment, another agent's card and a notice there.
+  A card that no Stop and no take-back names goes out under a random tag (`newCardTag` in `src/host-records.ts`), which only the heartbeat asks for.
   An Oh My Pi that keeps no tag on a card drops it without an error, so the plugin asks `withdrawsQueuedCards` on the session's context, and never a version number.
   Without that member a card goes out untagged and stays in Oh My Pi's queue, its person is told nothing of a card that Oh My Pi wrote and no request carried, and an earlier attempt that the Stop withdrew is told at the next start.
   A card that a run had taken and not written ends as a typed turn in that state does: its Stop is saved, and the Stop's answer does not name it.
