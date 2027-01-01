@@ -104,7 +104,7 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 	}
 }
 
-// TestAQuoteWithNoListOfItsProjectsIsKeptInADirectPostAlone: the event of a direct post carries no list of the quote's projects, and
+// TestAQuoteWithNoListOfItsProjectsIsKeptInADirectPostAlone: the frame of a direct post carries no list of the quote's projects, and
 // its reader may have the quote all the same. The quote of another comment without the list is cut for a reader who misses a project.
 func TestAQuoteWithNoListOfItsProjectsIsKeptInADirectPostAlone(t *testing.T) {
 	t.Parallel()
