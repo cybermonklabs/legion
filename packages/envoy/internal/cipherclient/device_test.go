@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
@@ -289,7 +290,7 @@ func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
 		const lifetime = 200 * time.Millisecond
 		authorization := &oauth2.DeviceAuthResponse{DeviceCode: "device-code", Interval: 60, Expiry: started.Add(lifetime)}
 		signIn, err := flow.Wait(t.Context(), authorization)
-		if signIn != nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasSuffix(err.Error(), ": timed out") {
+		if signIn != nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasSuffix(err.Error(), ": "+redact.ClassTimedOut) {
 			t.Fatalf("Wait = %+v, %v; want no sign-in and the code's deadline", signIn, err)
 		}
 		if took := time.Since(started); took != lifetime {

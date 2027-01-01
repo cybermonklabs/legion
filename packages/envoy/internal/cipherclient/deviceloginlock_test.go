@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
@@ -172,8 +171,8 @@ func TestDeviceLoginSaveChecksTheLockBeforeRename(t *testing.T) {
 		}
 		return false, nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "is no longer this process's") {
-		t.Fatalf("save with a lost lock = %v", err)
+	if want := deviceLoginLockLost(deviceLoginAttempt / 2); err == nil || err.Error() != want.Error() {
+		t.Fatalf("save with a lost lock = %v, want the lock-lost refusal %q", err, want)
 	}
 	if text, err := os.ReadFile(path); err != nil || string(text) != old {
 		t.Fatalf("save replaced the existing login without holding its lock: %v", err)

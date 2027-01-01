@@ -24,17 +24,20 @@ import (
 
 func TestDeviceLoginFileEnvironment(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ named, home, path, refusal string }{
+	for _, row := range []struct {
+		named, home, path string
+		refused           bool
+	}{
 		{named: "  relative/login.json  ", home: "/unused", path: "relative/login.json"},
 		{home: "  /example/home  ", path: "/example/home/.config/legion/device-login.json"},
-		{refusal: "AGENT_SECRETS_DEVICE_LOGIN_FILE names no file and HOME names no home directory"},
+		{refused: true},
 	} {
 		path, err := DeviceLoginFile(func(name string) string {
 			return map[string]string{"HOME": row.home, "AGENT_SECRETS_DEVICE_LOGIN_FILE": row.named}[name]
 		})
-		if row.refusal != "" {
-			if err == nil || !strings.HasPrefix(err.Error(), row.refusal) {
-				t.Errorf("login file refusal = %v, want %q", err, row.refusal)
+		if row.refused {
+			if err == nil || path != "" || !strings.Contains(err.Error(), DeviceLoginFileVar) || !strings.Contains(err.Error(), "HOME") || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Errorf("login file = %q (%v), want a one-line refusal naming %s and HOME", path, err, DeviceLoginFileVar)
 			}
 		} else if err != nil || path != row.path {
 			t.Errorf("login file = %q (%v), want %q", path, err, row.path)
@@ -49,12 +52,15 @@ func TestDeviceLoginBrokerURLAndSessionName(t *testing.T) {
 			t.Errorf("constructor for %s reads no file: %v", address, err)
 		}
 	}
-	for _, row := range []struct{ address, want string }{
-		{"http://broker.example", "is an http URL of a host off this machine's loopback"},
-		{"file:///dev/null", "is not an http or https URL"},
-	} {
-		if _, err := NewDeviceLoginIdentity("", cipheraddr.New(row.address), nil); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Errorf("broker setting refusal = %v, want %q", err, row.want)
+	for address, offLoopback := range map[string]bool{"http://broker.example": true, "file:///dev/null": false} {
+		_, err := NewDeviceLoginIdentity("", cipheraddr.New(address), nil)
+		var refusal brokerAddressError
+		if !errors.As(err, &refusal) || !strings.HasPrefix(err.Error(), BrokerURLVar+" ") {
+			t.Errorf("broker setting refusal for %s = %v, want a refusal of %s", address, err, BrokerURLVar)
+			continue
+		}
+		if names := strings.Contains(err.Error(), "127.0.0.1") && strings.Contains(err.Error(), "::1"); names != offLoopback {
+			t.Errorf("broker setting refusal for %s = %q; naming the loopback hosts it takes http to = %t, want %t", address, err, names, offLoopback)
 		}
 	}
 	if got := DeviceLoginSessionName("abcdefghijklmnopqrst"); got != "device-login-abcdefghijkl" {
@@ -130,7 +136,8 @@ func TestDeviceLoginSpend(t *testing.T) {
 		wantRefresh    int32
 		wantTrade      int32
 		wantRefusal    bool
-		wantError      string
+		wantIs         error
+		wantNames      []string
 	}{
 		{name: "live without refresh or session", accessLife: 15 * time.Minute, wantTrade: 1},
 		{name: "missing with a session and a nonce challenge", named: "fixture-session", nonce: true, wantRefresh: 2, wantTrade: 1},
@@ -142,12 +149,12 @@ func TestDeviceLoginSpend(t *testing.T) {
 		{name: "session required returned", accessLife: 10 * time.Minute, refusals: 1, refusalCode: "invalid_request", refusalHint: refusalBody, wantTrade: 1, wantRefusal: true},
 		{name: "no second refresh", refusals: 1, refusalCode: "invalid_request", refusalHint: "Token is not valid or has expired.", wantRefresh: 1, wantTrade: 1, wantRefusal: true},
 		{name: "refresh network failure resends", loseRequest: true, wantRefresh: 1, wantTrade: 1},
-		{name: "wrong broker", accessLife: 10 * time.Minute, wrongBroker: true, wantError: "was made at another secrets broker"},
-		{name: "login changed keys", accessLife: 10 * time.Minute, replacedKey: true, wantError: "holds another login"},
-		{name: "refresh grant ended", refreshEnded: true, wantRefresh: 1, wantError: "it was revoked or ran out; run: dispatch login --device"},
+		{name: "wrong broker", accessLife: 10 * time.Minute, wrongBroker: true, wantNames: []string{DeviceLoginFileVar, BrokerURLVar, deviceLoginCommand}},
+		{name: "login changed keys", accessLife: 10 * time.Minute, replacedKey: true, wantIs: ErrDeviceLoginReplaced, wantNames: []string{DeviceLoginFileVar}},
+		{name: "refresh grant ended", refreshEnded: true, wantRefresh: 1, wantIs: ErrDeviceLoginEnded, wantNames: []string{DeviceLoginFileVar, deviceLoginCommand}},
 		{name: "approved scopes retained", approved: []string{"p0", "person"}, returnedScopes: []string{"person", "p0"}, wantRefresh: 1, wantTrade: 1},
 		{name: "empty approved scopes retained", approved: []string{}, returnedScopes: []string{}, wantRefresh: 1, wantTrade: 1},
-		{name: "scope substitution refused", approved: []string{"p0", "person"}, returnedScopes: []string{"p0", "p0"}, wantRefresh: 1, wantError: "without the scope dispatch and the scopes its person approved"},
+		{name: "scope substitution refused", approved: []string{"p0", "person"}, returnedScopes: []string{"p0", "p0"}, wantRefresh: 1, wantNames: []string{"(p0, person)", deviceLoginCommandFor([]string{"p0", "person"})}},
 		{name: "older file learns approved scopes", returnedScopes: []string{"person"}, wantRefresh: 1, wantTrade: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -264,12 +271,24 @@ func TestDeviceLoginSpend(t *testing.T) {
 					refused.Code != row.refusalCode || refused.Description != row.refusalHint {
 					t.Error("spend did not return the broker's refusal")
 				}
-			} else if row.wantError == "" {
+			} else if row.wantNames == nil {
 				if err != nil {
 					t.Errorf("spend valid login: %v", err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), row.wantError) {
-				t.Errorf("spend refusal = %v, want %q", err, row.wantError)
+			} else {
+				if err == nil || strings.ContainsAny(err.Error(), "\r\n") {
+					t.Fatalf("spend = %v, want a one-line refusal", err)
+				}
+				for _, over := range []error{ErrDeviceLoginEnded, ErrDeviceLoginReplaced} {
+					if errors.Is(err, over) != (over == row.wantIs) {
+						t.Errorf("spend refusal %q: errors.Is %v = %t, want %t", err, over, errors.Is(err, over), over == row.wantIs)
+					}
+				}
+				for _, name := range row.wantNames {
+					if !strings.Contains(err.Error(), name) {
+						t.Errorf("spend refusal = %q, which does not name %q", err, name)
+					}
+				}
 			}
 			if refreshes.Load() != row.wantRefresh || trades.Load() != row.wantTrade {
 				t.Fatalf("sent %d refreshes and %d trades, want %d and %d", refreshes.Load(), trades.Load(), row.wantRefresh, row.wantTrade)
@@ -277,7 +296,7 @@ func TestDeviceLoginSpend(t *testing.T) {
 			if row.loseRequest && missed.Load() != 2 {
 				t.Errorf("network failure took %d attempts, want 2", missed.Load())
 			}
-			if row.wantRefresh == 0 || row.refreshEnded || strings.Contains(row.wantError, "scopes its person approved") {
+			if row.wantRefresh == 0 || row.wantNames != nil {
 				return
 			}
 			kept, err := readDeviceLogin(path)

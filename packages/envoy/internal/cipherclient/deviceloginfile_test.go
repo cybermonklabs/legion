@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,50 +124,60 @@ func deviceLoginRecordFromCorpus(t *testing.T, text string) deviceLoginRecord {
 
 func TestDeviceLoginFileSafety(t *testing.T) {
 	t.Parallel()
+	linkTo := func(t *testing.T, parent, path string, mode os.FileMode) {
+		t.Helper()
+		other := filepath.Join(parent, "other")
+		if err := os.Mkdir(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(other, "linked.json")
+		if err := os.Rename(path, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(other, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, row := range []struct {
-		name, refusal string
+		name          string
+		is            error
+		names, absent []string
 		change        func(t *testing.T, parent, dir, path string)
 	}{
-		{"missing", "this machine has no device login", func(t *testing.T, _, _, path string) {
+		{"control: unchanged", nil, nil, nil, func(*testing.T, string, string, string) {}},
+		{"control: a link to the login in a private directory", nil, nil, nil, func(t *testing.T, parent, _, path string) {
+			linkTo(t, parent, path, 0o700)
+		}},
+		{"missing", errDeviceLoginAbsent, []string{DeviceLoginFileVar}, nil, func(t *testing.T, _, _, path string) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"size bound", "is over 64 KiB", func(t *testing.T, _, _, path string) {
+		{"size bound", nil, []string{DeviceLoginFileVar, "64 KiB"}, nil, func(t *testing.T, _, _, path string) {
 			writeDeviceLoginTestFile(t, path, strings.Repeat(" ", 65*1024))
 		}},
-		{"readable by group", "is mode 0640, which lets others read", func(t *testing.T, _, _, path string) {
+		{"readable by group", nil, []string{DeviceLoginFileVar, "0640", "600"}, nil, func(t *testing.T, _, _, path string) {
 			if err := os.Chmod(path, 0o640); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"writable directory", "is mode 0777, which lets others replace the login", func(t *testing.T, _, dir, _ string) {
+		{"writable directory", nil, []string{DeviceLoginFileVar, "0777", "700"}, []string{"go-w"}, func(t *testing.T, _, dir, _ string) {
 			if err := os.Chmod(dir, 0o777); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"writable ancestor", "is mode 0777, which lets others replace what is in it", func(t *testing.T, parent, _, _ string) {
+		{"writable ancestor", nil, []string{DeviceLoginFileVar, "0777", "go-w", "+t"}, nil, func(t *testing.T, parent, _, _ string) {
 			if err := os.Chmod(parent, 0o777); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"link to writable directory", "the directory of a file the device login", func(t *testing.T, parent, _, path string) {
-			other := filepath.Join(parent, "other")
-			if err := os.Mkdir(other, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			target := filepath.Join(other, "linked.json")
-			if err := os.Rename(path, target); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(other, 0o777); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(target, path); err != nil {
-				t.Fatal(err)
-			}
+		{"link to writable directory", nil, []string{DeviceLoginFileVar, "0777", "700"}, []string{"go-w"}, func(t *testing.T, parent, _, path string) {
+			linkTo(t, parent, path, 0o777)
 		}},
-		{"directory instead of file", "is a directory, not a regular file", func(t *testing.T, _, dir, path string) {
+		{"directory instead of file", nil, []string{DeviceLoginFileVar}, []string{"0777", "0700", "KiB"}, func(t *testing.T, _, dir, path string) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
@@ -185,8 +196,28 @@ func TestDeviceLoginFileSafety(t *testing.T) {
 			path := filepath.Join(dir, "device-login.json")
 			writeDeviceLoginTestFile(t, path, deviceLoginFileCases(t)[0].Text)
 			row.change(t, parent, dir, path)
-			if _, err := readDeviceLogin(path); err == nil || !strings.Contains(err.Error(), row.refusal) {
-				t.Fatalf("reader refusal = %v, want %q", err, row.refusal)
+			_, err := readDeviceLogin(path)
+			if row.is == nil && row.names == nil {
+				if err != nil {
+					t.Fatalf("read of the unchanged tree's login: %v", err)
+				}
+				return
+			}
+			if err == nil || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Fatalf("reader refusal = %v, want a one-line refusal", err)
+			}
+			if row.is != nil && !errors.Is(err, row.is) {
+				t.Errorf("reader refusal = %v, want errors.Is %v", err, row.is)
+			}
+			for _, name := range row.names {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("reader refusal = %q, which does not name %q", err, name)
+				}
+			}
+			for _, name := range row.absent {
+				if strings.Contains(err.Error(), name) {
+					t.Errorf("reader refusal = %q, which names %q, a remedy of another refusal", err, name)
+				}
 			}
 		})
 	}
