@@ -31,6 +31,7 @@ type provenBlocks struct {
 	cells    int
 	most     int
 	known    bool
+	pairs    PairReads
 }
 
 func (p *provenBlocks) begin() bool {
@@ -114,7 +115,7 @@ func (p *provenBlocks) windowsOf(doc *Node) (read *Node, windows []blockSpan, fe
 		return nil, nil, false
 	}
 	windows = readingWindows(changed, doc.Children)
-	read = withChangedPartsAlone(p.blocks, doc, windows)
+	read = withChangedPartsAlone(p.blocks, doc, windows, &p.pairs)
 	left := p.most
 	for _, window := range windows {
 		for _, block := range read.Children[window.first:window.end] {
@@ -130,7 +131,7 @@ func (p *provenBlocks) windowsOf(doc *Node) (read *Node, windows []blockSpan, fe
 	return read, windows, true
 }
 
-func withChangedPartsAlone(before []*Node, doc *Node, windows []blockSpan) *Node {
+func withChangedPartsAlone(before []*Node, doc *Node, windows []blockSpan, kept *PairReads) *Node {
 	read := doc
 	var was map[string]*Node
 	for _, window := range windows {
@@ -142,7 +143,7 @@ func withChangedPartsAlone(before []*Node, doc *Node, windows []blockSpan) *Node
 			if was == nil {
 				was = blocksNamedOnce(&Node{Children: before}, readsInParts)
 			}
-			small, ok := changedPartsOf(was[block.ID()], block)
+			small, ok := kept.changedPartsOf(was[block.ID()], block)
 			if !ok {
 				continue
 			}
@@ -160,22 +161,28 @@ func readsInParts(block *Node) bool {
 	return typed || block.Type == "table"
 }
 
-func changedPartsOf(before, after *Node) (*Node, bool) {
+func (kept *PairReads) changedPartsOf(before, after *Node) (*Node, bool) {
 	if after.Type != "table" {
-		return containerOfChangedChildren(before, after)
+		return kept.containerOfChangedChildren(before, after)
 	}
-	kept, stays, ok := unchangedRows(before, after)
+	was, now, ok := unchangedRows(before, after, kept)
 	if !ok {
 		return nil, false
 	}
-	return tableOfRows(after, rowsToRead(stays, kept)), true
+	return tableOfRows(after, rowsToRead(now, was)), true
 }
 
 func keepsFootnoteLabels(before, after []*Node, changed []changedWindow) bool {
 	var was, now []string
+	defines := func(labels *[]string) func(*Node) {
+		return func(node *Node) {
+			if label, ok := definitionLabel(node); ok {
+				*labels = append(*labels, label)
+			}
+		}
+	}
 	for _, stretch := range changed {
-		was = append(was, FootnoteDefinitionLabels(&Node{Children: before[stretch.old.first:stretch.old.end]})...)
-		now = append(now, FootnoteDefinitionLabels(&Node{Children: after[stretch.next.first:stretch.next.end]})...)
+		eachChangedNode(before[stretch.old.first:stretch.old.end], after[stretch.next.first:stretch.next.end], defines(&was), defines(&now))
 	}
 	return sameLabels(was, now)
 }
