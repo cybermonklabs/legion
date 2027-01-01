@@ -4,9 +4,13 @@
  * stub rows (`respond` in `endpoint.ts`), so a page drawn in the dev loop and a stub row see the
  * same answers.
  *
- * It guards like a Dispatch server started with dev sign-in: a `Host` other than its own gets
- * 421 HOST_MISMATCH, and a write or live socket from another `Origin` gets 403 ORIGIN_REFUSED.
- * So a proxy that forwards the wrong `Host` or `Origin` fails here as it fails against Dispatch.
+ * It guards like a Dispatch server started with dev sign-in (`packages/envoy/internal/dispatch/
+ * routes`): a `Host` other than its own gets 421 HOST_MISMATCH; a signed-in write whose `Origin`
+ * is not its own, or that has no `Origin` and no `Sec-Fetch-Site: same-origin`, gets 403
+ * ORIGIN_REFUSED (`enforceCookieOrigin`); a live socket needs `web_build` (400
+ * WEB_BUILD_REQUIRED) and an `Origin` on its own host, if any (403); and dev sign-in serves
+ * loopback peers without a forwarding header only (403 DEV_SIGNIN_FORBIDDEN). So a proxy that
+ * forwards the wrong `Host` or `Origin` fails here as it fails against Dispatch.
  *
  * A request no endpoint models gets 501 and joins `unanswered`: the routes the page needs that the
  * scenario does not answer yet. An answer the API contract does not hold still reaches the page
@@ -45,6 +49,8 @@ export interface Fake {
 
 const SIGNED_IN_COOKIE = "dispatch_fake_login";
 const SAFE_METHODS: Record<string, true> = { GET: true, HEAD: true, OPTIONS: true };
+/** The methods whose signed-in calls Dispatch checks the `Origin` of (`unsafeMethod`). */
+const CHECKED_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: true, PUT: true };
 
 function refusal(code: string, error: string, status: number): Response {
   return Response.json({ code, error }, { status });
@@ -67,20 +73,57 @@ const FORWARDING_HEADERS = [
   "via",
 ];
 
-/** The page `next` names on `origin`, or undefined where it names none: the rule of Dispatch's
- *  `devSignInReturn` (`packages/envoy/internal/dispatch/routes/devsignin.go`). */
-function returnPage(next: string | null, origin: string): string | undefined {
-  if (next === null || next === "") return "/";
-  if (next.startsWith("//") || next.includes("\\") || /\p{Cc}/u.test(next)) return undefined;
-  if (/^[a-z][a-z0-9+.-]*:/iu.test(next)) {
-    const parsed = URL.canParse(next) ? new URL(next) : undefined;
-    if (parsed?.origin.toLowerCase() !== origin.toLowerCase()) return undefined;
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+const UNSAFE_IN_PATH = /\\|\p{Cc}/u;
+
+/** The decoded form of an escaped path, or undefined where an escape is malformed. */
+function decodedPath(path: string): string | undefined {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return undefined;
   }
-  return next.startsWith("/") ? next : undefined;
 }
 
-function devSignIn(request: Request, url: URL, origin: string): Response {
+/** The page `next` names on `origin`, or undefined where it names none: the rule of Dispatch's
+ *  `devSignInReturn` (`packages/envoy/internal/dispatch/routes/devsignin.go`). A leading `//`, a
+ *  backslash or a control character, raw or escaped, user info, or another origin names none. */
+export function returnPage(next: string | null, origin: string): string | undefined {
+  if (next === null || next === "") return "/";
+  if (next.startsWith("//") || UNSAFE_IN_PATH.test(next)) return undefined;
+  let page: string;
+  if (/^[a-z][a-z0-9+.-]*:/iu.test(next)) {
+    const parsed = URL.canParse(next) ? new URL(next) : undefined;
+    if (parsed === undefined || parsed.username !== "" || parsed.password !== "") return undefined;
+    if (`${parsed.protocol}//${parsed.host}`.toLowerCase() !== origin.toLowerCase()) {
+      return undefined;
+    }
+    page = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } else {
+    page = next;
+  }
+  const path = page.split(/[?#]/u, 1)[0] ?? "";
+  const decoded = decodedPath(path);
+  if (!path.startsWith("/") || decoded === undefined) return undefined;
+  if (decoded.startsWith("//") || UNSAFE_IN_PATH.test(decoded)) return undefined;
+  return page;
+}
+
+const LOOPBACK_PEER = /^(127\.\d+\.\d+\.\d+|::1)$/u;
+
+/** Dispatch's dev sign-in (`authDevSignIn`) for a request from `peer`. */
+export function devSignIn(
+  request: Request,
+  url: URL,
+  origin: string,
+  peer: string | undefined
+): Response {
+  if (peer === undefined || !LOOPBACK_PEER.test(peer)) {
+    return refusal(
+      "DEV_SIGNIN_FORBIDDEN",
+      `dev sign-in serves loopback peers only, not ${peer}`,
+      403
+    );
+  }
   if (FORWARDING_HEADERS.some((name) => request.headers.has(name))) {
     return refusal("DEV_SIGNIN_FORBIDDEN", "dev sign-in refuses a forwarded request", 403);
   }
@@ -97,7 +140,7 @@ function devSignIn(request: Request, url: URL, origin: string): Response {
   return new Response(null, {
     headers: {
       "cache-control": "no-store",
-      location: `${origin}${page}`,
+      location: `${origin}/${page.replace(/^\//u, "")}`,
       "set-cookie": `${SIGNED_IN_COOKIE}=${encodeURIComponent(login)}; Path=/; HttpOnly; SameSite=Lax`,
     },
     status: 302,
@@ -106,6 +149,24 @@ function devSignIn(request: Request, url: URL, origin: string): Response {
 
 function requestName(method: string, url: URL): string {
   return `${method} ${url.pathname}${url.search}`;
+}
+
+/** Whether Dispatch's `enforceCookieOrigin` lets this call through. The fake answers every call
+ *  as signed in, so each write without an `Authorization` header takes the check. */
+function originAdmitted(request: Request, origin: string): boolean {
+  if (!Object.hasOwn(CHECKED_METHODS, request.method)) return true;
+  if ((request.headers.get("authorization") ?? "").trim() !== "") return true;
+  const from = request.headers.get("origin");
+  if (from !== null && from !== "") return from === origin;
+  return request.headers.get("sec-fetch-site") === "same-origin";
+}
+
+/** Whether a live socket's `Origin` passes the WebSocket upgrader Dispatch uses: absent, or
+ *  naming the request's own host, in any case and on any scheme. */
+function socketOriginAdmitted(request: Request, host: string): boolean {
+  const from = request.headers.get("origin");
+  if (from === null) return true;
+  return URL.canParse(from) && new URL(from).host.toLowerCase() === host.toLowerCase();
 }
 
 export function startFake(options: FakeOptions): Fake {
@@ -135,26 +196,35 @@ export function startFake(options: FakeOptions): Fake {
   const server: Server<undefined> = Bun.serve<undefined>({
     async fetch(request, serving) {
       const url = new URL(request.url);
-      const origin = `http://${hostname}:${serving.port}`;
-      if (request.headers.get("host") !== `${hostname}:${serving.port}`) {
-        return refusal("HOST_MISMATCH", `Host must be ${hostname}:${serving.port}`, 421);
+      const host = `${hostname}:${serving.port}`;
+      const origin = `http://${host}`;
+      const given = request.headers.get("host") ?? "";
+      if (given.toLowerCase() !== host.toLowerCase()) {
+        return refusal("HOST_MISMATCH", `request Host ${given} is not ${host}`, 421);
       }
-      const from = request.headers.get("origin");
-      const foreign = from !== null && from !== origin;
       if (url.pathname === "/ws/live") {
-        if (foreign) return refusal("ORIGIN_REFUSED", `Origin ${from} is not ${origin}`, 403);
+        if ((url.searchParams.get("web_build") ?? "") === "") {
+          return refusal(
+            "WEB_BUILD_REQUIRED",
+            "a signed-in page must name its build in web_build",
+            400
+          );
+        }
+        if (!socketOriginAdmitted(request, given)) {
+          return refusal("ORIGIN_REFUSED", "request origin not allowed", 403);
+        }
         return serving.upgrade(request)
           ? undefined
           : refusal("UPGRADE_REQUIRED", "open /ws/live as a WebSocket", 426);
       }
-      if (foreign && !Object.hasOwn(SAFE_METHODS, request.method)) {
-        return refusal("ORIGIN_REFUSED", `Origin ${from} is not ${origin}`, 403);
+      if (!originAdmitted(request, origin)) {
+        return refusal("ORIGIN_REFUSED", "invalid request origin", 403);
       }
       if (request.method === "GET" && url.pathname === "/__fake/report") {
         return Response.json({ offContract: offContractAnswers, unanswered });
       }
       if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
-        return devSignIn(request, url, origin);
+        return devSignIn(request, url, origin, serving.requestIP(request)?.address);
       }
       if (request.method === "GET" && url.pathname === "/api/v2/dashboard-builds") {
         const entry = request.headers.get(DISPATCH_WEB_BUILD_HEADER) ?? "";
@@ -180,12 +250,18 @@ export function startFake(options: FakeOptions): Fake {
         note(unanswered, "unanswered", name);
         return refusal("FAKE_UNANSWERED", name, 501);
       }
-      const off = offContract(request.method, url.pathname, answer.status, answer.body);
+      const bodyless = answer.body === undefined || answer.status === 204 || answer.status === 304;
+      const headers = new Headers(answer.headers);
+      if (!bodyless && !headers.has("content-type"))
+        headers.set("content-type", "application/json");
+      const sent = bodyless ? undefined : answer.body;
+      const contentType = headers.get("content-type") ?? undefined;
+      const off = offContract(request.method, url.pathname, answer.status, sent, contentType);
       if (off !== undefined) note(offContractAnswers, "off contract", off);
-      if (answer.body === undefined || answer.status === 204 || answer.status === 304) {
-        return new Response(null, { headers: answer.headers, status: answer.status });
-      }
-      return Response.json(answer.body, { headers: answer.headers, status: answer.status });
+      return new Response(bodyless ? null : JSON.stringify(answer.body), {
+        headers,
+        status: answer.status,
+      });
     },
     hostname,
     port: options.port ?? 0,

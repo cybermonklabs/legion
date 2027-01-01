@@ -14,6 +14,7 @@ import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
 import {
+  mediaTypeOf,
   type OpenApiDocument,
   type OpenApiOperation,
   type RouteTable,
@@ -584,9 +585,9 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
     const path = new URL(entry.request.url).pathname;
     const contract = contractFor(path);
     if (contract === undefined) continue;
-    const route = routeOf(contract, path);
-    if (route === undefined) continue;
     const method = entry.request.method.toLowerCase();
+    const route = routeOf(contract, path, method);
+    if (route === undefined) continue;
     const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
@@ -723,10 +724,10 @@ function checkContract(har: Har, file: string): void {
       `${where}: the request or its answer carries a secret, and a recording is committed to a ` +
         "public repository"
     ).toBe(true);
-    const route = routeOf(contract, url.pathname);
+    const method = entry.request.method.toLowerCase();
+    const route = routeOf(contract, url.pathname, method) ?? routeOf(contract, url.pathname);
     expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
     if (route === undefined) continue;
-    const method = entry.request.method.toLowerCase();
     const operation = contract.document.paths[route]?.[method];
     expect(operation, `${where}: the route declares no such method`).toBeDefined();
     const status = String(entry.response.status);
@@ -736,19 +737,21 @@ function checkContract(har: Har, file: string): void {
       declared[code],
       `${where}: the operation declares no ${status} and no default`
     ).toBeDefined();
-    if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
+    const content = declared[code]?.content ?? {};
+    const jsonTypes = Object.keys(content).filter((type) => content[type]?.schema !== undefined);
+    if (jsonTypes.length === 0) continue;
     if (entry.response.status <= 0 || bodyUnread(entry)) continue;
     const body = entry.response.content.text ?? "";
-    const mime = entry.response.content.mimeType ?? "";
+    const mime = mediaTypeOf(entry.response.content.mimeType ?? "");
     expect(
       body.trim(),
       `${where}: the contract declares a JSON answer and the recording holds an empty body`
     ).not.toBe("");
     expect(
-      mime,
-      `${where}: the contract declares a JSON answer and the recording's is ${mime}`
-    ).toContain("json");
-    const pointer = schemaPointer(contract.id, route, method, code);
+      jsonTypes,
+      `${where}: the contract declares ${jsonTypes.join(", ")} and the recording's is ${mime}`
+    ).toContain(mime);
+    const pointer = schemaPointer(contract.id, route, method, code, mime);
     const validate = ajv.getSchema(pointer);
     expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
     if (validate === undefined) continue;

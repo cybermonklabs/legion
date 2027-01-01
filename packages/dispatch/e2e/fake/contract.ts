@@ -22,7 +22,12 @@ export interface OpenApiDocument {
 }
 
 export interface RouteTable {
-  readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
+  readonly routes: readonly {
+    readonly route: string;
+    readonly segments: readonly string[];
+    /** The methods the route declares, in lower case. */
+    readonly methods: ReadonlySet<string>;
+  }[];
 }
 
 export function readDocument(file: string): OpenApiDocument {
@@ -31,22 +36,35 @@ export function readDocument(file: string): OpenApiDocument {
 }
 
 export function routeTable(document: OpenApiDocument): RouteTable["routes"] {
-  return Object.keys(document.paths).map((route) => ({ route, segments: route.split("/") }));
+  return Object.entries(document.paths).map(([route, item]) => ({
+    methods: new Set(Object.keys(item ?? {}).map((method) => method.toLowerCase())),
+    route,
+    segments: route.split("/"),
+  }));
 }
 
 /** The templated route `path` is an instance of, or undefined where none is. A `{name}` segment
- *  takes one path segment; the route with the most literal segments wins. */
-export function routeOf({ routes }: RouteTable, path: string): string | undefined {
+ *  takes one nonempty path segment; the route with the most literal segments wins, as the most
+ *  specific pattern wins in Go's router. Given `method`, only routes that declare it count, so
+ *  `PATCH /asks/open` is `PATCH /asks/{id}` even where `GET /asks/open` exists. */
+export function routeOf({ routes }: RouteTable, path: string, method?: string): string | undefined {
   const wanted = path.split("/");
+  const lower = method?.toLowerCase();
   let best: string | undefined;
   let bestLiterals = -1;
-  for (const { route, segments } of routes) {
+  for (const { route, segments, methods } of routes) {
     if (segments.length !== wanted.length) continue;
+    if (lower !== undefined && !methods.has(lower)) continue;
     let literals = 0;
     let matches = true;
     for (const [index, segment] of segments.entries()) {
-      if (segment.startsWith("{") && segment.endsWith("}")) continue;
-      if (segment !== wanted[index]) {
+      const given = wanted[index] ?? "";
+      if (segment.startsWith("{") && segment.endsWith("}")) {
+        if (given !== "") continue;
+        matches = false;
+        break;
+      }
+      if (segment !== given) {
         matches = false;
         break;
       }
@@ -64,16 +82,28 @@ export function step(name: string): string {
   return name.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-export function schemaPointer(root: string, route: string, method: string, code: string): string {
+export function schemaPointer(
+  root: string,
+  route: string,
+  method: string,
+  code: string,
+  mediaType = "application/json"
+): string {
   return (
     `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
-    `/content/${step("application/json")}/schema`
+    `/content/${step(mediaType)}/schema`
   );
+}
+
+/** The media type of a `Content-Type` value, without its parameters, in lower case. */
+export function mediaTypeOf(contentType: string): string {
+  return (contentType.split(";")[0] ?? "").trim().toLowerCase();
 }
 
 export interface ContractDocument {
   readonly id: string;
-  readonly prefix: string;
+  /** The API root the document describes, such as `/api/v2`: the root and every path under it. */
+  readonly root: string;
   readonly document: OpenApiDocument;
 }
 
@@ -81,28 +111,33 @@ type OffContract = (
   method: string,
   path: string,
   status: number,
-  body: unknown
+  body: unknown,
+  /** The answer's `Content-Type`; a body goes out as `application/json` unless it names another. */
+  contentType?: string
 ) => string | undefined;
 
-/** The reader of answers against `documents`. A path no document's prefix takes is not checked.
+/** The reader of answers against `documents`. A path under no document's root is not checked.
  *  A path no route takes is a draft: the page needs a route the Go route table does not have
- *  yet. A declared JSON schema that does not compile is off the contract, not a pass. */
+ *  yet. A media type the response does not declare, or a declared schema that does not compile,
+ *  is off the contract, not a pass. */
 export function contractReader(documents: readonly ContractDocument[]): OffContract {
   const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
   const contracts = documents.map((given) => {
     ajv.addSchema({ $id: given.id, ...given.document });
     return { ...given, routes: routeTable(given.document) };
   });
-  return (method, path, status, body) => {
-    const contract = contracts.find(({ prefix }) => path.startsWith(prefix));
+  return (method, path, status, body, contentType = "application/json") => {
+    const contract = contracts.find(({ root }) => path === root || path.startsWith(`${root}/`));
     if (contract === undefined) return undefined;
     const upper = method.toUpperCase();
     const where = `${upper} ${path} ${status}`;
-    const route = routeOf(contract, path);
+    const lower = method.toLowerCase();
+    const route = routeOf(contract, path, lower);
     if (route === undefined) {
+      const other = routeOf(contract, path);
+      if (other !== undefined) return `${where}: the contract declares no ${upper} on ${other}`;
       return `${where}: no route of the contract takes this path, so it is a draft route until Dispatch serves it`;
     }
-    const lower = method.toLowerCase();
     const operation = contract.document.paths[route]?.[lower];
     if (operation === undefined) return `${where}: the contract declares no ${upper} on ${route}`;
     const declared = operation.responses ?? {};
@@ -110,8 +145,15 @@ export function contractReader(documents: readonly ContractDocument[]): OffContr
     if (declared[code] === undefined) {
       return `${where}: the contract declares no ${status} and no default for ${upper} ${route}`;
     }
-    if (declared[code]?.content?.["application/json"]?.schema === undefined) return undefined;
-    const pointer = schemaPointer(contract.id, route, lower, code);
+    const content = declared[code]?.content ?? {};
+    if (body === undefined || Object.keys(content).length === 0) return undefined;
+    const media = mediaTypeOf(contentType);
+    if (content[media] === undefined) {
+      const named = Object.keys(content).join(", ");
+      return `${where}: the answer is ${media}, and the contract declares ${named} for ${upper} ${route} ${code}`;
+    }
+    if (content[media]?.schema === undefined) return undefined;
+    const pointer = schemaPointer(contract.id, route, lower, code, media);
     let validate: ReturnType<Ajv2020["getSchema"]>;
     try {
       validate = ajv.getSchema(pointer);
@@ -133,11 +175,12 @@ export function offContract(
   method: string,
   path: string,
   status: number,
-  body: unknown
+  body: unknown,
+  contentType?: string
 ): string | undefined {
   dispatchReader ??= contractReader([
-    { document: readDocument("dispatch-openapi.json"), id: "dispatch", prefix: "/api/v1/" },
-    { document: readDocument("dispatch-openapi-v2.json"), id: "dispatch-v2", prefix: "/api/v2/" },
+    { document: readDocument("dispatch-openapi.json"), id: "dispatch", root: "/api/v1" },
+    { document: readDocument("dispatch-openapi-v2.json"), id: "dispatch-v2", root: "/api/v2" },
   ]);
-  return dispatchReader(method, path, status, body);
+  return dispatchReader(method, path, status, body, contentType);
 }

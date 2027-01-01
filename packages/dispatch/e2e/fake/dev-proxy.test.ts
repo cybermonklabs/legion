@@ -7,11 +7,18 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type ViteDevServer } from "vite";
 
-import { dispatchApiOrigin, dispatchProxy, LOCAL_DISPATCH } from "../../web/dev-proxy";
+import {
+  dispatchApiOrigin,
+  dispatchProxy,
+  LOCAL_DISPATCH,
+  pathOnThePage,
+  presentedHeaders,
+} from "../../web/dev-proxy";
 import { shellEndpoints } from "./endpoints/shell";
 import { openLive } from "./live-client";
 import { type Fake, startFake } from "./server";
@@ -34,6 +41,15 @@ beforeAll(async () => {
         },
         method: "POST",
         path: "/api/v1/issues/{key}/comments",
+      },
+      {
+        answer: () => ({
+          body: {},
+          headers: { "set-cookie": "probe=1; Domain=127.0.0.1; Path=/; HttpOnly" },
+          status: 200,
+        }),
+        method: "GET",
+        path: "/api/v1/cookie-probe",
       },
     ],
     log: () => {},
@@ -101,7 +117,7 @@ test("a write from another origin through Vite is refused, and the service does 
 });
 
 test("a live socket from another origin through Vite is refused", async () => {
-  const live = openLive(`${page.replace("http", "ws")}/ws/live`, "http://evil.test");
+  const live = openLive(`${page.replace("http", "ws")}/ws/live?web_build=test`, "http://evil.test");
 
   await expect(live.opened).rejects.toThrow(/live socket/u);
   expect(live.frames).toEqual([]);
@@ -121,7 +137,7 @@ test("dev sign-in through Vite stays on the Vite origin and signs the page in", 
 });
 
 test("the live socket through Vite delivers the service's frames", async () => {
-  const live = openLive(`${page.replace("http", "ws")}/ws/live`, page);
+  const live = openLive(`${page.replace("http", "ws")}/ws/live?web_build=test`, page);
   await live.opened;
 
   live.send({ type: "heartbeat" });
@@ -129,4 +145,63 @@ test("the live socket through Vite delivers the service's frames", async () => {
   live.close();
 
   expect(live.frames[0]).toMatchObject({ type: "heartbeat" });
+});
+
+test("a cookie the service scopes to its own domain comes back scoped to the Vite page", async () => {
+  const response = await fetch(`${page}/api/v1/cookie-probe`);
+
+  expect(response.headers.get("set-cookie")).toBe("probe=1; Path=/; HttpOnly");
+});
+
+function incoming(headers: Record<string, string>, remoteAddress = "127.0.0.1"): IncomingMessage {
+  return { headers, socket: { remoteAddress } } as unknown as IncomingMessage;
+}
+
+test("only the Vite page's own Origin, on a host Vite serves by default, becomes the service's", () => {
+  const service = "http://127.0.0.1:8766";
+
+  expect(
+    presentedHeaders(incoming({ host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173" }), service)
+  ).toEqual({ origin: service });
+  expect(
+    presentedHeaders(incoming({ host: "localhost:5173", origin: "http://localhost:5173" }), service)
+  ).toEqual({ origin: service });
+  expect(
+    presentedHeaders(incoming({ host: "[::1]:5173", origin: "http://[::1]:5173" }), service)
+  ).toEqual({ origin: service });
+  // A DNS-rebinding site names its own host in both; Vite checks the Host of a request, not of a
+  // socket upgrade, so the proxy must not vouch for it.
+  expect(
+    presentedHeaders(incoming({ host: "evil.test:5173", origin: "http://evil.test:5173" }), service)
+  ).toEqual({});
+  expect(
+    presentedHeaders(incoming({ host: "127.0.0.1:5173", origin: "http://evil.test" }), service)
+  ).toEqual({});
+  expect(presentedHeaders(incoming({ host: "127.0.0.1:5173" }), service)).toEqual({});
+});
+
+test("a request from another machine reaches the service as forwarded, so dev sign-in refuses it", () => {
+  const service = "http://127.0.0.1:8766";
+  const page = { host: "10.0.0.2:5173", origin: "http://10.0.0.2:5173" };
+
+  expect(presentedHeaders(incoming(page, "10.0.0.9"), service)).toEqual({
+    origin: service,
+    "x-forwarded-for": "10.0.0.9",
+  });
+  expect(presentedHeaders(incoming(page, "::ffff:127.0.0.1"), service)).toEqual({
+    origin: service,
+  });
+  expect(presentedHeaders(incoming(page, "::1"), service)).toEqual({ origin: service });
+});
+
+test("a redirect to the service becomes a path on the Vite page, and never one to another host", () => {
+  const service = "http://127.0.0.1:8766";
+
+  expect(pathOnThePage(`${service}/agents?x=1`, service)).toBe("/agents?x=1");
+  expect(pathOnThePage(service, service)).toBe("/");
+  expect(pathOnThePage(`${service}//evil.test/path`, service)).toBeUndefined();
+  expect(pathOnThePage(`${service}/\\evil.test`, service)).toBeUndefined();
+  expect(pathOnThePage("http://127.0.0.1:87669/x", service)).toBeUndefined();
+  expect(pathOnThePage("https://evil.test/", service)).toBeUndefined();
+  expect(pathOnThePage(undefined, service)).toBeUndefined();
 });

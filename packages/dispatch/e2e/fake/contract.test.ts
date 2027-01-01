@@ -47,8 +47,37 @@ test("a path outside the versioned API is not checked", () => {
   expect(offContract("GET", "/auth/whoami", 200, { login: "alice" })).toBeUndefined();
 });
 
-test("a templated route takes a concrete path", () => {
+test("a templated route takes a concrete path, and not an empty segment", () => {
   expect(offContract("GET", "/api/v1/issues/CORE-1/handoffs", 200, [])).toBeUndefined();
+  expect(offContract("GET", "/api/v1/issues//handoffs", 200, [])).toBe(
+    "GET /api/v1/issues//handoffs 200: no route of the contract takes this path, so it is a draft route until Dispatch serves it"
+  );
+});
+
+test("the API root itself is read against the contract", () => {
+  expect(offContract("GET", "/api/v2", 200, false)).toMatch(
+    /^GET \/api\/v2 200: the answer fails the contract's schema - /u
+  );
+});
+
+test("a method picks the route that declares it, as Go's router does", () => {
+  // GET /api/v1/asks/open is a literal route; PATCH on that path is PATCH /api/v1/asks/{id}.
+  expect(offContract("PATCH", "/api/v1/asks/open", 200, false)).toMatch(
+    /^PATCH \/api\/v1\/asks\/open 200: the answer fails the contract's schema - /u
+  );
+  expect(offContract("DELETE", "/api/v1/asks/open", 200, {})).toBe(
+    "DELETE /api/v1/asks/open 200: the contract declares no DELETE on /api/v1/asks/open"
+  );
+});
+
+test("an answer is read against the schema of its own media type", () => {
+  const problem = { detail: "x", status: 400, title: "Bad request", type: "about:blank" };
+  expect(offContract("POST", "/api/v2/issues", 400, problem)).toBe(
+    "POST /api/v2/issues 400: the answer is application/json, and the contract declares application/problem+json for POST /api/v2/issues 400"
+  );
+  expect(
+    offContract("POST", "/api/v2/issues", 400, false, "application/problem+json; charset=utf-8")
+  ).toMatch(/^POST \/api\/v2\/issues 400: the answer fails the contract's schema - /u);
 });
 
 test("a declared schema that does not compile is off the contract, not a pass", () => {
@@ -70,7 +99,7 @@ test("a declared schema that does not compile is off the contract, not a pass", 
         },
       },
       id: "broken",
-      prefix: "/api/v9/",
+      root: "/api/v9",
     },
   ]);
 
@@ -84,7 +113,7 @@ test("a declared answer with no JSON body is not checked", () => {
     {
       document: { paths: { "/api/v9/empty": { delete: { responses: { "204": {} } } } } },
       id: "empty",
-      prefix: "/api/v9/",
+      root: "/api/v9",
     },
   ]);
 
