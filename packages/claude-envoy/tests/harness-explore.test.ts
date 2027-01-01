@@ -443,6 +443,18 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     expect(runs).toBe(ALPHABET.length)
   })
 
+  test.each([
+    ["an unfollow of the wide form", ["p1:follow:base", "p1:unfollow:issue"]],
+    ["an unfollow of the wide form in the other spelling", ["p1:follow:base", "p1:unfollow:twin"]],
+    ["a person's removal of the wide form", ["p1:follow:base", "p1:dispatch-removal"]],
+    [
+      "an unfollow of itself and then of the wide form",
+      ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
+    ],
+  ])("the search reports nothing where a topic is asked for by its own name before %s", async (_, steps) => {
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1)
     for (const step of ["p1:stop", "start:handoff", "p2:mail"]) await run.play(step)
