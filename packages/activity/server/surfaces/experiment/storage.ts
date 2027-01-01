@@ -222,8 +222,9 @@ export const changesSql = `/* experiment:changes */
     WHERE host IN {hosts:Array(String)} AND loaded_at >= fromUnixTimestamp64Milli({since:Int64})
       AND loaded_at < fromUnixTimestamp64Milli({observed:Int64})
   ), written AS (
-    SELECT DISTINCT host, session_id FROM events.session_batches
+    SELECT host, session_id FROM events.session_batches
     WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
+    GROUP BY host, session_id
   ), reset AS (
     SELECT host, session_id, max(isNull(scope)) AS whole FROM transcripts.resets
     WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)

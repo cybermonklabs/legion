@@ -693,7 +693,7 @@ describe("the surface step contract", () => {
       reads.push(`${state}: ${sql.match(/^\s*\/\* ([\w:-]+) \*\//)?.[1]}`);
       if (state === "new receipt" && sql === queries.changed) {
         const names = sql.match(
-          /github_pulls AS \([\s\S]*?repository IN \((SELECT DISTINCT repository[\s\S]*?)\)\s+AND kind/
+          /github_pulls AS \([\s\S]*?repository IN \((SELECT repository FROM[\s\S]*?GROUP BY repository)\)\s+AND kind/
         )?.[1];
         if (!names)
           throw new Error("The changed-pulls read did not select GitHub repository names.");
