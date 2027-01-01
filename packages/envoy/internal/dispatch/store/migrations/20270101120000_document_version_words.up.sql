@@ -18,10 +18,11 @@
 -- document_version_words_may_wait is whether one more save may leave its words to the step: less than 3 MB of text waits,
 -- and no text waits longer than 5 seconds. A search at a past time makes the words of every version that waits, so this
 -- bounds what such a search costs, also where the step has stopped. It runs as its owner, because a row policy hides
--- versions from the writer, and it tells nothing but the yes or no. No save asks it yet.
+-- versions from the writer, and it tells nothing but the yes or no. Besides the owner only the role of a request may run
+-- it, because the trigger of a save runs with the rights of the writer. No save asks it yet.
 --
--- The file only makes and replaces functions, so it locks no table. A server of the release before finds each version
--- with its words, as it stores them itself.
+-- The file only makes and replaces functions and sets who may run one, so it locks no table. A server of the release
+-- before finds each version with its words, as it stores them itself.
 create function public.document_version_words(p_text text) returns tsvector
 language sql immutable strict as $$
   select public.search_vector('', public.search_document_text(p_text))
@@ -34,6 +35,8 @@ language sql stable security definer set search_path = pg_catalog, public, pg_te
     from public.artifact_versions v
    where v.search is null and v.mime is null
 $$;
+revoke execute on function public.document_version_words_may_wait() from public;
+grant execute on function public.document_version_words_may_wait() to dispatch_app;
 
 create or replace function public.artifact_versions_search() returns trigger
 language plpgsql as $$
