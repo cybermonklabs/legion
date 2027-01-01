@@ -160,13 +160,14 @@ func TestCarryPinsAndStamp(t *testing.T) {
 	t.Setenv("GITHUB_REPOSITORY", "example/fixture")
 	for _, tc := range []struct{ name, files, wantFiles string }{
 		{"without sums", `["bin"]`, `["bin"]`},
-		{"glob already packs stamp", `["./bin/**/"]`, `["./bin/**/"]`},
+		{"glob already packs stamp", `["./bin/**"]`, `["./bin/**"]`},
+		{"glob of directories packs no file", `["./bin/**/"]`, `["./bin/**/","bin/legion-cli.json"]`},
 		{"pack stamp alongside launcher", `["dist","bin/alpha"]`, `["dist","bin/alpha","bin/legion-cli.json"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, dir := fixtureRepo(t, `{"alpha":`+alpha+`,"beta":`+beta+`}`), t.TempDir()
 			manifest := filepath.Join(dir, "package.json")
-			put(t, manifest, `{"files":`+tc.files+`,"optionalDependencies":{"other":"4.5.6","@sjawhar/legion-cli-win32-x64":"0.9.0"}}`)
+			put(t, manifest, `{"name":"@sjawhar/sample","version":"9.9.9","files":`+tc.files+`,"optionalDependencies":{"other":"4.5.6","@sjawhar/legion-cli-win32-x64":"0.9.0"}}`)
 			args := []string{"carry", "future", dir, "--version", "1.2.3"}
 			assets := `{}`
 			if tc.name != "without sums" {
@@ -181,8 +182,16 @@ func TestCarryPinsAndStamp(t *testing.T) {
 			runCommand(t, repo, nil, 0, "", args...)
 			same(t, get(t, filepath.Join(dir, "bin/alpha")), fixtureLauncher)
 			same(t, get(t, filepath.Join(dir, "bin/beta")), fixtureLauncher)
-			sameJSON(t, get(t, manifest), `{"files":`+tc.wantFiles+`,"optionalDependencies":{"other":"4.5.6",`+pins+`},"publishConfig":{"tag":"held"}}`)
+			sameJSON(t, get(t, manifest), `{"name":"@sjawhar/sample","version":"9.9.9","files":`+tc.wantFiles+`,"optionalDependencies":{"other":"4.5.6",`+pins+`},"publishConfig":{"tag":"held"}}`)
 			sameJSON(t, get(t, filepath.Join(dir, "bin/legion-cli.json")), `{"version":"1.2.3","assets":`+assets+`}`)
+			destination := t.TempDir()
+			if _, err := (processRunner{os.Stderr}).Run(t.Context(), dir, nil, "bun", "pm", "pack", "--ignore-scripts", "--quiet", "--destination", destination); err != nil {
+				t.Fatal(err)
+			}
+			_, members, _ := inspectTar(t, filepath.Join(destination, npmTarball("@sjawhar/sample", "9.9.9")))
+			if _, packed := members["package/"+stampFile]; !packed {
+				t.Errorf("bun pm pack left %s out of the tarball for files %s", stampFile, tc.wantFiles)
+			}
 		})
 	}
 }

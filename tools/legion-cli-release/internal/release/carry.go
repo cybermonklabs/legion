@@ -166,7 +166,12 @@ func packsStamp(files []any) bool {
 		if !ok {
 			continue
 		}
-		pattern = strings.TrimSuffix(strings.TrimPrefix(pattern, "./"), "/")
+		pattern = strings.TrimPrefix(pattern, "./")
+		directories := strings.HasSuffix(pattern, "/")
+		pattern = strings.TrimSuffix(pattern, "/")
+		if directories && strings.ContainsAny(pattern, "*?[") {
+			continue
+		}
 		parts := strings.Split(pattern, "/")
 		if matchGlob(parts, []string{"bin"}) || matchGlob(parts, strings.Split(stampFile, "/")) {
 			return true
