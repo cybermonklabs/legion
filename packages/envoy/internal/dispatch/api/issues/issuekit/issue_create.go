@@ -236,7 +236,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var parentProject, boardParent, p0Role, artifactID, key, specRef string
 	var number int
 	var createdAt time.Time
-	var rankOrdersBefore rankOrders
+	var movedOrders []string
 	for {
 		tx, err = s.Begin(r.Context())
 		if err != nil {
@@ -292,14 +292,14 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		// Board moves take this lock before the project owners whose order they publish.
+		// Board moves take this lock before the project owners whose order they move.
 		if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		// Take the project owner lock before authorizing against its controller row. A
 		// publication or clear takes these locks in the same order.
-		rankOrdersBefore, err = s.LockRankOrders(r.Context(), tx, blockers, actor, input.Project)
+		movedOrders, err = s.LockRankOrders(r.Context(), tx, blockers, actor, input.Project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -583,8 +583,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var orders []*model.Event
-	if err := s.QueueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
+	if err := s.QueueRankOrderChanges(ledger, movedOrders); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -625,7 +624,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// transaction is durable.
 	s.Deps.Docs.ScheduleSettlement(artifactID)
 	s.Publish(r.Context(), *event)
-	s.Publish(r.Context(), core.AppendedEvents(orders...)...)
 	if outageComment != nil {
 		s.Publish(r.Context(), *outageComment)
 	}

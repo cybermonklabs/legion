@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -308,9 +309,25 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 	return v.deleteNewIssueSettings
 }
 
-var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+type PendingRankOrderForTest = pendingRankOrder
 
-var ServerPublishPendingRankOrdersForTest = (*Server).publishPendingRankOrders
+var ServerReadPendingRankOrderForTest = (*Server).readPendingRankOrder
+
+var ServerPublishRankOrderForTest = (*Server).publishRankOrder
+
+func ServerPublishRankOrdersForTest(s *Server, ctx apicontext.Context) error {
+	for {
+		waiting, err := s.projectsAwaitingRankOrder(store.WithSystemWork(ctx))
+		if err != nil || len(waiting) == 0 {
+			return err
+		}
+		for _, project := range waiting {
+			if err := s.computeRankOrder(ctx, project); err != nil {
+				return err
+			}
+		}
+	}
+}
 
 var ServerTakeIssueListReadForTest = (*Server).takeIssueListRead
 

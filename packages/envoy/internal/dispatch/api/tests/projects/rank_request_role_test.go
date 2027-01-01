@@ -304,12 +304,8 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 			}
 			deps := rig.Served.Deps
 			deps.Store = storetest.Request(t, rig.Database)
-			publisher := testserver.DirectServer(deps)
-			for more := true; more; {
-				var err error
-				if more, err = api.ServerPublishPendingRankOrderForTest(publisher, t.Context()); err != nil {
-					t.Fatalf("publish the staged orders: %v", err)
-				}
+			if err := api.ServerPublishRankOrdersForTest(testserver.DirectServer(deps), t.Context()); err != nil {
+				t.Fatalf("publish the staged orders: %v", err)
 			}
 
 			published := apitest.RankOrderPublications(t, rig.Database, apitest.PrivateTestProject)[before:]

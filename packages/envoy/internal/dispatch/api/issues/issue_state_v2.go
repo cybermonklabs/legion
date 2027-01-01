@@ -527,9 +527,12 @@ func (run *issueStateRun) apply(
 			adapter.Moved = append(adapter.Moved, move)
 		}
 	}
-	ranks, err := issuekit.Of(s).LockRankOrders(ctx, tx, planned.joined.RankSeeds, run.writer.Actor)
+	movedOrders, err := issuekit.Of(s).LockRankOrders(ctx, tx, planned.joined.RankSeeds, run.writer.Actor)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
+	}
+	if !planned.joined.RankMoves {
+		movedOrders = nil
 	}
 	if run.reason != nil {
 		var people []string
@@ -588,7 +591,7 @@ func (run *issueStateRun) apply(
 			return core.StatusChangeAnswer{}, err
 		}
 	}
-	if err := issuekit.Of(s).QueueRankOrderChanges(ctx, tx, ledger, run.writer.Actor, ranks, &planned.appended); err != nil {
+	if err := issuekit.Of(s).QueueRankOrderChanges(ledger, movedOrders); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
 	planned.answer = core.StatusChangeAnswer{Issue: planned.plan.Named, Changed: []core.StatusChangeEntry{}}

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -55,6 +56,7 @@ func movesEachProjectSet(t *testing.T, rig *dependencyRig, project string, link 
 
 func rankOrderEventsOf(t *testing.T, database *store.Store, project string) [][]string {
 	t.Helper()
+	testserver.PublishRankOrders(t, database)
 	rows, err := database.Pool.Query(t.Context(), `select payload->'rank_order'->'keys' from events
 		where project_key = $1 and type = 'project.updated' and payload->'changed' ? 'rank_order' order by id`, project)
 	if err != nil {

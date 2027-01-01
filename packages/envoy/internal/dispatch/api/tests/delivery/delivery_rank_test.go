@@ -350,6 +350,7 @@ func TestAnOrderThatFailedToPublishIsPublishedOneSecondLater(t *testing.T) {
 	a, b, c := keys[0], keys[1], keys[2]
 	apitest.SeedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
 	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"status": "todo"})
+	testserver.PublishRankOrders(t, database)
 	apitest.SeedExec(t, database, "a first publish that fails", `
 		create sequence rank_order_publishes;
 		create function fail_first_rank_order_publish() returns trigger language plpgsql as $$
@@ -391,20 +392,29 @@ func TestAnOrderThatFailedToPublishIsPublishedOneSecondLater(t *testing.T) {
 	testserver.RequirePublishedOrder(t, handler, database, "the publish tried again", "CORE", 2, c, a, b)
 }
 
-func TestAWriteThatKeepsTheOrderPublishesNothing(t *testing.T) {
+func TestAWriteThatChangesNoInputOfTheOrderPublishesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
 	a, b, c := keys[0], keys[1], keys[2]
-	apitest.SeedExec(t, database, "a, b and c to do", `update issues set status = 'todo' where key = any($1)`, keys)
-	apitest.PatchRankOrderIssue(t, handler, b, map[string]any{"status": "in_progress"})
-	testserver.RequirePublishedOrder(t, handler, database, "the start of "+b+" in a project that never published its order", "CORE", 0)
+	apitest.SeedExec(t, database, "a and c to do, b in progress", `update issues set status = case key when $2 then 'in_progress' else 'todo' end where key = any($1)`, keys, b)
 	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"status": "backlog"})
 	testserver.RequirePublishedOrder(t, handler, database, "the move of "+c+" to backlog", "CORE", 1, a, b)
-	apitest.PatchRankOrderIssue(t, handler, b, map[string]any{"status": "testing"})
-	apitest.PatchRankOrderIssue(t, handler, a, map[string]any{"title": "A retitled issue"})
-	apitest.PatchRankOrderIssue(t, handler, a, map[string]any{"priority": 1})
-	testserver.RequirePublishedOrder(t, handler, database, "three writes that keep the order", "CORE", 1, a, b)
+	for _, write := range []struct {
+		issue string
+		body  map[string]any
+	}{
+		{b, map[string]any{"status": "testing"}},
+		{c, map[string]any{"status": "icebox"}},
+		{a, map[string]any{"title": "A retitled issue"}},
+		{a, map[string]any{"priority": 1}},
+	} {
+		apitest.PatchRankOrderIssue(t, handler, write.issue, write.body)
+		if waiting := apitest.CountRows(t, database, `select count(*) from delivery_rank_order_wakes`); waiting != 0 {
+			t.Errorf("the write of %v to %s left %d rows for the publisher, want none", write.body, write.issue, waiting)
+		}
+	}
+	testserver.RequirePublishedOrder(t, handler, database, "the writes that change no input of the order", "CORE", 1, a, b)
 }
 
 func TestABlockerTakesTheRankOfTheIssueItBlocks(t *testing.T) {
