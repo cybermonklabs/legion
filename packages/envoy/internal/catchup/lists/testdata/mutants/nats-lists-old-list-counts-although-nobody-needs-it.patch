@@ -1,0 +1,14 @@
+# nats-lists-old-list-counts-although-nobody-needs-it: an old list counts although its session has long been gone.
+# package: ./internal/catchup/lists/
+# must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/the_open_writing_of_a_list_that_nobody_needs
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -90,7 +90,7 @@
+ }
+ 
+ func (k *Keeper) countOld(ctx context.Context, c *call, session string, facts mailrules.RenewalFacts, err error) {
+-	old := mailrules.RenewList(facts) && facts.Now-facts.LastWritten > listOldAfter.Milliseconds()
++	old := facts.Now-facts.LastWritten > listOldAfter.Milliseconds()
+ 	if old && !c.took && !errors.Is(err, ErrBeingWritten) && !errors.Is(ctx.Err(), context.Canceled) {
+ 		k.settings.Found(ListOld, session)
+ 	}

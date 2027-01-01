@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -331,9 +332,9 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 		history = history[:2]
 	}
 	switch r.Method + " " + r.URL.Path {
-	case "GET /api/v1/issues":
-		writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
-	case "GET /api/v1/issues/" + custodyTestIssue + "/events":
+	case "GET /api/v2/issues":
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), []any{}))
+	case "GET /api/v2/issues/" + custodyTestIssue + "/events":
 		query := r.URL.Query()
 		after, err := strconv.Atoi(cmp.Or(query.Get("after"), "0"))
 		limit, limitErr := strconv.Atoi(cmp.Or(query.Get("limit"), "200"))
@@ -349,7 +350,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 			switch {
 			case requestedID != "" && requestedID != strconv.FormatInt(event.id, 10):
 				continue
-			case requestedID == "" && (seq <= after || len(page) == limit):
+			case requestedID == "" && seq <= after:
 				continue
 			}
 			payload := map[string]any{"key": custodyTestIssue, "status": event.status}
@@ -361,7 +362,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 				"actor": map[string]string{"kind": "user", "id": "alice"}, "payload": payload,
 			})
 		}
-		writeOutsideTaskTestJSON(t, w, page)
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), page))
 	case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
 		writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{
 			Issue: custodyTestIssue, Project: "LEGION", Revision: int64(len(history)), Open: true,
@@ -800,5 +801,82 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
 	if err := work.releaseUnstartedOutsideTasks(ctx, client, custodyTestIssue, []store.SavedTaskLaunch{parked}); err != nil || closes.Load() != 1 {
 		t.Fatalf("park must retain the standing Close for exact predecessor settlement: closes %d, error %v", closes.Load(), err)
+	}
+}
+
+// The release of an outside team's task on a closed source issue proves the team's end and frees
+// the team, but Dispatch keeps the task closed. Once the source issue opens again, the team's daemon
+// opens the task it released, once.
+func TestAnOutsideTaskReleasedOnAClosedSourceOpensOnceTheSourceOpens(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	var sourceOpen atomic.Bool
+	var closed atomic.Pointer[dispatch.TaskRelease]
+	var opens atomic.Int32
+	snapshot := func() dispatch.WorkflowSnapshot {
+		source := outsideBeforeReservationSnapshot(take, true)
+		source.Open = sourceOpen.Load()
+		if release := closed.Load(); release != nil {
+			source.Tasks[0].ClosedAt, source.Tasks[0].ReleaseID = release.ClosedAt, release.ReleaseID
+			if opens.Load() != 0 {
+				source.Tasks[0].ClosedAt, source.Tasks[0].Attempt, source.Tasks[0].TeamRun = nil, "", ""
+				source.Attempts[0].Current = false
+			}
+		}
+		return source
+	}
+	path := "/api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+			writeOutsideTaskTestJSON(t, w, snapshot())
+		case "POST " + path + "close":
+			var request dispatch.TaskReleaseClose
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Attempt != custodyTestAttempt || request.TeamRun != take.TeamRun {
+				t.Errorf("Close used the wrong grant: %+v, %v", request, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			at := time.Now()
+			closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: take.Task, ReleaseID: request.ReleaseID, ClosedAt: &at,
+				Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true})
+			writeOutsideTaskTestJSON(t, w, closed.Load())
+		case "POST " + path + "open":
+			if !sourceOpen.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": dispatch.IssueClosedCode, "error": "the issue is closed"})
+				return
+			}
+			opens.Add(1)
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: closed.Load().ReleaseID, Launches: []dispatch.TaskLaunchEnd{}})
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	work.taskIssues = &taskIssueQueue{client: client, work: work}
+	if err := work.releaseExecutingTeamTasks(ctx, record.OutboxRow{Issue: custodyTestIssue}, true); err != nil || closed.Load() == nil || opens.Load() != 0 {
+		t.Fatalf("the team's stop on a closed source = %v, closed %v, %d opens; want the close and no open", err, closed.Load(), opens.Load())
+	}
+	if sources, err := st.UnreleasedOutsideTaskSources(ctx, custodyTestIssue, take.TeamRun); err != nil || len(sources) != 0 {
+		t.Fatalf("the team still owes a release to %v (%v) after its end was proved", sources, err)
+	}
+	if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil || opens.Load() != 0 {
+		t.Fatalf("a read of the closed source = %v with %d opens, want none", err, opens.Load())
+	}
+	sourceOpen.Store(true)
+	for _, read := range []string{"the first read of the open source", "a second read"} {
+		if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil {
+			t.Fatalf("%s: %v", read, err)
+		}
+	}
+	if opens.Load() != 1 {
+		t.Fatalf("the open source's task the stopped team released has %d opens, want 1", opens.Load())
 	}
 }

@@ -109,7 +109,7 @@ describe.skipIf(!dispatchStackEnabled)(
           DISPATCH_OIDC_AUDIENCE: "dispatch-keyed-resend-live",
         },
       });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: "Keyed resend" });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: "Keyed resend" });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();

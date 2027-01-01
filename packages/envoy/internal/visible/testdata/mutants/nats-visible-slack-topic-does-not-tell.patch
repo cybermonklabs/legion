@@ -1,0 +1,14 @@
+# nats-visible-slack-topic-does-not-tell: a message of Slack that is stored without its origin counts as one of no channel.
+# package: ./internal/visible/
+# must fail: TestJudge/slack-topic-on-own-subject-list-absent
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -188,7 +188,7 @@
+ // counts because a copy can be stored without its origin (bus.OriginNamesMore), and one that cannot be
+ // read counts as Slack's.
+ func (c Copy) OriginFamily() OriginFamily {
+-	if c.text.TopicErr != nil || contracts.VisibilityEventFamily(c.origin) == contracts.SlackEvents || contracts.VisibilityEventFamily(c.text.Topic) == contracts.SlackEvents {
++	if c.text.TopicErr != nil || contracts.VisibilityEventFamily(c.origin) == contracts.SlackEvents {
+ 		return SlackOrigin
+ 	}
+ 	return OtherOrigin

@@ -4,10 +4,10 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -169,7 +169,7 @@
- 	if failure != nil {
- 		return reading{files: r.files, cause: fmt.Errorf("read the servers' accounts: %w", failure)}
+@@ -175,7 +175,7 @@
+ 		return reading{files: r.files, cause: cause}
  	}
+ 	causes = append(undeclared, causes...)
 -	if r.complete {
 +	if r.complete && len(d.accounts) == 0 {
  		for _, name := range servers {

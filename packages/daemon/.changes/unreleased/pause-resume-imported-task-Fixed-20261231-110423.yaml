@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a project resumes after a daemon upgrade, Legion resumes a queued worker in the session kept by the task import and gives it its task.
+time: 2026-12-31T11:04:23Z
+custom:
+  Issue: pause-resume-imported-task

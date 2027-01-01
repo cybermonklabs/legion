@@ -7,8 +7,10 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,6 +77,10 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.createNoticeCommentV2)
+		return
+	}
 	caller, _, _ := core.AdmittedCallerOf(r)
 	input := core.V2Body[noticeCommentInput](r)
 	if input.Actor == nil || input.Actor.Kind != "session" || input.Actor.ID != caller.ID {
@@ -126,11 +132,11 @@ func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	comment := core.CommentInput{Body: rendered, Actor: input.Actor}
-	delivery, parties, err := core.ValidateCommentMentions(comment, bodyParties)
+	comment := core.CommentInput{CommentCreate: posts.CommentCreate{Body: rendered}, Actor: input.Actor}
+	delivery, parties, err := conversationkit.ValidateCommentMentions(comment, bodyParties)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteComment(w, r, core.IssueOwner(r.PathValue("key")), core.ValidatedComment{Input: comment, Actor: actor, Visibility: graphstore.VisibilityProject, Delivery: delivery, Parties: parties})
+	conversationkit.Of(s.Server).WriteComment(w, r, core.IssueOwner(r.PathValue("key")), conversationkit.ValidatedComment{Input: comment, Actor: actor, Visibility: graphstore.VisibilityProject, Delivery: delivery, Parties: parties})
 }

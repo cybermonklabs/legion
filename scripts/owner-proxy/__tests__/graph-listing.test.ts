@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { GraphConfig, Mode } from "../graph/config.ts";
 import type { EntryState, GraphEntry } from "../graph/entry.ts";
-import { type GraphWorkItem, listGraphWork } from "../graph/listing.ts";
-import type { AskState, GraphOpenItem } from "../graph/source.ts";
+import { type AskState, type GraphWorkItem, listGraphWork } from "../graph/listing.ts";
+import type { GraphOpenItem } from "../graph/source.ts";
 
 const H1 = "1".repeat(64);
 const H2 = "2".repeat(64);

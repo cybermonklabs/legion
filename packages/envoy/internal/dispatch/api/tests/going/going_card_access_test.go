@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -60,7 +61,12 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/references")
 	graph := func(id, login string) []model.GraphFrame {
 		t.Helper()
-		reader := apitest.RecordedReader(t, f.Database.Pool, model.Actor{Kind: "user", ID: login})
+		reader := model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest}
+		viewer, err := access.Resolve(ctx, f.Database.Pool, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Viewer = &viewer
 		node, found, err := refs.Node(ctx, f.Database.Pool, reader, "interaction", id, false)
 		if err != nil || !found {
 			t.Fatalf("interaction %s for %s: found %t, error %v", id, login, found, err)
@@ -84,7 +90,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 						contract.Hold(t, route, response)
 						frames = apitest.DecodeBody[apiMoveGraph.ReferencesV2ForTest](t, response).Node.Frames
 					} else {
-						frames = apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node.Frames
+						frames = apitest.DecodeBody[apiMoveGraph.GraphReferencesReadForTest](t, response).Node.Frames
 					}
 					if last := len(frames) - 1; trees && last >= 0 {
 						ending := frames[last]

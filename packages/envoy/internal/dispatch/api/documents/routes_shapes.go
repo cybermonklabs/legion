@@ -36,3 +36,13 @@ type artifactVersionAsOfQuery struct {
 	TaskIdentities bool   `query:"task-identities"`
 	AsOf           string `query:"as_of"`
 }
+
+type ArtifactTextQuery struct {
+	Blocks bool `query:"blocks"`
+}
+
+type ArtifactVersionQuery struct {
+	Download       bool `query:"download"`
+	Blocks         bool `query:"blocks"`
+	TaskIdentities bool `query:"task-identities"`
+}

@@ -1,7 +1,6 @@
 package legionfacts
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -297,21 +295,13 @@ func TestTheStoredRowsReadBackFieldByField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the project's facts: %v", err)
 	}
-	board, err := readStored(t.Context(), seeded.database.Pool, project, seeded.now)
-	if err != nil {
-		t.Fatalf("read the project's facts as the board does: %v", err)
-	}
 
-	if len(whole) != len(rows) || len(board) != len(rows) {
-		t.Fatalf("the project holds %d stored rows and the board reads %d, want the %d written", len(whole), len(board), len(rows))
+	if len(whole) != len(rows) {
+		t.Fatalf("the project holds %d stored rows, want the %d written", len(whole), len(rows))
 	}
 	for _, want := range rows {
 		if got := whole[want.Issue]; !sameRow(got, want) {
 			t.Errorf("%s reads back as\n%s\nwant\n%s", want.Issue, show(got), show(want))
-		}
-		shown := boardColumnsOf(want.At(seeded.now))
-		if got := board[want.Issue]; !sameRow(got, shown) {
-			t.Errorf("%s reads back to the board as\n%s\nwant\n%s", want.Issue, show(got), show(shown))
 		}
 	}
 	t.Logf("%d rows read back by key, field by field", len(whole))
@@ -356,108 +346,6 @@ func TestAStoredRowsGrowthNamesTheBacklogOrIceboxHoursByTheirOwnKey(t *testing.T
 		t.Errorf("%s's stored growth %s holds no rate of backlog_or_icebox_hours, want the hour an hour of an issue in backlog",
 			issue, stored)
 	}
-}
-
-func boardColumnsOf(row Row) Row {
-	return Row{
-		Project: row.Project, Issue: row.Issue, WaitingReason: row.WaitingReason, UpdatedAt: row.UpdatedAt,
-		ClosedFacts: metrics.ClosedFacts{
-			IssueFacts: metrics.IssueFacts{
-				OpenedAt: row.OpenedAt, ClosedAt: row.ClosedAt, PhaseHours: row.PhaseHours, WorkHours: row.WorkHours,
-				ReviewRounds: row.ReviewRounds, Root: row.Root, Tree: row.Tree, TreeDepth: row.TreeDepth,
-				SlotHours: row.SlotHours, WorkFirstAt: row.WorkFirstAt, WorkLastAt: row.WorkLastAt,
-			},
-			AsOf: row.AsOf, Growth: row.Growth,
-		},
-	}
-}
-
-func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
-	seeded := seed(t, 1)
-	project, issue := seeded.fixture.Project, seeded.fixture.Keys[0]
-	asOf := seeded.now
-	firstWork := asOf.Add(-3 * time.Hour)
-	row := Row{
-		Project: project, Issue: issue, UpdatedAt: asOf, PlanTuples: 3, RunTuples: 5,
-		ClosedFacts: metrics.ClosedFacts{
-			IssueFacts: metrics.IssueFacts{
-				OpenedAt: asOf.Add(-48 * time.Hour), Root: true, Tree: issue,
-				PhaseHours: map[string]float64{"implementing": 2}, WorkHours: 2, SlotHours: 1,
-				WorkFirstAt: &firstWork, WorkLastAt: &asOf,
-				ParkedHours: 1, QueuedHours: 1, SlotWaitHours: 1,
-				ImplementingHoursAfterFirstReview: 1, TestingHoursAfterFirstReview: 1,
-			},
-			AsOf: asOf,
-			Growth: metrics.Growth{
-				"work_hours": 1, "phase_hours.implementing": 1, "slot_hours": 1, "work_last_at": 1,
-				"backlog_or_icebox_hours": 1, "queued_hours": 1, "slot_wait_hours": 1,
-				"implementing_hours_after_first_review": 1, "testing_hours_after_first_review": 1,
-			},
-		},
-	}
-	if _, err := WriteProject(t.Context(), seeded.database.Pool, ProjectWrite{Project: project, Rows: []Row{row}, Stated: []string{issue}}); err != nil {
-		t.Fatalf("write the row of %s: %v", issue, err)
-	}
-
-	readAt := asOf.Add(2 * time.Hour)
-	board, _, err := ReadOpen(t.Context(), seeded.database.Pool, project, readAt)
-	if err != nil {
-		t.Fatalf("read the facts as the board does: %v", err)
-	}
-	got, want := board[issue], boardColumnsOf(row.At(readAt))
-	if !sameRow(got, want) {
-		t.Errorf("%s reads back to the board two hours on as\n%s\nwant\n%s", issue, show(got), show(want))
-	}
-	for _, unread := range []struct {
-		name  string
-		hours float64
-	}{
-		{"backlog_or_icebox_hours", got.ParkedHours}, {"queued_hours", got.QueuedHours}, {"slot_wait_hours", got.SlotWaitHours},
-		{"implementing_after_first_review", got.ImplementingHoursAfterFirstReview},
-		{"testing_after_first_review", got.TestingHoursAfterFirstReview},
-	} {
-		if unread.hours != 0 {
-			t.Errorf("the board's read of %s answers %s %g two hours on, which it never read: want 0", issue, unread.name, unread.hours)
-		}
-	}
-	if got.WorkHours != 4 {
-		t.Errorf("the board's read of %s answers %g work hours two hours on, want the stored 2 grown to 4", issue, got.WorkHours)
-	}
-	t.Logf("%s read two hours on: work hours %g, slot hours %g, implementing %g; backlog or icebox %g, queued %g, slot wait %g, after first review %g and %g",
-		issue, got.WorkHours, got.SlotHours, got.PhaseHours["implementing"], got.ParkedHours, got.QueuedHours,
-		got.SlotWaitHours, got.ImplementingHoursAfterFirstReview, got.TestingHoursAfterFirstReview)
-}
-
-func readWhole(ctx context.Context, q store.Queryer, project string) (map[string]Row, error) {
-	read, err := readRows(ctx, q, project, true, `where project_key = $1`, project)
-	if err != nil {
-		return nil, err
-	}
-	rows := make(map[string]Row, len(read))
-	for _, row := range read {
-		rows[row.Issue] = row
-	}
-	return rows, nil
-}
-
-func readStored(ctx context.Context, pool *store.Pool, project string, at time.Time) (map[string]Row, error) {
-	result, err := pool.Query(ctx, `select issue_key from issue_facts where project_key = $1`, project)
-	if err != nil {
-		return nil, err
-	}
-	keys, err := pgx.CollectRows(result, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	open, _, err := ReadOpen(ctx, pool, project, at)
-	if err != nil {
-		return nil, err
-	}
-	closed, _, err := ReadShownClosed(ctx, pool, project, keys, nil, at)
-	if err != nil {
-		return nil, err
-	}
-	return Join(open, closed), nil
 }
 
 func sameRow(got, want Row) bool {

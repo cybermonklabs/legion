@@ -1264,5 +1264,7 @@ export const RecordedPlans = z.looseObject({
       ratings: z.array(z.looseObject({ reason: z.string().nullish() })).nullish(),
     })
   ),
+  total: z.number().int().optional(),
+  finished_total: z.number().int().optional(),
 });
 export type RecordedPlans = z.infer<typeof RecordedPlans>;

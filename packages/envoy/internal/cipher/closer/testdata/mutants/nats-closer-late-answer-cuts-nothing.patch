@@ -1,0 +1,18 @@
+# nats-closer-late-answer-cuts-nothing: an answer that comes after its look has ended cuts nothing.
+# package: ./internal/cipher/closer/
+# must fail: TestAnAnswerThatComesLateCutsAndFinishesNothing
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -216,6 +216,12 @@
+ func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
+ 	var a answer
+ 	if json.Unmarshal(data, &a) != nil || a.Error != nil || a.Data == nil {
++		return
++	}
++	l.mu.Lock()
++	ended := l.ended
++	l.mu.Unlock()
++	if ended {
+ 		return
+ 	}
+ 	stays := make([]bool, len(l.rows))

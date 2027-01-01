@@ -759,7 +759,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       await response.arrayBuffer();
     };
     receipt.stage = "fixture project seed";
-    await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: "Result proof fixture" });
+    await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: "Result proof fixture" });
     await asPerson("PATCH", `/api/v2/projects/${PROJECT}`, {
       default_repository: options.repository,
     });

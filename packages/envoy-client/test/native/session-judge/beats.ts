@@ -16,8 +16,21 @@ export const beatSent = (facts: Facts, beat: number, now: number): Facts => ({
   stands: begins(facts.stands, "heartbeat", now),
 });
 
-/** @internal A call that the service has called malformed goes again with the regular heartbeat, whatever pause a useless answer to it
- * has begun. A read may go then, or once the pause of those that have found no list is over. */
+/** @internal A call that the service has called malformed goes again as the regular heartbeat goes out, whatever pause a useless answer
+ * to it has begun. A read may go then, or once the pause of those that have found no list is over. */
+export const regularSent = (facts: Facts, now: number): Facts => ({
+  ...facts,
+  bad: new Map(),
+  freed: new Set(),
+  refusedReads: facts.bad.has("mail") ? { ...facts.refusedReads, least: 0 } : facts.refusedReads,
+  receipts: facts.bad.has("receipt") ? startsAnew(facts.receipts, now) : facts.receipts,
+  open: new Map(
+    [...facts.open].filter(
+      ([, { id, request }]) => id !== UNREAD || !facts.bad.has(callKey(request))
+    )
+  ),
+});
+
 export function heartbeatFacts(
   before: Facts,
   mail: HeartbeatMail | undefined,
@@ -35,17 +48,6 @@ export function heartbeatFacts(
     ...before,
     beats,
     stands,
-    bad: new Map<string, number>(),
-    freed: new Set<string>(),
-    refusedReads: before.bad.has("mail")
-      ? { ...before.refusedReads, least: 0 }
-      : before.refusedReads,
-    receipts: before.bad.has("receipt") ? startsAnew(before.receipts, now) : before.receipts,
-    open: new Map(
-      [...before.open].filter(
-        ([, { id, request }]) => id !== UNREAD || !before.bad.has(callKey(request))
-      )
-    ),
   };
   if (mail?.state !== "known") return facts;
   const listed = sent.answers === facts.listAnswers ? heardOfList(facts, mail, sent) : facts;

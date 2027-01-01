@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's ordered event feed no longer misses an event in two cases.
+  A relay that started on an empty event log could read a page of a new log up to the horizon of the log before it, when the log was reset between those two reads; it then handed on an event above a lower one still open, and never the lower one.
+  Now the relay checks with each read that the log is still the one it began on, by the files that hold the log and its ID sequence, and a reset ends the feed, so its reader starts again.
+  An event that another reader of the same horizon proved final while the relay read its page waited for the next commit; now the relay looks again 10 ms later.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: event-relay-reset-and-held-back

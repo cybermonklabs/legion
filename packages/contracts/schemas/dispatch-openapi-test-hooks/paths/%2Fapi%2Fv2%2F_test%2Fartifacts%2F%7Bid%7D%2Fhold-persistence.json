@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: hold this process's appends of a document's browser updates for a duration. An until_flush hold can also end through release=true or an older build's flush query.",
+    "description": "Test hook: hold this process's appends of a document's browser updates for a duration. Set release=true to end the hold early.",
     "operationId": "postApiV2TestArtifactsByIdHoldPersistence",
     "parameters": [
       {

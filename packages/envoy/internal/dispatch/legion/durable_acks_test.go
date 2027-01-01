@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -59,7 +61,7 @@ func TestAMessageLetGoAfterItsHoldsWritesAGiveUpLine(t *testing.T) {
 	if !rig.runUntil(func() bool {
 		info = rig.consumerInfo()
 		return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
-	}, stateMaxHolds*holdAtLeast, time.Minute) {
+	}, stateMaxHolds*holdAtLeast) {
 		t.Fatalf("the message that holds INFRA's read is not acknowledged after %d hand-backs: %+v", len(rig.logRecords(heldLine)), info)
 	}
 
@@ -89,7 +91,7 @@ func TestAMessageAWriteOfTheSettingReleasedWritesAnAckLine(t *testing.T) {
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[holder] >= 1 }, func() string {
+	rig.waitFor(func() bool { return rig.handBacksOf()[holder] >= 1 }, func() string {
 		return fmt.Sprintf("the gap's message never went back to the stream holding INFRA's read: %v", rig.logRecords(heldLine))
 	})
 
@@ -98,8 +100,8 @@ func TestAMessageAWriteOfTheSettingReleasedWritesAnAckLine(t *testing.T) {
 		t.Fatalf("point INFRA at the URL its daemon moved to: %v", err)
 	}
 	rig.wakeUp()
-	if !rig.runUntil(rig.finishedThrough(holder), holdAtLeast, time.Minute) {
-		t.Fatalf("the held message is not finished a minute after the write: %+v", rig.consumerInfo())
+	if !rig.runUntil(rig.finishedThrough(holder), holdAtLeast) {
+		t.Fatalf("the held message is not finished after the write: %+v", rig.consumerInfo())
 	}
 	if released := rig.awaitLogRecords(writeReleasedLine, 1); len(released) != 1 || released[0]["streamSeq"] != float64(holder) {
 		t.Fatalf("the releases logged = %v, want one naming the held message at %d", released, holder)

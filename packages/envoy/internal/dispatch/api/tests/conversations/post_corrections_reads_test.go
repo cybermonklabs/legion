@@ -143,7 +143,7 @@ func TestMyRepliesMarksADeletedRootAndADeletedReply(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "My replies and a deleted post", "A spec")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Friday?"}, "alice")
-	reply := apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	reply := apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Friday works.", "reply_to": root.ID,
 	})
 
@@ -179,11 +179,11 @@ func TestMyRepliesCarriesTheEditTimeOfAnEditedRoot(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "My replies and an edited root", "A spec")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Friday?"}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Friday works.", "reply_to": root.ID,
 	})
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
-	if answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+	if answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "Green.", "in_reply_to": message.ID, "actor": apitest.SessionActor(),
 	}); answer.Code != http.StatusCreated {
 		t.Fatalf("session message reply: status=%d body=%s", answer.Code, answer.Body.String())

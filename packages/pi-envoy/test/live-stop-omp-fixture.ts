@@ -7,6 +7,7 @@ import {
   type AgentStreamTurnFrame,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  IDEMPOTENCY_KEY_HEADER,
   isAgentStreamTurnFrame,
   legacyAgentSubject,
   parseAgentStreamInterruptAnswer,
@@ -18,6 +19,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
@@ -209,7 +211,8 @@ async function openSession<H>(
   let heldAccept:
     | { asked: PromiseWithResolvers<string>; released: PromiseWithResolvers<void> }
     | undefined;
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
+  const refused = new Set<string>();
+  const { requests, base } = serveStandin(cleanup, async (url, body, incoming) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
       const sse = { headers: { "content-type": "text/event-stream" } };
@@ -244,6 +247,13 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
+      if (refused.has(accept[1])) {
+        const key = incoming.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        return Response.json(
+          { code: "UNAUTHENTICATED", error: "the take is refused" },
+          { status: 401, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+        );
+      }
       const held = heldAccept;
       heldAccept = undefined;
       held?.asked.resolve(accept[1]);
@@ -317,7 +327,7 @@ async function openSession<H>(
       .session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
   });
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the session's stream");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
@@ -396,10 +406,11 @@ async function openSession<H>(
     async card(text: string) {
       await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
     },
-    async send(body: string) {
+    async send(body: string, { isAccepted = true }: { readonly isAccepted?: boolean } = {}) {
       const id = randomUUID();
       const label = `send-${id.slice(0, 8)}`;
       stored.set(id, body);
+      if (!isAccepted) refused.add(id);
       const actor = { id: "alice", kind: "user" };
       const createdAt = new Date().toISOString();
       written.unshift({

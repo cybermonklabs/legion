@@ -1,5 +1,5 @@
 import { Icon, Listbox, ListboxRow } from "@legion/design/ui";
-import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from "react";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -15,6 +15,7 @@ import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
+import { showInList, useListUnderField } from "./list-under-field";
 import { PlainText } from "./plain-text";
 import {
   REF_PICKER_DEFAULT_WORDS,
@@ -292,36 +293,28 @@ function sameRowsThrough(
   return true;
 }
 
-function showInList(option: HTMLElement): void {
-  const list = option.closest<HTMLElement>('[role="listbox"]');
-  if (list === null) return;
-  const at = option.getBoundingClientRect();
-  const top = list.getBoundingClientRect().top + list.clientTop;
-  const bottom = top + list.clientHeight;
-  if (at.top < top) list.scrollTop -= top - at.top;
-  else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
-}
-
 export function RefPickerList({
+  field,
   id,
   layoutAbove,
   onTake,
-  pageStill = false,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
+  field?: RefObject<HTMLTextAreaElement | null>;
   id?: string;
   layoutAbove?: string;
   onTake: (insertion: RefPickerInsertion) => void;
-  pageStill?: boolean;
   picker: RefPicker;
   words?: RefPickerWords;
 }): ReactNode {
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
   const tooltips = useTooltips();
   const placed = useRef<
     | {
+        arrowMoves: number;
         index: number;
         layoutAbove: string | undefined;
         rows: readonly RefPickerRow[];
@@ -331,14 +324,23 @@ export function RefPickerList({
   >(undefined);
   const activeIndex =
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
+  const follows = useListUnderField({
+    field,
+    layoutAbove,
+    list,
+    open: picker.open,
+    option: activeOption,
+  });
   useLayoutEffect(() => {
     if (!picker.open || activeIndex === -1) {
       placed.current = undefined;
       return;
     }
     const previous = placed.current;
+    const moved = previous !== undefined && previous.arrowMoves !== picker.arrowMoves;
     if (
       previous !== undefined &&
+      !moved &&
       previous.layoutAbove === layoutAbove &&
       previous.index === activeIndex &&
       previous.words.parts.blocks.control === words.parts.blocks.control &&
@@ -348,15 +350,16 @@ export function RefPickerList({
       return;
     }
     placed.current = {
+      arrowMoves: picker.arrowMoves,
       index: activeIndex,
       layoutAbove,
       rows: picker.rows,
       words,
     };
     if (activeOption.current === null) return;
-    if (pageStill) showInList(activeOption.current);
-    else placeInView(activeOption.current, { block: "nearest" });
-  }, [picker.open, activeIndex, picker.rows, layoutAbove, pageStill, words]);
+    if (follows(moved)) placeInView(activeOption.current, { block: "nearest" });
+    else showInList(activeOption.current);
+  }, [picker.open, picker.arrowMoves, activeIndex, picker.rows, layoutAbove, follows, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);
@@ -403,15 +406,16 @@ export function RefPickerList({
         {sessionLine(one)}
       </span>
       {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-      <span className="sr-only"> {words.kinds[one.kind]}</span>
+      {one.kind === "date" ? null : <span className="sr-only"> {words.kinds[one.kind]}</span>}
     </ListboxRow>
   );
   return (
     <Listbox
       aria-label={words.label}
-      className={`max-h-[var(--picker-limit,13rem)] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`relative z-(--layer-popup) max-h-[var(--picker-limit,13rem)] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
+      ref={list}
     >
       {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />

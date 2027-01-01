@@ -18,7 +18,7 @@ For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launch
 The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 On a pull request it tests the head merged into its base branch, and runs the small, non-manual tests of each changed Bazel package that the comparison base's `.github/scripts/ci-required.py` selects.
 On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
-On a pull request that is not a draft, when the workflow receives the `build-service` environment's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
+On a pull request, the selector also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
@@ -102,6 +102,12 @@ For a `legion-remote-test.sh --bazel` run of about 200 labels, pass `--work-disk
 A build that fills the default 48 GiB loses the pod and every result in it.
 To cancel a run, send SIGTERM to the tool's own process and wait for its line `deleted job`: without that line the Job can go on in the cluster.
 
+A `legion-remote-test.sh --bazel` Job does not set `GITHUB_ACTIONS`, and some rows skip, or want another result, where it is not `true`.
+So a target can pass in a Job and fail in `ci`.
+For a few labels, use `test-target.yaml` ([Run exact Bazel test labels at a fixed commit](../deployment.md#run-exact-bazel-test-labels-at-a-fixed-commit)).
+For many, run the Job on a scratch commit whose `.bazelrc` says `--test_env=CI=true` and `--test_env=GITHUB_ACTIONS=true` in `build:ci-test-env`; push it to a backup ref, and never merge it.
+A row that then fails and names a missing program or kernel feature shows what the Job lacks, not a fault of the change.
+
 ## How many tests an edit reruns
 
 [List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).
@@ -120,9 +126,13 @@ The check names the public target, case, measured seconds, cap and its source.
 A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
 Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
 The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
-A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the workflow receives the `BUILD_SERVICE` secret.
-The exception is the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): `main-cache` runs them, caps included, in its `runner-bound-K` jobs.
+A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the step has the `BUILD_SERVICE` secret and an OIDC token.
+`main-cache` has an exception too: the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`), which it runs, caps included, in its `runner-bound-K` jobs.
 A missing or incomplete runner report fails instead of appearing as a fast test.
+
+Judge a test that asserts a time of its own by repeated runs of its target alone: eight at the head and eight at `main`, on the same Job class and CPU count, with every value reported.
+If both are fast, run the set of targets beside which it was red once on `main` too, since a run alone hides a slowdown that needs load.
+
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
 For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
@@ -151,25 +161,21 @@ If its last row is gone, remove the fragment and the declaration.
 The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
 The exception's `from` field records where its cap came from, not where the case runs now.
-If a suite has a `<target>_shards_test` checker, ask it for the case's exact name using the same Bazel configuration as the test:
 
-```sh
-bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
-  //packages/envoy/cmd/dispatch:dispatch_test_shards_test
-```
-
-The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
-Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
+The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+Each shard receives the full list of `Fuzz…` and `Example…` functions.
+Shard 1 uses the suite's base label, such as `dispatch_test`.
+Shard N uses `<target>_shard_N`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
-A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
-Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
-`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists every test target of `cmd/dispatch`: the shards and the other targets, such as `dispatch_memory_test`.
+`declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
+Where a `go_test_part` takes those cases, run them under that part instead.
+For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
-For a suite without a checker, such as `daemon_test`, find the case's one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
-The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
-To compare a slow or failing case at two commits, find its shard at each commit and compare the two unfiltered runs.
+To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
