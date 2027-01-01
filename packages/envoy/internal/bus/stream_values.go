@@ -195,7 +195,7 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 }
 
 // ListSubjectsInfo returns the subject index with the identity and bounds of its leader reading.
-// All pages must name the same store and last number, so a partial index never counts as whole.
+// All pages must name the same store, last number and count of subjects, so a partial index never counts as whole.
 func ListSubjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string) ([]string, StreamInfo, error) {
 	return listSubjects(ctx, api, stream, filter, true)
 }
@@ -203,6 +203,7 @@ func ListSubjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter stri
 func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, identified bool) ([]string, StreamInfo, error) {
 	subjects := map[string]struct{}{}
 	var snapshot StreamInfo
+	var total int
 	for offset := 0; ; {
 		info, err := subjectsInfo(ctx, api, stream, filter, offset)
 		if err != nil {
@@ -213,10 +214,11 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 			if read.ID == "" {
 				return nil, StreamInfo{}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
 			}
-			if offset != 0 && (snapshot.ID != read.ID || snapshot.State.LastSeq != read.State.LastSeq) {
+			cutShort := len(info.State.Subjects) == 0 && offset < info.Total
+			if cutShort || offset != 0 && (snapshot.ID != read.ID || snapshot.State.LastSeq != read.State.LastSeq || total != info.Total) {
 				return nil, StreamInfo{}, errors.New("bus: stream changed while its subject index was read")
 			}
-			snapshot = read
+			snapshot, total = read, info.Total
 		}
 		for subject := range info.State.Subjects {
 			subjects[subject] = struct{}{}

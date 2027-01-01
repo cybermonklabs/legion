@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Envoy's read service lets sessions in also while many sign in at one time. Until now each sign-in
+  asked the store of the session records up to 13 questions that its server answers slowly, one after
+  the other for all sign-ins of a replica, and each waited its turn until hardly any time was left for
+  its work. So once more came than a replica could carry out, nobody got in. A call now asks that
+  question once for each session, eight go out at one time, and the sign-in that came last goes first.
+  A replica carries out 256 at a time in place of 1,792. The old lists are read in the order of the
+  log, so that a server loads each part of the log once. No session gets its mail from the service yet.
+time: 2027-01-01T23:30:00Z
+custom:
+  Issue: INFRA-8632

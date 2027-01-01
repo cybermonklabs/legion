@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -191,6 +192,23 @@ func (s *Store) ReadListCopy(ctx context.Context, session string) (Record, ListC
 		}
 	}
 	return record, value, err
+}
+
+// FindListCopy reads the copy for a caller to whom one that is not found is as good as none. It asks no index, and ends
+// in bus.ErrNoMessage then, which proves nothing.
+func (s *Store) FindListCopy(ctx context.Context, session string) (ListCopy, error) {
+	key, err := recordKey("list", session)
+	if err != nil {
+		return ListCopy{}, err
+	}
+	value, _, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+		value, err := bus.FindLastValue(ctx, api, recordsStream, recordsSubject+key)
+		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
+	})
+	if err != nil || value.Data == nil {
+		return ListCopy{}, err
+	}
+	return DecodeListCopy(value.Data)
 }
 
 // WriteListCopy uses the exact records identity and revision on which the caller decided.

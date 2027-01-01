@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -40,7 +41,9 @@ type RecordWrite struct {
 	WriteError error
 }
 
-// ReadRecord reads one key at the leader, preserving its body, header block and stored time.
+// ReadRecord reads one key at the leader, preserving its body, header block and stored time. Where the leader returns
+// nothing for a session's key, its index settles that with one question for all keys of the session, whose answer holds
+// for as long as the Store lives for one call: once a write of a key is sent, that key needs a new one.
 func (s *Store) ReadRecord(ctx context.Context, key string) (Record, error) {
 	if err := concreteKey(key); err != nil {
 		return Record{}, err
@@ -49,12 +52,17 @@ func (s *Store) ReadRecord(ctx context.Context, key string) (Record, error) {
 		return Record{}, err
 	}
 	connection := s.connection()
-	value, after, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
-		value, err := bus.LastValue(ctx, api, recordsStream, recordsSubject+key, "catchup")
-		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
+	var asked *bus.SubjectIndex
+	value, after, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, before bus.StreamInfo) (got readFacts[bus.StreamValue], err error) {
+		got, asked, err = s.lastRecord(ctx, api, key, before.ID)
+		return got, err
 	})
 	if err != nil {
 		return Record{}, err
+	}
+	if asked != nil {
+		_, session, _ := strings.Cut(key, ".")
+		s.absences.note(session, *asked, connection)
 	}
 	return Record{Key: key, StoreID: after.ID, Value: value, connection: connection}, nil
 }
@@ -129,7 +137,8 @@ func (s *Store) changeRecord(ctx context.Context, publishTimeout time.Duration, 
 		return RecordWrite{}, err
 	}
 	revision, held := at.Value.Seq, false
-	if revision == 0 {
+	_, absent := s.absences.of(at.Key, at.StoreID, s.connection())
+	if revision == 0 && !absent {
 		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
 		if err != nil {
 			return RecordWrite{}, err
@@ -161,6 +170,7 @@ func (s *Store) changeRecord(ctx context.Context, publishTimeout time.Duration, 
 	if err != nil {
 		return RecordWrite{}, err
 	}
+	s.absences.forget(at.Key)
 	seq, writeErr := write(publishing, revision)
 	cancel()
 	got := RecordWrite{WriteOutcome: writeOutcome(writeErr, false, priorUnanswered), Revision: seq, StoreID: at.StoreID, WriteError: writeErr}
