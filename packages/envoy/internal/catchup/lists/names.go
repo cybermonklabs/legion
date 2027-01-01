@@ -2,9 +2,11 @@ package lists
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
@@ -52,4 +54,58 @@ func (k *Keeper) NoteLed(ctx context.Context, store *stores.Store, session strin
 	}
 	next, err = k.PutNames(ctx, store, session, held, after)
 	return next, waits, err
+}
+
+const nameRounds = 8
+
+// NameAgain gives the name of a replaced session back to the session at the end of its way, whose names can be from a
+// backup that is older than the handover. It changes nothing where the name stands or where nobody replaced the session,
+// and fails while a list on the way is not compared yet. Where the names are closed, the name waits in the unfinished
+// ones of the record until they open.
+func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session string) error {
+	_, held, err := store.ReadListCopy(ctx, session)
+	if err != nil {
+		return k.failed(session, "the copy of the list was not read", err)
+	}
+	if held.Newest == nil {
+		return nil
+	}
+	list, err := listentry.DecodeList(held.Newest.List)
+	if err != nil {
+		return k.failed(session, "the copy of the list is not readable", err)
+	}
+	if list.Handover == nil {
+		return nil
+	}
+	from, err := k.Finished(ctx, store, session, nil)
+	if err != nil {
+		return err
+	}
+	_, end, err := k.Way(ctx, store, from.State)
+	if err != nil || end.End == "" {
+		return err
+	}
+	for range nameRounds {
+		names, err := k.Names(ctx, store, end.End)
+		if err != nil {
+			return err
+		}
+		_, waits, err := k.NoteLed(ctx, store, end.End, names, []string{session})
+		if errors.Is(err, ErrChanged) {
+			continue
+		}
+		if err != nil || len(waits) == 0 {
+			return err
+		}
+		reader, err := k.Finished(ctx, store, end.End, nil)
+		if err != nil {
+			return err
+		}
+		_, err = k.Note(ctx, store, reader.State, func(record *stores.Session) error {
+			forms.PutUnfinished(record, waits)
+			return nil
+		})
+		return err
+	}
+	return &TryAgain{Why: "the names of the replaced sessions change again and again", Err: ErrChanged}
 }
