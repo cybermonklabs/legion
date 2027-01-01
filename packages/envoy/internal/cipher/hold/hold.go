@@ -67,10 +67,16 @@ type Source interface {
 	LossRecorder
 }
 
-// DispatchSource reads standing from Dispatch and takes its notes into the broker's store.
-type DispatchSource struct {
-	*projectaccess.Client
+type dispatchSource struct {
+	StandingReader
 	LossRecorder
+}
+
+// NewDispatchSource lets the shared Dispatch client read and save hold standing
+// and takes Dispatch's notes into the broker's store.
+func NewDispatchSource(client *projectaccess.Client, receiver LossRecorder) Source {
+	client.UseDispatchHoldStanding()
+	return dispatchSource{StandingReader: client, LossRecorder: receiver}
 }
 
 type Config struct {

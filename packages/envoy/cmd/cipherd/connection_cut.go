@@ -32,9 +32,10 @@ import (
 )
 
 const (
-	lookEvery  = 2 * time.Second
-	lookLate   = 4 * time.Second
-	rowOverdue = 8 * time.Second
+	lookEvery   = 2 * time.Second
+	lookLate    = 4 * time.Second
+	rowOverdue  = 8 * time.Second
+	reportEvery = time.Hour
 
 	// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
 	lostNamesLate = time.Second
@@ -83,19 +84,23 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 }
 
 type cutLooks struct {
-	rights       *oauthstore.Store
-	ends         ends.Store
-	lists        sessionlist.Store
-	servers      []string
-	label        func(kind, id string) string
-	ask          func(ctx context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error)
-	clock        clock.Clock
-	metrics      *cutMetrics
-	overdue      map[int64]bool
-	unknown      map[int64]bool
-	unheld       string
-	listsFailing bool
-	endsFailing  bool
+	rights           *oauthstore.Store
+	ends             ends.Store
+	lists            sessionlist.Store
+	servers          []string
+	label            func(kind, id string) string
+	ask              func(ctx context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error)
+	askAll           func(ctx context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error)
+	allConnected     func() bool
+	waitForDialUntil time.Time
+	nextReport       time.Time
+	clock            clock.Clock
+	metrics          *cutMetrics
+	overdue          map[int64]bool
+	unknown          map[int64]bool
+	unheld           string
+	listsFailing     bool
+	endsFailing      bool
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -117,12 +122,20 @@ func (l *cutLooks) look(ctx context.Context) error {
 	}
 	open = l.withoutUnknown(open)
 	looks, listsErr := l.lists.OpenLooks(ctx)
-	if len(open)+len(looks) > 0 {
-		report, err := l.askAbout(ctx, open, l.inquiries(looks))
+	now := l.clock.Now()
+	hasWork := len(open)+len(looks) > 0
+	reportDue := l.askAll != nil && !now.Before(l.nextReport) &&
+		(!now.Before(l.waitForDialUntil) || l.allConnected())
+	if hasWork || reportDue {
+		report, err := l.askAbout(ctx, open, l.inquiries(looks), reportDue)
 		if err != nil {
 			return err
 		}
-		if listsErr == nil {
+		if reportDue {
+			l.logResponders(report)
+			l.nextReport = now.Add(reportEvery)
+		}
+		if hasWork && listsErr == nil {
 			listsErr = l.answerLooks(ctx, report)
 		}
 	}
@@ -254,13 +267,20 @@ func (l *cutLooks) logLists(err error) {
 	l.listsFailing = err != nil
 }
 
-func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []closer.Inquiry) (closer.Report, error) {
+func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []closer.Inquiry, reportDue bool) (closer.Report, error) {
+	if reportDue && len(open)+len(inquiries) == 0 {
+		return l.askAll(ctx, nil)
+	}
+	ask := l.ask
+	if reportDue {
+		ask = l.askAll
+	}
 	rows := make([]closer.Row, len(open))
 	for i, row := range open {
 		rows[i] = closer.Row{Number: row.Number, Label: l.label(row.Kind, row.Record), Cause: row.Cause, Age: row.Age}
 	}
 	asked := l.clock.Now()
-	report, err := l.ask(ctx, rows, inquiries...)
+	report, err := ask(ctx, rows, inquiries...)
 	if err != nil {
 		return closer.Report{}, err
 	}
@@ -286,6 +306,17 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []cl
 		return report, nil
 	}
 	return report, l.ends.Finish(ctx, finished)
+}
+
+func (l *cutLooks) logResponders(report closer.Report) {
+	answered := make([]string, 0, len(l.servers))
+	for _, name := range l.servers {
+		if !slices.Contains(report.Silent, name) {
+			answered = append(answered, name)
+		}
+	}
+	slog.Info("broker: the NATS connection cutter checked the hub servers",
+		"answered", answered, "silent", append([]string{}, report.Silent...))
 }
 
 func (l *cutLooks) log(report closer.Report, overdue map[closer.State][]int64) {
@@ -351,6 +382,8 @@ func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpoo
 		return nil, fmt.Errorf("the cut of NATS connections: %w", err)
 	}
 	looks.ask = hub.Look
+	looks.askAll = hub.LookAtAllServers
+	looks.allConnected = hub.AllConnected
 	return &connectionCut{looks: looks, closer: hub, login: login}, nil
 }
 
@@ -365,6 +398,7 @@ func (c *connectionCut) run(ctx context.Context) {
 	}
 	c.looks.label, _ = c.login.connectionLabel()
 	on, failing := c.looks.clock, false
+	c.looks.waitForDialUntil = on.Now().Add(lookLate)
 	for {
 		next := on.Now().Add(lookEvery)
 		looking, cancel := on.WithTimeout(ctx, lookLate)

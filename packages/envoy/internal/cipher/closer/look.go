@@ -115,15 +115,28 @@ type Report struct {
 //
 // One look has to end before the next begins. The error is ctx's, and then no row is judged.
 func (c *Closer) Look(ctx context.Context, rows []Row, inquiries ...Inquiry) (Report, error) {
-	if err := ctx.Err(); err != nil || len(rows)+len(inquiries) == 0 {
+	return c.look(ctx, rows, inquiries, false)
+}
+
+// LookAtAllServers obtains a whole list from each named server even when no rows or inquiries need
+// one. A look without rows or inquiries neither cuts connections nor takes replies from earlier looks.
+func (c *Closer) LookAtAllServers(ctx context.Context, rows []Row, inquiries ...Inquiry) (Report, error) {
+	return c.look(ctx, rows, inquiries, true)
+}
+
+func (c *Closer) look(ctx context.Context, rows []Row, inquiries []Inquiry, allServers bool) (Report, error) {
+	work := len(rows)+len(inquiries) > 0
+	if err := ctx.Err(); err != nil || !work && !allServers {
 		return Report{}, err
 	}
-	c.forgetKicks()
+	if work {
+		c.forgetKicks()
+	}
 	c.mu.Lock()
 	held, dialErr := maps.Clone(c.held), c.dialErr
 	c.mu.Unlock()
 
-	l := newLook(rows, inquiries, c.o.Servers)
+	l := newLook(rows, inquiries, c.o.Servers, allServers)
 	if len(held) > 0 {
 		survey := c.o.Clock.NewTimer(answerWait)
 		defer survey.Stop()
@@ -158,6 +171,9 @@ func (c *Closer) Look(ctx context.Context, rows []Row, inquiries ...Inquiry) (Re
 	}
 	report := l.end()
 	report.Unheld, report.DialErr = c.without(held), dialErr
+	if !work {
+		return report, nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	report.Replies, c.replies = c.replies, nil
@@ -363,12 +379,12 @@ type look struct {
 	stays   []bool
 }
 
-func newLook(rows []Row, inquiries []Inquiry, servers []string) *look {
+func newLook(rows []Row, inquiries []Inquiry, servers []string, allServers bool) *look {
 	l := &look{
 		rows: slices.Clone(rows), byLabel: make(map[string][]int, len(rows)), inquiries: slices.Clone(inquiries), named: servers, asked: servers,
 		answered: make(chan struct{}, 1), whole: make(map[string]bool, len(servers)), stays: make([]bool, len(rows)),
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(inquiries) > 0 && !allServers {
 		l.asked = slices.DeleteFunc(slices.Clone(servers), func(server string) bool {
 			return !slices.ContainsFunc(inquiries, func(inquiry Inquiry) bool { return slices.Contains(inquiry.Servers, server) })
 		})

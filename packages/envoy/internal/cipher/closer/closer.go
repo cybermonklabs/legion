@@ -175,6 +175,13 @@ func (c *Closer) drop(conn *nats.Conn) {
 	}
 }
 
+// AllConnected reports whether the closer has a direct connection to each named server.
+func (c *Closer) AllConnected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.held) == len(c.o.Servers)
+}
+
 func (c *Closer) unheld() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

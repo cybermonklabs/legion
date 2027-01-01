@@ -300,13 +300,18 @@ func main() {
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
 	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
 	logUnusableStoredSessions(ctx, st.Pool, login, registry, slog.Default())
+	oauthStore := oauthstore.New(st.Pool)
 	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectRepositories api.ProjectRepositoriesReader
 	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
 		projectRepositories = client
 	}
 	var projectAccess projectaccess.Access
+	var holdSource hold.Source
+	var accessLosses hold.LossRecorder = oauthStore
 	if projectClient != nil {
+		holdSource = hold.NewDispatchSource(projectClient, oauthStore)
+		accessLosses = holdSource
 		projectClient.Keep(st, slog.Default(), registry)
 		projectAccess = projectClient
 	}
@@ -401,7 +406,6 @@ func main() {
 	requestMachine.Store(reqMachine)
 	wireJudge(ctx, cfg, reqMachine, dispatch.reader)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
-	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enr.RevokeReusedCredential
 	var approveSettings *oauth.ApproveSettings
 	if approveServed {
@@ -419,7 +423,6 @@ func main() {
 		PaneRegistrars: cfg.PaneRegistrars, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
-	var holdSource hold.Source = hold.DispatchSource{Client: projectClient, LossRecorder: oauthStore}
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
@@ -521,7 +524,7 @@ func main() {
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
 		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
-		OAuth: provider, AccessLosses: holdSource, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
+		OAuth: provider, AccessLosses: accessLosses, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
 		SettingsFields:     settingsFields,
@@ -1589,8 +1592,8 @@ func endUnrecordedSignIns(projectAccess projectaccess.Access) bool {
 // over projectAccessHTTPClient, reading the broker's own projected ServiceAccount token at
 // tokenFile, read at call time, and naming the broker's build in its User-Agent (buildRelease). It
 // is nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. It is the
-// concrete client, which main keeps answers on (Client.Keep) and builds the hold gate on; main puts
-// it in an Access field only where it is not nil, since a nil *Client in an interface is a non-nil
+// concrete client, which main keeps answers on (Client.Keep) and shares with its Dispatch hold source.
+// main puts it in an Access field only where it is not nil, since a nil *Client in an interface is a non-nil
 // Access. main wires the broker with it, and the test of the client's connections reads its
 // project access through this same call, so a client built here on another transport fails it.
 func projectAccessClient(baseURL, tokenFile string, failureTTL time.Duration) *projectaccess.Client {
@@ -1598,7 +1601,7 @@ func projectAccessClient(baseURL, tokenFile string, failureTTL time.Duration) *p
 		return nil
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", tokenFile)
-	access := projectaccess.New(baseURL, account, projectAccessHTTPClient())
+	access := projectaccess.NewProjectOnly(baseURL, account, projectAccessHTTPClient())
 	access.Commit = buildRelease()
 	access.FailureTTL = failureTTL
 	return access

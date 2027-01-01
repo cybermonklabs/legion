@@ -223,6 +223,7 @@ type Client struct {
 	personRead      *dispatchread.Reader
 	now             func() time.Time
 	holdTimingScale clock.DurationScale
+	projectOnly     bool
 
 	mu       sync.Mutex
 	answers  map[accessKey]cachedAnswer
@@ -253,6 +254,19 @@ func (key accessKey) names() []accesscount.Name { return accesscount.Question(ke
 
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return NewOn(nil, baseURL, account, httpClient)
+}
+
+// NewProjectOnly reads project access and member kind from Dispatch.
+func NewProjectOnly(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
+	c := New(baseURL, account, httpClient)
+	c.projectOnly = true
+	return c
+}
+
+// UseDispatchHoldStanding enables the hold fields of a shared person answer. Call it during setup,
+// before any reads, when Dispatch supplies both the broker's hold answers and notes.
+func (c *Client) UseDispatchHoldStanding() {
+	c.projectOnly = false
 }
 
 func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {

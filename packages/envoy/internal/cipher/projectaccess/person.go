@@ -362,14 +362,21 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 func (c *Client) readPerson(ctx context.Context, person string) (cachedPerson, error) {
 	counts := c.counts(ctx, accesscount.Person(person))
 	asked := c.now()
+	type memberKindAnswer struct {
+		MemberKind string    `json:"member_kind"`
+		KindAsOf   time.Time `json:"member_kind_as_of"`
+	}
 	var answer struct {
-		MemberKind   string    `json:"member_kind"`
-		KindAsOf     time.Time `json:"member_kind_as_of"`
+		memberKindAnswer
 		Held         *bool     `json:"held"`
 		AsOf         time.Time `json:"as_of"`
 		NotHeldUntil time.Time `json:"not_held_until"`
 	}
-	status, err := c.get(ctx, personPath, url.Values{"person": {person}}, &answer)
+	var payload any = &answer
+	if c.projectOnly {
+		payload = &answer.memberKindAnswer
+	}
+	status, err := c.get(ctx, personPath, url.Values{"person": {person}}, payload)
 	if err != nil {
 		return cachedPerson{}, err
 	}
