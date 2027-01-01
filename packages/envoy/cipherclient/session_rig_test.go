@@ -180,7 +180,7 @@ func introspectionMismatch(token string, read oauthwire.Introspection, want want
 		return ""
 	}
 	return fmt.Sprintf("the rig introspected the presented token, SHA-256 %s, as active=%t, session %q, person %q, service %q and key %q; want active, session %q, person %q, no service and key %q",
-		tokenHash(token), read.Active, read.Session, read.Person, read.Service, read.Thumbprint, want.session, want.person, jkt)
+		token, read.Active, read.Session, read.Person, read.Service, read.Thumbprint, want.session, want.person, jkt)
 }
 
 func TestTheRigMismatchDiagnosticNamesTheTokenByItsDigest(t *testing.T) {
