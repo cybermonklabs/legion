@@ -155,7 +155,10 @@ for (const height of [520, 900]) {
       .toBe(true);
     expect(await page.evaluate(() => window.scrollY), "the page scrolled").toBeGreaterThan(200);
 
-    await expect(side.getByRole("heading", { level: 2 }), "the panel's title").toBeInViewport();
+    await expect(
+      side.getByRole("heading", { level: 2 }).first(),
+      "the panel's title"
+    ).toBeInViewport();
     await expect(
       side.getByRole("button", { name: "Close the panel" }),
       "the panel's header"
