@@ -258,10 +258,16 @@ def prepare_bazel_test(args, request):
             raise ValueError(f"{label} is not a single Bazel test rule; suites and aliases are not accepted")
     if request["evidence"] == "go-cases":
         selected = "set(" + " ".join(request["labels"]) + ")"
+        producer_query = (
+            f"let requested = {selected} in "
+            'let services = kind("^service_test rule$", $requested) + '
+            'labels(service, kind("^timed_service_test rule$", $requested)) in '
+            "$requested + $services + labels(test, $services) + labels(data, $requested)"
+        )
         query = subprocess.run(
             ["bazel", "query", *bazel_config, "--lockfile_mode=error", "--output=streamed_jsonproto",
-             "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--proto:output_rule_attrs=data,tags,importpath,args,service",
-             f"{selected} + labels(data, {selected})"],
+             "--noproto:rule_inputs_and_outputs", "--noproto:locations",
+             "--proto:output_rule_attrs=data,tags,importpath,args,service,test,srcs,env", producer_query],
             cwd=args.tested_checkout, text=True, capture_output=True,
         )
         (args.output / "go-producers-query.jsonl").write_text(query.stdout)
@@ -496,20 +502,93 @@ def bazel_args(args) -> list:
     return words
 
 
-def service_executable_index(args):
-    """Skip the options consumed by the Go and Dispatch wrappers."""
+def executable_label(word, package):
+    """Read a runfile expansion used as a shell executable."""
+    variable = LABEL_VARIABLE.fullmatch(word.removeprefix("./"))
+    return absolute(variable.group(1), package) if variable else None
+
+
+def service_executable_index(args, dispatch, package):
+    """Skip the options consumed by the declared runner."""
+    if dispatch:
+        widths = {
+            "--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2,
+            "--tagged": 4, "--check": 2, "--test": 2,
+        }
+    else:
+        widths = {"--tagged": 4, "--shard": 3, "--check": 2, "--native": 2}
+    wrapper = not dispatch
     at = 0
-    widths = {
-        "--tagged": 4, "--shard": 3, "--check": 2, "--native": 2,
-        "--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2, "--test": 2,
-    }
-    dispatch = False
     while at < len(args) and (option := args[at]) in widths:
-        dispatch = dispatch or option == "--wrapper"
+        if option == "--wrapper":
+            wrapper = (at + 1 < len(args)
+                       and executable_label(args[at + 1], package) == "//bazel/go:wrapper.sh")
         at += widths[option]
+    if not wrapper:
+        return len(args)
     if dispatch and at < len(args) and args[at] == "--":
         at += 1
     return at
+
+
+def attributes_of(rule):
+    return {item["name"]: item for item in rule.get("attribute", [])}
+
+
+def service_producer(label, kind, attributes, rules, inners):
+    package = label[2:].partition(":")[0]
+    args = bazel_args(attributes.get("args", {}).get("stringListValue", []))
+    service_label = label
+    refresh = "rerun the target to refresh Go case evidence"
+    if kind == "timed_service_test":
+        declared = attributes.get("service", {}).get("stringValue", "")
+        if not declared:
+            raise ValueError(f"{label}: missing declared timed service launcher in the target graph, {refresh}")
+        service_label = absolute(declared, package)
+        if (len(args) < 2 or not re.fullmatch(r"[1-9][0-9]*", args[0])
+                or executable_label(args[1], package) != service_label):
+            raise ValueError(f"{label}: invalid timed service launcher")
+        args = args[2:]
+    service = rules.get(service_label, {})
+    service_package = service_label[2:].partition(":")[0]
+    service_attrs = attributes_of(service)
+    runner_ref = service_attrs.get("test", {}).get("stringValue", "")
+    runner_label = absolute(runner_ref, service_package) if runner_ref else ""
+    runner = rules.get(runner_label, {})
+    if (service.get("ruleClass") not in {"service_test", "service_test_binary"}
+            or runner.get("ruleClass") not in {"sh_test", "sh_binary"}):
+        raise ValueError(f"{label}: missing declared service runner in the target graph, {refresh}")
+    runner_package = runner_label[2:].partition(":")[0]
+    runner_attrs = attributes_of(runner)
+    sources = {absolute(src, runner_package) for src in runner_attrs.get("srcs", {}).get("stringListValue", [])}
+    if not sources:
+        raise ValueError(f"{label}: missing declared service runner sources in the target graph, {refresh}")
+    with_tools = "//bazel/tools:with-tools.sh" in sources
+    wrapped = None
+    if with_tools:
+        env = {entry.get("key"): entry.get("value", "")
+               for entry in service_attrs.get("env", {}).get("stringDictValue", [])}
+        if not env.get("LEGION_WRAPPED_TEST"):
+            raise ValueError(f"{label}: missing LEGION_WRAPPED_TEST for the service runner, {refresh}")
+        wrapped = executable_label(env["LEGION_WRAPPED_TEST"], service_package)
+        sources = {wrapped}
+    dispatch = "//packages/envoy/scripts:dispatch-build-test.sh" in sources
+    wraps_go = dispatch or bool(sources & {"//bazel/go:wrapper.sh", "//bazel/go:service-test-run.sh"})
+    legacy_wrapper = (not with_tools and len(inners) == 1 and args
+                      and args[0] in {"--tagged", "--shard", "--check", "--native"})
+    if wraps_go or legacy_wrapper:
+        at = service_executable_index(args, dispatch, package)
+        target = executable_label(args[at], package) if at < len(args) else None
+    elif with_tools:
+        target = wrapped
+    else:
+        target = inners[0] if len(inners) == 1 else None
+    if target not in inners:
+        raise ValueError(f"{label}: no unambiguous existing Go producer in the target graph")
+    runner_data = runner_attrs.get("data", {}).get("stringListValue", [])
+    if target not in {absolute(item, runner_package) for item in runner_data}:
+        raise ValueError(f"{label}: service runner does not directly hold the Go producer {target}")
+    return target
 
 
 def go_graph(output, labels):
@@ -523,7 +602,7 @@ def go_graph(output, labels):
     for label in labels:
         rule = rules.get(label, {})
         kind = rule.get("ruleClass")
-        attributes = {item["name"]: item for item in rule.get("attribute", [])}
+        attributes = attributes_of(rule)
         if kind == "go_test":
             native = label
         else:
@@ -531,27 +610,15 @@ def go_graph(output, labels):
             for dependency in attributes.get("data", {}).get("stringListValue", []):
                 dependency = canonical(dependency)
                 inner = rules.get(dependency, {})
-                tags = next((item.get("stringListValue", []) for item in inner.get("attribute", []) if item["name"] == "tags"), [])
+                tags = attributes_of(inner).get("tags", {}).get("stringListValue", [])
                 if inner.get("ruleClass") in {"go_test", "go_test_binary"} and "ci-inner" in tags:
                     inners.append(dependency)
-            data = attributes.get("data", {}).get("stringListValue", [])
-            wrapper = any(canonical(item) == "//bazel/go:wrapper.sh" for item in data)
-            if kind in {"service_test", "timed_service_test"} and (len(inners) > 1 or wrapper):
-                args = bazel_args(attributes.get("args", {}).get("stringListValue", []))
-                if kind == "timed_service_test":
-                    launcher = LABEL_VARIABLE.fullmatch(args[1].removeprefix("./")) if len(args) >= 2 else None
-                    declared = attributes.get("service", {}).get("stringValue", "")
-                    if (not launcher or not args[0].isdigit()
-                            or absolute(launcher.group(1), label[2:].partition(":")[0]) != canonical(declared)):
-                        raise ValueError(f"{label}: invalid timed service launcher")
-                    args = args[2:]
-                at = service_executable_index(args)
-                match = LABEL_VARIABLE.fullmatch(args[at].removeprefix("./")) if at < len(args) else None
-                target = absolute(match.group(1), label[2:].partition(":")[0]) if match else None
-                inners = [inner for inner in inners if inner == target]
-            if kind not in {"sh_test", "service_test", "timed_service_test"} or len(inners) != 1:
+            if kind in {"service_test", "timed_service_test"}:
+                native = service_producer(label, kind, attributes, rules, inners)
+            elif kind == "sh_test" and len(inners) == 1:
+                native = inners[0]
+            else:
                 raise ValueError(f"{label}: no unambiguous existing Go producer in the target graph")
-            native = inners[0]
         producers[label] = {"kind": kind, "native": native}
     return producers
 
