@@ -1355,11 +1355,11 @@ func TestADraftAtTheSubjectsHeadWhoseStateIsReadLeavesItsVerdictToTheRanksThatCo
 		two  func(*mergewindow.PullRequest)
 		want mergewindow.VerdictKind
 	}{
-		{"#2 a draft whose GitHub read is owed", func(p *mergewindow.PullRequest) { p.Draft, p.ReadOwedSince = true, &owed }, mergewindow.Free},
 		{"#2 a draft whose state is read", func(p *mergewindow.PullRequest) { p.Draft = true }, mergewindow.Free},
 		{"control: #2 a draft as last read, its state unread", func(p *mergewindow.PullRequest) {
 			p.Draft, p.Unread = true, append(p.Unread, mergewindow.UnreadState)
 		}, mergewindow.NotJudged},
+		{"control: #2 a draft whose GitHub read is owed past the bound", func(p *mergewindow.PullRequest) { p.Draft, p.ReadOwedSince = true, &owed }, mergewindow.NotJudged},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

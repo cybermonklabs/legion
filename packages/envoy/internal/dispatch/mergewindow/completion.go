@@ -1275,8 +1275,8 @@ func namedHolders(j judgement) []int {
 	return numbers
 }
 
-func (w *window) samePeerReads(original judgement, unread facts, inputs []replayFact) bool {
-	if !original.peerReadOnly || len(unread.names) == 0 {
+func (w *window) samePeerReads(i int, original judgement, unread facts, inputs []replayFact) bool {
+	if !original.peerReadOnly && (original.kind != Free || !w.canDeferPeerRead(i)) || len(unread.names) == 0 {
 		return false
 	}
 	for _, name := range unread.names {
@@ -1284,11 +1284,17 @@ func (w *window) samePeerReads(original judgement, unread facts, inputs []replay
 			continue
 		}
 		if !slices.ContainsFunc(inputs, func(f replayFact) bool {
-			if f.key.kind != replayOffer || f.key.name != name || len(f.members) != 1 {
+			if f.key.name != name || len(f.members) != 1 {
 				return false
 			}
-			i := f.members[0]
-			return w.botUnread(i) == "" && slices.Contains(original.unread.names, w.unreadLayer[i].Unread)
+			q := f.members[0]
+			switch f.key.kind {
+			case replayOffer:
+				return w.botUnread(q) == "" && slices.Contains(original.unread.names, w.unreadLayer[q].Unread)
+			case replayReady:
+				return w.mayHoldOnceUndrafted(q)
+			}
+			return false
 		}) {
 			return false
 		}
@@ -1461,7 +1467,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				}
 				slices.SortFunc(unread.names, compareFacts)
 				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
-					peerReadOnly:     w.samePeerReads(original, unread, inputs),
+					peerReadOnly:     w.samePeerReads(i, original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				if len(worlds) == 0 && original.kind == Held && w.holdStands(i) {
 					h.judged[m].confirmed = original.holders
@@ -1479,7 +1485,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			original := h.judged[m]
 			first.asked = mergeAsked(mergeAsked(nil, first.asked), original.asked)
-			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(original, first.unread, inputs)
+			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(i, original, first.unread, inputs)
 			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first
 			if _, exists := byNumber[n]; first.kind == NotJudged && !exists {
