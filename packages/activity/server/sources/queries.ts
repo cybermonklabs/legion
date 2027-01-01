@@ -32,6 +32,21 @@ const namedMemberRows = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 A
 const memberRange = `(host, session_id) >= ({lowHost:String}, {lowSession:String})
       AND (host, session_id) <= ({highHost:String}, {highSession:String})`;
 const snapshotType = "type IN ('issue.created', 'issue.updated', 'issue.closed')";
+/**
+ * The most ancestors Dispatch names on an issue's snapshot: it follows the parents to this depth
+ * and stops, so a chain this long may stop before a top-level issue.
+ */
+export const dispatchAncestorCap = 32;
+// The place of a Dispatch event in the store's order: issue time, event ID, write time, as text
+// that sorts in that order.
+const eventOrder = `concat(
+          leftPad(toString(toUnixTimestamp64Milli(issued_at)), 15, '0'),
+          leftPad(toString(event_id), 20, '0'),
+          leftPad(toString(toUnixTimestamp64Milli(written_at)), 15, '0'))`;
+// The Dispatch events an issue read takes: every event of the cut, or after a previous refresh
+// those the store wrote since its observation and those issued since its window's end.
+const issueEventsRead = `written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
+        AND (written_at >= ${previous} OR issued_at >= fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))`;
 const countedInterval = `tupleElement(x, 'clock') = 'whole' AND tupleElement(x, 'counted') = 1
   AND tupleElement(x, 'ended_at') > tupleElement(x, 'started_at')`;
 const latestTime = "toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC')";
@@ -453,13 +468,9 @@ export const queries = {
       maxIf(event_order, ${snapshotType}) AS snapshot_event,
       countIf(${snapshotType}) > 0 AS observed_snapshot
     FROM (
-      SELECT issue_key, project, type, payload, concat(
-          leftPad(toString(toUnixTimestamp64Milli(issued_at)), 15, '0'),
-          leftPad(toString(event_id), 20, '0'),
-          leftPad(toString(toUnixTimestamp64Milli(written_at)), 15, '0')) AS event_order
+      SELECT issue_key, project, type, payload, ${eventOrder} AS event_order
       FROM events.dispatch_events_public
-      WHERE issue_key != '' AND written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
-        AND (written_at >= ${previous} OR issued_at >= fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
+      WHERE issue_key != '' AND ${issueEventsRead}
     )
     GROUP BY issue_key
   )
@@ -472,6 +483,45 @@ export const queries = {
     CAST(observed_snapshot, 'Bool') AS hasSnapshot, newest_event AS newestEvent,
     snapshot_event AS snapshotEvent
   FROM public_issues
+  ORDER BY key`,
+  /**
+   * For each issue that a snapshot names, as its own issue or on its ancestor chain, the newest
+   * such snapshot and the issue's parent by it: the next issue on the chain, or null when the
+   * issue is the last (`IssueParentRecord`). `event` is the snapshot's place in the order of
+   * `issues` and `owner` the issue whose snapshot it is; of two snapshots at the same place, the
+   * greater owner key is the newer. A chain names the ancestors nearest first, and Dispatch
+   * repeats the issues of a loop of parents on it, so an issue's parent is the issue after its
+   * first place on the chain. A chain of `dispatchAncestorCap` ancestors can stop before a
+   * top-level issue, and a snapshot with no ancestor list names its parent alone, so the last
+   * issue on either has an unknown parent (`parentKnown` false). A read after a previous refresh
+   * takes the snapshots among the events that `issues` takes, and the writer keeps the newer of
+   * its kept and new answer for each issue.
+   */
+  issueParents: `WITH snapshots AS (
+    SELECT ${eventOrder} AS event_order, issue_key AS owner,
+      arrayPushFront(if(empty(listed), arrayFilter(x -> x != '', [parent]), listed), issue_key) AS chain,
+      (empty(listed) AND parent != '') OR length(listed) >= ${dispatchAncestorCap} AS stops
+    FROM (
+      SELECT issue_key, event_id, issued_at, written_at, payload,
+        arrayFilter(x -> x != '', JSONExtract(payload, 'ancestors', 'Array(String)')) AS listed,
+        JSONExtractString(payload, 'parent') AS parent
+      FROM events.dispatch_events_public
+      WHERE issue_key != '' AND ${snapshotType} AND ${issueEventsRead}
+    )
+  ),
+  named AS (
+    SELECT chain[place] AS name, chain[place + 1] AS next,
+      place < length(chain) OR NOT stops AS known, event_order, owner
+    FROM snapshots ARRAY JOIN arrayEnumerate(chain) AS place
+    WHERE indexOf(chain, chain[place]) = place
+  )
+  SELECT name AS key, nullIf(tupleElement(newest, 1), '') AS parent,
+    CAST(tupleElement(newest, 2), 'Bool') AS parentKnown,
+    tupleElement(newest, 3) AS event, tupleElement(newest, 4) AS owner
+  FROM (
+    SELECT name, argMax(tuple(next, known, event_order, owner), tuple(event_order, owner)) AS newest
+    FROM named GROUP BY name
+  )
   ORDER BY key`,
 
   members: members(false),

@@ -4,7 +4,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { IssueRecord, ReadCut, Sources } from "../sources/types";
 import { type Model, openModel } from "./index";
-import { issueTreeGap } from "./issue-tree";
+import { issueTreeGap, unplacedIssuesDetail as loopOf } from "./issue-tree";
 
 const first = { from: 0, to: 100, observedAt: 200 };
 const second = { from: 20, to: 120, observedAt: 300 };
@@ -77,9 +77,9 @@ test("an issue's ancestors are its parent's, not the older chain its own snapsho
       sources(() => [
         issue("TREE-1", [], 1),
         issue("TREE-2", [], 2),
-        // TREE-3 moved under TREE-2. TREE-4 did not change, so its snapshot still names the
-        // chain it had under TREE-1.
-        issue("TREE-3", ["TREE-2"], 3),
+        // TREE-3 moved under TREE-2 after TREE-4 last changed, so TREE-4's older snapshot still
+        // names the chain it had under TREE-1.
+        issue("TREE-3", ["TREE-2"], 7),
         issue("TREE-4", ["TREE-3", "TREE-1"], 4),
         // TREE-5's parent is not in the read model, so only its own chain places it.
         issue("TREE-5", ["OUTSIDE-1", "OUTSIDE-2"], 5),
@@ -200,7 +200,7 @@ test.each(moves.flatMap((move) => reads.map((read) => [move.to, read.read, move,
 
 test.each([
   ["no issue tree", "issue_tree_generation_id"],
-  ["no snapshot chains", "issue_chains_generation_id"],
+  ["no issue parents", "issue_parents_generation_id"],
 ])("a refresh after a generation whose writer kept %s reads every issue", async (_kept, stamp) => {
   const model = openModel(":memory:");
   const input = sources(() => [issue("TREE-1", [], 1), issue("TREE-3", ["TREE-1"], 3)]);
@@ -388,44 +388,64 @@ const chainFiles = temporaryDirectories("activity-issue-chains", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
 
-test("a read model whose chains an earlier writer kept without their places opens, and its next refresh reads every issue", async () => {
-  const path = join(chainFiles(), "model.sqlite");
-  const input = sources(() => [issue("TREE-1", [], 1), issue("TREE-2", ["OUT-1", "TREE-1"], 2)]);
-  const earlier = openModel(path);
-  try {
-    await earlier.refresh(input, first, signal());
-    // The schema and stamp that a writer of core.issue-chains.001 alone leaves: a chain table
-    // with no places, its rows, and the chains stamp of the current generation.
-    earlier.db.exec(`DELETE FROM schema_migrations WHERE id = 'core.issue-chains.002';
-      DROP TABLE issue_chains;
-      CREATE TABLE issue_chains (
-        ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (issue_key, ancestor)
-      ) WITHOUT ROWID, STRICT;
-      INSERT INTO issue_chains VALUES ('OUT-1', 'TREE-2'), ('TREE-1', 'TREE-2');`);
-    expect(
-      earlier.db.query("SELECT issue_chains_generation_id = id AS stamped FROM generation").get()
-    ).toEqual({ stamped: 1 });
-  } finally {
-    earlier.close();
+test.each([
+  [
+    "core.issue-chains.001",
+    "ancestor TEXT NOT NULL, issue_key TEXT NOT NULL",
+    "('OUT-1', 'TREE-2'), ('TREE-1', 'TREE-2')",
+  ],
+  [
+    "core.issue-chains.002",
+    "ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, depth INTEGER NOT NULL",
+    "('OUT-1', 'TREE-2', 1), ('TREE-1', 'TREE-2', 2)",
+  ],
+])(
+  "a read model that a build kept snapshot chains in, through %s, opens, and its next refresh reads every issue",
+  async (last, columns, rows) => {
+    const path = join(chainFiles(), "model.sqlite");
+    const input = sources(() => [issue("TREE-1", [], 1), issue("TREE-2", ["OUT-1", "TREE-1"], 2)]);
+    const earlier = openModel(path);
+    try {
+      await earlier.refresh(input, first, signal());
+      // The schema and stamps that a build which kept each snapshot's chain leaves: no parents
+      // table or stamp, a chain table with its rows, and the chains stamp of the generation.
+      earlier.db.exec(`DROP TABLE issue_parents;
+      DELETE FROM schema_migrations WHERE id = 'core.issue-parents.001';
+      ALTER TABLE generation DROP COLUMN issue_parents_generation_id;
+      ALTER TABLE generation ADD COLUMN issue_chains_generation_id TEXT;
+      UPDATE generation SET issue_chains_generation_id = id;
+      CREATE TABLE issue_chains (${columns}, PRIMARY KEY (issue_key, ancestor)) WITHOUT ROWID, STRICT;
+      INSERT INTO issue_chains VALUES ${rows};
+      INSERT INTO schema_migrations VALUES ('core.issue-chains.001');
+      INSERT OR IGNORE INTO schema_migrations VALUES ('${last}');`);
+    } finally {
+      earlier.close();
+    }
+    const model = openModel(path);
+    try {
+      expect(
+        model.db.query("SELECT name FROM sqlite_schema WHERE name = 'issue_chains'").get()
+      ).toBe(null);
+      await model.refresh(input, second, signal());
+      expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);
+      expect(tree(model)).toMatchObject({
+        ancestors: ["TREE-2 < OUT-1", "TREE-2 < TREE-1"],
+        receipt: complete,
+      });
+      expect(
+        model.db
+          .query("SELECT issue_key, parent, parent_known FROM issue_parents ORDER BY issue_key")
+          .all()
+      ).toEqual([
+        { issue_key: "OUT-1", parent: "TREE-1", parent_known: 1 },
+        { issue_key: "TREE-1", parent: null, parent_known: 1 },
+        { issue_key: "TREE-2", parent: "OUT-1", parent_known: 1 },
+      ]);
+    } finally {
+      model.close();
+    }
   }
-  const model = openModel(path);
-  try {
-    await model.refresh(input, second, signal());
-    expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);
-    expect(tree(model)).toMatchObject({
-      ancestors: ["TREE-2 < OUT-1", "TREE-2 < TREE-1"],
-      receipt: complete,
-    });
-    expect(model.db.query("SELECT ancestor, depth FROM issue_chains ORDER BY depth").all()).toEqual(
-      [
-        { ancestor: "OUT-1", depth: 1 },
-        { ancestor: "TREE-1", depth: 2 },
-      ]
-    );
-  } finally {
-    model.close();
-  }
-});
+);
 
 test("the read finds an issue tree whose ancestor links disagree with the parents", async () => {
   const model = openModel(":memory:");
@@ -457,25 +477,24 @@ test("the read finds an issue tree whose ancestor links disagree with the parent
   }
 });
 
-const loopOf = (count: number) =>
-  count === 1
-    ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
-    : `${count} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
-
+// Dispatch follows the parents of a loop around it until its depth cap, so a chain through a loop
+// repeats the issues on the loop.
 const loops = [
   {
     loop: "two issues that name each other as parent",
-    // Both chains still name TREE-1, as they did before one move of each.
     records: [
-      issue("TREE-2", ["TREE-3", "TREE-1"], 2),
-      issue("TREE-3", ["TREE-2", "TREE-1"], 3),
-      issue("TREE-4", ["TREE-2", "TREE-1"], 4),
+      issue("TREE-2", ["TREE-3", "TREE-2", "TREE-3"], 2),
+      issue("TREE-3", ["TREE-2", "TREE-3", "TREE-2"], 3),
+      issue("TREE-4", ["TREE-2", "TREE-3", "TREE-2", "TREE-3"], 4),
     ],
     unplaced: 3,
   },
   {
     loop: "an issue that names itself as parent",
-    records: [issue("TREE-2", ["TREE-2", "TREE-1"], 2), issue("TREE-4", ["TREE-2", "TREE-1"], 4)],
+    records: [
+      issue("TREE-2", ["TREE-2", "TREE-2"], 2),
+      issue("TREE-4", ["TREE-2", "TREE-2", "TREE-2"], 4),
+    ],
     unplaced: 2,
   },
 ];
@@ -502,7 +521,7 @@ test.each(loops.map((loop) => [loop.loop, loop] as const))(
   }
 );
 
-test("a loop that one unread move makes on incremental refresh is partial until that move is read", async () => {
+test("a move under an issue whose own move is not read yet is placed by the chain of the move read, with no loop", async () => {
   const model = openModel(":memory:");
   let step = 0;
   const input = sources(() =>
@@ -515,21 +534,19 @@ test("a loop that one unread move makes on incremental refresh is partial until 
         ]
       : step === 1
         ? // TREE-4 moved out to be a root, then TREE-2 moved under it, but this read holds only
-          // the event of TREE-2's move.
+          // the event of TREE-2's move, whose chain names TREE-4 with no issue above it.
           [issue("TREE-2", ["TREE-4"], 110)]
         : [issue("TREE-4", [], 105)]
   );
+  const moved = ["TREE-2 < TREE-4", "TREE-3 < TREE-2", "TREE-3 < TREE-4"];
   try {
     await model.refresh(input, first, signal());
     expect(tree(model).receipt).toEqual(complete);
     step = 1;
     await model.refresh(input, second, signal());
     expect(input.cuts.map(({ previous }) => previous)).toEqual([null, first.observedAt]);
-    expect(tree(model).receipt).toEqual(looped(loopOf(3)));
-    // Going round the loop would name each of the three as an ancestor of the others, which the
-    // unread move may have undone, so none of them keeps an ancestor link.
-    expect(tree(model).ancestors).toEqual([]);
-    // With TREE-4's move read, the loop is gone and the receipt proves the tree again.
+    expect(tree(model)).toMatchObject({ ancestors: moved, receipt: complete });
+    // TREE-4's own older snapshot, read later, does not undo the newer chain that names it.
     step = 2;
     await model.refresh(input, { from: 40, to: 140, observedAt: 400 }, signal());
     expect(input.cuts.map(({ previous }) => previous)).toEqual([
@@ -537,17 +554,11 @@ test("a loop that one unread move makes on incremental refresh is partial until 
       first.observedAt,
       second.observedAt,
     ]);
-    expect(tree(model)).toMatchObject({
-      ancestors: ["TREE-2 < TREE-4", "TREE-3 < TREE-2", "TREE-3 < TREE-4"],
-      receipt: complete,
-    });
+    expect(tree(model)).toMatchObject({ ancestors: moved, receipt: complete });
   } finally {
     model.close();
   }
 });
-
-const chainOf = (count: number) =>
-  `${count} issues in the read model have parents that cannot be followed to a top-level issue, because the snapshot of an issue among them names one of its own descendants as its ancestor. Their ancestors are unknown.`;
 
 test("an issue outside the read model takes its parent from the newest snapshot that names it, on every refresh that keeps it", async () => {
   const model = openModel(":memory:");
@@ -627,24 +638,23 @@ test("an issue outside the read model takes its parent from the newest snapshot 
   }
 });
 
-test("the walk's receipt states a loop of parents and a looping kept chain together", async () => {
+test("the walk's receipt counts the issues on and below each loop that a chain records, once", async () => {
   const model = openModel(":memory:");
   try {
     await model.refresh(
       sources(() => [
         issue("TREE-1", [], 1),
-        issue("TREE-2", ["TREE-2"], 2),
-        // The newest snapshot that names OUT-1 places it under TREE-7, and the one that names OUT-2
-        // places it under TREE-6: a loop that no record resolves. TREE-8 is below that loop, so it
-        // counts with it and keeps no ancestor link either.
-        issue("TREE-6", ["OUT-1", "TREE-7"], 6),
-        issue("TREE-7", ["OUT-2", "TREE-6"], 7),
-        issue("TREE-8", ["TREE-6", "OUT-1", "TREE-7"], 5),
+        issue("TREE-2", ["TREE-2", "TREE-2"], 2),
+        // OUT-1, outside the read model, and TREE-7 name each other as parent. TREE-6 is below
+        // that loop and TREE-8 below TREE-6, so both count with it and keep no ancestor link.
+        issue("TREE-7", ["OUT-1", "TREE-7", "OUT-1"], 3),
+        issue("TREE-8", ["TREE-6", "OUT-1", "TREE-7", "OUT-1"], 5),
+        issue("TREE-6", ["OUT-1", "TREE-7", "OUT-1", "TREE-7"], 6),
       ]),
       first,
       signal()
     );
-    expect(tree(model).receipt).toEqual(looped(`${loopOf(1)} ${chainOf(3)}`));
+    expect(tree(model).receipt).toEqual(looped(loopOf(4)));
     expect(tree(model).ancestors).toEqual([]);
   } finally {
     model.close();
@@ -684,14 +694,22 @@ test("the receipts state both an issue with no snapshot and a loop of parents", 
 });
 
 // Three issues whose parents OUT-1, OUT-2 and OUT-3 are not in the read model. Each chain was
-// true when it was written, and the moves of the OUT issues are not read. The newest snapshot
-// that names each OUT issue places it under the next issue on its chain: TREE-1 < OUT-1 < TREE-2
-// < OUT-2 < TREE-3 < OUT-3 < TREE-1, a loop through three chains, no two of which name each
-// other. A move that no record shows broke the loop, and no record says which.
+// true when it was written, and the moves of the OUT issues are not read. Read alone, the oldest
+// snapshot of each issue would close a loop through the three chains: TREE-1 < OUT-1 < TREE-2 <
+// OUT-2 < TREE-3 < OUT-3 < TREE-1. TREE-3's snapshot is the newest that names TREE-1, and it names
+// no issue above TREE-1, so TREE-1 is a top-level issue and no chain loops.
 const threeChains = [
   issue("TREE-1", ["OUT-1", "TREE-2"], 2),
   issue("TREE-2", ["OUT-2", "TREE-3"], 110),
   issue("TREE-3", ["OUT-3", "TREE-1"], 120),
+];
+const placedUnderTree1 = [
+  "TREE-2 < OUT-2",
+  "TREE-2 < OUT-3",
+  "TREE-2 < TREE-1",
+  "TREE-2 < TREE-3",
+  "TREE-3 < OUT-3",
+  "TREE-3 < TREE-1",
 ];
 
 const untilNewer = [
@@ -731,7 +749,7 @@ const placedUnderOut1 = [
 ];
 
 test.each(untilNewer.map((shape) => [shape.name, shape] as const))(
-  "a loop through three kept chains is partial %s, until a newer snapshot ends it",
+  "three chains that an older snapshot would close into a loop are placed by the newest snapshot that names each issue, %s",
   async (_name, { steps, before }) => {
     const model = openModel(":memory:");
     let step = 0;
@@ -743,9 +761,8 @@ test.each(untilNewer.map((shape) => [shape.name, shape] as const))(
         const { ancestors, receipt } = tree(model);
         if (before.length > 0 && step === 0)
           expect([step, ancestors, receipt]).toEqual([step, before, complete]);
-        // Each of the three is among its own ancestors: no record places them under a top-level
-        // issue, also on a refresh that reads no new record.
-        else expect([step, ancestors, receipt]).toEqual([step, [], looped(chainOf(3))]);
+        // Also on a refresh that reads no new record.
+        else expect([step, ancestors, receipt]).toEqual([step, placedUnderTree1, complete]);
       }
       await model.refresh(input, cut(step), signal());
       expect(tree(model)).toMatchObject({ ancestors: placedUnderOut1, receipt: complete });
@@ -792,11 +809,11 @@ test.each([
   }
 );
 
-test("an issue takes no ancestor from its chain past the first issue on it that the read model holds a snapshot of", async () => {
+test("an issue takes its parent from a newer chain that names it past the first issue with a snapshot, until its own snapshot is newer", async () => {
   const model = openModel(":memory:");
   let step = 0;
-  // TREE-2's parent OUT-2 is not in the read model, and its snapshot names OUT-2 under TREE-3.
-  // TREE-3 then moves under TREE-1. Every record is true: TREE-2 < OUT-2 < TREE-3 < TREE-1.
+  // TREE-2's parent OUT-2 is not in the read model, and TREE-2's snapshot names OUT-2 under TREE-3
+  // and TREE-3 under OUT-9, newer than TREE-3's own snapshot. TREE-3 then moves under TREE-1.
   const input = sources(() => {
     switch (step) {
       case 0:
@@ -808,8 +825,7 @@ test("an issue takes no ancestor from its chain past the first issue on it that 
       case 1:
         return [issue("TREE-3", ["TREE-1"], 110)];
       default:
-        // A newer event of TREE-2 with no snapshot, so the read model keeps TREE-2's snapshot
-        // and its chain, nearest first.
+        // A newer event of TREE-2 with no snapshot, so the read model keeps TREE-2's snapshot.
         return [
           {
             ...issue("TREE-2", [], 3),
@@ -822,7 +838,12 @@ test("an issue takes no ancestor from its chain past the first issue on it that 
   const ancestors = ["TREE-2 < OUT-2", "TREE-2 < TREE-1", "TREE-2 < TREE-3", "TREE-3 < TREE-1"];
   try {
     await model.refresh(input, first, signal());
-    expect(tree(model).ancestors).toEqual(["TREE-2 < OUT-2", "TREE-2 < TREE-3"]);
+    expect(tree(model).ancestors).toEqual([
+      "TREE-2 < OUT-2",
+      "TREE-2 < OUT-9",
+      "TREE-2 < TREE-3",
+      "TREE-3 < OUT-9",
+    ]);
     step = 1;
     await model.refresh(input, second, signal());
     expect(tree(model)).toMatchObject({ ancestors, receipt: complete });
@@ -839,12 +860,13 @@ test("an issue whose parent outside the read model is placed in a loop of parent
   const model = openModel(":memory:");
   try {
     await model.refresh(
-      // The newest snapshot that names OUT-1, TREE-7's, places it under TREE-2, which names itself.
+      // TREE-2 names itself as parent, so each chain through it repeats it. The newest snapshot
+      // that names OUT-1, TREE-7's, places it under TREE-2.
       sources(() => [
         issue("TREE-1", [], 1),
-        issue("TREE-2", ["TREE-2"], 2),
-        issue("TREE-6", ["OUT-1", "TREE-2", "TREE-1"], 6),
-        issue("TREE-7", ["TREE-6", "OUT-1", "TREE-2", "TREE-1"], 7),
+        issue("TREE-2", ["TREE-2", "TREE-2"], 2),
+        issue("TREE-6", ["OUT-1", "TREE-2", "TREE-2"], 6),
+        issue("TREE-7", ["TREE-6", "OUT-1", "TREE-2", "TREE-2"], 7),
       ]),
       first,
       signal()

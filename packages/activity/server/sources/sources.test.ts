@@ -513,6 +513,32 @@ test("reads the claims written or issued since the previous refresh", async () =
   expect(seen[0]?.[0]).toBe(0);
 });
 
+test("reads each named issue's parent, from every snapshot or those since the previous refresh, and refuses an unknown parent that names an issue", async () => {
+  const event = eventOrder(cut.from, 7, cut.from + 1);
+  const rows = [
+    { key: "DEMO-1", parent: null, parentKnown: true, event, owner: "DEMO-3" },
+    { key: "DEMO-2", parent: "DEMO-1", parentKnown: true, event, owner: "DEMO-3" },
+    { key: "DEMO-9", parent: null, parentKnown: false, event, owner: "DEMO-4" },
+  ];
+  let answer: Record<string, unknown>[] = rows;
+  const seen: unknown[] = [];
+  const read: StoreReader = async function* (sql, params, decode) {
+    if (sql !== queries.issueParents) return;
+    seen.push(params.previousTo);
+    for (const row of answer) yield decode(row);
+  };
+  const { issueParents } = createSources({}, read);
+  if (!issueParents) throw new Error("The source reads no issue parents.");
+  const signal = new AbortController().signal;
+  expect(await collect(issueParents(cut, signal))).toEqual(rows);
+  await collect(issueParents(incremental, signal));
+  expect(seen).toEqual([0, incremental.previousTo]);
+  answer = [{ ...rows[2], parent: "DEMO-1" }];
+  await expect(collect(issueParents(cut, signal))).rejects.toThrow(
+    "The activity store returned an invalid issue parent row."
+  );
+});
+
 test("each incremental read bounded by a store stamp overlaps the previous cut", async () => {
   const starts = new Map<string, number>();
   const names = new Map(Object.entries(queries).map(([name, sql]) => [sql, name]));

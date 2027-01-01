@@ -188,9 +188,9 @@ tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
+  `and any argmax argmaxif argmaxornull arraydistinct arrayenumerate arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arraypushfront arrayzip
    as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
-   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractstring
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in indexof intdiv isnotnull isnull join jsonextract jsonextractstring
    least leftpad length lengthutf8 match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano toyyyymm tuple
    tupleelement upper using nullable prewhere where with`.split(/\s+/)
@@ -213,6 +213,11 @@ export function fixtureQuery(
   const guardFixture = params.some(
     ([name, value]) => name === "observedAt" && value === String(guardCut.observedAt)
   );
+  const parentsFixture = params.some(
+    ([name, value]) =>
+      name === "observedAt" &&
+      (value === String(parentsPrevious) || value === String(parentsObservedAt))
+  );
   const revisionFixture = params.some(
     ([name, value]) =>
       name === "previous" &&
@@ -230,6 +235,7 @@ export function fixtureQuery(
       ? metadataRelations(Number(params.find(([name]) => name === "observedAt")?.[1]))
       : {}),
     ...(guardFixture ? guardRelations : {}),
+    ...(parentsFixture ? parentsRelations : {}),
     ...replaced,
   };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
@@ -468,6 +474,166 @@ export async function verifyIssueChanges(
       ["DEMO-3", "Top level", true],
       ["DEMO-4", null, false],
     ]
+  );
+}
+
+const parentsPrevious = at + 300_000_000;
+const parentsObservedAt = parentsPrevious + 100_000;
+const parentsAt = parentsPrevious - at;
+const parentSnapshot = (
+  key: string,
+  id: number,
+  type: string,
+  issued: number,
+  payload: unknown,
+  written = issued
+) =>
+  `('${key}','DEMO',${id},'${type}','','user',${time(parentsAt + issued)},${time(parentsAt + written)},${json(payload)})`;
+const chainOf = (first: number, count: number) =>
+  Array.from({ length: count }, (_, index) => `DEMO-${first + index}`);
+const parentsRelations = {
+  "events.dispatch_events_public": `values('issue_key String, project String, event_id UInt64, type String, actor_id String, actor_kind String, issued_at DateTime64(3), written_at DateTime64(3), payload String',
+    ${[
+      parentSnapshot("DEMO-101", 101, "issue.created", -50, {
+        parent: "DEMO-102",
+        ancestors: ["DEMO-102", "DEMO-103"],
+      }),
+      parentSnapshot("DEMO-104", 102, "issue.created", -40, {
+        parent: "DEMO-102",
+        ancestors: ["DEMO-102", "DEMO-105"],
+      }),
+      parentSnapshot("DEMO-108", 103, "issue.created", -30, {
+        parent: "DEMO-109",
+        ancestors: ["DEMO-109", "DEMO-110", "DEMO-109", "DEMO-110"],
+      }),
+      parentSnapshot("DEMO-112", 104, "issue.created", -20, {
+        parent: "DEMO-301",
+        ancestors: chainOf(301, 31),
+      }),
+      parentSnapshot("DEMO-113", 105, "issue.created", -10, { parent: "DEMO-114" }),
+      parentSnapshot("DEMO-115", 106, "issue.created", -5, { parent: null, ancestors: [] }),
+      parentSnapshot("DEMO-116", 107, "comment.created", -3, { ancestors: ["DEMO-117"] }),
+      parentSnapshot("DEMO-101", 108, "issue.updated", 10, {
+        parent: "DEMO-106",
+        ancestors: ["DEMO-106", "DEMO-102", "DEMO-107"],
+      }),
+      parentSnapshot("DEMO-111", 109, "issue.created", 20, {
+        parent: "DEMO-201",
+        ancestors: chainOf(201, 32),
+      }),
+      parentSnapshot(
+        "DEMO-118",
+        110,
+        "issue.updated",
+        30,
+        { parent: "DEMO-119", ancestors: ["DEMO-119"] },
+        200_000
+      ),
+    ].join(",\n    ")})`,
+};
+
+type IssueParentRow = {
+  key: string;
+  parent: string | null;
+  parentKnown: boolean;
+  event: string;
+  owner: string;
+};
+
+/**
+ * Each issue a snapshot names takes its parent from the newest such snapshot: the next issue after
+ * its first place on the chain, so a chain that repeats a loop gives each issue on it one parent.
+ * The last issue of a chain of `dispatchAncestorCap` ancestors, and the parent named by a snapshot
+ * with no ancestor list, have unknown parents; a chain one shorter runs to a top-level issue. A
+ * comment's ancestors and an update written after the observation name nothing. The read after a
+ * previous refresh, kept where newer as the writer does, equals a whole read at the new cut.
+ */
+export async function verifyIssueParents(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const parents = async (cut: { to: number; previous: number }) =>
+    (
+      await read(
+        queries.issueParents,
+        Object.entries({
+          from: String(sqlCut.from),
+          to: String(cut.to),
+          observedAt: String(cut.to),
+          issueKeys: "[]",
+          previous: String(cut.previous),
+          previousTo: String(cut.previous),
+        })
+      )
+    )
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as IssueParentRow);
+  const earlier = await parents({ to: parentsPrevious, previous: 0 });
+  const changed = await parents({ to: parentsObservedAt, previous: parentsPrevious });
+  const whole = await parents({ to: parentsObservedAt, previous: 0 });
+  const order = (offset: number, eventId: number) => {
+    const ms = String(at + parentsAt + offset).padStart(15, "0");
+    return `${ms}${String(eventId).padStart(20, "0")}${ms}`;
+  };
+  const merged = new Map(earlier.map((row) => [row.key, row]));
+  for (const row of changed) {
+    const kept = merged.get(row.key);
+    if (
+      kept === undefined ||
+      row.event > kept.event ||
+      (row.event === kept.event && row.owner >= kept.owner)
+    )
+      merged.set(row.key, row);
+  }
+  assert.deepEqual(
+    [...merged.values()].sort((left, right) => (left.key < right.key ? -1 : 1)),
+    whole
+  );
+  assert.deepEqual(
+    changed.map(({ key }) => key),
+    ["DEMO-101", "DEMO-102", "DEMO-106", "DEMO-107", "DEMO-111", ...chainOf(201, 32)].sort()
+  );
+  assert.equal(whole.length, 15 + 32 + 31);
+  const row = (
+    key: string,
+    parent: string | null,
+    parentKnown: boolean,
+    offset: number,
+    id: number,
+    owner: string
+  ): IssueParentRow => ({ key, parent, parentKnown, event: order(offset, id), owner });
+  const picked = [
+    "DEMO-101",
+    "DEMO-102",
+    "DEMO-103",
+    "DEMO-109",
+    "DEMO-110",
+    "DEMO-113",
+    "DEMO-114",
+    "DEMO-115",
+    "DEMO-231",
+    "DEMO-232",
+    "DEMO-331",
+  ];
+  assert.deepEqual(
+    whole.filter(({ key }) => picked.includes(key)),
+    [
+      row("DEMO-101", "DEMO-106", true, 10, 108, "DEMO-101"),
+      row("DEMO-102", "DEMO-107", true, 10, 108, "DEMO-101"),
+      row("DEMO-103", null, true, -50, 101, "DEMO-101"),
+      row("DEMO-109", "DEMO-110", true, -30, 103, "DEMO-108"),
+      row("DEMO-110", "DEMO-109", true, -30, 103, "DEMO-108"),
+      row("DEMO-113", "DEMO-114", true, -10, 105, "DEMO-113"),
+      row("DEMO-114", null, false, -10, 105, "DEMO-113"),
+      row("DEMO-115", null, true, -5, 106, "DEMO-115"),
+      row("DEMO-231", "DEMO-232", true, 20, 109, "DEMO-111"),
+      row("DEMO-232", null, false, 20, 109, "DEMO-111"),
+      row("DEMO-331", null, true, -20, 104, "DEMO-112"),
+    ]
+  );
+  console.log(
+    "issue parents control: the newest snapshot naming each issue, a loop's first places, a chain cut at the ancestor cap, a parent with no ancestor list, and a delta read merged like the writer, from ClickHouse"
   );
 }
 
@@ -1156,16 +1322,23 @@ export async function verifyCutGuard(
 
 const nativeReadTimeoutMs = 25_000;
 
-async function readClickHouseAttempt(tq: string, sql: string, signal: AbortSignal) {
+/**
+ * The command that runs one synthetic read and prints its rows as JSONEachRow, with the SQL as its
+ * last argument: `clickhouse local` when `ACTIVITY_CLICKHOUSE_LOCAL` names its binary, which runs
+ * the inline rows on this machine, or else `tq sql`, which sends them to the store.
+ */
+function clickHouseCommand(): string[] {
+  const local = process.env.ACTIVITY_CLICKHOUSE_LOCAL;
+  if (local) return [local, "local", "--format", "JSONEachRow", "--query"];
+  const tq = Bun.which("tq");
+  assert(tq, "Install tq, or set ACTIVITY_CLICKHOUSE_LOCAL, to run the synthetic SQL controls");
+  return [tq, "sql", "--format", "JSONEachRow"];
+}
+
+async function readClickHouseAttempt(command: readonly string[], sql: string, signal: AbortSignal) {
   signal.throwIfAborted();
   const child = Bun.spawn(
-    [
-      tq,
-      "sql",
-      "--format",
-      "JSONEachRow",
-      `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
-    ],
+    [...command, `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`],
     { stdout: "pipe", stderr: "pipe" }
   );
   let escalation: NodeJS.Timeout | undefined;
@@ -1202,9 +1375,9 @@ async function readClickHouseAttempt(tq: string, sql: string, signal: AbortSigna
   }
 }
 
-async function readClickHouse(tq: string, sql: string, signal: AbortSignal) {
+async function readClickHouse(command: readonly string[], sql: string, signal: AbortSignal) {
   for (let attempt = 1; ; attempt++) {
-    const { stdout, stderr, code, signalCode } = await readClickHouseAttempt(tq, sql, signal);
+    const { stdout, stderr, code, signalCode } = await readClickHouseAttempt(command, sql, signal);
     signal.throwIfAborted();
     if (code === 0) return stdout;
     const transient = signalCode === "SIGTERM" || /ClickHouse 50[234]\b/.test(stderr);
@@ -1219,11 +1392,11 @@ class NativeReads {
   private readonly controller = new AbortController();
   private readonly pending = new Set<Promise<string>>();
 
-  constructor(private readonly tq: string) {}
+  constructor(private readonly command: readonly string[]) {}
 
   read(sql: string, signal?: AbortSignal) {
     const read = readClickHouse(
-      this.tq,
+      this.command,
       sql,
       signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal
     );
@@ -1556,8 +1729,8 @@ const sourceQueries = new Set<string>([
   ),
 ]);
 
-async function verifyStandaloneControls(tq: string) {
-  await using reads = new NativeReads(tq);
+async function verifyStandaloneControls(command: readonly string[]) {
+  await using reads = new NativeReads(command);
   await verifySkillTranscriptCoverage((query) => reads.read(query));
   const versions = await reads.read(
     fixtureQuery(
@@ -2267,8 +2440,8 @@ async function verifyStandaloneControls(tq: string) {
   );
 }
 
-async function runNativeSqlWorkload(tq: string) {
-  await using reads = new NativeReads(tq);
+async function runNativeSqlWorkload(command: readonly string[]) {
+  await using reads = new NativeReads(command);
   const recording = recordSql((sql, params, signal) => {
     assert(
       sourceQueries.has(sql),
@@ -2279,6 +2452,7 @@ async function runNativeSqlWorkload(tq: string) {
   const counts = await runSqlWorkload(recording.read, nativeReadTimeoutMs + 5_000);
   await verifyRecoveryResets(recording.read);
   await verifyIssueChanges(recording.read);
+  await verifyIssueParents(recording.read);
   await verifyVisibleProjects(recording.read);
   await verifyChangeSelection(recording.read);
   await verifyRevisionChanges(recording.read);
@@ -2289,10 +2463,9 @@ async function runNativeSqlWorkload(tq: string) {
 }
 
 if (import.meta.main) {
-  const tq = Bun.which("tq");
-  assert(tq, "Install tq to run the synthetic SQL controls");
-  const { counts, rows } = await runNativeSqlWorkload(tq);
-  await verifyStandaloneControls(tq);
+  const command = clickHouseCommand();
+  const { counts, rows } = await runNativeSqlWorkload(command);
+  await verifyStandaloneControls(command);
   const { modernOnly, configured, afterCut } = counts;
   console.log(
     `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`

@@ -81,21 +81,24 @@ export const tables = {
    */
   visible_projects: `project TEXT PRIMARY KEY, issue_key TEXT NOT NULL`,
   /**
-   * Each issue in the read model with its direct parent from its own newest snapshot. `parent`
-   * is null for an issue with no parent; `parent_known` is 0 when the issue has no snapshot, so
-   * its parent is unknown. `issue_ancestors` is the walk over these parents.
+   * Each issue in the read model with the parent its own newest snapshot names. `parent` is null
+   * for an issue with no parent; `parent_known` is 0 when the issue has no snapshot, so its parent
+   * is unknown. The walk that writes `issue_ancestors` takes each issue's parent from
+   * `issue_parents`, where a newer snapshot of an issue below it can name another.
    */
   issue_tree_nodes: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT,
     parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
   /**
-   * The ancestor chain each issue's own newest snapshot names, nearest first: `depth` is 1 for
-   * the parent. The walk over `issue_tree_nodes` reads it for the issues that the read model holds
-   * no snapshot of: each takes its parent from the newest snapshot whose chain names it, as the
-   * next issue on that chain. A refresh that keeps an issue keeps its chain from here, so a chain
-   * that the walk proves wrong is still there for the next refresh to find.
+   * For each issue that a snapshot names, as its own issue or on its ancestor chain, the newest
+   * such snapshot that the refreshes read (`event`, as `issue_events` orders it, and `owner`, the
+   * issue whose snapshot it is) and the issue's parent by it: the next issue on the chain, or null
+   * when the issue is the last (`IssueParentRecord`). `parent_known` is 0, and `parent` null,
+   * when the chain stops at the issue before a top-level issue. A refresh keeps each row until it
+   * reads a newer snapshot that names the issue, so a move that a snapshot showed stays when the
+   * snapshot is replaced. The walk over these parents writes `issue_ancestors`.
    */
-  issue_chains: `ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, depth INTEGER NOT NULL,
-    PRIMARY KEY (issue_key, ancestor)`,
+  issue_parents: `issue_key TEXT PRIMARY KEY, parent TEXT,
+    parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1)), event TEXT, owner TEXT NOT NULL`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -119,7 +122,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
   issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
-  issue_chains: "ancestor, issue_key, depth",
+  issue_parents: "issue_key, parent, parent_known, event, owner",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -594,25 +597,15 @@ const issueTree: Migration = {
   ALTER TABLE generation ADD COLUMN issue_tree_generation_id TEXT;`,
 };
 
-// The chain each issue's snapshot names, kept apart from the walk's links. A writer from before
-// this table, or an older writer after it, leaves the stamp behind, so the next refresh reads
-// every issue again.
-const issueChains: Migration = {
-  id: "core.issue-chains.001",
-  sql: `CREATE TABLE issue_chains (
-    ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (issue_key, ancestor)
-  ) WITHOUT ROWID, STRICT;
-  ALTER TABLE generation ADD COLUMN issue_chains_generation_id TEXT;`,
-};
-
-// Each chain keeps the place of each ancestor on it. A chain written without its places cannot be
-// read in order, so the table starts empty and the stamp is cleared: the next refresh reads every
-// issue again.
-const issueChainDepths: Migration = {
-  id: "core.issue-chains.002",
-  sql: `DROP TABLE issue_chains;
-  CREATE TABLE issue_chains (${tables.issue_chains}) WITHOUT ROWID, STRICT;
-  UPDATE generation SET issue_chains_generation_id = NULL;`,
+// For each issue that a snapshot names, the newest such snapshot and the issue's parent by it.
+// Builds of this change before this migration kept each snapshot's chain in `issue_chains`
+// instead, which nothing reads now. The generation ID is new, so the next refresh reads every
+// issue again, and so does a refresh after a writer that leaves it behind.
+const issueParents: Migration = {
+  id: "core.issue-parents.001",
+  sql: `DROP TABLE IF EXISTS issue_chains;
+  CREATE TABLE issue_parents (${tables.issue_parents}) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN issue_parents_generation_id TEXT;`,
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
@@ -660,8 +653,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
     issueTree,
-    issueChains,
-    issueChainDepths,
+    issueParents,
     ...migrations,
   ];
   const ids = new Set<string>();

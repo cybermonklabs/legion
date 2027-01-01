@@ -13,7 +13,13 @@ import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation"
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
-import { issueTreeGap, issueTreeSource, noWalkDetail } from "./model/issue-tree";
+import {
+  issueTreeGap,
+  issueTreeSource,
+  noWalkDetail,
+  unknownPlaces,
+  unknownPlacesDetail,
+} from "./model/issue-tree";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
@@ -658,14 +664,22 @@ function resolveSelection(
   // ancestor links to agree with the parents, which this read checks. A project or all projects
   // picks its issues by project, so its counts depend on neither, but the agent hours of each
   // issue's tree, and Ask's answer about a named issue, read the walk's ancestor links, so the read
-  // keeps the walk's reason for them. An experiment selection reads no `issue tree` row. An issue
-  // tree checks the links against the parents itself (`issueTreeGap`), but a project or all
+  // keeps the walk's reason for them, and the issues below an issue with an unknown parent, which
+  // any tree may hold (`unknownPlaces`). An experiment selection reads no `issue tree` row. An
+  // issue tree checks the links against the parents itself (`issueTreeGap`), but a project or all
   // projects without the row (a read model no refresh has written since the walk's receipt came
   // in) cannot say whether the walk placed every issue, so its tree hours take that reason.
   const walk = rows.find((row) => row.source === issueTreeSource && row.host === null);
   const walkDetail = (walk?.state === "complete" ? null : walk?.detail) || undefined;
+  const unknown =
+    scope.kind === "experiments" || scope.kind === "roots" ? 0 : unknownPlaces(model.db, null);
   const walkGap =
-    scope.kind === "experiments" ? undefined : walk === undefined ? noWalkDetail : walkDetail;
+    scope.kind === "experiments"
+      ? undefined
+      : walk === undefined
+        ? noWalkDetail
+        : [walkDetail, unknown > 0 && unknownPlacesDetail(unknown)].filter(Boolean).join(" ") ||
+          undefined;
   const treeGap =
     scope.kind === "roots"
       ? [walkDetail, issueTreeGap(model.db, scope.roots)].filter(Boolean).join(" ") || undefined

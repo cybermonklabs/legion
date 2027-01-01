@@ -59,6 +59,17 @@ const issue = z
     ancestors: hasSnapshot ? ancestors : null,
     order: { newest: newestEvent, snapshot: hasSnapshot ? snapshotEvent : null },
   }));
+const issueParent = z
+  .object({
+    key,
+    parent: key.nullable(),
+    parentKnown: z.boolean(),
+    event: key,
+    owner: issueKeySchema,
+  })
+  .refine(({ parent, parentKnown }) => parentKnown || parent === null, {
+    message: "An issue with an unknown parent names none.",
+  });
 const membership = session
   .extend({
     issueKey: key,
@@ -597,6 +608,15 @@ export function createSources(
         queries.issues,
         { ...params, ...since(cut, params.observedAt) },
         decoder("issue", issue),
+        signal
+      );
+    },
+    issueParents(cut, signal) {
+      const params = parameters(cut);
+      return read(
+        queries.issueParents,
+        { ...params, ...since(cut, params.observedAt) },
+        decoder("issue parent", issueParent),
         signal
       );
     },

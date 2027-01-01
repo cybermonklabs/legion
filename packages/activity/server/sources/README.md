@@ -187,11 +187,13 @@ Run the focused transport controls from the repository root:
 bun test packages/activity/server/sources/sources.test.ts
 ```
 
-With a read-only `tq` login, run the SQL and loopback HTTP controls:
+Run the SQL and loopback HTTP controls on a local `clickhouse` binary, with no store:
 
 ```sh
-bun packages/activity/server/sources/sql-controls.ts
+ACTIVITY_CLICKHOUSE_LOCAL=/path/to/clickhouse bun packages/activity/server/sources/sql-controls.ts
 ```
+
+Without `ACTIVITY_CLICKHOUSE_LOCAL`, the controls run through a read-only `tq` login instead, which reaches a store.
 
 The SQL controls replace the input relations with synthetic rows.
 They execute the emitted queries without creating tables or returning production records.

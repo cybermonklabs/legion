@@ -24,9 +24,9 @@ const partialReason = "Some issue snapshots could not be read from the store.";
 const missingLinksReason =
   "3 issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.";
 const loopReason =
-  "2 issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.";
+  "2 issues in the read model have parents that never reach a top-level issue, because they run into a loop, which the newest snapshot that names the issues on the loop records. Their ancestors are unknown.";
 const selfParentReason =
-  "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown.";
+  "1 issue in the read model has parents that never reach a top-level issue, because they run into a loop, which the newest snapshot that names the issues on the loop records. Its ancestors are unknown.";
 
 async function read(f: OverviewFixture, root: string): Promise<Page> {
   const query = { root, since: fixtureSince };
@@ -50,11 +50,11 @@ const pages = await (async () => {
   // DEMO-2 (blocked) and DEMO-3 (done) name each other as parent; DEMO-6 (should move) names itself.
   const cycle = await overviewFixture(":memory:", {
     urgent: ["DEMO-6"],
-    parents: { "DEMO-2": ["DEMO-3", "DEMO-1"], "DEMO-3": ["DEMO-2", "DEMO-1"] },
+    parents: { "DEMO-2": ["DEMO-3", "DEMO-2", "DEMO-3"], "DEMO-3": ["DEMO-2", "DEMO-3", "DEMO-2"] },
   });
   const selfParent = await overviewFixture(":memory:", {
     urgent: ["DEMO-6"],
-    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-6"] },
   });
   const receipt = (change: string, ...values: (string | number)[]) => {
     base.db.run(change, values);

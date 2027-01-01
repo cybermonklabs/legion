@@ -2648,6 +2648,216 @@
     "ndjson": "{\"issueKey\":\"DEMO-1\",\"sessionId\":\"same-id\",\"at\":1900000020020}\n"
   },
   {
+    "fingerprint": "77f3ef434a5a510df683922e72a78c2f554c948d4907804cc3d56893e6c2c984",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000140000"
+      ],
+      [
+        "previous",
+        "0"
+      ],
+      [
+        "previousTo",
+        "0"
+      ],
+      [
+        "to",
+        "1900000139999"
+      ]
+    ],
+    "ndjson": "{\"key\":\"DEMO-1\",\"parent\":\"DEMO-2\",\"parentKnown\":true,\"event\":\"00190000001997000000000000000000001001900000019970\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-2\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001997000000000000000000001001900000019970\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-3\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001994500000000000000000007001900000019950\",\"owner\":\"DEMO-3\"}\n"
+  },
+  {
+    "fingerprint": "77f3ef434a5a510df683922e72a78c2f554c948d4907804cc3d56893e6c2c984",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "previous",
+        "0"
+      ],
+      [
+        "previousTo",
+        "0"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"key\":\"DEMO-1\",\"parent\":\"DEMO-2\",\"parentKnown\":true,\"event\":\"00190000001997000000000000000000001001900000019970\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-2\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001997000000000000000000001001900000019970\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-3\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001994500000000000000000007001900000019950\",\"owner\":\"DEMO-3\"}\n"
+  },
+  {
+    "fingerprint": "77f3ef434a5a510df683922e72a78c2f554c948d4907804cc3d56893e6c2c984",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "previous",
+        "1899999240000"
+      ],
+      [
+        "previousTo",
+        "1900000139999"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"key\":\"DEMO-1\",\"parent\":\"DEMO-2\",\"parentKnown\":true,\"event\":\"00190000001997000000000000000000001001900000019970\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-2\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001997000000000000000000001001900000019970\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-3\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001994500000000000000000007001900000019950\",\"owner\":\"DEMO-3\"}\n"
+  },
+  {
+    "fingerprint": "77f3ef434a5a510df683922e72a78c2f554c948d4907804cc3d56893e6c2c984",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000160001"
+      ],
+      [
+        "previous",
+        "1899999250000"
+      ],
+      [
+        "previousTo",
+        "1900000140000"
+      ],
+      [
+        "to",
+        "1900000160001"
+      ]
+    ],
+    "ndjson": "{\"key\":\"DEMO-1\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000002003000000000000000000003001900000150000\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-2\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001997000000000000000000001001900000019970\",\"owner\":\"DEMO-1\"}\n{\"key\":\"DEMO-3\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000001994500000000000000000007001900000019950\",\"owner\":\"DEMO-3\"}\n{\"key\":\"DEMO-9\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190000002001000000000000000000009001900000150000\",\"owner\":\"DEMO-9\"}\n"
+  },
+  {
+    "fingerprint": "77f3ef434a5a510df683922e72a78c2f554c948d4907804cc3d56893e6c2c984",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900300020000"
+      ],
+      [
+        "previous",
+        "0"
+      ],
+      [
+        "previousTo",
+        "0"
+      ],
+      [
+        "to",
+        "1900300020000"
+      ]
+    ],
+    "ndjson": "{\"key\":\"DEMO-101\",\"parent\":\"DEMO-102\",\"parentKnown\":true,\"event\":\"00190030001995000000000000000000101001900300019950\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-102\",\"parent\":\"DEMO-105\",\"parentKnown\":true,\"event\":\"00190030001996000000000000000000102001900300019960\",\"owner\":\"DEMO-104\"}\n{\"key\":\"DEMO-103\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001995000000000000000000101001900300019950\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-104\",\"parent\":\"DEMO-102\",\"parentKnown\":true,\"event\":\"00190030001996000000000000000000102001900300019960\",\"owner\":\"DEMO-104\"}\n{\"key\":\"DEMO-105\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001996000000000000000000102001900300019960\",\"owner\":\"DEMO-104\"}\n{\"key\":\"DEMO-108\",\"parent\":\"DEMO-109\",\"parentKnown\":true,\"event\":\"00190030001997000000000000000000103001900300019970\",\"owner\":\"DEMO-108\"}\n{\"key\":\"DEMO-109\",\"parent\":\"DEMO-110\",\"parentKnown\":true,\"event\":\"00190030001997000000000000000000103001900300019970\",\"owner\":\"DEMO-108\"}\n{\"key\":\"DEMO-110\",\"parent\":\"DEMO-109\",\"parentKnown\":true,\"event\":\"00190030001997000000000000000000103001900300019970\",\"owner\":\"DEMO-108\"}\n{\"key\":\"DEMO-112\",\"parent\":\"DEMO-301\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-113\",\"parent\":\"DEMO-114\",\"parentKnown\":true,\"event\":\"00190030001999000000000000000000105001900300019990\",\"owner\":\"DEMO-113\"}\n{\"key\":\"DEMO-114\",\"parent\":null,\"parentKnown\":false,\"event\":\"00190030001999000000000000000000105001900300019990\",\"owner\":\"DEMO-113\"}\n{\"key\":\"DEMO-115\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001999500000000000000000106001900300019995\",\"owner\":\"DEMO-115\"}\n{\"key\":\"DEMO-301\",\"parent\":\"DEMO-302\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-302\",\"parent\":\"DEMO-303\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-303\",\"parent\":\"DEMO-304\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-304\",\"parent\":\"DEMO-305\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-305\",\"parent\":\"DEMO-306\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-306\",\"parent\":\"DEMO-307\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-307\",\"parent\":\"DEMO-308\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-308\",\"parent\":\"DEMO-309\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-309\",\"parent\":\"DEMO-310\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-310\",\"parent\":\"DEMO-311\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-311\",\"parent\":\"DEMO-312\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-312\",\"parent\":\"DEMO-313\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-313\",\"parent\":\"DEMO-314\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-314\",\"parent\":\"DEMO-315\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-315\",\"parent\":\"DEMO-316\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-316\",\"parent\":\"DEMO-317\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-317\",\"parent\":\"DEMO-318\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-318\",\"parent\":\"DEMO-319\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-319\",\"parent\":\"DEMO-320\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-320\",\"parent\":\"DEMO-321\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-321\",\"parent\":\"DEMO-322\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-322\",\"parent\":\"DEMO-323\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-323\",\"parent\":\"DEMO-324\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-324\",\"parent\":\"DEMO-325\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-325\",\"parent\":\"DEMO-326\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-326\",\"parent\":\"DEMO-327\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-327\",\"parent\":\"DEMO-328\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-328\",\"parent\":\"DEMO-329\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-329\",\"parent\":\"DEMO-330\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-330\",\"parent\":\"DEMO-331\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-331\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n"
+  },
+  {
+    "fingerprint": "77f3ef434a5a510df683922e72a78c2f554c948d4907804cc3d56893e6c2c984",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900300120000"
+      ],
+      [
+        "previous",
+        "0"
+      ],
+      [
+        "previousTo",
+        "0"
+      ],
+      [
+        "to",
+        "1900300120000"
+      ]
+    ],
+    "ndjson": "{\"key\":\"DEMO-101\",\"parent\":\"DEMO-106\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-102\",\"parent\":\"DEMO-107\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-103\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001995000000000000000000101001900300019950\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-104\",\"parent\":\"DEMO-102\",\"parentKnown\":true,\"event\":\"00190030001996000000000000000000102001900300019960\",\"owner\":\"DEMO-104\"}\n{\"key\":\"DEMO-105\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001996000000000000000000102001900300019960\",\"owner\":\"DEMO-104\"}\n{\"key\":\"DEMO-106\",\"parent\":\"DEMO-102\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-107\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-108\",\"parent\":\"DEMO-109\",\"parentKnown\":true,\"event\":\"00190030001997000000000000000000103001900300019970\",\"owner\":\"DEMO-108\"}\n{\"key\":\"DEMO-109\",\"parent\":\"DEMO-110\",\"parentKnown\":true,\"event\":\"00190030001997000000000000000000103001900300019970\",\"owner\":\"DEMO-108\"}\n{\"key\":\"DEMO-110\",\"parent\":\"DEMO-109\",\"parentKnown\":true,\"event\":\"00190030001997000000000000000000103001900300019970\",\"owner\":\"DEMO-108\"}\n{\"key\":\"DEMO-111\",\"parent\":\"DEMO-201\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-112\",\"parent\":\"DEMO-301\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-113\",\"parent\":\"DEMO-114\",\"parentKnown\":true,\"event\":\"00190030001999000000000000000000105001900300019990\",\"owner\":\"DEMO-113\"}\n{\"key\":\"DEMO-114\",\"parent\":null,\"parentKnown\":false,\"event\":\"00190030001999000000000000000000105001900300019990\",\"owner\":\"DEMO-113\"}\n{\"key\":\"DEMO-115\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001999500000000000000000106001900300019995\",\"owner\":\"DEMO-115\"}\n{\"key\":\"DEMO-201\",\"parent\":\"DEMO-202\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-202\",\"parent\":\"DEMO-203\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-203\",\"parent\":\"DEMO-204\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-204\",\"parent\":\"DEMO-205\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-205\",\"parent\":\"DEMO-206\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-206\",\"parent\":\"DEMO-207\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-207\",\"parent\":\"DEMO-208\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-208\",\"parent\":\"DEMO-209\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-209\",\"parent\":\"DEMO-210\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-210\",\"parent\":\"DEMO-211\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-211\",\"parent\":\"DEMO-212\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-212\",\"parent\":\"DEMO-213\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-213\",\"parent\":\"DEMO-214\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-214\",\"parent\":\"DEMO-215\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-215\",\"parent\":\"DEMO-216\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-216\",\"parent\":\"DEMO-217\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-217\",\"parent\":\"DEMO-218\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-218\",\"parent\":\"DEMO-219\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-219\",\"parent\":\"DEMO-220\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-220\",\"parent\":\"DEMO-221\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-221\",\"parent\":\"DEMO-222\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-222\",\"parent\":\"DEMO-223\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-223\",\"parent\":\"DEMO-224\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-224\",\"parent\":\"DEMO-225\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-225\",\"parent\":\"DEMO-226\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-226\",\"parent\":\"DEMO-227\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-227\",\"parent\":\"DEMO-228\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-228\",\"parent\":\"DEMO-229\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-229\",\"parent\":\"DEMO-230\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-230\",\"parent\":\"DEMO-231\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-231\",\"parent\":\"DEMO-232\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-232\",\"parent\":null,\"parentKnown\":false,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-301\",\"parent\":\"DEMO-302\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-302\",\"parent\":\"DEMO-303\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-303\",\"parent\":\"DEMO-304\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-304\",\"parent\":\"DEMO-305\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-305\",\"parent\":\"DEMO-306\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-306\",\"parent\":\"DEMO-307\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-307\",\"parent\":\"DEMO-308\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-308\",\"parent\":\"DEMO-309\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-309\",\"parent\":\"DEMO-310\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-310\",\"parent\":\"DEMO-311\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-311\",\"parent\":\"DEMO-312\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-312\",\"parent\":\"DEMO-313\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-313\",\"parent\":\"DEMO-314\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-314\",\"parent\":\"DEMO-315\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-315\",\"parent\":\"DEMO-316\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-316\",\"parent\":\"DEMO-317\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-317\",\"parent\":\"DEMO-318\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-318\",\"parent\":\"DEMO-319\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-319\",\"parent\":\"DEMO-320\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-320\",\"parent\":\"DEMO-321\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-321\",\"parent\":\"DEMO-322\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-322\",\"parent\":\"DEMO-323\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-323\",\"parent\":\"DEMO-324\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-324\",\"parent\":\"DEMO-325\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-325\",\"parent\":\"DEMO-326\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-326\",\"parent\":\"DEMO-327\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-327\",\"parent\":\"DEMO-328\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-328\",\"parent\":\"DEMO-329\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-329\",\"parent\":\"DEMO-330\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-330\",\"parent\":\"DEMO-331\",\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n{\"key\":\"DEMO-331\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030001998000000000000000000104001900300019980\",\"owner\":\"DEMO-112\"}\n"
+  },
+  {
+    "fingerprint": "77f3ef434a5a510df683922e72a78c2f554c948d4907804cc3d56893e6c2c984",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900300120000"
+      ],
+      [
+        "previous",
+        "1900300020000"
+      ],
+      [
+        "previousTo",
+        "1900300020000"
+      ],
+      [
+        "to",
+        "1900300120000"
+      ]
+    ],
+    "ndjson": "{\"key\":\"DEMO-101\",\"parent\":\"DEMO-106\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-102\",\"parent\":\"DEMO-107\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-106\",\"parent\":\"DEMO-102\",\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-107\",\"parent\":null,\"parentKnown\":true,\"event\":\"00190030002001000000000000000000108001900300020010\",\"owner\":\"DEMO-101\"}\n{\"key\":\"DEMO-111\",\"parent\":\"DEMO-201\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-201\",\"parent\":\"DEMO-202\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-202\",\"parent\":\"DEMO-203\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-203\",\"parent\":\"DEMO-204\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-204\",\"parent\":\"DEMO-205\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-205\",\"parent\":\"DEMO-206\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-206\",\"parent\":\"DEMO-207\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-207\",\"parent\":\"DEMO-208\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-208\",\"parent\":\"DEMO-209\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-209\",\"parent\":\"DEMO-210\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-210\",\"parent\":\"DEMO-211\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-211\",\"parent\":\"DEMO-212\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-212\",\"parent\":\"DEMO-213\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-213\",\"parent\":\"DEMO-214\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-214\",\"parent\":\"DEMO-215\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-215\",\"parent\":\"DEMO-216\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-216\",\"parent\":\"DEMO-217\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-217\",\"parent\":\"DEMO-218\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-218\",\"parent\":\"DEMO-219\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-219\",\"parent\":\"DEMO-220\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-220\",\"parent\":\"DEMO-221\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-221\",\"parent\":\"DEMO-222\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-222\",\"parent\":\"DEMO-223\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-223\",\"parent\":\"DEMO-224\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-224\",\"parent\":\"DEMO-225\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-225\",\"parent\":\"DEMO-226\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-226\",\"parent\":\"DEMO-227\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-227\",\"parent\":\"DEMO-228\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-228\",\"parent\":\"DEMO-229\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-229\",\"parent\":\"DEMO-230\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-230\",\"parent\":\"DEMO-231\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-231\",\"parent\":\"DEMO-232\",\"parentKnown\":true,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n{\"key\":\"DEMO-232\",\"parent\":null,\"parentKnown\":false,\"event\":\"00190030002002000000000000000000109001900300020020\",\"owner\":\"DEMO-111\"}\n"
+  },
+  {
     "fingerprint": "78068fe0f5775626e30ba8ac699c390286e6393dc94180f6d2863792fdbb1cab",
     "params": [
       [

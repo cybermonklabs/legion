@@ -143,9 +143,9 @@ async function scopeFixture(
      * "partial" makes it partial; "missing snapshot" drops the recorded issue's snapshot, and with
      * it the issue's parent, so the refresh writes its own partial receipt; "detached" puts the
      * issue under the root and then deletes only its ancestor link, keeping the snapshot and the
-     * complete receipt; "cycle" makes the recorded issue and the child name each other as parent,
-     * and "self-parent" makes the recorded issue name itself, so the refresh places them under no
-     * root and writes a partial receipt; "complete" keeps the issue outside the root and
+     * complete receipt; "cycle" makes the snapshots of the recorded issue and the child each record
+     * a loop through both, and "self-parent" makes the recorded issue name itself, so the refresh
+     * places them under no root and writes a partial receipt; "complete" keeps the issue outside the root and
      * "populated" puts it under the root, each with the complete receipt the refresh writes.
      */
     issueCoverage?:
@@ -178,9 +178,9 @@ async function scopeFixture(
             : issueCoverage === "populated" || issueCoverage === "detached"
               ? [emptyRoot]
               : issueCoverage === "cycle"
-                ? [emptyChild, emptyRoot]
+                ? [emptyChild, recordedIssue, emptyChild]
                 : issueCoverage === "self-parent"
-                  ? [recordedIssue, emptyRoot]
+                  ? [recordedIssue, recordedIssue]
                   : [],
       };
       if (includeEmptyChild || issueCoverage === "cycle")
@@ -189,7 +189,10 @@ async function scopeFixture(
           project: "SAMPLE",
           title: "Test child issue",
           status: null,
-          ancestors: issueCoverage === "cycle" ? [recordedIssue, emptyRoot] : [recordedIssue],
+          ancestors:
+            issueCoverage === "cycle"
+              ? [recordedIssue, emptyChild, recordedIssue]
+              : [recordedIssue],
         };
     },
     async *memberships() {

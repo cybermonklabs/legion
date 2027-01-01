@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Coverage } from "../../../shared/contract";
 import { unverifiedIssueSnapshotsReason } from "../../../shared/issue-coverage";
-import { noWalkDetail } from "../../model/issue-tree";
+import { unplacedIssuesDetail as loopReason, noWalkDetail } from "../../model/issue-tree";
 import { checkinSchema } from "./checkin/contract";
 import {
   type OverviewFixture as Fixture,
@@ -426,17 +426,13 @@ describe("Overview issue figures without the ancestor links their parents imply"
   });
 });
 
-const loopReason = (count: number) =>
-  count === 1
-    ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
-    : `${count} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
-
 // Every snapshot is read, but the parents loop, so the walk places those issues under no root.
+// Dispatch follows the parents of a loop around it, so a chain through a loop repeats its issues.
 describe.each([
   {
     loop: "a parent cycle",
     // DEMO-2 (blocked, with session-one) and DEMO-3 (done, with session-two) name each other.
-    parents: { "DEMO-2": ["DEMO-3", "DEMO-1"], "DEMO-3": ["DEMO-2", "DEMO-1"] },
+    parents: { "DEMO-2": ["DEMO-3", "DEMO-2", "DEMO-3"], "DEMO-3": ["DEMO-2", "DEMO-3", "DEMO-2"] },
     unplaced: 2,
     unknown: ["blocked", "done", "finished", "linkedSessions"],
     series: "unknown",
@@ -444,7 +440,7 @@ describe.each([
   {
     loop: "a parent cycle that leaves the done issue",
     // DEMO-2 (blocked) and DEMO-6 (should move) name each other; DEMO-3 stays done under DEMO-1.
-    parents: { "DEMO-2": ["DEMO-6", "DEMO-1"], "DEMO-6": ["DEMO-2", "DEMO-1"] },
+    parents: { "DEMO-2": ["DEMO-6", "DEMO-2", "DEMO-6"], "DEMO-6": ["DEMO-2", "DEMO-6", "DEMO-2"] },
     unplaced: 2,
     unknown: ["blocked", "shouldMove", "unclaimed"],
     series: "lower bound",
@@ -452,7 +448,7 @@ describe.each([
   {
     loop: "an issue that names itself as parent",
     // DEMO-6 is the one issue that should move.
-    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-6"] },
     unplaced: 1,
     unknown: ["shouldMove", "unclaimed"],
     series: "lower bound",
@@ -531,7 +527,7 @@ test("a completion point before any issue of the selection is unknown under the 
   const looped = await overviewFixture(":memory:", {
     urgent,
     late: ["DEMO-3"],
-    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-6"] },
   });
   try {
     const proved = (await figures(late, "DEMO-3")).history?.points ?? [];
