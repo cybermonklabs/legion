@@ -4,9 +4,10 @@ import type { ReactNode } from "react";
 import type { IssueDetails } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import { AgentName } from "../../refs/AgentName";
+import { NoValue } from "../HistoryHandoff";
 import { authorText } from "../page-structure";
 import { PROPERTY_LABELS } from "../property-labels";
-import { GROUP_TITLES, groupId, NoneValue, rowMarks } from "./group-parts";
+import { GROUP_TITLES, groupId, rowMarks } from "./group-parts";
 
 export const UPDATED_LABEL = "Updated";
 
@@ -21,7 +22,7 @@ export function AboutGroup({
     <PropertyGroup fold={fold} id={groupId("about")} title={GROUP_TITLES.about}>
       <Property label={PROPERTY_LABELS.opened_by} marks={rowMarks(PROPERTY_LABELS.opened_by)}>
         {issue.created_by == null ? (
-          <NoneValue />
+          <NoValue />
         ) : (
           <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2" {...authorText}>
             <AgentName actor={issue.created_by} author inline />

@@ -11,6 +11,7 @@ import { linkText, pageInkText, pageQuietText } from "../../theme/shell-classes"
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
+import { NoValue } from "./HistoryHandoff";
 import { FormActions, formHelp } from "./IssueFieldForms";
 import { neededIssues } from "./needed-issues";
 import { PageField } from "./PageField";
@@ -80,9 +81,7 @@ export function BlockedByControl({
     <div className={`flex w-full min-w-0 flex-col gap-1 text-sm ${pageInkText}`} ref={row}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {blockers.length === 0 ? (
-          <span className={pageQuietText} {...pageChrome}>
-            {CONTROL_LABELS.none}
-          </span>
+          <NoValue />
         ) : (
           blockers.map((key) => (
             <IssueLine issueKey={key} key={key} status={statusOf(key)} title={titleOf(key)} />

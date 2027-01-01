@@ -12,6 +12,7 @@ import { BlockedByControl, IssueLine } from "../BlockedByControl";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import { detailsEditor, detailsOpener } from "../details-rows";
+import { NoValue } from "../HistoryHandoff";
 import { IssueFieldForms } from "../IssueFieldForms";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, DUE_DATE_REFUSALS, PROGRESS_NOUNS } from "../page-words";
@@ -20,14 +21,7 @@ import { firstUsable } from "../usable-control";
 import { useIssueBlockedBy } from "../useIssueBlockedBy";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
 import { ChildrenRows } from "./children-progress";
-import {
-  closedStoppedNote,
-  GROUP_TITLES,
-  groupHeading,
-  groupId,
-  NoneValue,
-  rowMarks,
-} from "./group-parts";
+import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
 import { relationKeys, useRelationTitles } from "./relation-titles";
 
@@ -113,7 +107,7 @@ export function WhereItSitsGroup({
           className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance} ${pressClearanceAround}`}
         >
           {issue.parent === null ? (
-            <NoneValue />
+            <NoValue />
           ) : (
             <IssueLine
               issueKey={issue.parent}
@@ -170,7 +164,7 @@ export function WhereItSitsGroup({
       </Property>
       <Property label={PROPERTY_LABELS.tasks} marks={rowMarks(PROPERTY_LABELS.tasks)}>
         {tasks === null || tasks === undefined ? (
-          <NoneValue />
+          <NoValue />
         ) : (
           <span data-testid="issue-progress-tasks" {...pageChrome}>
             <span {...authorText}>
@@ -201,7 +195,7 @@ export function WhereItSitsGroup({
       <Property label={PROPERTY_LABELS.blocks} marks={rowMarks(PROPERTY_LABELS.blocks)}>
         <div className="contents" ref={blocksRow}>
           {blocks.length === 0 ? (
-            <NoneValue />
+            <NoValue />
           ) : (
             <div className="flex w-full min-w-0 flex-col items-start gap-1" ref={blockPages.list}>
               {blocks.slice(0, blockPages.drawn).map((key) => (

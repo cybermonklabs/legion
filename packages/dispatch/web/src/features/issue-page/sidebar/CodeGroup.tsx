@@ -17,18 +17,12 @@ import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
+import { NoValue } from "../HistoryHandoff";
 import { authorText, pageChrome } from "../page-structure";
 import { FILE_WORDS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { firstUsable } from "../usable-control";
-import {
-  closedStoppedNote,
-  GROUP_TITLES,
-  groupHeading,
-  groupId,
-  NoneValue,
-  rowMarks,
-} from "./group-parts";
+import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
 
 export function CodeGroup({
@@ -77,7 +71,7 @@ export function CodeGroup({
     <PropertyGroup fold={fold} id={groupId("code")} title={GROUP_TITLES.code}>
       <Property label={PROPERTY_LABELS.pull_request} marks={rowMarks(PROPERTY_LABELS.pull_request)}>
         {pullRequests.length === 0 ? (
-          <NoneValue />
+          <NoValue />
         ) : reading ? (
           <div
             className="flex w-full min-w-0 flex-col items-start gap-1"
@@ -155,7 +149,7 @@ function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
   return (
     <Property label={PROPERTY_LABELS.files} marks={rowMarks(PROPERTY_LABELS.files)}>
       {artifacts.length === 0 ? (
-        <NoneValue />
+        <NoValue />
       ) : (
         <div className="flex min-w-0 flex-col items-start gap-1">
           <PaletteScope name="page">
