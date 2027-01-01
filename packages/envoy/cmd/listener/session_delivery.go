@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -88,10 +89,13 @@ func (o sessionDeliveryOutcome) relayed() bool {
 type sessionRelay interface {
 	registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor)
 	recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{}
+	pathChanged(sessionID string)
 }
 
 type sessionDelivery struct {
 	consumers              *bus.SessionConsumers
+	paths                  *sessionpath.Records
+	handedOver             handedOverSessions
 	checkCounters          productionCheckCounters
 	rewrites               *sessionRewrites
 	registrations          registrationMemory
@@ -495,7 +499,12 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.afterRepairPlan != nil {
 			m.afterRepairPlan()
 		}
-		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
+		var start bus.SessionConsumerStart
+		if want.noPlace {
+			start, err = m.consumers.EnsurePlaced(ctx, sessionID, want.filter)
+		} else {
+			start, err = m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
+		}
 		look := consumerLook{by: lookRepair, steps: start.Steps, start: start}
 		if after == repairAfterDelete {
 			look.by = lookRepairAfterDelete
@@ -558,6 +567,7 @@ type registeredConsumer struct {
 	filter   []string
 	start    uint64
 	revision uint64
+	noPlace  bool
 }
 
 type registeredFinding int
@@ -574,7 +584,8 @@ const (
 // ask of its consumer. It answers what it found (registeredFinding): the target, built from a
 // record that records consumer delivery and the row read beside it; a bucket that holds no record
 // of the session; a record that records no consumer delivery and so names no consumer to repair; a
-// row missing while the session is not gone, which the read held; or a read that did not answer,
+// row missing while the session is not gone, which the read held; or, as registeredReadFailed, a
+// session that is not known to be on the path this listener serves, or a read that did not answer,
 // after which the bucket's ask is unknown. The caller leaves the consumer as it is for each finding
 // that builds no target, and tells them apart in what it leaves the fence driving it
 // (repairRegistered).
@@ -631,6 +642,10 @@ const (
 // after: a target built from it would filter the consumer on the agent subject alone, or create it
 // so.
 func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, after string) (registeredConsumer, registeredFinding, error) {
+	side := m.askSide(ctx, sessionID, nil)
+	if side.Side != sessionpath.Old {
+		return registeredConsumer{}, registeredReadFailed, nil
+	}
 	entry, err := d.sessions.RefreshFromLeader(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
@@ -654,7 +669,11 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredHeld, nil
 	}
 	start := entry.ConsumerStart
-	if !floor.created.IsZero() && floor.created.Equal(entry.ConsumerCreatedAt) {
+	floorCounts := !floor.created.IsZero() && floor.created.Equal(entry.ConsumerCreatedAt)
+	switch {
+	case floorCounts && side.NoPlace:
+		start = floor.seq + 1
+	case floorCounts:
 		start = max(start, floor.seq+1)
 	}
 	filter, err := m.storedRowFilter(ctx, d.registry, sessionID, topics)
@@ -663,7 +682,7 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	}
-	return registeredConsumer{filter: filter, start: start, revision: revision}, registeredTargetBuilt, nil
+	return registeredConsumer{filter: filter, start: start, revision: revision, noPlace: side.NoPlace && !floorCounts}, registeredTargetBuilt, nil
 }
 
 func (m *sessionDelivery) mark() uint64 { return m.marks.Add(1) }
@@ -694,11 +713,11 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 	}
 }
 
-func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, plan store.InterestPlan, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, plan store.InterestPlan, told *session.ToldResumePoint, asked sessionAsked) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, d, body, plan, told)
+	outcome, refusal, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
 	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
@@ -767,7 +786,9 @@ func versionPart(version string, i int) (int, bool) {
 // consumerFor creates the session's consumer when the stream holds none and otherwise updates it
 // to the current filter, before the registration answers; it refuses a registration that asks for
 // none, unless its client reads its relay subject unasked (readsUnaskedRelay), and one that this
-// listener can give none. The consumer is created at the sequence after its
+// listener can give none. While it is not known which path serves the session, it creates and updates
+// nothing. A session whose last move left no place starts at the oldest message that the stream holds,
+// whatever its resume point names (prepareFor). Else the consumer is created at the sequence after its
 // resume point's seq when that point carries a seq, 0 included (which gives sequence 1), and names
 // the stream's current identity. The consumer call lowers that start to the floor the session's
 // resume record holds plus one when that is lower and the record names the same identity, and
@@ -780,7 +801,7 @@ func versionPart(version string, i int) (int, bool) {
 // lowered or clamped one included. A registration with no resume point, or one with no seq or
 // naming another identity, starts at the resume record's floor plus one when the record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
-// first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
+// first sequence. Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure). Without that record, each of these starts, a resume point's
 // included, is lowered to the oldest stored message that the session is owed
@@ -848,7 +869,7 @@ func versionPart(version string, i int) (int, bool) {
 //
 // In the fixed naming mode a create of a missing consumer does not hold the registration for as
 // long as the hub takes over it (sendCreate): its start is fixed under the session's lock
-// (bus.SessionConsumers.Prepare), the create is sent on a goroutine of its own, and a create
+// (bus.SessionConsumers.PrepareAt), the create is sent on a goroutine of its own, and a create
 // still in flight after the grace is answered with that start and its gap, and lands on its own
 // bound (land). While it is in flight, a registration of the session makes no consumer call and
 // answers with that same start, and the gap that start and its own resume point give (resumeGap),
@@ -859,7 +880,7 @@ func versionPart(version string, i int) (int, bool) {
 //
 // Whether a start or a resume point below the stream's first sequence is a gap is for
 // sessionRelays.frontGap to say, as it is for every other place that compares the two.
-func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, plan store.InterestPlan, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
+func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, plan store.InterestPlan, told *session.ToldResumePoint, asked sessionAsked) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
 	delivery := subscribeDelivery(body)
 	if !delivery.Consumer && !readsUnaskedRelay(body) {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
@@ -925,7 +946,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		}
 	}
 	startGap := func(start bus.SessionConsumerStart) bus.SessionConsumerStart {
-		start.Gap = start.Gap && relays.frontGap(body.SessionID, streamID, start.AckFloor, start.FirstSeq, confirmedGap(body))
+		start.Gap = start.Unplaced || start.Gap && relays.frontGap(body.SessionID, streamID, start.AckFloor, start.FirstSeq, confirmedGap(body))
 		if start.Gap {
 			gapFirst = max(gapFirst, start.FirstSeq)
 		}
@@ -936,6 +957,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
 	if creating := m.inFlight(body.SessionID); creating != nil {
+		if refused := m.startsElsewhere(ctx, d, body.SessionID, plan.Topics, asked); refused != nil {
+			return sessionDeliveryOutcome{}, refused, unlock
+		}
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
 		if err != nil {
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
@@ -945,6 +969,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	filter, held := sessionConsumerFilter(body.SessionID, plan.Topics), sessionConsumerFilter(body.SessionID, plan.Held)
 	kept := m.keptStart(body.SessionID)
 	if m.consumers.CreateUnderWay(body.SessionID) {
+		if refused := m.startsElsewhere(ctx, d, body.SessionID, plan.Topics, asked); refused != nil {
+			return sessionDeliveryOutcome{}, refused, unlock
+		}
 		look, cancelLook := clock.WithShownTimeout(m.clk(), ctx, consumerCreateGrace)
 		_, err := m.consumers.Info(look, body.SessionID)
 		cancelLook()
@@ -964,7 +991,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	mayHaveWritten := false
 	var look *consumerLook
 	prepare := func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, plan.WasStopped)
+		start, create, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, kept.start, plan.WasStopped, asked)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
 		m.noteLostTopics(ctx, body.SessionID, start.Steps, held, filter)
 		if err != nil {
@@ -980,6 +1007,10 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	}); err != nil {
+		if refusal := asked.refusal(body.SessionID, err); refusal != nil {
+			refusal.filtered = mayHaveWritten
+			return sessionDeliveryOutcome{}, refusal, unlock
+		}
 		refusal := m.refused(body.SessionID, lostWaitEnded(ctx, err))
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
@@ -1095,7 +1126,7 @@ type consumerCreate struct {
 // keptCreate is the start a create of a session's consumer was fixed at, and its registration
 // answered, when that create failed after the answer (land) or was cut off before it (sendCreate),
 // and the failure. The session's next registration uses that start for recovery
-// (bus.SessionConsumers.Prepare's kept), so the session is never started later than it was told, and
+// (bus.SessionConsumers.PrepareAt's kept), so the session is never started later than it was told, and
 // its answer warns of the failure.
 type keptCreate struct {
 	start uint64
@@ -2162,7 +2193,7 @@ func filterTakes(topic string) bool {
 // next registration takes it out of the row and names it. A nil m, which only a test calls it on,
 // logs nothing. It asks nothing of the deployed stream's subjects (sessionConsumerFilter).
 func (m *sessionDelivery) storedRowFilter(ctx context.Context, registry *store.Registry, sessionID string, topics []string) ([]string, error) {
-	holders, err := registry.ReadLaneHolders(ctx, topics)
+	holders, err := registry.ReadLaneHoldersFor(ctx, sessionID, topics)
 	if err != nil {
 		return nil, fmt.Errorf("decide whether %s holds a controller notice lane: %w", sessionID, err)
 	}

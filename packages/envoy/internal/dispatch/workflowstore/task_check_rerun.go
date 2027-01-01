@@ -7,13 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// DecidedCheckSerial is the check serial at commit when a is a review whose work no testing task
-// attests, so the review decides that work's checks, and they all pass there. Otherwise it is 0.
+// DecidedCheckSerial is the serial of the last published passing checks at commit when a review
+// decides those checks without a tester. A pending scope does not erase that serial.
 func (w *TaskWorkflow) DecidedCheckSerial(a *TaskAttempt, placement *report.Placement, commit string) int64 {
 	if !w.reviewDecidesChecks(a) {
 		return 0
 	}
-	decision, serial, _ := w.TestingDecision(a, placement, commit)
+	decision, serial, _ := w.testingDecision(a, placement, commit, true)
 	if decision != report.TaskPass {
 		return 0
 	}

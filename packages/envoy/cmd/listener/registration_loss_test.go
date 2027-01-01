@@ -62,7 +62,7 @@ func TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome(t *testing.
 			if err := json.Unmarshal([]byte(body), &registration); err != nil {
 				t.Fatalf("decode the registration: %v", err)
 			}
-			outcome, refused, unlock := delivery.consumerFor(t.Context(), nil, registration, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(sessionID)}}, nil)
+			outcome, refused, unlock := delivery.consumerFor(t.Context(), nil, registration, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(sessionID)}}, nil, sessionAsked{})
 			unlock()
 			if faulted.Load() == 0 {
 				t.Fatal("the registration did not reach its consumer info fault")

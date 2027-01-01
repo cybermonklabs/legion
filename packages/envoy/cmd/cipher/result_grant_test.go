@@ -416,7 +416,7 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 func TestRunIdentityCutsTheRunsTokenFromWhatTheCommandPrints(t *testing.T) {
 	t.Parallel()
 	// A GitHub Actions OIDC token is a JWT: three base64url parts joined by dots. It is built
-	// here rather than written out, since a written JWT reads as a leaked secret to the push check.
+	// here rather than written out, since a written JWT reads as a leaked secret to a leak check.
 	part := func(text string) string { return base64.RawURLEncoding.EncodeToString([]byte(text)) }
 	token := part(`{"alg":"RS256","typ":"JWT"}`) + "." + part(`{"repository":"cybermonklabs/legion","ref":"refs/heads/main"}`) + "." + part("signed by GitHub Actions")
 	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

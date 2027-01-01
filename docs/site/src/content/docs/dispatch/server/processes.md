@@ -19,7 +19,7 @@ Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release,
 The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
 Check each process's commit through `/healthz` to confirm that every process runs the bridge.
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
-An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `restore-answered-asks`, `convert-decisions`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
+An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
@@ -61,7 +61,7 @@ A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a
 - A request that needs the block index of a document whose newest version is not indexed yet, as after a write of more than 2,000 blocks, answers `409 BLOCK_INDEX_OWED`.
 
 While Dispatch cannot tell that a killed process no longer holds a document, a request that must rebuild the document's history answers `409 DOCUMENT_LIVE` and writes nothing.
-A rebuild is refused in the same way while a process of another build is live, as during a rolling release.
+The rebuild that a person starts is refused in the same way while a process of another build is live, as during a rolling release.
 
 What several processes share, and what each keeps of its own:
 
@@ -168,6 +168,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A process that is the owner itself, or that finds no owner, asks nobody.
   An edit whose question fails is judged by the stored history and the answers that came.
   A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  The requesting process looks for such a browser again once it has taken the document, since one can come meanwhile.
   The rebuild that a person starts is also refused while a process of another build serves, because that process can take no notice of the replaced history.
   An outage mark counts as such a browser for 25 seconds, in the document that it names alone.
   A browser that announced no awareness is not heard.
@@ -257,27 +258,30 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Request bodies.**
   By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
-  A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
+  A new member needs no new route.
+  But an older build ignores a member that it doesn't know, and then the write does something else than its caller asked for.
+  So the server takes the member first, and a client sends it only after every replica of production takes it.
+  From then on, production can't go back behind that build.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
-- An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
-  The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
+- A client may send such a member before that when it requests no other change and a server that ignores the member changes nothing.
+  The client must then require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
-  The `expected_revision` of an issue's role-holder set is another: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
-  A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
-  extending either Rewrite request therefore needs a new route.
+  The `expected_revision` of an issue's role-holder set follows the rule on a new member: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
+  A Rewrite must refuse undeclared instructions rather than apply the person's request without them.
+  An older build therefore refuses a new instruction, so a client sends one only after every replica of production takes it.
   Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
   A previous build can accept the write after discarding those fields.
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
-  Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
-  An `/api/v1` route is the exception: it may go in the release that moves its last caller.
-  A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  Remove a route of `/api/v1` or `/api/v2` only when nothing calls it, in the code and in what runs: [the architecture of `packages/envoy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says how to find out.
+  An open page of the web app does not hold a route.
+  A page loaded before the release that removes an `/api/v1` route gets `410 API_V1_ENDED` for it: it does not show what it reads there, and a write there is refused.
   A page so old that it still calls an `/api/v2` route that went gets `410 API_ROUTE_ENDED`, and does the same.
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
@@ -450,7 +454,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **An event's static recipients.**
   This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
-  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and both builds choose an event's recipients by their lookups.
+  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and while it is `off`, both builds choose an event's recipients by their lookups.
   Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
   Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.

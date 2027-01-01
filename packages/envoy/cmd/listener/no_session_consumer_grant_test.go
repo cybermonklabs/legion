@@ -312,7 +312,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-					}, store.InterestPlan{}, nil)
+					}, store.InterestPlan{}, nil, sessionAsked{})
 					unlock()
 					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
 						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)

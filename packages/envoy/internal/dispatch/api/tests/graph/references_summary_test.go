@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,16 @@ import (
 type summaryRow struct {
 	model.ReferenceLink
 	AlsoReferences bool `json:"also_references"`
+}
+
+type summaryDirection struct {
+	Deliberate []summaryRow                  `json:"deliberate"`
+	Mentions   *core.PageForTest[summaryRow] `json:"mentions"`
+}
+
+type referenceSummary struct {
+	Links      summaryDirection `json:"links"`
+	LinkedFrom summaryDirection `json:"linked_from"`
 }
 
 func readSummaryPart[T any](t *testing.T, client referencesAccessClient, reader, path string) (answer T) {
@@ -76,15 +87,11 @@ func requireSummaryOfTheWholeList(t *testing.T, full referencesAccessArm) {
 					deliberate[of(row)] = deliberate[of(row)] || !slices.Equal(row.Kinds, []string{"mentions"})
 				}
 			}
-			type direction struct {
-				Deliberate []summaryRow                 `json:"deliberate"`
-				Mentions   core.PageForTest[summaryRow] `json:"mentions"`
-			}
-			summary := readSummaryPart[struct {
-				Links      direction `json:"links"`
-				LinkedFrom direction `json:"linked_from"`
-			}](t, full.client, reader, target+"/reference-summary")
-			for way, got := range []direction{summary.Links, summary.LinkedFrom} {
+			summary := readSummaryPart[referenceSummary](t, full.client, reader, target+"/reference-summary")
+			for way, got := range []summaryDirection{summary.Links, summary.LinkedFrom} {
+				if got.Mentions == nil {
+					t.Fatalf("%s: the summary answers no page of mentions", subject)
+				}
 				wantDeliberate, mentions := []summaryRow{}, map[node]summaryRow{}
 				for _, row := range whole[way] {
 					joined := ways[of(row)]
@@ -144,6 +151,69 @@ func requireSummaryOfTheWholeList(t *testing.T, full referencesAccessArm) {
 		first, second := held[part+" of X as "+apitest.ReferencesAccessFirstReader], held[part+" of X as "+apitest.ReferencesAccessSecondReader]
 		if second == 0 || second >= first {
 			t.Errorf("%s of X gives the first reader %d rows and the second %d, so it does not show that a hidden one is left out: %v", part, first, second, held)
+		}
+	}
+}
+
+func requireLinksOnPurposeAlone(t *testing.T, full referencesAccessArm) {
+	t.Helper()
+	type node [2]string
+	type read struct {
+		subject, reader, target string
+		alone                   referenceSummary
+	}
+	var reads []read
+	differ := map[string]int{}
+	for _, issue := range []string{"X", "Y", "R"} {
+		for _, reader := range []string{apitest.ReferencesAccessFirstReader, apitest.ReferencesAccessSecondReader, apitest.ReferencesAccessAgentReader} {
+			next := read{subject: issue + " as " + reader, reader: reader, target: "/api/v2/issues/" + full.world.Key(issue) + "/reference-summary"}
+			whole := readSummaryPart[referenceSummary](t, full.client, reader, next.target)
+			next.alone = readSummaryPart[referenceSummary](t, full.client, reader, next.target+"?mentions=false")
+			if next.alone.Links.Mentions != nil || next.alone.LinkedFrom.Mentions != nil {
+				t.Errorf("%s: the summary with mentions=false answers mentions", next.subject)
+			}
+			rows := func(summary referenceSummary) map[node]string {
+				rows := map[node]string{}
+				for way, direction := range []summaryDirection{summary.Links, summary.LinkedFrom} {
+					for _, row := range direction.Deliberate {
+						rows[node{row.Node.Kind, row.Node.ID}] = fmt.Sprintf("way %d, %v by %v, both %t", way, row.Kinds, row.Via, row.AlsoReferences)
+					}
+				}
+				return rows
+			}
+			of, alone := rows(whole), rows(next.alone)
+			for listed, row := range of {
+				got, held := alone[listed]
+				if !held {
+					t.Errorf("%s: mentions=false leaves out %v, which the summary lists as set on purpose", next.subject, listed)
+				}
+				if got != row {
+					differ[next.subject]++
+				}
+				delete(alone, listed)
+			}
+			for listed := range alone {
+				t.Errorf("%s: mentions=false lists %v, which the summary does not list as set on purpose", next.subject, listed)
+			}
+			reads = append(reads, next)
+		}
+	}
+	if len(differ) == 0 {
+		t.Errorf("no row of the world joins a mention to a link set on purpose, so the comparison does not show that mentions=false leaves the mention out")
+	}
+	for _, table := range []string{"refs", "block_refs", "comment_block_refs", "message_block_refs", "ask_block_refs"} {
+		if _, err := full.database.Exec(context.Background(), "delete from "+table+" where kind = 'mentions'"); err != nil {
+			t.Fatalf("delete the mentions of %s: %v", table, err)
+		}
+	}
+	for _, read := range reads {
+		after := readSummaryPart[referenceSummary](t, full.client, read.reader, read.target)
+		if after.Links.Mentions.Total != 0 || after.LinkedFrom.Mentions.Total != 0 {
+			t.Errorf("%s: the summary counts %d mentions out and %d in after every mention is gone", read.subject, after.Links.Mentions.Total, after.LinkedFrom.Mentions.Total)
+		}
+		if !reflect.DeepEqual(read.alone.Links.Deliberate, after.Links.Deliberate) || !reflect.DeepEqual(read.alone.LinkedFrom.Deliberate, after.LinkedFrom.Deliberate) {
+			t.Errorf("%s: mentions=false lists\n%+v\n%+v\nand the summary without a mention in the database\n%+v\n%+v",
+				read.subject, read.alone.Links.Deliberate, read.alone.LinkedFrom.Deliberate, after.Links.Deliberate, after.LinkedFrom.Deliberate)
 		}
 	}
 }

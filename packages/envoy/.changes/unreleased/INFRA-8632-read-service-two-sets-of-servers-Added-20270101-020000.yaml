@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The read service can work with two sets of NATS servers: one holds the log, the presences, the private
+  projects and the records of the moves, the other the mailboxes, the session records and fan-out's rows.
+  The new setting `ENVOY_CATCHUP_NATIVE_NATS_URLS` names the second set. The service then hears and answers
+  the sessions there alone, and its storage login signs in on both. A page of mail goes out only while all
+  three connections still stand. With the setting empty, which is the default, nothing changes. Give it to
+  every replica before the first session signs in on the second set.
+time: 2027-01-01T02:00:00Z
+custom:
+  Issue: INFRA-8632

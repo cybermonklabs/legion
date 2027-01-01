@@ -3,23 +3,23 @@
 # must fail: TestAQuestionLeavesItsStreamsPlaceFreeWhileItPauses
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -218,13 +218,13 @@
- 	s.places.snapshotMu.Lock()
+@@ -229,13 +229,13 @@
  	state := s.places.snapshotsFor(stream)
  	s.places.snapshotMu.Unlock()
+ 	requests := state.kinds[s.kind].requests
 +	select {
-+	case state.requests <- struct{}{}:
-+		defer func() { <-state.requests }()
++	case requests <- struct{}{}:
++		defer func() { <-requests }()
 +	case <-ctx.Done():
 +		return nil, ctx.Err()
 +	}
  	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
 -		select {
--		case state.requests <- struct{}{}:
--			defer func() { <-state.requests }()
+-		case requests <- struct{}{}:
+-			defer func() { <-requests }()
 -		case <-ctx.Done():
 -			return nil, ctx.Err()
 -		}
- 		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+ 		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
  	})
  	if err == nil {

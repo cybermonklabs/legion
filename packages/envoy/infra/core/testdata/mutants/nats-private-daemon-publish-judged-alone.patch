@@ -3,11 +3,13 @@
 # must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/hear_every_notification
 --- a/packages/envoy/infra/core/nats_callout.go
 +++ b/packages/envoy/infra/core/nats_callout.go
-@@ -149,7 +149,7 @@
+@@ -160,9 +160,7 @@
  		func(e string) bool {
  			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
  		},
--		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
+-		func(e string) bool {
+-			return slices.Contains(daemon.Subscribe, e) || e == natsgrant.DaemonEngineSubjects
+-		})
 +		func(e string) bool { return true })
  }
  
