@@ -47,6 +47,7 @@ const (
 	connectionsOfALook = 1
 
 	cutSignedIn = "broker: the login that cuts NATS connections signed in"
+	cutUnnamed  = "broker: the login that cuts NATS connections signed in at a server that the setting does not name, so no connection is cut there and no end counts as done"
 	cutOfOne    = "broker: cut a NATS connection"
 
 	cutAsksTodaysAlone = "broker: the login that cuts NATS connections asks today's servers alone, so each ended right stays open until no login from before its end can be left on the new ones"
@@ -401,7 +402,10 @@ func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpoo
 	for i, entry := range cfg.Services {
 		services[i] = entry.Name()
 	}
-	for _, set := range []struct{ urls, servers []string }{{cfg.URLs, cfg.ServerNames}, {cfg.NativeURLs, cfg.NativeServerNames}} {
+	for _, set := range []struct {
+		urls, servers []string
+		setting       string
+	}{{cfg.URLs, cfg.ServerNames, config.NATSServerNamesVariable}, {cfg.NativeURLs, cfg.NativeServerNames, config.NativeNATSServerNamesVariable}} {
 		if set.servers == nil {
 			continue
 		}
@@ -409,6 +413,7 @@ func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpoo
 			URL: strings.Join(set.urls, ","), Login: []nats.Option{signIn, nats.CustomInboxPrefix(natsgrant.ConnectionCutInbox), nats.Name("envoy-broker-connection-cut")},
 			Servers: set.servers, Services: services, Clock: clock.Real(),
 			SignedIn: func(server string) { slog.Info(cutSignedIn, "server", server) },
+			Unnamed:  func(server string) { slog.Warn(cutUnnamed, "setting", set.setting, "server", server) },
 			Cut:      looks.tell,
 		})
 		if err != nil {
