@@ -3,7 +3,7 @@
 package graphkit
 
 import (
-	apicontext "context"
+	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -13,7 +13,7 @@ import (
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
-var ServerOwedBlockTextForTest = func(s *core.Server, ctx apicontext.Context, artifactID string, version int, blockID string) (string, bool, error) {
+var ServerOwedBlockTextForTest = func(s *core.Server, ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
 	return Of(s).owedBlockText(ctx, artifactID, version, blockID)
 }
 

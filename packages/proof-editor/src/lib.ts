@@ -142,7 +142,7 @@ import {
 } from "./file-insertion";
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
-import { foldAnchor, scrollAnchorIntoView } from "./fold-anchor";
+import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
@@ -307,6 +307,7 @@ export {
   AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
+  type DrawnBlock,
   editingAskBlockPos,
   portalSlot,
   readingsInOpenAsks,
@@ -882,10 +883,14 @@ async function theConstruction(
       view.focus();
     },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
+      if (view.isDestroyed) return false;
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
       if (elements.length === 0) return false;
-      if (reveal) revealFoldsAt(view, elements[0]);
+      if (reveal) {
+        revealFoldsAt(view, elements[0]);
+        openSourceAround(elements[0]);
+      }
       // `features/doc/refocus-when-settled.ts`).
       scrollAnchorIntoView(elements[0]);
       pulseHighlight(view, "mark", markId);

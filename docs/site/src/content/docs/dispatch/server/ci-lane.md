@@ -62,10 +62,11 @@ Each control also has an id you choose, such as `activate-<date>`, which no othe
 
 ## status
 
-`envoy-dispatch ci-lane status` prints one line for each recorded control, newest first, and then the lane's state:
+`envoy-dispatch ci-lane status` prints one line for each recorded control, newest first, then which evidence Dispatch answers from, and then the lane's state:
 
 ```
 generation=<N> op=<activate or suspend> id="<id>" digest=<sha256> recorded_at=<RFC 3339> stream_epoch=<epoch> stream_seq=<seq>
+ci-lane: serving <legacy CI evidence, or stored CI evidence from activation N>
 ci-lane: <state>
 ```
 
@@ -196,11 +197,12 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
-   Run it again until it prints `ci-backfill: complete`, which it does once it has read the head of every open pull request.
+   Run it again until it prints `ci-backfill: complete`, which it does once it has read the head of every open pull request and the newest merged commit of each open issue in each repository.
    It then goes on with the merged pull requests and the older heads, and you need not wait for its end.
    If it ends before that with exit code 1, start it again: nothing else reads those commits after the switch, and a check at one reads unread until then.
-   A head whose status list passes 10 pages, a lost earlier attempt of a run, or a receipt that the repair could not read keeps its head not whole on every run.
-   The run names such a head and is complete without it, and Dispatch permits no merge by that head's checks.
+   A head whose status list passes 10 pages, or a receipt that the repair could not read, keeps its head not whole on every run.
+   The run names such a head with the open issues that need it and is complete without it, and Dispatch permits no merge by that head's checks.
+   An issue that needs such a commit does not close on its `ci_check` until the commit is whole: read what `complete` counts as not whole before you serve, and use [`ci-backfill --head`](/legion/dispatch/server/ci-backfill/#reading-one-commit) for a commit that you repair by hand.
 
 5. Verify every Dispatch replica runs a release whose changelog says that the CI verify loop goes on after `ci-lane serve`.
    An older one stops that loop, and the listeners then hold their result events.
@@ -214,6 +216,10 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    This switches issue results reads, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops the CI reconcile without deploying a release.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
+
+7. Run [`ci-backfill --needed`](/legion/dispatch/server/ci-backfill/#the-commits-that-issues-need) once an hour from then on.
+   It reads a commit from before the activation that an issue comes to need later, and nothing else does.
+   Run `ci-backfill --needed=all` once, for the closed issues: until then a check that CI proves there can read unread.
 
 ## Before the first serve
 
