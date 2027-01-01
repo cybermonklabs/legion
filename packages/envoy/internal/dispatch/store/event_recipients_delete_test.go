@@ -1,12 +1,17 @@
 package store
 
 import (
-	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type deletionRow struct {
@@ -22,43 +27,58 @@ func (r deletionRow) String() string {
 
 func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store := openTestStore(t)
+	for _, test := range []struct {
+		name string
+		owed bool
+	}{
+		{"with its index", false},
+		{"with its index owed", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			store := openTestStore(t)
+			execFixture(t, t.Context(), store, "drop the trigger that keeps a comment's rows", `drop trigger event_recipients_kept on event_recipients`)
+			if test.owed {
+				execFixture(t, t.Context(), store, "drop the deletion's index", `drop index if exists event_recipients_deletable`)
+			}
+			requireTheDeletionPassKeepsWhatReadersNeed(t, store)
+		})
+	}
+}
+
+func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := t.Context()
 	var now time.Time
 	if err := store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 	before := now.Add(-25 * time.Hour)
 	old, inside := now.Add(-48*time.Hour), now.Add(-time.Hour)
-	const person, agent = `{"kind":"user","id":"alice"}`, `{"kind":"session","id":"session-writer"}`
-	ids := map[int64]string{}
-	event := func(name, actor string, createdAt time.Time, published bool) int64 {
-		t.Helper()
-		var publishedAt *time.Time
-		if published {
-			publishedAt = new(createdAt.Add(time.Second))
-		}
-		var id int64
-		if err := store.Pool.QueryRow(ctx, `
-			insert into events (type, actor, payload, notify, created_at, published_at, seq)
-			values ('comment.created', $1::jsonb, '{}', false, $2, $3, 0) returning id
-		`, actor, createdAt, publishedAt).Scan(&id); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-		ids[id] = name
-		return id
-	}
 	const (
-		personsOld  = "a person's event published before the window"
-		agentsOld   = "an agent's event published before the window"
-		unpublished = "an agent's event still unpublished, created before the window"
-		recent      = "an agent's event published inside the window"
+		personsOld     = "a person's event published before the window"
+		agentsOld      = "an agent's event published before the window"
+		unpublished    = "an agent's event still unpublished, created before the window"
+		recent         = "an agent's event published inside the window"
+		personsComment = "a person's comment published before the window"
+		agentsEdited   = "an agent's edit of a comment published before the window"
 	)
-	events := map[string]int64{
-		personsOld:  event(personsOld, person, old, true),
-		agentsOld:   event(agentsOld, agent, old, true),
-		unpublished: event(unpublished, agent, old, false),
-		recent:      event(recent, agent, inside, true),
+	ids := map[int64]string{}
+	events := map[string]int64{}
+	for _, event := range []struct {
+		name, kind, actor, payload string
+		createdAt                  time.Time
+		published                  bool
+	}{
+		{personsOld, "ask.answered", recipientsPerson, `{}`, old, true},
+		{agentsOld, "issue.updated", recipientsAgent, `{}`, old, true},
+		{unpublished, "issue.updated", recipientsAgent, `{}`, old, false},
+		{recent, "issue.updated", recipientsAgent, `{}`, inside, true},
+		{personsComment, "comment.created", recipientsPerson, `{"id": "` + uuid.NewString() + `"}`, old, true},
+		{agentsEdited, "comment.edited", recipientsAgent, `{"id": "` + uuid.NewString() + `"}`, old, true},
+	} {
+		id := appendRecipientsEvent(t, store, event.kind, event.actor, event.payload, event.createdAt, event.published)
+		ids[id], events[event.name] = event.name, id
 	}
 	written := []deletionRow{
 		{personsOld, "role", "reviewer"},
@@ -68,11 +88,15 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		{unpublished, "session", "session-reader"},
 		{recent, "role", "reviewer"},
 		{recent, "session", "session-reader"},
+		{personsComment, "role", "reviewer"},
+		{personsComment, "session", "session-reader"},
+		{agentsEdited, "role", "reviewer"},
+		{agentsEdited, "session", "session-reader"},
 	}
 	for place, row := range written {
 		if _, err := store.Pool.Exec(ctx, `
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-			select e.id, $2, $3, 'route', $4, e.actor->>'kind' = 'user' and e.type = 'comment.created', true, e.created_at
+			select e.id, $2, $3, 'route', $4, e.actor->>'kind' = 'user', true, e.created_at
 			from events e where e.id = $1
 		`, events[row.event], row.kind, row.addressee, place+1); err != nil {
 			t.Fatalf("write %s: %v", row, err)
@@ -94,13 +118,17 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	t.Logf("the deletion pass answered %d rows deleted", deleted)
 
 	want := map[deletionRow]bool{
-		{personsOld, "session", "session-reader"}:  true,
-		{unpublished, "role", "reviewer"}:          true,
-		{unpublished, "session", "session-reader"}: true,
-		{recent, "role", "reviewer"}:               true,
-		{recent, "session", "session-reader"}:      true,
-		{unpublished, "", ""}:                      true,
-		{recent, "", ""}:                           true,
+		{personsOld, "session", "session-reader"}:     true,
+		{unpublished, "role", "reviewer"}:             true,
+		{unpublished, "session", "session-reader"}:    true,
+		{recent, "role", "reviewer"}:                  true,
+		{recent, "session", "session-reader"}:         true,
+		{personsComment, "role", "reviewer"}:          true,
+		{personsComment, "session", "session-reader"}: true,
+		{agentsEdited, "role", "reviewer"}:            true,
+		{agentsEdited, "session", "session-reader"}:   true,
+		{unpublished, "", ""}:                         true,
+		{recent, "", ""}:                              true,
 	}
 	rows, err := store.Pool.Query(ctx, `
 		select event_id, addressee_kind, addressee from event_recipients
@@ -137,4 +165,64 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 
 func compareDeletionRows(a, b deletionRow) int {
 	return strings.Compare(a.String(), b.String())
+}
+
+func appendAgentsComments(t *testing.T, store *Store, count int) {
+	t.Helper()
+	execFixture(t, t.Context(), store, fmt.Sprintf("write %d comments of agents, each to four sessions", count), `
+		with appended as (
+			insert into events (type, actor, payload, notify, created_at, published_at, seq)
+			select 'comment.created', $2::jsonb, jsonb_build_object('id', gen_random_uuid()), false,
+				now() - interval '2 days', now() - interval '2 days', 0
+			from generate_series(1, $1) returning id, created_at
+		)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select a.id, 'session', 'session-' || n, 'route', n, false, true, a.created_at
+		from appended a cross join generate_series(1, 4) n
+	`, count, recipientsAgent)
+	for _, table := range []string{"events", "event_recipients"} {
+		execFixture(t, t.Context(), store, "vacuum "+table, `vacuum analyze `+table)
+	}
+}
+
+func TestTheDeletionPassReadsNoRowThatStays(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	plan := func(settings ...string) json.RawMessage {
+		t.Helper()
+		return explaintest.AnalyzedGenericPlan(t, t.Context(), store.Pool, "deletion", deleteUnlistedRowsSQL,
+			[]string{"timestamptz", "bigint"}, []string{"now() - interval '25 hours'", "1000"}, settings...)
+	}
+	rowsRead := func(t testing.TB, plan json.RawMessage) map[string]float64 {
+		t.Helper()
+		read := map[string]float64{}
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			read[scan.Relation] += scan.RowsRead
+		}
+		return read
+	}
+
+	appendAgentsComments(t, store, 5_000)
+	fewer := rowsRead(t, plan())
+	appendAgentsComments(t, store, 15_000)
+	requireNoMore := func(t testing.TB, plan json.RawMessage) {
+		t.Helper()
+		read := rowsRead(t, plan)
+		if rows := read["event_recipients"]; rows != 0 {
+			t.Errorf("beside 80,000 rows that stay the deletion read %.0f rows of event_recipients, want none:\n%s", rows, plan)
+		}
+		if rows := read["events"]; rows != fewer["events"] {
+			t.Errorf("beside 20,000 events of comments the deletion read %.0f rows of events, want the %.0f it read beside 5,000:\n%s", rows, fewer["events"], plan)
+		}
+	}
+	if rows := fewer["event_recipients"]; rows != 0 {
+		t.Errorf("beside 20,000 rows that stay the deletion read %.0f rows of event_recipients, want none", rows)
+	}
+	full := plan()
+	explaintest.LogPlan(t, "the deletion beside 80,000 rows that stay", full)
+	requireNoMore(t, full)
+
+	unindexed := plan(`drop index if exists event_recipients_deletable`)
+	explaintest.RequireControlFails(t, "the deletion without event_recipients_deletable", "which reads each row that stays",
+		"a read of the rows that stay", unindexed, func(t testing.TB) { requireNoMore(t, unindexed) })
 }

@@ -24,7 +24,7 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		var id int64
 		if err := database.Pool.QueryRow(ctx, `
 			insert into events (type, actor, payload, notify, created_at, published_at, seq)
-			values ('comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1::timestamptz, $1::timestamptz + interval '1 second', 0)
+			values ('ask.answered', '{"kind":"user","id":"alice"}', '{}', false, $1::timestamptz, $1::timestamptz + interval '1 second', 0)
 			returning id
 		`, createdAt).Scan(&id); err != nil {
 			t.Fatalf("write a published event created at %s: %v", createdAt, err)
