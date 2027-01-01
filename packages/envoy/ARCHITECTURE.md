@@ -3251,8 +3251,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each claim goes under the holder that the listener has just read, with that holder's epoch, or as a soft one where the answer names nobody.
   So a claim that is long on its way takes the role from nobody who came later.
   Where nobody knows now whether the holder runs, the service names nobody and still gives that holder's epoch: a hard claim without a condition goes on with it, and a soft one or one with a condition hears "try again".
+  Where the service also cannot say whether the caller may see the holder, it gives no epoch, and the hard claim goes on without one.
   So an agent that comes back in a new process gets its own role at once, also right after a stop of every listener.
-  A hard claim takes the role also from a live holder whom its caller may not see: the answers say nothing of such a holder, so the claim goes once more then, with no epoch, and that one late claim can take the role from a later holder.
+  A hard claim takes the role also from a holder whom its caller may not see.
+  The answers say nothing of such a holder: the claim is refused and names nobody, or hears "try again" while nobody knows whether that holder runs.
+  So it goes once more then, with no epoch, and that one late claim can take the role from a later holder.
   A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
   An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.
   A presence record is written before the claim, since the service takes a holder without one for gone.

@@ -10,7 +10,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -52,40 +54,55 @@ func TestAHardConditionalClaimLeavesTheRoleToWhoeverTookItMeanwhile(t *testing.T
 	}
 }
 
-func TestAClaimAgainstALiveHolderThatItsCallerMayNotSee(t *testing.T) {
+func TestAClaimAgainstAHolderThatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, path string
-		soft       bool
-		want       int
+	for _, state := range []struct {
+		name  string
+		makes func(t *testing.T, rig *sidesRig)
+		want  int
 	}{
-		{"with a condition", "/v1/roles/set-if-holder", false, http.StatusConflict},
-		{"soft", "/v1/roles/set", true, http.StatusConflict},
-		{"hard", "/v1/roles/set", false, http.StatusOK},
+		{"it runs", func(*testing.T, *sidesRig) {}, http.StatusConflict},
+		{"nobody knows whether it runs", func(t *testing.T, rig *sidesRig) { rig.dropsPresence(t, sidesHolder, "epoch-1") }, http.StatusServiceUnavailable},
+		{"nobody can say which projects are private", func(t *testing.T, rig *sidesRig) {
+			rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+		}, http.StatusServiceUnavailable},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := onlyService(t)
-			owner := rig.register(t, sidesHolder, "epoch-1", "PRIV")
-			caller := rig.register(t, sidesOther, "epoch-1", "INFRA")
-			epoch := rig.takes(t, owner, sidesHolder, sidesRole)
-			rig.makePrivate(t, "PRIV")
-			answer := rig.claimRole(t, caller, row.path, map[string]any{"session_id": sidesOther, "role": sidesRole, "soft": row.soft})
-			requireStatus(t, answer, row.want, "a claim of a role whose holder the caller may not see")
-			if strings.Contains(answer.Body.String(), sidesHolder) {
-				t.Errorf("the answer names the hidden holder: %s", answer.Body)
-			}
-			lease := rig.lease(t, sidesRole)
-			if row.want == http.StatusOK {
-				if lease.Holder == nil || lease.Holder.Session != sidesOther || lease.HolderEpoch <= epoch {
-					t.Errorf("the lease is %+v (holder %+v), want %s with an epoch after %d", lease, lease.Holder, sidesOther, epoch)
+		for _, claim := range []struct {
+			name, path string
+			soft       bool
+			want       int
+		}{
+			{"with a condition", "/v1/roles/set-if-holder", false, state.want},
+			{"soft", "/v1/roles/set", true, state.want},
+			{"hard", "/v1/roles/set", false, http.StatusOK},
+		} {
+			t.Run(state.name+"/"+claim.name, func(t *testing.T) {
+				t.Parallel()
+				rig := onlyService(t)
+				owner := rig.register(t, sidesHolder, "epoch-1", "PRIV")
+				caller := rig.register(t, sidesOther, "epoch-1", "INFRA")
+				epoch := rig.takes(t, owner, sidesHolder, sidesRole)
+				rig.makePrivate(t, "PRIV")
+				state.makes(t, rig)
+				answer := rig.claimRole(t, caller, claim.path, map[string]any{"session_id": sidesOther, "role": sidesRole, "soft": claim.soft})
+				requireStatus(t, answer, claim.want, "a claim of a role whose holder the caller may not see")
+				if strings.Contains(answer.Body.String(), sidesHolder) {
+					t.Errorf("the answer names the hidden holder: %s", answer.Body)
+				}
+				held := rig.storedHolder(t, sidesRole)
+				if claim.want != http.StatusOK {
+					if held.session != sidesHolder || held.epoch != epoch {
+						t.Errorf("the lease is %+v, want %s with epoch %d", held, sidesHolder, epoch)
+					}
+					return
+				}
+				if held.session != sidesOther || held.epoch <= epoch {
+					t.Errorf("the lease is %+v, want %s with an epoch after %d", held, sidesOther, epoch)
 				}
 				if named := rig.heartbeat(t, owner, sidesHolder, "epoch-1"); len(named) != 0 {
 					t.Errorf("the heartbeat of the hidden former holder names %v, want no role", named)
 				}
-			} else if lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
-				t.Errorf("the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, sidesHolder, epoch)
-			}
-		})
+			})
+		}
 	}
 }

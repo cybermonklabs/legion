@@ -236,11 +236,7 @@ func TestAHardClaimGetsTheRoleAtOnceWhileNobodyKnowsWhetherTheHolderRuns(t *test
 				tokens[session] = rig.register(t, session, "epoch-1", "INFRA")
 			}
 			epoch := rig.takes(t, tokens[sidesHolder], sidesHolder, sidesRole)
-			presence, err := native.PresenceKey(sidesHolder, "epoch-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			rolestoretest.Drop(t, rig.admin, native.PresenceBucket, presence)
+			rig.dropsPresence(t, sidesHolder, "epoch-1")
 			requireFollowsRole(t, rig, "before the claims", sidesHolder, true)
 			claim := map[string]any{"session_id": row.session, "role": sidesRole, "client_instance_id": row.process}
 			const why = "it cannot say now who holds the role"
@@ -265,6 +261,15 @@ func TestAHardClaimGetsTheRoleAtOnceWhileNobodyKnowsWhetherTheHolderRuns(t *test
 			}
 		})
 	}
+}
+
+func (r *sidesRig) dropsPresence(t *testing.T, session, process string) {
+	t.Helper()
+	presence, err := native.PresenceKey(session, process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolestoretest.Drop(t, r.admin, native.PresenceBucket, presence)
 }
 
 func requireFollowsRole(t *testing.T, rig *sidesRig, when, session string, want bool) {

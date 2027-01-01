@@ -45,9 +45,10 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 	if err != nil {
 		return serviceGrant{}, err
 	}
+	isOutright := !claim.soft && !claim.conditional
 	for tested := false; ; {
 		read, err := d.leaseAtService(ctx, &caller, claim.role)
-		unknown := read.Result == native.LeaseResultUnavailable && read.HolderEpoch > 0 && !claim.soft && !claim.conditional
+		unknown := read.Result == native.LeaseResultUnavailable && isOutright
 		if err != nil && !unknown {
 			return serviceGrant{}, err
 		}
@@ -66,10 +67,15 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 			Mode: native.RoleClaimModeSoft, PreviousSessionID: claim.replaced,
 		}
 		if unknown || former != "" && !claim.soft {
-			ask.Mode, ask.IfEpoch = native.RoleClaimModeHard, &read.HolderEpoch
+			ask.Mode = native.RoleClaimModeHard
+			if read.HolderEpoch > 0 {
+				ask.IfEpoch = &read.HolderEpoch
+			}
 		}
 		answer, err := d.sides.service.claim(ctx, caller, ask)
-		if hidden := answer.Reason == native.RoleClaimRefusalHeldByOther && answer.Holder == nil; hidden && former == "" && !claim.soft && !claim.conditional {
+		isHidden := answer.Reason == native.RoleClaimRefusalHeldByOther && answer.Holder == nil
+		mayBeHidden := answer.Result == native.RoleClaimResultUnavailable && ask.Mode == native.RoleClaimModeSoft
+		if (isHidden || mayBeHidden) && former == "" && isOutright {
 			former, ask.Mode = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role)), native.RoleClaimModeHard
 			answer, err = d.sides.service.claim(ctx, caller, ask)
 		}
