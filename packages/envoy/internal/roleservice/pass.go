@@ -76,16 +76,20 @@ func (e *Engine) passGroups(ctx context.Context) error {
 		return e.stores.Groups.Read(ctx)
 	})
 	if err != nil {
-		return fmt.Errorf("read who serves the roles: %w", err)
+		err = fmt.Errorf("read who serves the roles: %w", err)
+	} else {
+		e.signals.sideOf("small", answer.Small.Side)
+		e.signals.sideOf("rest", answer.Rest.Side)
+	}
+	if answer.StoreTime.IsZero() {
+		return err
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
-	e.signals.sideOf("small", answer.Small.Side)
-	e.signals.sideOf("rest", answer.Rest.Side)
 	if apart > ClockLimit {
-		return errClock
+		return errors.Join(errClock, err)
 	}
-	return nil
+	return err
 }
 
 type mailSight struct {

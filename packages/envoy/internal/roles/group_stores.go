@@ -2,6 +2,7 @@ package roles
 
 import (
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -15,7 +16,7 @@ const (
 	GroupGood
 	// GroupSpoiled is a store with values of the key of which none is a record.
 	GroupSpoiled
-	// GroupUnread is a store that gave no answer.
+	// GroupUnread is a store that gave no answer, or none that is whole.
 	GroupUnread
 	// GroupOlder is a store whose answer is ErrOlderGroup.
 	GroupOlder
@@ -23,14 +24,30 @@ const (
 	GroupNewer
 )
 
-// GroupAnswer is what one store says of a group. Group is set for GroupGood alone.
+// GroupAnswer is what one store says of a group. Group is its record, and Revision the one of that record. They are
+// set for GroupGood, for GroupOlder if that is a good record too, and for GroupUnread if Cut left one.
 type GroupAnswer struct {
-	Said  GroupSaid
-	Group Group
+	Said     GroupSaid
+	Revision uint64
+	Group    Group
+}
+
+// Cut is what is left of an answer whose store failed after it gave the record. Nobody can serve the group by that
+// record, but no other answer may be older than it, and a record of a later release still stops the group. Its loss
+// and its restore count for nothing: they would let a lower number in.
+func (a GroupAnswer) Cut() GroupAnswer {
+	switch a.Said {
+	case GroupNewer:
+		return a
+	case GroupGood, GroupOlder:
+		a.Group.LeasesLostAt, a.Group.RestoredAt = time.Time{}, time.Time{}
+		return GroupAnswer{Said: GroupUnread, Revision: a.Revision, Group: a.Group}
+	}
+	return GroupAnswer{Said: GroupUnread}
 }
 
 // JoinedGroup is what both stores say of a group together. Group is the record that counts, and without a Side
-// nobody serves the group. Whole says that both stores hold that record alike, or both none. Unread says that no
+// nobody serves the group. Whole says that both stores hold one record alike, or both none. Unread says that no
 // record counts, and that a store can hold one that nobody can read.
 type JoinedGroup struct {
 	Group  Group
@@ -88,9 +105,14 @@ func joinRecords(first, second Group) JoinedGroup {
 	case oneNumber && (first.Side != second.Side || !first.StartedAt.IsZero() || !second.StartedAt.IsZero()):
 		return JoinedGroup{}
 	}
-	counts.LeasesLostAt = rolelease.Latest(first.LeasesLostAt, second.LeasesLostAt)
-	counts.RestoredAt = rolelease.Latest(first.RestoredAt, second.RestoredAt)
-	return JoinedGroup{Group: counts}
+	return JoinedGroup{Group: counts.noting(lower)}
+}
+
+// noting is g with the later loss and the later restore of both.
+func (g Group) noting(other Group) Group {
+	g.LeasesLostAt = rolelease.Latest(g.LeasesLostAt, other.LeasesLostAt)
+	g.RestoredAt = rolelease.Latest(g.RestoredAt, other.RestoredAt)
+	return g
 }
 
 // Equal says whether both records say the same, under one number.

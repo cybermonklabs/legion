@@ -315,6 +315,19 @@ func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
 	}
 }
 
+func TestThePassMakesTheGroupsWholeIfNoStoreSaysItsTime(t *testing.T) {
+	s, made := newPassScene(t), 0
+	err := s.on(storetest.Around(s.world.Stores(), func(ctx context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Groups.MakeWhole" {
+			made++
+		}
+		return refuses("Groups.Read")(ctx, call, do)
+	})).Pass(t.Context())
+	if err == nil || made != 1 {
+		t.Errorf("Pass = %v, and it made the records whole %d times, want an error and once", err, made)
+	}
+}
+
 func TestMailThatCannotBeReadIsCountedAndStopsNothing(t *testing.T) {
 	s := newPassScene(t)
 	noRole := s.storesAs("notifications.envoy.mailbox.role.acme.reviewer.c0", "{}")

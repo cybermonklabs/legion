@@ -193,6 +193,7 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("the newest record is lost", func(t *testing.T) { newestRecordIsLost(t, r) })
 	t.Run("the minute pass", func(t *testing.T) { passMakesBothAlike(t, r) })
 	t.Run("nobody may serve", func(t *testing.T) { passLeavesWhatNobodyServes(t, r) })
+	t.Run("a later release writes into a store that was made again", func(t *testing.T) { laterReleaseWritesIntoANewStore(t, r) })
 	t.Run("a store is away", func(t *testing.T) { oneStoreIsAway(t, r) })
 	t.Run("a store has the wrong settings", func(t *testing.T) { oneStoreIsUnfit(t, r) })
 	t.Run("the records are not written yet", func(t *testing.T) { recordsAreUnwritten(t, r) })
@@ -376,6 +377,13 @@ func passMakesBothAlike(t *testing.T, r *rig) {
 			}
 		}
 		s.opens()
+		ahead := func() time.Time { return time.Now().Add(time.Hour) }
+		stores := storetest.NewWorldOn(ahead).Stores()
+		stores.Groups = s.stores.Groups
+		before := s.lastOfBoth()
+		if err := roleservice.New(stores, roleservice.Options{Now: ahead, Logger: slog.New(slog.DiscardHandler), Signals: s.signals}).Pass(testwait.Context(t)); err == nil || s.lastOfBoth() != before {
+			t.Errorf("with a clock that is an hour ahead Pass = %v, and the streams went from %v to %v, want an error and no write", err, before, s.lastOfBoth())
+		}
 		if err := s.engine.Pass(testwait.Context(t)); err == nil {
 			t.Error("a pass is whole although nobody can say who serves the small group")
 		}
@@ -462,6 +470,30 @@ func passLeavesWhatNobodyServes(t *testing.T, r *rig) {
 			s.reads("after the pass", roleservice.SideService, roleservice.SideMissing, true)
 			if after := s.lastOfBoth(); after != before {
 				t.Errorf("the pass wrote: the streams went from %v to %v", before, after)
+			}
+		})
+	}
+}
+
+func laterReleaseWritesIntoANewStore(t *testing.T, r *rig) {
+	for _, stream := range []string{groupsStream, copyStream} {
+		t.Run(stream, func(t *testing.T) {
+			s := newGroupScene(t, r)
+			for range 4 {
+				s.writesBoth(onService(0))
+			}
+			s.opens()
+			s.reads("at first", roleservice.SideService, roleservice.SideService, false)
+			r.lose(t, stream)
+			s.put(t, strings.TrimPrefix(stream, "KV_"), bus.RoleGroupRest, []byte(`{"v":2,"side":"listener"}`))
+			before := s.last(t, stream)
+			s.reads("then", roleservice.SideService, roleservice.SideMissing, true)
+			if err := s.stores.Groups.MakeWhole(testwait.Context(t)); err != nil {
+				t.Error(err)
+			}
+			s.reads("after a repair", roleservice.SideService, roleservice.SideMissing, true)
+			if after := s.stored(strings.TrimPrefix(stream, "KV_"), bus.RoleGroupRest); after != `{"v":2,"side":"listener"}` {
+				t.Errorf("the record of the later release at %d is now %s", before, after)
 			}
 		})
 	}
