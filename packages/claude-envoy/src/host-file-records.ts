@@ -100,6 +100,15 @@ async function writeAll(file: FileHandle, bytes: Buffer, position: number): Prom
   }
 }
 
+async function clearMark(lock: FileHandle, error: unknown): Promise<void> {
+  await lock.truncate(0).catch((cleanup: unknown) => {
+    throw new Error(
+      `${messageFor(error)}; the records mark was not cleared: ${messageFor(cleanup)}`,
+      { cause: error },
+    )
+  })
+}
+
 export interface HostFileSteps {
   readonly check: () => void
   readonly run: <T>(step: () => Promise<T>) => Promise<T>
@@ -334,8 +343,13 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       if (!initialized && secret === undefined) return { kind: "absent" }
       if (!initialized && secret !== undefined) {
         await syncDirectory(dirname(path))
-        await writeAll(lock, Buffer.from("initialized\n"), 0)
-        await lock.sync()
+        try {
+          await writeAll(lock, Buffer.from("initialized\n"), 0)
+          await lock.sync()
+        } catch (error) {
+          await clearMark(lock, error)
+          throw error
+        }
       }
       const after = await file.stat()
       const named = await stat(path)
@@ -422,8 +436,14 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       await file.close()
     }
     await syncDirectory(dirname(path))
-    await writeAll(lock, Buffer.from("initialized\n"), 0)
-    await lock.sync()
+    const unmarked = (await lock.stat()).size === 0
+    try {
+      await writeAll(lock, Buffer.from("initialized\n"), 0)
+      await lock.sync()
+    } catch (error) {
+      if (unmarked) await clearMark(lock, error)
+      throw error
+    }
     cached = undefined
     return scan(lock, false)
   }
