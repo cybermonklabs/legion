@@ -848,6 +848,8 @@ func backlogStopPath(t *testing.T, name, key string, people bool, path func(t *t
 	return view, actor
 }
 
+func backlogStopUnlabel(summary *dispatch.IssueSummary) { summary.HandedOver = false }
+
 func backlogStopTo(status string) func(*dispatch.IssueSummary) {
 	return func(summary *dispatch.IssueSummary) { summary.Status = status }
 }
@@ -1057,6 +1059,7 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 		changed string
 		by      dispatch.Actor
 		change  func(*dispatch.IssueSummary)
+		then    func(*dispatch.IssueSummary)
 		check   func(t *testing.T, want backlogStopView)
 		actor   string
 		unnamed bool
@@ -1092,16 +1095,42 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 					t.Fatalf("the delivered done leaves %s at %+v, want it done: the control cannot fail", backlogStopRoot, want)
 				}
 			}},
+		{name: "a person's removal of the label", changed: "labels", by: backlogStopPerson, change: backlogStopUnlabel, actor: "user:a-person",
+			check: func(t *testing.T, want backlogStopView) {
+				if want.HandedOver || want.Phase != phase.Done || want.StoppedBy != backlogStopRoot || want.Slot {
+					t.Fatalf("the delivered removal leaves %s at %+v, want its run ended: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
+		{name: "a person's removal of the label, then a backlog", changed: "labels", by: backlogStopPerson, change: backlogStopUnlabel, then: backlogStopTo("backlog"),
+			actor: "user:a-person",
+			check: func(t *testing.T, want backlogStopView) {
+				if want.HandedOver || want.DispatchStatus != "backlog" || want.Phase != phase.Done || want.StoppedBy != backlogStopRoot || want.Slot {
+					t.Fatalf("the delivered removal and backlog leave %s at %+v, want its run ended: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
+		{name: "a person's removal of the label, then a done", changed: "labels", by: backlogStopPerson, change: backlogStopUnlabel, then: backlogStopTo(record.DoneStatus),
+			actor: "user:a-person",
+			check: func(t *testing.T, want backlogStopView) {
+				if want.HandedOver || want.DispatchStatus != record.DoneStatus || want.Phase != phase.Done || want.StoppedBy != backlogStopRoot || want.Slot {
+					t.Fatalf("the delivered removal and done leave %s at %+v, want it closed and held: the control cannot fail", backlogStopRoot, want)
+				}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			want, wantActor := backlogStopPath(t, "the control, the event delivered", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
 				rig.receive(t, rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change))
+				if tc.then != nil {
+					rig.receive(t, rig.client.move(t, backlogStopRoot, "status", tc.by, tc.then))
+				}
 				rig.pass(t)
 			})
 			tc.check(t, want)
 			got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, !tc.unnamed, func(t *testing.T, rig *backlogStopRig) {
 				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
+				if tc.then != nil {
+					rig.client.move(t, backlogStopRoot, "status", tc.by, tc.then)
+				}
 				rig.giveUp(t, backlogStopRoot)
 				if rows := outboxRowsOfKind(t, rig.w.pool, backlogStopRoot, record.OutboxKindDispatchStatus); rows != 0 {
 					t.Fatalf("the give-up read queued %d Dispatch status writes, want none", rows)

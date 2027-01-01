@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -251,8 +252,9 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 // issue worker (R45: the first successful read of the issue). The worker must apply the notice found
 // in the log after the record's cursor as a delivered one applies: it stops a run that began before
 // the notice, once, with the receipt of the source's sequence, and a second read applies nothing
-// more. A person's todo after the notice that the worker also missed proves no new run, so the notice
-// still ends the old one, and no new run starts on a todo the root cannot reopen on. The inverse: a
+// more. A person's todo after the notice that the worker also missed keeps no part of the old run: the
+// notice ends it, and the todo then brings the root back for a new one, also where a session's move
+// to in_progress follows. The inverse: a
 // notice written before the root's own move back to todo that opened its current run, read again or
 // delivered late, leaves that run alone.
 func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T) {
@@ -274,6 +276,7 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 		log       []json.RawMessage
 		reload    bool
 		wantStop  bool
+		wantBack  bool
 		readAgain bool
 		deliver   int64
 	}{
@@ -282,9 +285,9 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 		{name: "inverse: a notice before the move that opened the run, read again or delivered late, leaves it running", recorded: 3, readmit: 3,
 			log:     []json.RawMessage{edit(1, "in_progress", "title"), notice(2), edit(3, "todo", "status"), edit(4, "in_progress", "status"), edit(5, "in_progress", "title")},
 			deliver: 2},
-		{name: "a notice before a person's todo the worker also missed still ends the old run", recorded: 1, reload: true,
+		{name: "a notice before a person's todo the worker also missed ends the old run, and the todo starts a new one", recorded: 1, reload: true,
 			log:      []json.RawMessage{edit(1, "in_progress", "title"), notice(2), edit(3, "todo", "status"), edit(4, "in_progress", "status"), edit(5, "in_progress", "title")},
-			wantStop: true},
+			wantBack: true},
 		{name: "control: a notice after the move that opened the run stops it", recorded: 3, readmit: 3,
 			log:      []json.RawMessage{edit(1, "in_progress", "title"), edit(2, "backlog", "status"), edit(3, "todo", "status"), notice(4), edit(5, "in_progress", "title")},
 			wantStop: true},
@@ -329,7 +332,7 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 			}
 			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored}, log: map[string][]json.RawMessage{root: tc.log}, snapshot: &snapshot}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			queue := nativeStopQueue(t, pool, records, board, engine)
+			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admit.New(records, engine, 1, "LEGION", quietLogger()))...)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 			read := func() {
 				t.Helper()
@@ -344,6 +347,13 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 			before := ends()
 			read()
 			got := readIssue(t, pool, root)
+			if tc.wantBack {
+				if got.StoppedBy != "" || !record.InWorkflow(*got) || got.Generation != 2 || got.ReadmittedSeq != 3 || receipt() != 14 || ends() == before {
+					t.Fatalf("%s after the read at %d stands at %s/%s, generation %d, readmitted at %d, stopped by %q, receipt %d, end rows %d (were %d); want its old run ended by %s at 14 and generation 2 brought back by the todo at 3",
+						root, last, got.Phase, got.Status, got.Generation, got.ReadmittedSeq, got.StoppedBy, receipt(), ends(), before, source)
+				}
+				return
+			}
 			if !tc.wantStop {
 				if got.StoppedBy != "" || !record.InWorkflow(*got) || ends() != before || receipt() != 0 {
 					t.Fatalf("%s after the edit at %d stands at %s/%s, stopped by %q, end rows %d (were %d), receipt %d; want its run kept, no end row, no receipt",

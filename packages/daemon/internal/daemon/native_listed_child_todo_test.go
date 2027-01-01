@@ -140,7 +140,7 @@ func TestAStoppedChildsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.
 // above, on the daemon's task path (newBacklogStopRig): a person's backlog stops the running root, the
 // person sets it back to todo and then retitles it. A listing that reads the root at todo past the
 // retitle, while the stop holds, then the owed admission pass that applies what the listing retained,
-// must leave the todo to its own event (listingHoldsStoppedTodo): had they taken the retitle's
+// must leave the todo to its own event (listingHoldsTodo): had they taken the retitle's
 // revision, the todo's event would be outdated, and the root would stand done at its old generation
 // with no stop once the issue worker's custody write cleared it. The control takes the notifications
 // with no listing before them.
@@ -226,17 +226,15 @@ func (d *failingRootDispatch) IssueEvent(ctx context.Context, key string, id int
 
 // TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
 // stopped root at its record and hands its person's todo to the issue worker as that event
-// (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
-// after it. A root stopped before it ever had a handout gets no todo from a snapshot reload:
-// recoverTaskRootReopen reads no history for it. So when the listing cannot read the root's event
-// log, the issue reconcile must decide the root again, and when the issue worker cannot read the
-// stored todo back, the same event must be offered again: each when the test runs the owed retry, as
-// runIssueReconciliation does once it is due, with no other listing. A root that had a handout resumes
-// the same way. The queue forgets the issue before the failed replay is kept, so the test waits until
-// the retry is owed, or has run already. One row holds the issue worker's warning about the failed
-// replay (pausingHandler) until the test has seen the queue forget the root with no replay kept, and
-// fails if that warning never comes. The root resumes once, and the late notifications change nothing.
-// The controls have no failed read.
+// (listingHoldsTodo, offerListedEvents), and the stream never delivers the todo or the retitle
+// after it. So when the listing cannot read the root's event log, the issue reconcile must decide the
+// root again, and when the issue worker cannot read the stored todo back, the same event must be
+// offered again: each when the test runs the owed retry, as runIssueReconciliation does once it is
+// due, with no other listing. A root that had a handout resumes the same way. The queue forgets the
+// issue before the failed replay is kept, so the test waits until the retry is owed, or has run
+// already. One row holds the issue worker's warning about the failed replay (pausingHandler) until the
+// test has seen the queue forget the root with no replay kept, and fails if that warning never comes.
+// The root resumes once, and the late notifications change nothing. The controls have no failed read.
 func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -336,12 +334,10 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 }
 
 // TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent: xpRoot is the root of its own
-// tree and its record names a parent (ACME-2, newXPRig), so a listing takes it through the child
-// block of reconcileTaskAdmission, not the root block, which wants no parent on either side. A listing
-// that reads it at todo past a later edit, while the stop holds, must leave the person's todo to its
-// own event (listingHoldsStoppedTodo) and hand that event to the issue worker: the root resumes once,
-// at its next generation, re-admitted by that todo, before the notifications arrive, and the late
-// notifications change nothing. The control takes the notifications with no listing before them.
+// tree and its record names a parent (ACME-2, newXPRig). A listing that reads it at todo past a later
+// edit, while the stop holds, must leave the person's todo to its own event (listingHoldsTodo) and
+// hand that event to the issue worker: the root resumes once, at its next generation, re-admitted by
+// that todo, before the notifications arrive, and the late notifications change nothing. The control takes the notifications with no listing before them.
 func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -415,7 +411,7 @@ func (d *lostTodoReadDispatch) IssueEvent(ctx context.Context, key string, id in
 }
 
 // TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce: the listing holds the
-// stopped, parked child at its record (listingHoldsStoppedTodo), and only the issue worker's apply
+// stopped, parked child at its record (listingHoldsTodo), and only the issue worker's apply
 // of the person's todo clears the stop. When the stream never delivers that event, the listing must
 // hand the stored event at the proven move (sequence 2, id 1002) to the issue worker, which reads it
 // back from Dispatch and applies it as a delivery: the child resumes at its own move, once, and

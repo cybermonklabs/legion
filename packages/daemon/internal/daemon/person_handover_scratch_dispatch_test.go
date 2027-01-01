@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -175,6 +176,15 @@ func (e scratchEvent) version() int {
 }
 
 func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
+
+func (e scratchEvent) parentEdit() (string, bool) {
+	var payload struct {
+		Parent  string   `json:"parent"`
+		Changed []string `json:"changed"`
+	}
+	_ = json.Unmarshal(e.Payload, &payload)
+	return payload.Parent, e.Type == "issue.updated" && slices.Contains(payload.Changed, "parent") && !slices.Contains(payload.Changed, "status")
+}
 
 func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
 	t.Helper()
@@ -770,6 +780,10 @@ func (r *personHandoverRig) quiet(keys ...string) {
 	for _, key := range keys {
 		events := r.issueEvents(key)
 		for i := len(events) - 1; i >= 0; i-- {
+			if parent, edited := events[i].parentEdit(); edited {
+				r.recordedUnder(key, parent)
+				break
+			}
 			if factEvent(events[i].Type) {
 				r.applied(events[i])
 				break
@@ -894,6 +908,13 @@ func (r *personHandoverRig) newestEvent(key, kind string, want func(scratchEvent
 	}
 	r.t.Fatalf("the event log of %s holds no %s event the proof looks for among %+v", key, kind, events)
 	return scratchEvent{}
+}
+
+func (r *personHandoverRig) recordedUnder(key, parent string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the record of "+key+" to name "+parent+" as its parent", func() bool {
+		return intake.ParentKey(r.record(key).Parent) == parent
+	})
 }
 
 func (r *personHandoverRig) applied(event scratchEvent) {
