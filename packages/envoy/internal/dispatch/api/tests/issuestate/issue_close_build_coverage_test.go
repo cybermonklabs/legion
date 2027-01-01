@@ -1,0 +1,195 @@
+//go:build testhooks
+
+package issuestate_test
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"after_merge", "default_branch"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name, project, firstPass                            string
+				coversBoth, earlierOnly, differentRepo, fails, live bool
+			}{
+				{name: "one later pass covers both", project: "VCLCL", coversBoth: true},
+				{name: "earlier pass misses the later merge", project: "VCLCE", earlierOnly: true, coversBoth: true},
+				{name: "different repositories", project: "VCLCR", differentRepo: true},
+				{name: "live check in the issue repository", project: "VCLCV", differentRepo: true, live: true},
+				{name: "containment unread", project: "VCLCU"},
+				{name: "later build failed", project: "VCLCF", coversBoth: true, fails: true},
+				{name: "first check alone on the joint build", project: "VCLCT", coversBoth: true, firstPass: "k1"},
+				{name: "second check alone on the joint build", project: "VCLCS", coversBoth: true, firstPass: "k2"},
+			} {
+				if tc.firstPass != "" && when != "after_merge" {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					earlier, later := strings.Repeat("c", 40), apitest.MergeCommit
+					result := later
+					if tc.earlierOnly {
+						earlier, later = later, earlier
+						result = earlier
+					}
+					unread := !tc.coversBoth && !tc.differentRepo
+					var compareCalls atomic.Int32
+					rig := testserver.NewCloseRigWithComparison(t, tc.project, func(base, head string) (int, string) {
+						if unread && base == later && head == earlier {
+							compareCalls.Add(1)
+							return http.StatusServiceUnavailable, ""
+						}
+						if base == "main" && head == apitest.MergeCommit {
+							return http.StatusOK, "behind"
+						}
+						return http.StatusOK, "diverged"
+					})
+					firstRepo := apitest.CloseRepo
+					if tc.differentRepo {
+						firstRepo = "acme/second"
+						apitest.SeedExec(t, rig.Database, "the second repository's protected branch", `insert into merge_window_repositories
+							(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, firstRepo)
+					}
+					attributes := ""
+					if tc.live {
+						attributes = ` subject="production" program="` + testserver.CloseDeployProgram + `"`
+					}
+					verification := ":::check{#k1 when=\"" + when + "\"" + attributes + "}\nExercise the delivered work.\n:::\n"
+					if tc.firstPass != "" {
+						verification += "\n:::check{#k2 when=\"after_merge\"}\nVerify the output of the delivered work.\n:::\n"
+					}
+					rig.ApproveVerification(t, verification)
+					apitest.WantStatus(t, "select two separately delivered tasks", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
+						apitest.CloseTask("earlier", map[string]any{"merges": true}),
+						apitest.CloseTask("later", map[string]any{"merges": true}),
+					}}), http.StatusOK)
+					const earlierPull, laterPull = 70, 71
+					for _, d := range []struct {
+						task, repo, merge string
+						pull              int
+					}{{"earlier", firstRepo, earlier, earlierPull}, {"later", apitest.CloseRepo, later, laterPull}} {
+						rig.SeedAttempt(t, d.task, uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, d.repo, d.pull))
+						apitest.WriteKnownMergeOnBase(t, rig.Database, d.repo, d.pull, apitest.HeadCommit, rig.Issue, "main", d.merge)
+						apitest.VerifyFixturePullRepository(t, rig.Database, d.repo, d.pull)
+					}
+					apitest.SeedExec(t, rig.Database, "order the two protected merges", `update pull_request_heads set merged_at = merged_at - interval '1 hour'
+						where repo = $1 and number = $2`, firstRepo, earlierPull)
+					if tc.coversBoth {
+						apitest.SeedExec(t, rig.Database, "record directional build containment", `insert into commit_holds
+							(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now()), ($1, $3, $2, false, now())`, apitest.CloseRepo, later, earlier)
+					}
+					workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
+					if err != nil || workflow == nil {
+						t.Fatalf("read both delivered attempts: %v", err)
+					}
+					for task, merge := range map[string]string{"default/earlier": earlier, "default/later": later} {
+						if slot := workflow.Slot(task); slot == nil || workflow.TaskCloseMerge(slot) != merge {
+							t.Fatalf("fixture did not deliver %s at %s: %+v", task, merge, slot)
+						}
+					}
+					if tc.live {
+						at := apitest.DatabaseClock(t, rig.Database).Add(-time.Minute)
+						if err := testserver.FloorRecordRun(t.Context(), rig.Database, later, at); err != nil {
+							t.Fatalf("record the live deploy of the issue repository: %v", err)
+						}
+					}
+					if tc.firstPass != "" {
+						missing := "k2"
+						if tc.firstPass == "k2" {
+							missing = "k1"
+						}
+						rig.Record(t, tc.firstPass, "pass", later)
+						testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, missing)
+						before := rig.CloseState(t, rig.Daemon)
+						subjects := []issuekit.IssueCloseCheckDelivery{
+							{Check: missing, Repository: apitest.CloseRepo, PullRequest: earlierPull, MergeCommit: earlier},
+							{Check: missing, Repository: apitest.CloseRepo, PullRequest: laterPull, MergeCommit: later},
+						}
+						if before.State != "open" || len(before.Blockers) != 1 || before.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
+							!slices.Equal(before.Blockers[0].Keys, []string{missing}) || !slices.Equal(before.Blockers[0].Checks, subjects) {
+							t.Fatalf("close state with only %s passed: %+v, want %s pending for %+v", tc.firstPass, before, missing, subjects)
+						}
+						rig.Record(t, missing, "pass", later)
+						request, revision := uuid.NewString(), rig.Revision(t)
+						closed := rig.Close(t, rig.Daemon, request, revision)
+						testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
+						replayed := rig.Close(t, rig.Daemon, request, revision)
+						if replayed.Code != closed.Code || replayed.Body.String() != closed.Body.String() || rig.Events(t, "issue.closed") != 1 {
+							t.Fatalf("verified close did not replay its single transition: close %d %s, replay %d %s", closed.Code, closed.Body, replayed.Code, replayed.Body)
+						}
+						return
+					}
+					verdict := "pass"
+					if tc.fails {
+						rig.Record(t, "k1", "pass", earlier)
+						verdict = "fail"
+					}
+					rig.Record(t, "k1", verdict, result)
+					if tc.live {
+						rig.PassStands(t, "k1", model.PassStandsYes)
+						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+						return
+					}
+					if tc.coversBoth && !tc.earlierOnly && !tc.fails {
+						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+						return
+					}
+					want := apicode.CloseCheckPending
+					earlierDelivery := issuekit.IssueCloseCheckDelivery{Check: "k1", Repository: firstRepo, PullRequest: earlierPull, MergeCommit: earlier}
+					laterDelivery := issuekit.IssueCloseCheckDelivery{Check: "k1", Repository: apitest.CloseRepo, PullRequest: laterPull, MergeCommit: later}
+					subjects := []issuekit.IssueCloseCheckDelivery{earlierDelivery}
+					if tc.earlierOnly {
+						subjects = []issuekit.IssueCloseCheckDelivery{laterDelivery}
+					}
+					if tc.fails {
+						want = apicode.CloseCheckFailed
+						subjects = append(subjects, laterDelivery)
+					}
+					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), want, "k1")
+					after := rig.CloseState(t, rig.Daemon)
+					if after.State != "open" || rig.Events(t, "issue.closed") != 0 {
+						t.Fatalf("the blocked close changed the issue: %+v", after)
+					}
+					if len(after.Blockers) == 0 || after.Blockers[0].Rule != want.Name() ||
+						!slices.Equal(after.Blockers[0].Keys, []string{"k1"}) || !slices.Equal(after.Blockers[0].Checks, subjects) {
+						t.Fatalf("close blockers %+v, want %s for %+v", after.Blockers, want.Name(), subjects)
+					}
+					if tc.fails && when == "after_merge" {
+						if len(after.Blockers) != 2 || after.Blockers[1].Rule != apicode.CloseDefectOpen.Name() {
+							t.Fatalf("close blockers %+v, want the failed check and its open defect", after.Blockers)
+						}
+					} else if len(after.Blockers) != 1 {
+						t.Fatalf("unexpected additional close blockers: %+v", after.Blockers[1:])
+					}
+					if unread {
+						if compareCalls.Load() == 0 {
+							t.Fatal("the configured failure of the containment read did not run")
+						}
+						apitest.SeedExec(t, rig.Database, "the recovered containment proof", `insert into commit_holds
+							(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, later, earlier)
+						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+					}
+				})
+			}
+		})
+	}
+}

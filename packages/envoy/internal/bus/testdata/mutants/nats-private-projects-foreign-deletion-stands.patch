@@ -4,12 +4,12 @@
 # must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_hand/no_project_of_the_database
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -527,7 +527,7 @@
- 	}
+@@ -503,7 +503,7 @@
+ func unprovenDeletions(listed Held) []string {
  	var unproven []string
- 	for i, project := range given {
--		if !own[i] {
-+		if false && !own[i] {
+ 	for _, project := range slices.Sorted(maps.Keys(listed.deletionBlocks)) {
+-		if projectKeyPattern.MatchString(project) && CheckPrivateProjectsDeletion(listed.deletionBlocks[project]) != nil {
++		if false && projectKeyPattern.MatchString(project) && CheckPrivateProjectsDeletion(listed.deletionBlocks[project]) != nil {
  			unproven = append(unproven, project)
  		}
  	}

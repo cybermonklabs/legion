@@ -31,7 +31,7 @@ var listenerObservation = newObservation()
 
 var observationClock = clocktest.New(time.Now())
 
-var observationTokenClock, observationSocketClock *clocktest.Fake
+var observationTokenClock, observationSocketClock, observationKeptWalksClock *clocktest.Fake
 
 var observedSocketIDs atomic.Uint64
 
@@ -75,6 +75,12 @@ func init() {
 	observeStopAll = observeStopAllControl
 	observeGainStart = observeGainStartControl
 	presenceClock = presenceClockControl
+	keptWalksClock = func() clock.Clock {
+		if observationKeptWalksClock == nil {
+			return clock.Real()
+		}
+		return observationKeptWalksClock
+	}
 	relayTokenNow = func() func() time.Time {
 		if observationTokenClock == nil {
 			return nil
@@ -120,8 +126,12 @@ func startObservationControl(lookup func(string) (string, bool), logger *logging
 		}
 		holds = append(holds, barrier)
 	}
+	_, walksHeld := lookup(observationKeptWalksSetting)
 	addr, set := lookup(observationAddrSetting)
 	if !set {
+		if walksHeld {
+			return fmt.Errorf("%s is set and %s is unset, so nothing could move the clock", observationKeptWalksSetting, observationAddrSetting)
+		}
 		if len(holds) > 0 || held {
 			return fmt.Errorf("%s names holds and %s is unset, so no control server could release them", observationHoldSetting, observationAddrSetting)
 		}
@@ -142,6 +152,9 @@ func startObservationControl(lookup func(string) (string, bool), logger *logging
 		if _, err := listenerObservation.arm(barrier, observationPoint{}); err != nil {
 			return err
 		}
+	}
+	if walksHeld {
+		observationKeptWalksClock = clocktest.New(time.Now())
 	}
 	server := &http.Server{Handler: observationRoutes(listenerObservation), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
@@ -186,6 +199,10 @@ func namedObservationClock(name string) (*clocktest.Fake, error) {
 	case "socket-check":
 		if observationSocketClock != nil {
 			return observationSocketClock, nil
+		}
+	case observationKeptWalksClockName:
+		if observationKeptWalksClock != nil {
+			return observationKeptWalksClock, nil
 		}
 	}
 	return nil, fmt.Errorf("clock %q is not enabled in this observation build", name)

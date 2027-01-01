@@ -80,7 +80,7 @@ func (silentHolderSessions) Holder(ctx context.Context, _ string) (roleresolutio
 	return roleresolution.SessionEntry{}, ctx.Err()
 }
 
-func (silentHolderSessions) LastSeen(string) int64 { return 0 }
+func (silentHolderSessions) LastSeen(context.Context, string) int64 { return 0 }
 
 func TestTheBacklogReadsASessionOnlyWhenTheClaimNamesItsAuthor(t *testing.T) {
 	t.Parallel()
