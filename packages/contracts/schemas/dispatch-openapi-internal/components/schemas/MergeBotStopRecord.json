@@ -34,6 +34,17 @@
       "description": "Why the landings stopped, in the words of stopped_by.",
       "type": "string"
     },
+    "removed_sends": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RemovedSends"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The send records that a stop's confirmation reported and removed while this stop or its clearing was the repository's latest change; null where it removed none. Each removed send may have reached GitHub: check the repository's pull requests there."
+    },
     "repo": {
       "description": "owner/name in lower case.",
       "type": "string"
@@ -54,7 +65,8 @@
     "stopped_at",
     "cleared_by",
     "cleared_at",
-    "cleared_reason"
+    "cleared_reason",
+    "removed_sends"
   ],
   "type": "object"
 }

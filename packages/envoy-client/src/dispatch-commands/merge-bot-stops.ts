@@ -81,7 +81,9 @@ function stopsText(query: MergeBotStopsQuery, answer: MergeBotStopPage): string 
         : [
             ...table([HEADER, ...answer.items.map(cells)]),
             `${answer.items.length} of ${answer.total} ${stops}${where}, newest first.`,
-            ...(answer.items.some((stop) => stop.removed_sends !== null) ? [REMOVED_SENDS_CHECK] : []),
+            ...(answer.items.some((stop) => stop.removed_sends !== null)
+              ? [REMOVED_SENDS_CHECK]
+              : []),
           ];
   if (answer.next !== null) {
     lines.push(

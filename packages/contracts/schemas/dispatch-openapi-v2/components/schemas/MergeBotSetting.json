@@ -8,6 +8,17 @@
         "string"
       ]
     },
+    "removed_sends": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RemovedSends"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The send records that a stop's confirmation reported and removed while the last change was the repository's latest; null where it removed none. Each removed send may have reached GitHub: check the repository's pull requests there."
+    },
     "stopped": {
       "description": "True while an operator's stop stands: the merge bot then posts no merge-bot success and sends no merge call in the repository.",
       "type": "boolean"
@@ -36,7 +47,8 @@
     "stopped",
     "reason",
     "updated_by",
-    "updated_at"
+    "updated_at",
+    "removed_sends"
   ],
   "type": "object"
 }
