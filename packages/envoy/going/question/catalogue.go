@@ -397,9 +397,10 @@ func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Opera
 		return nil
 	}
 	r.a.catalogued = true
+	filters := readFilters(operation, call)
 	for at, page := range read.pages {
 		r.rendered[read.targets[at]] = true
-		r.render(operation, label, page)
+		r.render(operation, label, filters, page)
 	}
 	switch {
 	case read.moved:
@@ -630,7 +631,7 @@ func collectionOf(pattern string) string {
 	return ""
 }
 
-func (r *catalogueReader) render(operation goingapi.Operation, label string, value any) {
+func (r *catalogueReader) render(operation goingapi.Operation, label, filters string, value any) {
 	collection := collectionOf(operation.Pattern)
 	items, listed := value.([]any)
 	object, isObject := value.(map[string]any)
@@ -647,7 +648,11 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, val
 		return
 	}
 	if len(items) == 0 {
-		r.a.facts = append(r.a.facts, answeredRead(label)+", and the list it reads is empty: Dispatch holds no such record now. This is an answer, not a read that failed.")
+		empty := answeredRead(label) + ", and the list it reads is empty: Dispatch holds no such record now"
+		if filters != "" {
+			empty = answeredRead(label) + ", and the list it reads with the filters " + filters + " is empty: Dispatch holds no record that these filters match now"
+		}
+		r.a.facts = append(r.a.facts, empty+". This is an answer, not a read that failed.")
 	}
 	if isObject {
 		rest := maps.Clone(object)
@@ -674,6 +679,21 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, val
 
 func answeredRead(label string) string {
 	return fmt.Sprintf("The read %q answered", label)
+}
+
+func readFilters(operation goingapi.Operation, call goingapi.Call) string {
+	target, err := url.Parse(call.Target(operation))
+	if err != nil {
+		return ""
+	}
+	values := target.Query()
+	var said []string
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if !slices.Contains(pagingKeys, key) && key != "sort" && key != "order" {
+			said = append(said, key+" "+strings.Join(values[key], " or "))
+		}
+	}
+	return strings.Join(said, ", ")
 }
 
 func (r *catalogueReader) fact(line string, spent *int) {

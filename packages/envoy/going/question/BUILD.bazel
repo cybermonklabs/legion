@@ -49,6 +49,7 @@ go_test(
         "claims_test.go",
         "counts_test.go",
         "emptyread_test.go",
+        "failedsearch_test.go",
         "files_test.go",
         "filters_test.go",
         "held_test.go",

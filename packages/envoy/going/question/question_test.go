@@ -480,6 +480,8 @@ func TestATimeTheAnswerTakesFromItsSourcesCarriesItsInstantAndSaysHowLongAgoUnle
 		{"It moved (30 December, 08:30 UTC).", "It moved ([30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago)).", false},
 		{"On 30 December, 08:30 UTC, chen moved it.", "On [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z), chen moved it.", false},
 		{"It waited until 30 December, 08:30 UTC.", "It waited until [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z).", false},
+		{"It moved on **30 December, 08:30 UTC**.", "It moved **[30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago)**.", false},
+		{"It waited until **30 December, 08:30 UTC**.", "It waited until **[30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z)**.", false},
 		{"It moved on 30 December, 08:30 UTC and on 30 December, 08:30 UTC.", "It moved [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago) and " +
 			"[30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago).", false},
 		{"It moved on 30 December, 08:30 UTC.", "It moved on [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z).", true},

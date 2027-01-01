@@ -169,6 +169,8 @@ type answer struct {
 	listed       bool
 	missed       bool
 	missedReads  []string
+	searchMissed bool
+	partial      bool
 	notes        []string
 	counted      string
 	none         bool
@@ -298,7 +300,7 @@ func (a *answer) gather(ctx context.Context) error {
 		return ErrUnasked
 	}
 	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
-	if a.look.generalOnly() && !a.look.web && (a.searchMatches() || a.hitsHold(ctx)) {
+	if a.look.generalOnly() && (a.searchMissed || a.partial || !a.look.web && (a.searchMatches() || a.hitsHold(ctx))) {
 		a.look.records = true
 	}
 	if a.look.generalOnly() {
@@ -407,15 +409,29 @@ func (a *answer) readFirst(ctx context.Context) error {
 	if err := a.readPageDocument(ctx); err != nil {
 		return err
 	}
-	var found list[hit]
+	var found searchRead
 	if searched, _ := text.HeadUnits16(strings.TrimSpace(a.request.Words), contracts.SearchQueryMax); len([]rune(searched)) >= 2 {
-		if _, _, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words),
-			"/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
+		label := fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words)
+		if _, err := a.searchDispatch(ctx, label, "/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
 			return err
 		}
+		a.searchMissed = slices.Contains(a.missedReads, label)
 	}
 	a.hits = found.Items
 	return nil
+}
+
+func (a *answer) searchDispatch(ctx context.Context, label, path string, found *searchRead) (bool, error) {
+	_, read, err := a.get(ctx, label, path, found)
+	if err != nil || !read || !found.partial() {
+		return read, err
+	}
+	a.partial = true
+	said := fmt.Sprintf("The search %q did not search in full, so Dispatch can hold items that it did not find. Say in a few words that the search can have missed items, and never say that Dispatch holds nothing about it.", label)
+	if !slices.Contains(a.facts, said) {
+		a.facts = append(a.facts, said)
+	}
+	return true, nil
 }
 
 func (a *answer) searchSubject(ctx context.Context, key string) error {
@@ -423,8 +439,8 @@ func (a *answer) searchSubject(ctx context.Context, key string) error {
 	if !wanted {
 		return nil
 	}
-	var found list[hit]
-	if _, read, err := a.get(ctx, label, path, &found); err != nil || !read {
+	var found searchRead
+	if read, err := a.searchDispatch(ctx, label, path, &found); err != nil || !read {
 		return err
 	}
 	seen := map[string]bool{}
