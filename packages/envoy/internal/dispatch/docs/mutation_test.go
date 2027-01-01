@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -378,32 +380,47 @@ func TestClosedIssueRejectsLiveEditsAndNamedVersions(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
-func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwnersReadFindsItOpen(t *testing.T) {
+func TestALiveWriteIsTakenOnceItsIssueReopenedThoughItsRoomHasNotHeardOfTheReopen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	service.settle = time.Hour
+	fake := clocktest.New(time.Now())
+	service, server := newTestServiceInstanceOnClock(t, database, nil, fake)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	if err := service.Evict(context.Background(), artifactID); err != nil {
 		t.Fatalf("evict the room the seed loaded: %v", err)
 	}
 	writeIssueClosed(t, database, "DOC-1", true)
-	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 	requireRecordClosed(t, service, artifactID)
+	closedRoom := service.srv.GetDoc(artifactID)
 	writeIssueClosed(t, database, "DOC-1", false)
 
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	edit := []model.EditOp{{Op: "replace", Find: "before", With: "after"}}
-	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); !errors.Is(err, ErrIssueClosed) {
-		t.Fatalf("edit of a document whose room's record reads its issue closed, the issue open again = %v, want ErrIssueClosed", err)
-	}
-	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
 	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); err != nil {
-		t.Fatalf("edit once the room heard the reopen: %v", err)
+		t.Fatalf("edit of a reopened issue's document whose room has not heard of the reopen = %v, want it taken", err)
 	}
+	requireRecordClosed(t, service, artifactID)
+	due := fake.Now().Add(service.settle)
+	fake.AwaitArmedAt(t, "the settlement of the edit", due)
+
+	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
+	requireEnds(t, alice, "the room that heard of the reopen kept the browser it had admitted read-only")
+	waitForRoomGone(t, service, artifactID, "DOC-1", closedRoom)
 	waitForDocumentText(t, service, artifactID, "after\n")
+	fake.AwaitArmedAt(t, "the settlement of the edit, after the room heard of the reopen", due)
+	fake.Advance(service.settle)
+	testwait.Until(t, `the settlement to version the document as "after\n"`, func() (string, bool) {
+		var markdown string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+		`, artifactID).Scan(&markdown); err != nil {
+			t.Fatalf("read the settled version: %v", err)
+		}
+		return fmt.Sprintf("latest version %q", markdown), markdown == "after\n"
+	})
 }
 
 func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
