@@ -122,6 +122,11 @@ async function heldRelay(
   started.push(() => issuer.stop());
   const credential = brokerCredential(await signInEnvironment(server.url, issuer.url), SESSION);
 
+  let releaseAtNextUpgrade = false;
+  const release = (): void => {
+    broker.held = false;
+    server.refuseUpgrades = undefined;
+  };
   const attempts: Attempt[] = [];
   const seen = { asked: 0, ended: 0, socket: false, opened: 0 };
   const relayCredential: RequestCredential = {
@@ -134,6 +139,10 @@ async function heldRelay(
           at: Date.now(),
           token: (headers.Authorization ?? "").replace(/^DPoP /, ""),
         });
+        if (releaseAtNextUpgrade) {
+          releaseAtNextUpgrade = false;
+          release();
+        }
         seen.socket = true;
         return headers;
       } catch (error) {
@@ -197,9 +206,9 @@ async function heldRelay(
       broker.held = true;
       server.refuseUpgrades = 401;
     },
-    release(): void {
-      broker.held = false;
-      server.refuseUpgrades = undefined;
+    release,
+    releaseOnNextUpgrade(): void {
+      releaseAtNextUpgrade = true;
     },
     async next(count: number): Promise<Attempt[]> {
       const from = attempts.length;
@@ -410,7 +419,9 @@ describe("a held person's relay socket", () => {
         `the mean delay of a trade after its retry wait ended; ${seen}`
       ).toBeLessThan(TRADE_ROOM_MS);
 
-      rig.release();
+      // Release after this retry has chosen its token, so a successful background trade
+      // cannot replace the credential before the relay presents it.
+      rig.releaseOnNextUpgrade();
       await rig.opened(2);
       expect(opens(rig.server)[1]?.token).toBe(kept);
     });
