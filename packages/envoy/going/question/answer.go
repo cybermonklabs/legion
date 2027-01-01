@@ -459,12 +459,17 @@ func (a *answer) subjectSearch(key string) (label, path string, wanted bool) {
 		"/api/v2/search-results?" + query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), true
 }
 
-// readAhead makes side by side the first reads of the threads of the one issue a question is about,
-// and the search for its subject, so that the search adds no time of its own to the answer. Each get
-// of one of their paths that follows takes its read.
+// readAhead makes side by side the reads that a question about one issue makes of it in any case:
+// the first pages of its threads, its sub-issues, its documents, the issues it blocks, and the
+// search for its subject, so that none of them waits for another. Each get of one of their paths
+// that follows takes its read.
 func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) error {
-	labels := []string{threadLabel("comments", issue.Key), threadLabel("asks", issue.Key), threadLabel("messages", issue.Key)}
-	paths := []string{threadPage(path+"/comments", commentsRead), threadPage(path+"/asks", asksRead), threadPage(path+"/messages", messagesRead)}
+	childrenLabel, childrenPath := childrenOf(issue.Key)
+	blocksLabel, blocksPath := blocksOf(issue.Key)
+	labels := []string{threadLabel("comments", issue.Key), threadLabel("asks", issue.Key), threadLabel("messages", issue.Key),
+		childrenLabel, documentsLabel(issue.Key), blocksLabel}
+	paths := []string{threadPage(path+"/comments", commentsRead), threadPage(path+"/asks", asksRead), threadPage(path+"/messages", messagesRead),
+		childrenPath, path + "/artifacts", blocksPath}
 	if label, searched, wanted := a.subjectSearch(issue.Key); wanted {
 		labels, paths = append([]string{label}, labels...), append([]string{searched}, paths...)
 	}
@@ -482,6 +487,16 @@ func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) er
 }
 
 func threadLabel(noun, key string) string { return "Read the " + noun + " of " + key }
+
+func documentsLabel(key string) string { return "Read the documents of " + key }
+
+func childrenOf(key string) (label, path string) {
+	return "Read the sub-issues of " + key, "/api/v2/issues?" + query(map[string]string{"parent": key, "limit": strconv.Itoa(childrenRead)})
+}
+
+func blocksOf(key string) (label, path string) {
+	return "Read the issues that " + key + " blocks", "/api/v2/issues/" + escapedPath(key) + "?include=blocks"
+}
 
 // threadPage is the first page of a thread, which newestOf reads first.
 func threadPage(path string, limit int) string {
@@ -1184,7 +1199,8 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) e
 		Items []issueRead `json:"items"`
 		Total int         `json:"total"`
 	}
-	_, found, err := a.get(ctx, "Read the sub-issues of "+issue.Key, "/api/v2/issues?"+query(map[string]string{"parent": issue.Key, "limit": strconv.Itoa(childrenRead)}), &children)
+	label, path := childrenOf(issue.Key)
+	_, found, err := a.get(ctx, label, path, &children)
 	if err != nil || !found || len(children.Items) == 0 {
 		return err
 	}
@@ -1259,7 +1275,7 @@ func (a *answer) childrenFact(parent string, total int, children []issueRead) st
 
 func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string) error {
 	var artifacts list[artifactRead]
-	_, found, err := a.get(ctx, "Read the documents of "+issue.Key, path+"/artifacts", &artifacts)
+	_, found, err := a.get(ctx, documentsLabel(issue.Key), path+"/artifacts", &artifacts)
 	if err != nil || !found {
 		return err
 	}
@@ -1448,7 +1464,8 @@ func (a *answer) readBlockers(ctx context.Context, issue issueRead) error {
 	var held struct {
 		Blocks []string `json:"blocks"`
 	}
-	if _, found, err := a.get(ctx, "Read the issues that "+issue.Key+" blocks", "/api/v2/issues/"+escapedPath(issue.Key)+"?include=blocks", &held); err != nil || !found {
+	label, path := blocksOf(issue.Key)
+	if _, found, err := a.get(ctx, label, path, &held); err != nil || !found {
 		return err
 	}
 	if len(held.Blocks) == 0 {
