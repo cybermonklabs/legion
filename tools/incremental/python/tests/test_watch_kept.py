@@ -273,6 +273,79 @@ def test_what_a_module_keeps_counts_for_a_later_stage(
     assert [record["as_of"] for record in records] == [{}, {"table.txt": records[0]["began"]}]
 
 
+TAKES_A_TOOL = """
+    import os, sys
+    heard = []
+    def takes(tool, then):
+        sys.monitoring.use_tool_id(tool, "of the stage")
+        sys.monitoring.register_callback(
+            tool, sys.monitoring.events.PY_START, lambda code, _: heard.append(code.co_name)
+        )
+        sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
+        then()
+        sys.monitoring.set_events(tool, 0)
+        sys.monitoring.register_callback(tool, sys.monitoring.events.PY_START, None)
+        sys.monitoring.free_tool_id(tool)
+    def reads_and_takes(tool, then):
+        import part_before
+        found = open("before.txt").read(), os.environ.get("BEFORE"), part_before.LEVEL
+        takes(tool, then)
+    """
+
+
+@pytest.fixture(params=["free", "_new", "_known"])
+def tool(request: pytest.FixtureRequest, stage: Finish) -> int:
+    """A number that is free, and the two that the watch holds."""
+    stage(lambda: None)
+    if request.param != "free":
+        return getattr(_heard.heard, request.param)
+    return next(tool for tool in range(6) if sys.monitoring.get_tool(tool) is None)
+
+
+def test_a_stage_that_takes_a_tool_of_the_watch_loses_nothing(
+    tool: int,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before it and after it. From then on nobody knows which code runs, so what an earlier stage
+    left counts too, whether the code that runs then has a name for it or not."""
+    for name in ("before.txt", "after.txt"):
+        (root / name).write_text(name)
+    for name in ("part_before", "part_after"):
+        (root / f"{name}.py").write_text("LEVEL = 1")
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+        monkeypatch.delitem(sys.modules, name)
+    tables, work = load(WAYS["a name of the module"]), load(TAKES_A_TOOL, "work")
+    other = load(
+        """
+        import os, tables
+        def then():
+            import part_after
+            return open("after.txt").read(), os.environ.get("AFTER"), part_after.LEVEL, tables.use()
+        """,
+        "other",
+    )
+    assert stage(tables.use)["files"] == ["table.txt"]
+    record = stage(lambda: work.reads_and_takes(tool, other.then))
+    assert record["files"] == ["after.txt", "before.txt", "table.txt"]
+    assert record["earlier"] == ["table.txt"]
+    assert {"BEFORE", "AFTER"} <= {*record["variables"]}
+    assert {"part_before", "part_after"} <= {*record["links"]}
+    assert {"then", "use"} <= {*work.heard} and sys.monitoring.get_tool(tool) is None
+
+
+def test_what_a_stage_leaves_after_it_took_a_tool_of_the_watch_counts_for_the_next_one(
+    tool: int, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables, work = load(WAYS["a name of the module"]), load(TAKES_A_TOOL, "work")
+    assert stage(lambda: work.takes(tool, tables.use))["files"] == ["table.txt"]
+    later = stage(tables.use)
+    assert later["files"] == later["earlier"] == ["table.txt"]
+    assert "own.txt" in stage(read_own)["files"]
+
+
 def test_the_same_answer_of_a_function_from_another_file_is_left_too(
     root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:

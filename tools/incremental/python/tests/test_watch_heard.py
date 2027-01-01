@@ -26,6 +26,7 @@ class Told:
         self.started = list[str]()
         self.asked = list[str]()
         self.lines = list[int]()
+        self.gave_up = 0
 
     def is_of_library(self, code: types.CodeType) -> bool:
         self.asked.append(code.co_name)
@@ -39,6 +40,11 @@ class Told:
         self.lines.append(line)
         return True
 
+    def hears_no_more(self) -> None:
+        """It is told before anything can run that nobody hears."""
+        assert None not in map(sys.monitoring.get_tool, _heard._FREE[:2])
+        self.gave_up += 1
+
 
 def made(source: str, file: str = "own.py") -> dict[str, Callable[..., object]]:
     space = dict[str, Callable[..., object]]()
@@ -50,6 +56,7 @@ def made(source: str, file: str = "own.py") -> dict[str, Callable[..., object]]:
 def heard(monkeypatch: pytest.MonkeyPatch) -> Iterator[_heard.Heard]:
     """One with tools of its own: the package's own one keeps those that it took."""
     monkeypatch.setattr(_heard, "_FREE", (0, 2))
+    monkeypatch.setattr(sys.monitoring, "use_tool_id", sys.monitoring.use_tool_id)
     one = _heard.Heard()
     yield one
     tools = sys.monitoring
@@ -194,6 +201,70 @@ def test_two_tools_of_three_are_enough(
     finally:
         sys.monitoring.free_tool_id(taken)
     assert told.started == ["one", "one"]
+
+
+@pytest.mark.parametrize("taken", [0, 2])
+def test_whoever_asks_for_one_of_its_tools_gets_it_as_where_nobody_listens(
+    taken: int, heard: _heard.Heard
+) -> None:
+    """All that it does then, it is told of, also where code ran before, and of nothing else."""
+    own, library = (
+        made("def one(): return 1\ndef two(): return 2"),
+        made("def reads(): return 1", "l.py"),
+    )
+    told, tools, started = Told(), sys.monitoring, list[str]()
+
+    def runs() -> None:
+        for function in (own["one"], own["two"], library["reads"]):
+            function()
+
+    assert heard.begin(told)
+    heard.hears_lines(own["two"].__code__)
+    runs()
+    runs()
+    told.started.clear()
+    for _ in range(2):  # as it asks, gives it back and asks again
+        tools.use_tool_id(taken, "another")
+        assert (tools.get_tool(taken), tools.get_tool(2 - taken)) == ("another", None)
+        tools.register_callback(
+            taken, EVENTS.PY_START, lambda code, _: started.append(code.co_name)
+        )
+        runs()
+        assert started == []  # it asked for no events yet
+        for name in ("one", "two"):
+            assert tools.get_local_events(taken, own[name].__code__) == 0
+        tools.set_events(taken, EVENTS.PY_START)
+        runs()
+        tools.set_events(taken, 0)
+        assert [one for one in started if one in ("one", "two", "reads")] == ["one", "two", "reads"]
+        started.clear()
+        tools.register_callback(taken, EVENTS.PY_START, None)
+        tools.free_tool_id(taken)
+    assert (told.started, told.gave_up) == ([], 1)
+    heard.end()
+    assert heard.begin(told)
+    runs()
+    heard.end()
+    assert (told.started, told.gave_up) == (["one", "two"], 1)
+
+
+def test_one_that_keeps_the_tool_leaves_the_next_stage_two_others(
+    heard: _heard.Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_heard, "_FREE", (0, 2, 1))
+    own, told = made("def one(): return 1"), Told()
+    assert heard.begin(told)
+    sys.monitoring.use_tool_id(0, "another")
+    try:
+        heard.end()
+        assert heard.begin(told)
+        own["one"]()
+        assert told.started == ["one"]
+        with pytest.raises(ValueError, match="in use"):  # as without this package
+            sys.monitoring.use_tool_id(0, "a third")
+        assert told.gave_up == 1
+    finally:
+        sys.monitoring.free_tool_id(0)
 
 
 @pytest.mark.parametrize("taken", _heard._FREE)

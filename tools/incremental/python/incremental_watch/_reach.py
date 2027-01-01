@@ -163,11 +163,11 @@ class Reach:
                 self._codes.clear()
             self._find_modules(is_sure=True)
             self._at_begin, self._came = self._found, {*self._known}
+            self._is_too_much = not is_alone
             if not heard.begin(self):
                 return
             if is_between:
                 self._is_known = True
-            self._is_too_much = not is_alone
             for thread, frame in sys._current_frames().items():
                 while thread != threading.get_ident() and frame is not None:
                     self._runs(frame.f_code, frame)
@@ -181,6 +181,9 @@ class Reach:
     def end(self, *, is_open: bool) -> None:
         heard.end()
         self._is_open = is_open
+
+    def hears_no_more(self) -> None:
+        self._is_too_much = True
 
     def is_in_a_fork(self) -> None:
         heard.end()
