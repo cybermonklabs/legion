@@ -1,5 +1,6 @@
 import { afterEach, jest } from "bun:test"
 import { once } from "node:events"
+import { writeSync } from "node:fs"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
@@ -63,6 +64,32 @@ import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
+const markNow = performance.now.bind(performance)
+const shared = new SharedArrayBuffer(8)
+const beats = new Int32Array(shared)
+export const hangMark = (text: string): void => {
+  writeSync(2, `MARK ${process.pid} ${markNow().toFixed(0)} ${text}\n`)
+}
+setInterval(() => {
+  Atomics.add(beats, 0, 1)
+}, 100).unref()
+const watcher = new Worker(
+  URL.createObjectURL(
+    new Blob([
+      `self.onmessage = ({ data }) => {
+        const beats = new Int32Array(data.shared)
+        let last = 0
+        setInterval(() => {
+          const now = Atomics.load(beats, 0)
+          require("node:fs").writeSync(2, "BEAT " + data.pid + " " + now + " " + (now === last ? "BLOCKED" : "alive") + "\\n")
+          last = now
+        }, 5000)
+      }`,
+    ]),
+  ),
+)
+watcher.postMessage({ shared, pid: process.pid })
+watcher.unref()
 export const MESSAGE = "44444444-4444-4444-8444-444444444444"
 export const ELSEWHERE = "55555555-5555-4555-8555-555555555555"
 export const WORDS = "ship the release and tell me when it is out"
@@ -789,6 +816,7 @@ export async function claudeProcess(
     readonly client?: Partial<FakeClient>
   } = {},
 ) {
+  hangMark("start")
   let harness: Harness = "writes its row"
   let refusesStopNote = false
   let atStop: () => Promise<void> = async () => undefined
@@ -815,6 +843,7 @@ export async function claudeProcess(
     JSON.stringify({ dispatch: { serverUrl: service.url.origin, token } }),
   )
   const configFile = sessionConfigFile("claude", { ENVOY_CONFIG_FILE: configPath })
+  hangMark("start: config written")
   const identity = new SessionIdentity(SESSION, "/tmp")
   const ran: string[] = []
   const prompts: string[] = []
@@ -877,6 +906,7 @@ export async function claudeProcess(
       ? {}
       : { native: options.native(claudeMailHarness(claude.mod)), connection: NO_CONNECTION }),
   }
+  hangMark("start: hand-off written")
   const session = await startChannelSession(
     options.keepsRecords === false
       ? optionsWithoutRecords(identity, machine.stateDirectory, shared)
@@ -885,6 +915,7 @@ export async function claudeProcess(
           hostRecords: {
             file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
             async open({ binding, listenerTopics, steps }) {
+              hangMark("records: open")
               await openingHeld()
               if (refusesOpening) {
                 refusedOpenings += 1
@@ -908,6 +939,7 @@ export async function claudeProcess(
                 stateDirectory: machine.stateDirectory,
                 listenerTopics,
               })
+              hangMark(`records: ${view.kind}`)
               if (view.kind !== "found") return view
               const opening: Opening = { refuses: "nothing" }
               openings.push(opening)
@@ -920,8 +952,10 @@ export async function claudeProcess(
         }),
     claudeTurnStopParts,
   )
+  hangMark("start: session")
   claude.refreshStopState?.()
   await nextTurn()
+  hangMark("start: done")
   let relayed = 0
   const switchTo = async (next: string): Promise<void> => {
     await writeSessionHandoff(handoff, next)
@@ -1090,7 +1124,9 @@ export async function claudeProcess(
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
+      hangMark("kill")
       await service.stop(true)
+      hangMark("kill: service stopped")
       jest.useFakeTimers()
       try {
         let hasEnded = false
@@ -1102,7 +1138,9 @@ export async function claudeProcess(
           () => hasEnded && stores.every(({ areOver }) => areOver()),
           { each: store.passTime(100) },
         )
+        hangMark("kill: turns over")
         await ending
+        hangMark("kill: ended")
       } finally {
         jest.useRealTimers()
       }

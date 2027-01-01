@@ -14,7 +14,7 @@ import {
 } from "./native-session"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { StandInEnvoy } from "./stand-in-envoy"
-import { ELSEWHERE, Machine, SESSION } from "./stopped-session"
+import { ELSEWHERE, hangMark, Machine, SESSION } from "./stopped-session"
 import { askAllTheTime, OTHER_PROCESS, ROLE, THIRD, WatchedService } from "./watched-service"
 
 isolatePaneEnvironment()
@@ -45,10 +45,12 @@ async function startWithRoles(client = recordingClient([])): Promise<RoleRun> {
   for (const session of [LATER, LAST]) await writeFile(machine.transcript(session), "")
   const run = await startSession({ envoy, machine, client })
   const reach: RoleRun["reach"] = async (what, condition, stepMs = 20) => {
+    hangMark(`reach ${what}`)
     await until(what, async () => {
       await clock.runUntil(clock.now() + stepMs)
       return await condition()
     })
+    hangMark(`reached ${what}`)
   }
   await reach("the session to be alive at Envoy", () =>
     service.isLive(SESSION, envoy.libraries[0]?.options.process ?? ""),
@@ -79,6 +81,7 @@ const shownIn =
     Promise.all(names.map((name) => machine.shown(wordsOf(name), session)))
 
 test("a role's mail around a /clear shows once, and a session that keeps asking never gets the role", async () => {
+  hangMark("ROW a role's mail around a /clear shows once, and a session that keeps asking never gets the role")
   const run = await startWithRoles()
   const { machine, process, service, reach } = run
   await takeRole(run)
@@ -114,6 +117,7 @@ test("a role's mail around a /clear shows once, and a session that keeps asking 
 })
 
 test("a role's message that comes before the session after a /clear is open shows in that session alone", async () => {
+  hangMark("ROW a role's message that comes before the session after a /clear is open shows in that session alone")
   const run = await startWithRoles()
   const { process, service, reach, pastMs } = run
   await takeRole(run)
@@ -130,6 +134,7 @@ test("a role's message that comes before the session after a /clear is open show
 })
 
 test("a /clear whose claim comes three seconds late loses the role to no session that keeps asking", async () => {
+  hangMark("ROW a /clear whose claim comes three seconds late loses the role to no session that keeps asking")
   const run = await startWithRoles()
   const { envoy, process, service, reach } = run
   await takeRole(run)
@@ -157,6 +162,7 @@ test("a /clear whose claim comes three seconds late loses the role to no session
 })
 
 test("two /clear in a row bring the role and its mail to the last session over one that held it", async () => {
+  hangMark("ROW two /clear in a row bring the role and its mail to the last session over one that held it")
   const run = await startWithRoles()
   const { process, service, reach } = run
   await takeRole(run)
@@ -219,6 +225,7 @@ test.each([
 })
 
 test("a /clear whose claim gets no answer ends the old session after five seconds, and the role follows", async () => {
+  hangMark("ROW a /clear whose claim gets no answer ends the old session after five seconds, and the role follows")
   const run = await startWithRoles()
   const { envoy, process, service, reach, pastMs } = run
   await takeRole(run)
@@ -250,6 +257,7 @@ test("a /clear whose claim gets no answer ends the old session after five second
 })
 
 test("a role of a session at work moves with the epoch that this session read", async () => {
+  hangMark("ROW a role of a session at work moves with the epoch that this session read")
   const run = await startWithRoles()
   const { process, service } = run
   const { epoch } = service.give("reviewer", THIRD, OTHER_PROCESS)
@@ -261,6 +269,7 @@ test("a role of a session at work moves with the epoch that this session read", 
 })
 
 test("a role that moved after this session read its holder stays there, and the agent reads who has it", async () => {
+  hangMark("ROW a role that moved after this session read its holder stays there, and the agent reads who has it")
   const run = await startWithRoles(
     recordingClient([], {
       getRole: async (role) => ({ role, holder: LATER, last_seen: 1, state: "live" }),
@@ -279,6 +288,7 @@ test("a role that moved after this session read its holder stays there, and the 
 })
 
 test("a lost role that the session claims again names no holder until Envoy has answered", async () => {
+  hangMark("ROW a lost role that the session claims again names no holder until Envoy has answered")
   const run = await startNative()
   const { envoy } = run
   await tool(run, "envoy_role_set", { role: ROLE })
@@ -294,6 +304,7 @@ test("a lost role that the session claims again names no holder until Envoy has 
 })
 
 test("a role asked for just before a kill, which another session has now, is told in one line", async () => {
+  hangMark("ROW a role asked for just before a kill, which another session has now, is told in one line")
   const killed = await startWithRoles()
   const { envoy, machine, service, reach } = killed
   service.isSilentTo = (text) => text.startsWith("claim ")
@@ -316,6 +327,7 @@ test("a role asked for just before a kill, which another session has now, is tol
 })
 
 test("a claim that Envoy never answers holds up no other claim, and the agent hears of no grant and no loss", async () => {
+  hangMark("ROW a claim that Envoy never answers holds up no other claim, and the agent hears of no grant and no loss")
   const run = await startWithRoles()
   const { envoy, machine, process, service } = run
   service.isSilentTo = (text) => text.startsWith("claim reviewer")
@@ -334,6 +346,7 @@ test("a claim that Envoy never answers holds up no other claim, and the agent he
 })
 
 test("a role that Envoy grants after the tool has stopped waiting is told to the agent", async () => {
+  hangMark("ROW a role that Envoy grants after the tool has stopped waiting is told to the agent")
   const run = await startWithRoles()
   const { machine, reach, service } = run
   service.isSilentTo = (text) => text.startsWith("claim ")
