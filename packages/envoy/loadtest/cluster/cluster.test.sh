@@ -1630,6 +1630,8 @@ case $verb in
     fi
     if [ -n "${FAKE_REAL_LOADGEN:-}" ] && [ "$ctr" = runner ]; then
       case $c in
+        # Answered further down, where the load's start is added: no real loadgen run writes these files.
+        "cat /work/steps/"*"/meta.json") ;;
         "/work/loadgen prewarm-rate "* | "/work/loadgen prewarm-report "* | "/work/loadgen job-files "* | "/work/loadgen judge-input -step /work/steps/shape "* | 'sh -c cd "/work/steps/'* | \
           "tar -C /work/steps/"* | "cat /work/steps/"*)
           case $c in
