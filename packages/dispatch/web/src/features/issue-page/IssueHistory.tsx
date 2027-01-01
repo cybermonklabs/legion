@@ -71,7 +71,7 @@ import {
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 
@@ -637,7 +637,7 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <div className="flex self-start" {...listFocus}>
+        <div className={`flex self-start ${pressLine}`} {...listFocus}>
           <Button
             onClick={(event) => {
               const control = event.currentTarget;

@@ -159,7 +159,7 @@ const INLINE_RETRY = {
 function pressButtonLook(all: PressButtonProps): string {
   if (all.variant === "inline") {
     return all.presentation === "show-more"
-      ? "text-xs font-medium underline text-page-muted aria-disabled:opacity-50"
+      ? `${CONTROL_TARGET} text-xs font-medium underline text-page-muted aria-disabled:opacity-50`
       : INLINE_RETRY[all.surface];
   }
   const look = pressLook(

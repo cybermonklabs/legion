@@ -29,7 +29,9 @@ export function ListMoreControl({
 }): ReactNode {
   if (more === null) return null;
   return (
-    <div className={`w-full ${className}`}>
+    <div
+      className={`w-full xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center ${className}`}
+    >
       <Button
         {...more.words.pageChrome}
         {...marks}
