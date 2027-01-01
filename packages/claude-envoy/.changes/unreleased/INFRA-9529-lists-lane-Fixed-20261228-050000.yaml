@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    The `envoy_publish` tool's description names one more topic the listener refuses a publish to: a
-    topic under `notifications.envoy.list.`, where the sessions' lists are. A session no longer sends
-    a follow of that lane with its registration, since the listener refuses it.
-time: 2026-12-28T05:00:00Z
-custom:
-    Issue: INFRA-9529

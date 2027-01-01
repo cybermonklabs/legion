@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Comments of the API's refusal codes that repeated the code, told history or were false are deleted
-  or shortened. Each code keeps the reason that the code cannot show. No code, status or message
-  changes.
-time: 2026-12-28T18:55:00Z
-custom:
-    Issue: INFRA-7393

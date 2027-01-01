@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The boot that follows a project release makes each start that release held due at once. Before,
-  a start the release held while its daemon still ran waited up to 30 more seconds after the boot,
-  although the release's refusal says it holds every start until the daemon's next boot.
-time: 2026-12-27T20:05:00Z
-custom:
-  Issue: INFRA-8089

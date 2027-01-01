@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The Agents page no longer shows 0 bytes used for a pod whose disk is a raw block claim, such as a microVM's work volume. The kubelet sees only the size of such a claim, so Dispatch now takes the kubelet's 0 for a claim as no reading and shows its use as not measured (`?`), and the sum of a pod's claims as not measured where one of them reads 0 or the kubelet gives no reading of one. Two new settings, `DISPATCH_POD_VIEW_GUEST_DISK_USED` and `DISPATCH_POD_VIEW_GUEST_DISK_TOTAL`, name log-based metrics of the guest's own reading of that volume's filesystem: where the named volume has one claim that reads 0 and the pod has one uid, the guest's latest reading of its used bytes is the pod's disk use, and of its total bytes the pod's disk limit. Both need `DISPATCH_POD_VIEW_DISK_VOLUME`, and the total needs the used. A failed or slow read of the used bytes leaves the use not measured, and of the total leaves the claim's size as the limit, or none where the kubelet gives no size; neither changes the pod's other figures.
-time: 2026-12-28T09:41:06Z
-custom:
-  Issue: INFRA-9191

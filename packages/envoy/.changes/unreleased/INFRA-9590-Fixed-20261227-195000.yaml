@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A role publish no longer says that nothing was stored when the message may be stored. Where an earlier forward of the same request was not acknowledged and the role then lost its holder, its next holder did not take the delivery mode, or a later forward or the keep was refused, the listener answered `404`, `409`, `403`, `413` or a `503` that says "not sent". Where the keep for the next holder was itself not acknowledged, it answered `404`. It now answers `503` with code `maybe_stored`: the answer no longer claims that nothing was stored, and the sender keeps its key for the next try. A late forward whose withdrawal cannot be read back is answered the same way, not taken as withdrawn.
-time: 2026-12-27T19:50:00Z
-custom:
-  Issue: INFRA-9590

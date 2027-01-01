@@ -1,6 +1,0 @@
-["TestADeletedBucketWaitsForProvisioning"]	300
-["TestAMissingBucketIsRetriedAndLoggedOncePerChange"]	300
-["TestAPrivateProjectGetsItsKeyInTheProvisionedBucket"]	300
-["TestAProjectSwitchedPublicLosesItsKey"]	300
-["TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn"]	300
-["TestAWakeBringsASwitchToTheBucket"]	300
