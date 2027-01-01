@@ -46,6 +46,17 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		strings.ToLower(repository), number))
 }
 
+// ReadTaskPullHeadForPull uses immutable pull IDs when the binding records them.
+func ReadTaskPullHeadForPull(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
+	if pull.RepositoryID == 0 && pull.PullID == 0 {
+		return ReadTaskPullHead(ctx, q, pull.Repository, pull.Number)
+	}
+	if pull.RepositoryID <= 0 || pull.PullID <= 0 {
+		return TaskPullHead{}, nil
+	}
+	return readIdentifiedTaskPullHead(ctx, q, pull)
+}
+
 func readIdentifiedTaskPullHead(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
 	return scanTaskPullHead(q.QueryRow(ctx, taskPullHeadFields+`, false`+taskPullHeadIdentityFields+`
 		cross join (select $1::integer as number, $2::bigint as repository_id, $3::bigint as pull_id, $4::text as repo) s

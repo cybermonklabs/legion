@@ -133,7 +133,7 @@ func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 
 func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
 	t.Parallel()
-	const repo = "acme/widgets"
+	const renamed = "acme/widgets-renamed"
 	const head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
 	const repositoryID, pullID = 102, 785
 	ctx := t.Context()
@@ -175,10 +175,12 @@ func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
 			client.confirmations, len(calls))
 	}
 	if err := json.Unmarshal([]byte(`[
-		{"repository":"acme/widgets","number":41,"head":"afc27ea4919b09d87d4eded8c9fd40ff2636f666","state":"open","repository_id":102,"pull_id":785}
+		{"repository":"acme/widgets","number":41,"head":"afc27ea4919b09d87d4eded8c9fd40ff2636f666","state":"open","repository_id":102,"pull_id":786},
+		{"repository":"acme/widgets-renamed","number":41,"head":"afc27ea4919b09d87d4eded8c9fd40ff2636f666","state":"open","repository_id":102,"pull_id":785}
 	]`), &snapshot.PullRequests); err != nil {
 		t.Fatal(err)
 	}
+	client.repository = renamed
 	if err := w.launchSelectedTask(ctx, snapshot, slot); !errors.Is(err, store.ErrTaskCustodyChanged) {
 		t.Fatalf("Dispatch replaced the pull during confirmation: error %v, want changed custody", err)
 	}
@@ -190,20 +192,24 @@ func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
-	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != head {
-		t.Fatalf("restoring %s#41 with the original pull id produced %+v, want one launch at %s", repo, calls, head)
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != head || calls[0].Spec.Repository.String() != renamed {
+		t.Fatalf("confirming the original pull ID produced %+v, want one launch on %s#41 at %s", calls, renamed, head)
 	}
 }
 
 type openingPullConfirmationClient struct {
 	taskConfirmationTestClient
 	repositoryID, pullID int64
+	repository           string
 }
 
 func (c *openingPullConfirmationClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
 	if err == nil {
 		confirmed.Placement.RepositoryID, confirmed.Placement.PullID = c.repositoryID, c.pullID
+		if c.repository != "" {
+			confirmed.Placement.Repository = c.repository
+		}
 	}
 	return confirmed, err
 }
