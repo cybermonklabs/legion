@@ -1243,3 +1243,106 @@ func TestQueueCapTriesTheUnreadQueuePlacesOfOthers(t *testing.T) {
 		})
 	}
 }
+
+func TestAStackWaitThatHasEndedFreesNoMorePullRequestsThanTheCapHasPlaces(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		ended bool
+		limit int
+		four  mergewindow.VerdictKind
+	}{
+		{"the wait for #2's stack has ended", true, 3, mergewindow.WaitsForCap},
+		{"the wait for #2's stack still runs", false, 3, mergewindow.WaitsForCap},
+		{"control: a cap of 4 leaves a place for #4", true, 4, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inQ := func(p *mergewindow.PullRequest) { p.Queued, p.QueueHead = true, p.Head }
+			stackUnread := func(p *mergewindow.PullRequest) {
+				layerOf(7, "b1")(p)
+				p.Stack, p.Unread, p.StackUnreadEnded = nil, append(p.Unread, mergewindow.UnreadStack), row.ended
+			}
+			s := capped(row.limit, inQueue(1, 2),
+				pull(1, issueAt("ACME", 50), layerOf(7, "main"), inQ),
+				pull(2, issueAt("ACME", 30), stackUnread, inQ),
+				pull(3, issueAt("ACME", 40), atHead("h2")),
+				pull(4, issueAt("ACME", 10)))
+			e := capEvaluate(s, nil, make(mergewindow.Answers))
+			_, three := verdictOf(t, e.Heads, 3)
+			_, four := verdictOf(t, e.Heads, 4)
+			if three.Kind != mergewindow.Free || four.Kind != row.four {
+				t.Fatalf("#3 = kind %d on %q, #4 = kind %d on %q; want #3 Free, #4 kind %d (admissions %+v)",
+					three.Kind, three.Unread, four.Kind, four.Unread, row.four, e.Admissions)
+			}
+			free := 0
+			for _, c := range e.Admissions {
+				if c.Kind == mergewindow.Free {
+					free++
+				}
+			}
+			if free+len(s.Queue) > s.QueueCap {
+				t.Fatalf("%d admissions are Free beside %d queue entries under a cap of %d: %+v", free, len(s.Queue), s.QueueCap, e.Admissions)
+			}
+		})
+	}
+}
+
+func TestAPullRequestOnABranchTheWindowCannotReadTakesNoPlaceUnderTheCap(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		base string
+		want mergewindow.VerdictKind
+	}{
+		{"#3 is based on release, neither the default branch nor the head of an open pull request", "release", mergewindow.Free},
+		{"control: #3 is based on the default branch", "main", mergewindow.WaitsForCap},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			onto := func(p *mergewindow.PullRequest) {
+				p.BaseRef, p.StackKnown, p.Stack = row.base, true, nil
+				p.GitHubReadiness.Rules.Ref = row.base
+			}
+			s := capped(1, nil,
+				pull(1, issueAt("ACME", 20)),
+				pull(2, issueAt("ACME", 10)),
+				pull(3, issueAt("ACME", 30), atHead("h2"), onto))
+			s.Admission = mergewindow.RequireHeadCIOK
+			take := mergewindow.BotTake{Take: true}
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: take, 2: take, 3: take}}
+			e := capEvaluate(s, nil, make(mergewindow.Answers))
+			_, one := verdictOf(t, e.Heads, 1)
+			if one.Kind != row.want {
+				t.Fatalf("#1 = kind %d on %q; want kind %d (admissions %+v)", one.Kind, one.Unread, row.want, e.Admissions)
+			}
+			if row.want == mergewindow.Free && admissionOf(t, e, 1).Kind != mergewindow.Free {
+				t.Fatalf("#1's admission is %+v; want Free", admissionOf(t, e, 1))
+			}
+		})
+	}
+}
+
+func TestPullRequestsAtAHeadThatARequestForChangesRefusesLeaveItsVerdictToTheOneTheWindowJudges(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		others []int
+	}{
+		{"#2 and #3 at #1's head, both refused by a request for changes, with unread ranks", []int{2, 3}},
+		{"control: #2 alone at #1's head", []int{2}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 10))}
+			for _, n := range row.others {
+				prs = append(prs, pull(n, mergewindow.DeliveryRank{}, atHead("h1"), changesRequested))
+			}
+			s := capped(0, nil, prs...)
+			_, one := verdictOf(t, capEvaluate(s, nil, make(mergewindow.Answers)).Heads, 1)
+			if one.Kind != mergewindow.Free {
+				t.Fatalf("#1 = kind %d on %q; want Free", one.Kind, one.Unread)
+			}
+		})
+	}
+}
